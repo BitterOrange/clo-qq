@@ -1032,7 +1032,7 @@ test('CLAUDE.md section 6 and DECISIONS.md record the decided search path, own r
   const plan = sectionOf(CLAUDE, '### 默认搜索方案', '### 搜索行为');
   const behaviour = sectionOf(CLAUDE, '### 搜索行为', '## 7. ');
   assert.ok(plan.length > 0 && behaviour.length > 0, 'positive control: both sections were found');
-  for (const item of ['用户定的（2026-11-17）', '`docs/search-contract.md`', 'own 运行时', `\`${SEARCH_MODEL['openrouter-sonar']}\``, `\`${SEARCH_KEY_ENV}\``, '不经过 `web_search` 工具', '`@openclaw/perplexity-plugin`', '主模型的请求里仍然没有工具', '对话直连 Anthropic', '`--qq-platform-notified`', '`qq.groups[id].search`', '插话这一版不搜', '“来源：…”', '`clo mode live` 拒绝']) {
+  for (const item of ['用户定的（2026-11-17）', '`docs/search-contract.md`', 'own 运行时', `\`${SEARCH_MODEL['openrouter-sonar']}\``, `\`${SEARCH_KEY_ENV}\``, '不经过 `web_search` 工具', '`@openclaw/perplexity-plugin`', '主模型的请求里仍然没有工具', '对话直连 Anthropic', '`--qq-platform-notified`', '`qq.groups[id].search`', '插话这一版不搜', '“来源：…”', '核实到哪一步', '用户定的（2026-12-02，搜索）', '没有经过可洛进程在真实 QQ 上跑过']) {
     assert.ok(plan.includes(item), `the search plan has ${item}`);
   }
   for (const item of ['每次回答最多 2 次搜索调用，每天最多 10 次', '“这个我不查”', '由主模型说', '过出口内容策略', '挡不住语义上不必要的词']) assert.ok(behaviour.includes(item), `search behaviour has ${item}`);
@@ -1042,7 +1042,7 @@ test('CLAUDE.md section 6 and DECISIONS.md record the decided search path, own r
   assertGone(CLAUDE, oldPath, 'CLAUDE.md');
   const keyRow = CLAUDE.split('\n').find((l) => l.startsWith(`| \`${SEARCH_KEY_ENV}\` |`));
   assert.ok(keyRow.includes(`\`${SEARCH_CHILD_KEY}\``) && keyRow.includes('Gateway 永远拿不到它') && keyRow.includes('不能和对话 Key、探测 Key 相同'), 'the key table row');
-  assert.match(sectionOf(CLAUDE, '### 8.2 预算', '### 8.3 '), /\| 搜索 Key 日限额（OpenRouter，搜索打开时） \| 由用户定，还没定。.*`budget\.searchKeyDailyLimitUsd`/);
+  assert.match(sectionOf(CLAUDE, '### 8.2 预算', '### 8.3 '), /\| 搜索 Key 日限额（OpenRouter，搜索打开时） \| 由用户定。示例值 \$0\.40\/UTC 日.*`budget\.searchKeyDailyLimitUsd`/);
 
   const DECISIONS = DECISIONS_TEXT();
   const decided = sectionOf(DECISIONS, '## 用户定的（2026-11-17，搜索）', '## 开发时定的，用户还没有确认（2026-11-17，搜索）');
@@ -1051,44 +1051,51 @@ test('CLAUDE.md section 6 and DECISIONS.md record the decided search path, own r
   const row = DECISIONS.split('\n').find((l) => l.startsWith('| 搜索 |'));
   assert.match(row, /^\| 搜索 \| 已定（2026-11-17）/);
   assert.doesNotMatch(row, /^\| 搜索 \| 启用搜索时再定。倾向/);
-  assert.match(sectionOf(DECISIONS, '## 开发时定的，用户还没有确认（2026-11-17，搜索）', '## 待定（决策点 D）'), /`SEARCH_RULES_RECORDED` 现在是 false/);
+  assert.match(sectionOf(DECISIONS, '## 开发时定的，用户还没有确认（2026-11-17，搜索）', '## 待定（决策点 D）'), /`SEARCH_RULES_RECORDED` 当时是 false；2026-12-02 探测跑通、用户同意后改成 true/);
+  const lifted = sectionOf(DECISIONS, '## 用户定的（2026-12-02，搜索）', '## 待定（决策点 D）');
+  for (const item of ['“解除吧，按你的建议做”', '`SEARCH_RULES_RECORDED` 改成 true', '一次跑通的探测', '搜索还没有在真实 QQ 上跑过', '仍然只能由用户本人做']) assert.ok(lifted.includes(item), `the 2026-12-02 decision has ${item}`);
 
-  // The live refusal the docs describe is the code's, and nothing says search ran or is enabled.
-  assert.equal(SEARCH_RULES_RECORDED, false, 'the docs say live is refused while search is on');
-  assert.match(read('src/cli/clo.mjs'), /search_rules: '搜索打开时还不能 live/, 'positive control: the console explains the refusal');
+  // The gate the docs describe is the code's: recorded since the user's decision, and nothing says search ran through the bot.
+  assert.equal(SEARCH_RULES_RECORDED, true, 'the docs say the user lifted the refusal on 2026-12-02');
+  assert.match(read('src/cli/clo.mjs'), /search_rules: '这个版本没有记录搜索进入 live 的项目规则/, 'positive control: the console still explains the refusal a build without the rules gives');
   const CONTRACT = read('docs/search-contract.md');
-  assert.match(CONTRACT, /`SEARCH_RULES_RECORDED`[^\n]*is false/);
-  assert.match(CONTRACT, /\*\*None made\.\*\* Nothing here has run against the real Sonar API/);
+  assert.match(CONTRACT, /`SEARCH_RULES_RECORDED`[^\n]*is true since 2026-12-02/);
+  assert.match(CONTRACT, /\*\*The probe only, one completed sample \(2026-12-02\)\.\*\*[^\n]*no search has reached QQ/);
+  // Stale claims from before the probe are gone, and a planted one would be caught.
+  const stale = ['真实 Sonar 上一次都没有跑过', '搜索打开时 `clo mode live` 一律拒绝', '搜索打开时还不能 live', 'The probe has never run'];
+  assert.throws(() => assertGone(`${CONTRACT}\nThe probe has never run with --approve.`, stale, 'planted'), /still says/);
+  for (const name of [...PUBLIC_DOCS, 'CLAUDE.md']) assertGone(read(name), stale, name);
   const ran = ['搜索已启用', '搜索已上线', '在真实 Sonar 上跑过', 'search is live', 'ran against real Sonar', 'search ran for real'];
   assert.throws(() => assertGone(`${CONTRACT}\nsearch is live.`, ran, 'planted'), /still says/);
   for (const name of PUBLIC_DOCS) assertGone(read(name), ran, name);
   assertGone(CLAUDE, ran, 'CLAUDE.md');
 });
 
-test('the console, the notice draft and the probe are described as offline only, and the stale "not written" text is gone', () => {
+test('the console and the notice draft are described as not run on real QQ, the probe as one sample, and the stale "not written" text is gone', () => {
   const DECISIONS = DECISIONS_TEXT();
   const CONTRACT = read('docs/search-contract.md');
   const notice = read('persona/group-notice.zh.md');
   // What the console and the probe are now.
   const searchSection = sectionOf(README, '### 联网搜索（只在新运行时）', '### 在线条件和重启');
   assert.ok(searchSection.length > 0, 'positive control: README has the search section');
-  for (const item of ['**只离线验证过。**', 'clo.ps1 search enable --confirm --qq-platform-notified', 'group set 测试群 --search on', 'search disable', '`search_key_limit`', '拦不住人名或私事', '**还没有跑过，要你先同意金额。**']) {
+  for (const item of ['**在真实 QQ 上没有跑过。**', '一次样本', 'clo.ps1 search enable --confirm --qq-platform-notified', 'group set 测试群 --search on', 'search disable', '`search_key_limit`', '拦不住人名或私事', '第三次（2026-12-02）跑通，实际 $0.00715', '再跑要你先同意金额。']) {
     assert.ok(searchSection.includes(item), `README search section has ${item}`);
   }
   assert.match(README, /\| OpenRouter、Perplexity（新运行时打开搜索时） \| 检索词和一句固定的说明 \|/, 'a data-retention row for the new recipients');
   assert.match(README, /\| 搜索在本机留下的（新运行时打开搜索时） \|[^\n]*没有扫过真实运行留下的文件 \|/, 'and for what stays on this machine');
-  assert.match(DEPLOYMENT, /\| own 上的联网搜索 \| \*\*未做\*\*/);
+  assert.match(DEPLOYMENT, /\| own 上的联网搜索 \| \*\*真实 QQ 上未做\*\*[^\n]*一次样本/);
   // The notice: the search item per group, who receives the terms, and what the program cannot hold back.
   assert.match(notice, /- \*\*联网搜索（这个群现在：<开\/关>）：\*\*/);
   assert.match(notice, /经 OpenRouter 发给 Perplexity/);
   assert.match(notice, /拦不住人名或私事被写进检索词/);
   assert.match(notice, /@ 它和回复它的消息也会先这样发给判定模型一次/);
-  assert.match(notice, /还没有在真实的 Perplexity 上用过/);
+  assert.match(notice, /还没有在真实的 QQ 群里用过，只用一句固定的测试句子在 Perplexity 上试过一次/);
   assert.match(sectionOf(DECISIONS, '## 用户定的（2026-11-17，搜索）', '## 开发时定的，用户还没有确认（2026-11-17，搜索）'), /告知草稿改过了，按 D5 要你本人看过再用/);
   const devRows = sectionOf(DECISIONS, '## 开发时定的，用户还没有确认（2026-11-17，搜索）', '## 待定（决策点 D）');
   for (const row of ['| 打开搜索（`clo search enable', '| 手改 `searchProvider` |', '| 关搜索（`clo search disable`） |', '| 每群开关（', '| `clo mode live` 的搜索检查 |', '| 付费探测工具 |']) assert.ok(devRows.includes(row), row);
   assert.match(CONTRACT, /## 8\. Turning it on, the live checks and the probe \(implemented\)/);
-  assert.match(CONTRACT, /The probe has never run with `--approve`/);
+  assert.match(CONTRACT, /The probe ran three times with `--approve` on the user's machine; the third completed/);
+  assert.match(DECISIONS, /\| 搜索的付费探测，第三次（2026-12-02，一次样本） \|[^\n]*合计 \$0\.00715[^\n]*搜索判定不稳定[^\n]*探测不经过可洛进程和 QQ \|/);
   // The probe's worst case in the docs is the tool's own figure.
   assert.match(read('src/tools/search-probe.mjs'), /search: Object\.freeze\(\{ inputPerM: 5, outputPerM: 20, requestUsd: 0\.02 \}\)/);
   for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['contract', CONTRACT], ['DECISIONS', DECISIONS]]) {

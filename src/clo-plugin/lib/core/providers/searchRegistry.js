@@ -23,10 +23,11 @@ export const SEARCH_DEFAULTS = Object.freeze({ perAnswer: 2, perDay: 10, maxToke
 export const SEARCH_BLOCK_LIMITS = Object.freeze(['perAnswer', 'perDay', 'maxTokens', 'resultMaxChars', 'queryMaxChars']);
 export const SEARCH_BLOCK_FIELDS = Object.freeze([...SEARCH_BLOCK_LIMITS, 'baseUrl']);
 
-// Whether the project's recorded rules allow live with search on. False until the paid probe has confirmed the Sonar
-// fields and price and the rule text for them has landed (docs/search-contract.md, "Unverified"). Until then search can
-// be turned on and tested in dry-run and offline, and `clo mode live` refuses while it is on.
-export const SEARCH_RULES_RECORDED = false;
+// Whether the project's recorded rules allow live with search on. True since 2026-12-02: the paid probe ran once
+// against the real Sonar API and the user then allowed live with search on (DECISIONS.md, "用户定的（2026-12-02，搜索）";
+// docs/search-contract.md section 9 says what that one sample did and did not show). While it was false, search could be
+// turned on in dry-run and offline only, and `clo mode live` refused; tests still exercise that through an injected value.
+export const SEARCH_RULES_RECORDED = true;
 export const searchRulesRecorded = () => SEARCH_RULES_RECORDED === true;
 
 // clo.db controls. The first is written only by `clo search enable` and `clo search disable`: the search provider the

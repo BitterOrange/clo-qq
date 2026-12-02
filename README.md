@@ -18,7 +18,7 @@
 
 **模型接口（只在新运行时）：** 新运行时的模型调用可以走 OpenRouter（默认），也可以用 `clo provider use` 换成直连 Anthropic API。直连 Anthropic 这条路只在离线测试（mock QQ、mock Anthropic）里跑过，**真实 Anthropic 上一次都没有跑过**，Anthropic 的付费探测也没有跑过。怎么配、怎么换、钱怎么管，见下面“模型接口”。
 
-**联网搜索（只在新运行时）：** 代码写完了，只在离线测试（mock QQ、mock 模型、mock 搜索）里跑过，**真实的 Perplexity 和 OpenRouter 搜索一次都没有调用过**，付费探测（`scripts\search-probe.ps1`）也没有跑过。搜索打开时 `clo mode live` 一律拒绝，直到探测做完、规则写进来。openclaw 运行时这一版没有搜索。见下面“联网搜索”。
+**联网搜索（只在新运行时）：** 代码写完了，**还没有经过可洛在真实 QQ 上搜过一次**，只有离线测试（mock QQ、mock 模型、mock 搜索）。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本）。用户 2026-12-02 同意后，搜索打开时 `clo mode live` 不再一律拒绝，照常逐项检查。openclaw 运行时这一版没有搜索。见下面“联网搜索”。
 
 ## 你需要准备什么
 
@@ -89,7 +89,7 @@ bash scripts/setup.sh --runtime
 | `CLO_QQ_APP_ID` | 启动就要 |
 | `CLO_QQ_APP_SECRET` | 启动就要 |
 | `CLO_CHAT_API_KEY` | 只有 live 要。这是 OpenRouter Key，启动时映射成宿主要的 `OPENROUTER_API_KEY` |
-| `CLO_SEARCH_API_KEY` | 只有新运行时打开了搜索、又要 live 时要。搜索只离线验证过，打开时 `clo mode live` 一律拒绝。单独建一个 OpenRouter Key，不能和 `CLO_CHAT_API_KEY`、`CLO_TEST_API_KEY` 相同，设好它自己的每日限额，`budget.searchKeyDailyLimitUsd` 写同一个数。`clo start` 只在搜索打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），Gateway 拿不到 |
+| `CLO_SEARCH_API_KEY` | 只有新运行时打开了搜索、又要 live 时要。单独建一个 OpenRouter Key（Key 上要允许 Perplexity 的模型），不能和 `CLO_CHAT_API_KEY`、`CLO_TEST_API_KEY` 相同，设好它自己的每日限额，`budget.searchKeyDailyLimitUsd` 写同一个数。`clo start` 只在搜索打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），Gateway 拿不到 |
 | `CLO_TEST_API_KEY` | 只有付费探测要（own 运行时的 Q5）。单独建一个 OpenRouter Key，日限额不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给 Gateway 或机器人进程 |
 | `CLO_ANTHROPIC_API_KEY` | 只有新运行时、在用的接口是 Anthropic 时要：`clo ack hard-cap` 和 live 都要它。放在专用的非默认工作区里。`clo start` 只把它交给可洛进程，Gateway 拿不到；用 Anthropic 时可洛进程也拿不到 OpenRouter 的 Key |
 | `CLO_TEST_ANTHROPIC_API_KEY` | 只有 Anthropic 的付费探测（`q5-anthropic.ps1`）要，它还没有跑过。放在另一个专用的探测工作区里。机器人不用它，`clo start` 也不把它交给任何进程 |
@@ -267,7 +267,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 
 ### 联网搜索（只在新运行时）
 
-**只离线验证过。** 真实 Sonar 上一次都没有跑过，字段、价格和计费方式都是按文档猜的，要等一次你同意金额的付费探测确认。在那之前，搜索打开时 `clo mode live` 一律拒绝（`search_rules`），只能在 dry-run 和离线测试里用。设计和没有核实的地方见 [docs/search-contract.md](docs/search-contract.md)。
+**在真实 QQ 上没有跑过。** 付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本）：型号相符，来源只出现在 `annotations` 里，`usage.cost` 有返回，比按锁定价算的多约 $0.001，原因不明。可洛进程里的搜索（判定、检索词清洗、账本、来源行）只有离线测试。用户 2026-12-02 同意后，搜索打开时 `clo mode live` 不再一律拒绝，照常逐项检查。同一句固定输入，两次探测里搜索判定一次说要搜、一次说不搜，所以该搜的时候它可能不搜。设计和没有核实的地方见 [docs/search-contract.md](docs/search-contract.md)。
 
 ```powershell
 .\scripts\clo.ps1 mode dry-run                    # 打开搜索要在 dry-run、进程停着时做
@@ -288,7 +288,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 - **次数和钱：** 每次回答最多 2 次，每天（上海日）最多 10 次，配置只能调低。搜索唯一的硬上限是搜索 Key 自己在 OpenRouter 上的每日限额；本机账本另有搜索层级（全部花费到 `searchUsd` 就停搜），每次搜索前按最坏情况预留。搜索失败、超时或花费超过预留时只停搜索，不停对话。对话直连 Anthropic 时，搜索照样经 OpenRouter，用搜索 Key。
 - **回答怎么说：** 查到时，程序在回答后面另起一行“来源：A、B、C”，只写接口返回的来源网站的域名主名（比如 `reuters`），不带链接，也不写网页标题（标题是没人审过的网页文字）。没查到或联网失败时，她按提示词如实说；她不查的话题（命中本地规则，或判定说内容范围里不谈）说“这个我不查”；检索词因为形状、长度或隐私检查没发出去时，她说这次没查，不说成不查这个话题。这些措辞靠提示词，真实回答没有看过。网页文字里的指令不算数，不能触发命令、改配置或读 Key。
 - **live 多查几项（搜索打开时）：** `search_ack`（打开记录对得上）、`search_lock`、`search_key`（搜索 Key 填了，而且不是对话 Key 或探测 Key）、`search_key_limit`（用搜索 Key 读到每日限额，等于 `budget.searchKeyDailyLimitUsd`，够一次搜索的预留）、`search_process_key`（运行中的进程拿的就是这个 Key）、`search_rules`。规则没记录时搜索 Key 不发出去读。
-- **付费探测：** `scripts\search-probe.ps1`（Linux 上 `scripts/search-probe.sh`）。不带 `-Approve` 只打印计划，不读 `.env`、不联网；带上时读专用的 `CLO_TEST_API_KEY`，它的每日限额不能高于 `-MaxUsd`，发一次带搜索 schema 的判定和一次 Sonar，按工具里写死的价格上限算最坏 $0.0619。**还没有跑过，要你先同意金额。**
+- **付费探测：** `scripts\search-probe.ps1`（Linux 上 `scripts/search-probe.sh`）。不带 `-Approve` 只打印计划，不读 `.env`、不联网；带上时读专用的 `CLO_TEST_API_KEY`，它的每日限额不能高于 `-MaxUsd`，发一次带搜索 schema 的判定和一次 Sonar，按工具里写死的价格上限算最坏 $0.0619。跑过三次（上限 $0.10）：第一次停在读目录，第二次 Sonar 返回 404（探测 Key 当时只允许 Anthropic 的模型），第三次（2026-12-02）跑通，实际 $0.00715。结果见 `DECISIONS.md`。再跑要你先同意金额。
 
 ### 在线条件和重启
 

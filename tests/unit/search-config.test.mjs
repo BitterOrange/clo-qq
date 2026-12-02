@@ -255,15 +255,15 @@ const liveReady = (cfg) => {
 // process, and that Key's daily limit equal to budget.searchKeyDailyLimitUsd (0.5) and above one hold.
 const searchFacts = () => ({ searchAckMatches: true, searchLocked: true, searchHoldMicros: 26000, searchKeyOk: true, searchProcessKeyMatches: true, searchKey: { limitMicros: 500000, limitReset: 'daily', usageDailyMicros: 0 } });
 
-test('live is refused while search is on, until the search rules are recorded', () => {
-  assert.equal(SEARCH_RULES_RECORDED, false, 'this build has not recorded them');
+test('live with search on depends on the recorded search rules: recorded in this build, refused without them', () => {
+  assert.equal(SEARCH_RULES_RECORDED, true, 'recorded on 2026-12-02, after the paid probe and the user\'s decision');
   assert.deepEqual(livePreconditions(liveReady(ownCfg()), goodFacts()).failed, [], 'control: off, live passes');
   const on = liveReady(searchOn());
-  assert.deepEqual(livePreconditions(on, { ...goodFacts(), ...searchFacts() }).failed, ['search_rules']);
-  assert.deepEqual(livePreconditions(on, { ...goodFacts(), ...searchFacts() }, { searchRules: () => true }).failed, [], 'control: recorded, it passes');
-  // A hand edit while live counts it as a config problem too.
+  assert.deepEqual(livePreconditions(on, { ...goodFacts(), ...searchFacts() }).failed, [], 'recorded: it passes');
+  assert.deepEqual(livePreconditions(on, { ...goodFacts(), ...searchFacts() }, { searchRules: () => false }).failed, ['search_rules'], 'the gate still bites when the rules are not recorded');
+  // The part a hand edit can break while live no longer names the rules.
   assert.deepEqual(liveConfigProblems(liveReady(ownCfg())), []);
-  assert.deepEqual(liveConfigProblems(on), ['search_rules']);
+  assert.deepEqual(liveConfigProblems(on), []);
 });
 
 test('live: base_urls covers the search address', () => {

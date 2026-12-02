@@ -241,7 +241,8 @@ test('search enable: each refusal writes nothing; then it turns search on as a m
   assert.equal(effectiveOf(r).search.provider, 'openrouter-sonar');
   assert.match(ok.out, /OpenRouter 和 Perplexity/);
   assert.match(ok.out, /还没有群打开搜索开关/);
-  assert.match(ok.out, /clo mode live 会拒绝/);
+  assert.doesNotMatch(ok.out, /clo mode live 会拒绝/, 'the rules are recorded (2026-12-02), so enabling no longer says live is refused');
+  assert.match(ok.out, /重新告知|noticeGiven|告知/, 'it still says what the person has to redo');
   const again = await clo(r, ['search', 'enable', '--confirm', '--qq-platform-notified']);
   assert.equal(again.code, 0);
   assert.match(again.out, /已经打开/);
@@ -375,7 +376,7 @@ test('search show: the state, the lock, the Key named but never printed, a share
   assert.match((await clo(r2, ['search', 'show'])).out, /还没写（budget\.searchKeyDailyLimitUsd）/);
 });
 
-test('mode live with search on lists the search checks and never sends the search Key while the rules are unrecorded', async () => {
+test('mode live with search on lists the search checks and never sends the search Key before D3 is recorded again', async () => {
   const r = root('search-live', readyToEnable());
   const SEARCH_KEY = 'sk-or-v1-FAKE-SEARCH-KEY-LIVE-ONLY';
   writeFileSync(join(r, '.env'), `CLO_QQ_APP_ID=FAKEAPPID000111\nCLO_QQ_APP_SECRET=FAKE-QQ-SECRET-FOR-LOCAL-MOCK-ONLY\nCLO_CHAT_API_KEY=sk-or-v1-FAKE-KEY-FOR-LOCAL-MOCK-ONLY\nCLO_SEARCH_API_KEY=${SEARCH_KEY}\n`, { mode: 0o600 });
@@ -384,7 +385,8 @@ test('mode live with search on lists the search checks and never sends the searc
   const p = withSonar();
   const res = await clo(r, ['mode', 'live'], { fetch: p.fetch });
   assert.equal(res.code, 1);
-  for (const code of ['search_rules', 'search_key_limit', 'search_process_key']) assert.match(res.out, new RegExp(`${code}：`), code);
+  for (const code of ['d3', 'notice', 'search_key_limit', 'search_process_key']) assert.match(res.out, new RegExp(`${code}：`), code);
+  assert.doesNotMatch(res.out, /search_rules：/, 'the search rules are recorded in this build');
   assert.doesNotMatch(res.out, /search_ack：|search_lock：|search_key：/, 'the record, the lock and a Key of its own are fine');
   assert.match(res.out, /search_key_limit：没有检查/);
   assert.ok(p.calls.every((c) => c.auth !== `Bearer ${SEARCH_KEY}`), 'the search Key did not leave');
@@ -415,9 +417,9 @@ test('gatherLiveFacts with the search rules recorded reads the search Key at the
   const read = p.calls.filter((c) => c.auth === `Bearer ${SEARCH_KEY}`);
   assert.equal(read.length, 1);
   assert.ok(read[0].url.endsWith('/key'));
-  // The default: rules unrecorded, so no read at all.
+  // With the rules unrecorded (what a build before the probe had), no read at all.
   const p2 = fakeProvider();
-  const quiet = await gatherLiveFacts(makeContext({ env: testEnv(r), fetch: p2.fetch, stdout: { write: () => {} }, stderr: { write: () => {} } }), cfgOf(r));
+  const quiet = await gatherLiveFacts(makeContext({ env: testEnv(r), fetch: p2.fetch, stdout: { write: () => {} }, stderr: { write: () => {} } }), cfgOf(r), { searchRules: () => false });
   assert.equal(quiet.searchKeyRead, 'skipped');
   assert.ok(p2.calls.every((c) => c.auth !== `Bearer ${SEARCH_KEY}`));
   // The same Key as the probe's is refused without being sent.

@@ -122,7 +122,7 @@ const LIVE_HINTS = {
   hard_cap: '这个接口读不到 Key 的花费和限额，要有你本人对硬上限的声明（clo ack hard-cap）：专用、非默认工作区的月度花费上限，加上关闭自动充值的预付费额度，金额至少够一次必答回复的预留，而且声明绑定的就是 .env 里现在这个 Key，也是运行中进程用的 Key。换过 Key 要先停进程，再重新声明',
   key_valid: '用这个 Key 读不到锁定的两个模型，或模型不支持这里要用的设置（D3 没有记录时不会去读）',
   provider_rules: '这个接口进入 live 的项目规则还没有记录：CLAUDE.md §8.2 和 DECISIONS.md 要先写进你同意的规则。在那之前只能 dry-run',
-  search_rules: '搜索打开时还不能 live：Sonar 的字段、价格和计费方式要等一次你同意金额的真实探测确认，规则写进 CLAUDE.md 和 DECISIONS.md 之后才放行。在那之前搜索只能在 dry-run 和离线测试里用；要 live，先 clo search disable',
+  search_rules: '这个版本没有记录搜索进入 live 的项目规则（真实探测和用户的决定，见 DECISIONS.md），搜索打开时不能 live。要 live，先 clo search disable，或者换成记录了规则的版本',
   search_runtime: '搜索只在 own 运行时可用（clo search disable，或把 runtime 改成 own）',
   search_ack: 'config.json 的搜索记录和 clo.db 里 clo search enable 留下的记录对不上。搜索只能用 clo search enable 打开，不能手改',
   search_lock: '搜索模型的价格没有锁定（clo search lock）',
@@ -862,7 +862,7 @@ function searchShow(ctx, cfg) {
   const groups = Object.values(cfg.qq?.groups ?? {});
   if (groups.length) ctx.out(`各群开关：${groups.map((g) => `${g.label} ${g.search === true ? '开' : '关'}`).join('，')}${on ? '' : '（全局关着，都不起作用）'}`);
   ctx.out(`检索词发给 ${SEARCH_RECIPIENTS['openrouter-sonar']}，对话接口是哪一种都一样。`);
-  if (!searchRulesRecorded()) ctx.out('搜索进入 live 的项目规则还没有记录（要等一次你同意金额的真实探测），搜索打开时 clo mode live 会拒绝。');
+  if (!searchRulesRecorded()) ctx.out('搜索进入 live 的项目规则在这个版本里没有记录，搜索打开时 clo mode live 会拒绝。');
   return 0;
 }
 
@@ -909,7 +909,7 @@ function enableSearch(ctx, cfg, flags) {
   ctx.out(on.length ? `打开了搜索开关的群：${on.join('、')}。` : '还没有群打开搜索开关：clo group set <群> --search on，先只开测试群。');
   ctx.out('已清除每个群的“已告知”和 D3 记录：请你本人重新告知各群（告知草稿要写上搜索），再 clo group notice-done <群>，并重新 clo ack d3 <决定>。');
   if (next.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
-  if (!searchRulesRecorded()) ctx.out('搜索进入 live 的项目规则还没有记录，搜索打开时 clo mode live 会拒绝。现在只能在 dry-run 和离线测试里用。');
+  if (!searchRulesRecorded()) ctx.out('搜索进入 live 的项目规则在这个版本里没有记录，搜索打开时 clo mode live 会拒绝。');
   return 0;
 }
 

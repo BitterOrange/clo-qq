@@ -6,13 +6,13 @@ This is the implementation contract for web search. The user's decisions are in 
 
 | Part | State |
 |---|---|
-| Config, effective file, start env, `doctor`, the `search_rules` live refusal | Implemented, offline tests only (`tests/unit/search-config.test.mjs`, `tests/unit/doctor.test.mjs`) |
+| Config, effective file, start env, `doctor`, the `search_rules` live check | Implemented, offline tests only (`tests/unit/search-config.test.mjs`, `tests/unit/doctor.test.mjs`) |
 | Adapter, the bot's search client and Key, price lock (`clo search lock`), ledger tier, counters, search pauses, light reconciliation, `clo budget` and `clo status` lines | Implemented, offline tests only (section 10) |
 | Decision schema and prompt addendum, query cleaning, the gate's search step, the material and the search notes in the primary turn, the source line | Implemented, offline tests only (section 10) |
-| `clo search enable`/`disable`/`show`, the per-group switch, the guard against hand edits, the live checks of the search Key, the probe tool | Implemented, offline tests only (sections 8 and 10). The probe has never run with `--approve` |
-| Any real request (OpenRouter, Perplexity, QQ) | **None made.** Nothing here has run against the real Sonar API |
+| `clo search enable`/`disable`/`show`, the per-group switch, the guard against hand edits, the live checks of the search Key, the probe tool | Implemented, offline tests only (sections 8 and 10). The probe ran three times with `--approve` on the user's machine; the third completed (section 9) |
+| Any real request (OpenRouter, Perplexity, QQ) | **The probe only, one completed sample (2026-12-02).** The probe tool sent one decision call and one Sonar call directly. The bot's search path (gate, query cleaning, ledger, source line, exit) has made no real request, and no search has reached QQ |
 
-Until the paid probe in section 9 has run and its rules have landed, `SEARCH_RULES_RECORDED` in `src/clo-plugin/lib/core/providers/searchRegistry.js` is false and `clo mode live` refuses while search is on (`search_rules`). Search can be turned on in dry-run and in offline tests only.
+`SEARCH_RULES_RECORDED` in `src/clo-plugin/lib/core/providers/searchRegistry.js` is true since 2026-12-02: the paid probe in section 9 completed once and the user then allowed live with search on (`DECISIONS.md`, "用户定的（2026-12-02，搜索）"). `clo mode live` with search on now runs its checks as usual and `search_rules` passes. A build where the constant is false refuses live while search is on; the tests cover that through an injected value.
 
 ## 1. Scope
 
@@ -175,26 +175,30 @@ With search on, `livePreconditions` (`config.js`) adds, from facts `gatherLiveFa
 | `search_process_key` | the `search_key` control the bot writes at each start (`src/bot/main.mjs`: the salted hash of the `CLO_SEARCH_KEY` it holds, or `none`) matches `.env` |
 | `search_rules` | `SEARCH_RULES_RECORDED` |
 
-The search Key is sent to `/key` only when the search rules are recorded, D3 is recorded and `search_key` passes. While the rules are unrecorded it is never read, and `search_key_limit` says it was not checked.
+The search Key is sent to `/key` only when the search rules are recorded, D3 is recorded and `search_key` passes. Otherwise it is never read, and `search_key_limit` says it was not checked.
 
 The probe (`src/tools/search-probe.mjs`, run through `scripts/search-probe.ps1` or `scripts/search-probe.sh`) settles section 9. Without `--approve` it prints the plan and makes no request; `.env` is not read. With `--approve --max-usd <cap>` it reads only `CLO_TEST_API_KEY` and refuses when that Key has no daily limit or one above the cap, then reads the catalog with no Key and refuses on a missing model, an unknown non-zero price field, or a price above its fixed ceilings (search: $5/M input, $20/M output, $0.02 a call; decision: $2/M, $10/M). It then sends two calls, each compared byte for byte with the plan just before it leaves and never retried: one decision with the search schema and one Sonar call with a fixed query. A call that costs more than its bound stops the run. A closing `/key` read compares the spend. Results (`captures/search-probe-results.jsonl`) hold field names, types, numbers and classifications only: no query, answer, title or URL. The worst case at the ceilings is $0.0619. The plan's optional second Sonar call (to try parameters such as `search_context_size`) is not in it.
 
-## 9. Unverified (to be settled by the paid probe, with the user's approval of the amount)
+## 9. What the paid probe showed, and what is still unverified
+
+The probe completed once (2026-12-02, cap $0.10, counted $0.00715). Every "observed" below is that one sample of one fixed input. An earlier run (2026-11-19) got HTTP 404 from Sonar because the probe Key allowed Anthropic models only; the run before that stopped at the catalog read.
 
 | Assumption | State |
 |---|---|
-| Model id `perplexity/sonar-pro`, and the response's `model` equals it | Unverified |
-| Where citations are: top-level `citations`, `choices[0].message.annotations[].url_citation`, or `search_results` | Unverified |
-| Whether sources carry titles | Unverified |
-| Whether `usage.cost` is reported and includes the per-request fee | Unverified |
-| Whether retrieved content counts as prompt tokens | Unverified |
-| Whether `usage: {include: true}`, `provider.require_parameters` and `max_tokens` are accepted | Unverified |
-| The catalog's per-request price field names | Unverified |
-| Whether the decision model, under the strict schema, fills `search_query_1` and `search_query_2` as asked (two plain strings, chosen so that array support does not matter) | Unverified |
-| Whether `/key` reports `usage_daily`, and how fast it updates | Unverified |
-| Whether an aborted or timed-out search is charged | Treated as charged |
+| Model id `perplexity/sonar-pro`, and the response's `model` equals it | Observed: HTTP 200, the model matches |
+| Where citations are: top-level `citations`, `choices[0].message.annotations[].url_citation`, or `search_results` | Observed: only `annotations` (34 annotations, 5 distinct sources). `citations` and `search_results` were absent. The adapter still reads all three |
+| Whether sources carry titles | Observed: yes. The source line still uses host labels, not titles |
+| Whether `usage.cost` is reported and includes the per-request fee | Observed: reported, $0.00695. Tokens at the locked price plus the $0.005 call fee come to about $0.0059; the remaining $0.001 or so is unexplained. The ledger settles on `usage.cost`, and the hold ($0.0260) covered it |
+| Whether retrieved content counts as prompt tokens | Observed: no (46 prompt tokens, 54 completion tokens) |
+| Whether `usage: {include: true}`, `provider.require_parameters` and `max_tokens` are accepted | Observed: the request was accepted (HTTP 200). Whether each one had an effect was not tested |
+| The catalog's per-request price field names | Observed: `prompt`, `completion`, `web_search`. Supported parameters include `web_search_options` |
+| Whether the decision model, under the strict schema, fills `search_query_1` and `search_query_2` as asked (two plain strings, chosen so that array support does not matter) | Observed: parsed, one query. **Unstable:** the same input gave `needSearch` false on 2026-11-19 and true on 2026-12-02, so the decision can miss a question that needs a search |
+| Whether `/key` reports `usage_daily`, and how fast it updates | Observed: `usage_daily` is a number. It had not moved when read right after the calls; how long it lags is unknown |
+| Whether an aborted or timed-out search is charged | Unverified, treated as charged. The 404 on 2026-11-19 was counted at the worst case and the Key showed no charge |
+| Error shapes from Sonar other than that 404 (429, 402, refusals) | Unverified |
+| Anything through the bot: a real search in a QQ group, the source line as QQ shows it, QQ's handling of the reply | Not run |
 
-The search Key's daily limit and the probe's cap are not decided. Results go to `DECISIONS.md` ("平台实测得到的事实") marked as one sample; if a field differs, the adapter and the mocks change first and the offline tests run again.
+The user set the amounts on 2026-11-19: a search Key daily limit of $0.40 and a probe cap of $0.10. The results are in `DECISIONS.md` ("平台实测得到的事实"), marked as one sample. No field differed from what the adapter already reads, so the adapter and the mocks were not changed.
 
 ## 10. Tests (CLAUDE.md section 10)
 

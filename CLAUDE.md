@@ -105,7 +105,7 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
 | 允许的私聊 | `qq.allowedDmUserIds` | 这一版必须为空 |
 | 模型 | `claudeModel`、`decisionModel` | 见第 6 节 |
 | 模型接口 | `providers`、`activeProvider` | 只在 own 运行时有用。不写就是 OpenRouter。只能用 `clo provider use` 换，见第 6 节 |
-| 搜索 | `searchProvider`、`search`、`qq.groups[id].search` | 默认 `none`。`openrouter-sonar` 只在 own 运行时，见第 6 节；这一版打开时不能 live |
+| 搜索 | `searchProvider`、`search`、`qq.groups[id].search` | 默认 `none`。`openrouter-sonar` 只在 own 运行时，见第 6 节 |
 | 预算和超时 | `budget`、`timeouts` | 见第 8 节 |
 | 插话 | `interject`、`groups[id].interject`、`names` | 每群默认关 |
 | 免打扰 | `quietHours` | 只影响插话，时区只支持 `Asia/Shanghai` |
@@ -223,7 +223,7 @@ gate 在自写通道里，模型调用之前运行，不依赖通知型 hook，�
 - **启用分两层：** 全局开关算一次模型变更，要求和 `clo provider use` 一样：清除 D3 和每个群的“已告知”，启用 QQ 时要 `--qq-platform-notified`。再加每群开关 `qq.groups[id].search`，默认关，先只在测试群开。
 - **什么时候判断要不要搜：** 真实 @ 和回复可洛，在搜索打开的群里多买一次判定模型调用，只问要不要搜和搜索词；搜索额度用完或搜索暂停时不买。这次判定不决定回不回：失败、超时、格式错都当作不搜，照常回答。点名用它原有的那次判定顺带返回。插话这一版不搜，危险路线不搜。
 - **来源由程序加：** 搜索成功时，程序在回复后面追加一行“来源：…”，只用接口实际返回的来源，QQ 里只写名称（`qq.urlMode:names`）。没有合格来源时，Sonar 的文字不交给主模型。
-- **还没核实的：** 请求和响应的字段名、引用的位置、价格和计费方式，要等锁定价格和一次用户同意金额的真实请求确认后才写进正式配置；在那之前，搜索打开时 `clo mode live` 拒绝。搜索 Key 的每日限额和付费探测的上限还没定，配置里没写限额就不能打开搜索。Sonar 返回的是带来源的合成答案，不要伪装成原始网页全文。
+- **核实到哪一步：** 付费探测跑通过一次（2026-12-02，一次样本，见 `DECISIONS.md` 的“平台实测得到的事实”）：型号相符，来源只出现在 `annotations` 里，带标题；`usage.cost` 有返回，比按锁定价算的多约 $0.001，原因不明；检索到的内容不算输入 token。用户据此同意搜索打开时可以 live（`DECISIONS.md` 的“用户定的（2026-12-02，搜索）”），`clo mode live` 照常逐项检查。还没做的：搜索没有经过可洛进程在真实 QQ 上跑过；同一句输入两次探测，搜索判定一次说要搜、一次说不搜；中断或超时的搜索收不收费不知道，按收费算。配置里没写搜索 Key 的限额就不能打开搜索。Sonar 返回的是带来源的合成答案，不要伪装成原始网页全文。
 
 ### 搜索行为
 
@@ -331,10 +331,10 @@ gate 在自写通道里，模型调用之前运行，不依赖通知型 hook，�
 | 本地日预算 | $2.5/上海日，约 $75/30 天 | 本机账本 |
 | 对话 Key 日限额（OpenRouter） | 由用户定，要不高于能接受的日花费。示例值 $1.60/UTC 日，每天重置，约 $48/30 天 | 用户在 OpenRouter 上设，只有它能拒绝请求 |
 | 工作区月度上限（Anthropic） | 专用的非默认工作区，月度花费上限要小（约 $20），再加关闭了自动充值的预付费额度。用 `clo ack hard-cap` 声明，绑定 Key 的指纹 | 用户在 Anthropic 那边设，只有它能拒绝请求。程序读不到，只靠用户的声明 |
-| 搜索 Key 日限额（OpenRouter，搜索打开时） | 由用户定，还没定。打开搜索时必须写进 `budget.searchKeyDailyLimitUsd`，等于 Key 上实际的限额 | 用户在 OpenRouter 上设，只有它能拒绝搜索请求。对话接口是 Anthropic 时也是它 |
+| 搜索 Key 日限额（OpenRouter，搜索打开时） | 由用户定。示例值 $0.40/UTC 日，每天重置。打开搜索时必须写进 `budget.searchKeyDailyLimitUsd`，等于 Key 上实际的限额 | 用户在 OpenRouter 上设，只有它能拒绝搜索请求。对话接口是 Anthropic 时也是它 |
 | 分层上限 | 插话 $0.75（当天总花费到 $2.10 也停），搜索 $2.10（启用后才用），点名 $2.25，@ $2.5 | 本机账本，依次先停插话、搜索、点名，最后停 @ |
 
-Key 限额低于本地预算不算错误，只是每天实际花费先碰到它。`budget.keyDailyLimitUsd` 按实际限额写；实际限额和配置不符时 `clo mode live` 拒绝、读 Key 时告警，这条已经实现，只在模拟环境验证过。搜索 Key 的限额金额还没定；没写 `budget.searchKeyDailyLimitUsd` 就不能打开搜索。
+Key 限额低于本地预算不算错误，只是每天实际花费先碰到它。`budget.keyDailyLimitUsd` 按实际限额写；实际限额和配置不符时 `clo mode live` 拒绝、读 Key 时告警，这条已经实现，只在模拟环境验证过。没写 `budget.searchKeyDailyLimitUsd` 就不能打开搜索。
 
 - 要求 live 前配置非零预算。OpenRouter 上 Key 要可读且有每日限额；Anthropic 上要有绑定在用 Key 的硬上限声明，可洛进程和 `clo start` 每次启动都重新核对，Key 换了就不启动或暂停付费（`hard_cap_unverified`），只有重新声明才解除。否则只运行不调用模型的 dry-run。
 - 单次输出、token、工具轮数和并发都有上限。回复前按最坏情况预留。这个预留不是回合费用的上限：宿主在回合内会自己重试，压缩的费用也不进本机账本。真正的硬上限在 OpenRouter 上是 Key 的日限额，在 Anthropic 上是声明的工作区月度上限，而月度上限意味着出错的一天最多可能花到它。报告费用时要说清本地估算的精度。
