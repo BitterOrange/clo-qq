@@ -234,6 +234,16 @@ test('refusals, provider errors, bad bodies, tool calls and a model swap: nothin
   await logged.dispatchTurn(turnOf());
   const line = logged.logs.find((l) => l.event === 'turn_model');
   assert.deepEqual({ s: line.status, n: line.provider_name, k: line.kind, r: line.reason }, { s: 403, n: 'FakeProv', k: 'refusal', r: 'moderation' }, 'positive control: whitelisted fields are logged');
+  // A successful turn logs which upstream served it, when the response names one; a value that is not a short name is dropped.
+  const served = runner({ respond: async () => json({ ...completion('x'), provider: 'Amazon Bedrock' }) });
+  await served.dispatchTurn(turnOf());
+  assert.equal(served.logs.find((l) => l.event === 'turn_model').provider_name, 'Amazon Bedrock');
+  const unnamed = runner({ respond: async () => json(completion('x')) });
+  await unnamed.dispatchTurn(turnOf());
+  assert.equal(unnamed.logs.find((l) => l.event === 'turn_model').provider_name ?? null, null, 'control: nothing is logged when the response names none');
+  const odd = runner({ respond: async () => json({ ...completion('x'), provider: `text ${SECRET} \n more`.repeat(3) }) });
+  await odd.dispatchTurn(turnOf());
+  assert.equal(JSON.stringify(odd.logs).includes(SECRET), false, 'a provider field that is not a short name never reaches the log');
   const billed = runner({ respond: async () => json({ ...providerError(500), usage: { cost: 0.003 } }, 500) });
   assert.equal((await billed.dispatchTurn(turnOf())).usage.costUsd, 0.003, 'a billed error keeps its cost');
 });

@@ -222,8 +222,11 @@ The keys are exactly those of today's openrouterChat.js results:
   finishReason: 'stop' | 'length' | string | null,
   usage: { input, output, cacheRead, cacheWrite, costUsd: number|null, model: string|null,
            cacheWrite1h?: number|null, geo?: string|null, speed?: string|null } | null,
-  info: { status, error_type, provider_name, provider_code, limitSource } | null }
+  info: { status, error_type, provider_name, provider_code, limitSource } | null,
+  servedBy?: string }
 ```
+
+`servedBy` is the one optional key: on OpenRouter, the upstream the response names in `provider`, kept only when it is a short name (at most 40 characters of letters, digits, space, dot, underscore, hyphen). It is logged as `provider_name` on the `turn_model` line, so two turns served by different upstreams, which share no prompt cache, can be told apart. Anthropic results never carry it.
 
 | kind | reasons |
 |---|---|

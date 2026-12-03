@@ -31,8 +31,10 @@ export function errorInfo(status, limitSource = null, over = {}) {
 export function checkResult(r) {
   const problems = [];
   if (!r || typeof r !== 'object') return ['not an object'];
-  const keys = Object.keys(r).sort();
+  // servedBy is the one optional key: a short upstream name on a response that names it.
+  const keys = Object.keys(r).filter((k) => k !== 'servedBy').sort();
   if (JSON.stringify(keys) !== JSON.stringify([...RESULT_KEYS].sort())) problems.push(`keys ${keys.join(',')}`);
+  if ('servedBy' in r && !(typeof r.servedBy === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(r.servedBy))) problems.push('servedBy');
   if (!RESULT_KINDS.includes(r.kind)) problems.push(`kind ${r.kind}`);
   else if (!RESULT_REASONS[r.kind].includes(r.reason)) problems.push(`reason ${r.reason} for ${r.kind}`);
   if (r.info !== null) {

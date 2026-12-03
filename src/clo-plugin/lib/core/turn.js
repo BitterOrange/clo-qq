@@ -193,7 +193,7 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     const { usage } = r;
     log('turn_model', {
       eventKey, kind: r.kind, reason: r.reason, status: r.status, model: usage?.model ?? null, durationMs: now() - started,
-      error_type: r.info?.error_type, provider_name: r.info?.provider_name, provider_code: r.info?.provider_code,
+      error_type: r.info?.error_type, provider_name: r.info?.provider_name ?? r.servedBy ?? undefined, provider_code: r.info?.provider_code,
     });
     // Numbers only, in the line the Q5 tooling reads.
     if (usage) {

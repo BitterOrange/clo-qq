@@ -42,6 +42,10 @@ function slimMessage(m) {
   return { content: m.content, refusal: Boolean(m.refusal), toolCalls: Array.isArray(m.tool_calls) ? m.tool_calls.length : 0 };
 }
 
+// The upstream that served a response, as OpenRouter names it in `provider`: a short name, or null. A name only, so a
+// log line can show when two turns were served by different upstreams (which do not share a prompt cache).
+const servedByOf = (body) => (typeof body?.provider === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(body.provider) ? body.provider : null);
+
 const result = (kind, reason, over = {}) => ({ kind, reason, status: null, message: null, finishReason: null, usage: null, info: null, ...over });
 
 // reason says which shape it was:
@@ -58,6 +62,9 @@ function classify(status, body, requestedModel) {
   out.message = slimMessage(choice?.message);
   out.finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
   out.usage = mapUsage(body?.usage, body?.model);
+  // Optional: present only when the response names its upstream, so every other Result keeps its fixed keys.
+  const servedBy = servedByOf(body);
+  if (servedBy !== null) out.servedBy = servedBy;
   // A 2xx with no answer in it is the provider failing, as much as a body that is not JSON.
   if (!choice) return { ...out, kind: 'error', reason: 'no_choice' };
   const { message, finishReason } = out;
