@@ -10,7 +10,7 @@ This is the implementation contract for web search. The user's decisions are in 
 | Adapter, the bot's search client and Key, price lock (`clo search lock`), ledger tier, counters, search pauses, light reconciliation, `clo budget` and `clo status` lines | Implemented, offline tests only (section 10) |
 | Decision schema and prompt addendum, query cleaning, the gate's search step, the material and the search notes in the primary turn, the source line | Implemented, offline tests only (section 10) |
 | `clo search enable`/`disable`/`show`, the per-group switch, the guard against hand edits, the live checks of the search Key, the probe tool | Implemented, offline tests only (sections 8 and 10). The probe ran three times with `--approve` on the user's machine; the third completed (section 9) |
-| Any real request (OpenRouter, Perplexity, QQ) | **The probe only, one completed sample (2026-12-02).** The probe tool sent one decision call and one Sonar call directly. The bot's search path (gate, query cleaning, ledger, source line, exit) has made no real request, and no search has reached QQ |
+| Any real request (OpenRouter, Perplexity, QQ) | **One probe sample (2026-12-02) and one short run in a test group (2026-12-03).** In the test group the bot made three searches over four answered messages; all three succeeded and the source line appeared (section 9). No real group has been run |
 
 `SEARCH_RULES_RECORDED` in `src/clo-plugin/lib/core/providers/searchRegistry.js` is true since 2026-12-02: the paid probe in section 9 completed once and the user then allowed live with search on (`DECISIONS.md`, "用户定的（2026-12-02，搜索）"). `clo mode live` with search on now runs its checks as usual and `search_rules` passes. A build where the constant is false refuses live while search is on; the tests cover that through an injected value.
 
@@ -196,7 +196,9 @@ The probe completed once (2026-12-02, cap $0.10, counted $0.00715). Every "obser
 | Whether `/key` reports `usage_daily`, and how fast it updates | Observed: `usage_daily` is a number. It had not moved when read right after the calls; how long it lags is unknown |
 | Whether an aborted or timed-out search is charged | Unverified, treated as charged. The 404 on 2026-11-19 was counted at the worst case and the Key showed no charge |
 | Error shapes from Sonar other than that 404 (429, 402, refusals) | Unverified |
-| Anything through the bot: a real search in a QQ group, the source line as QQ shows it, QQ's handling of the reply | Not run |
+| Through the bot in a QQ test group (2026-12-03, one account, five messages) | Observed: two real @ and one name mention searched, each HTTP 200 with 5 sources, $0.0092, $0.0084 and $0.0072, 1.9 to 4.7 seconds; each reply was sent (HTTP 200) and the user saw the source line with site names only. One real @ was decided as no search and answered as usual. One ordinary message got no reply. Answered turns with a search took 11 to 13 seconds, the one without 7.6 |
+| A failed, sourceless, refused or withheld search, the daily count running out, the search pause, and a real group | Not run on real QQ |
+| The light reconciliation against the search Key's `usage_daily` | Not observed to match: the provider figure the console showed was still $0 when read after the run |
 
 The user set the amounts on 2026-11-19: a search Key daily limit of $0.40 and a probe cap of $0.10. The results are in `DECISIONS.md` ("平台实测得到的事实"), marked as one sample. No field differed from what the adapter already reads, so the adapter and the mocks were not changed.
 
