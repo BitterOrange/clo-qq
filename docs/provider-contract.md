@@ -2,7 +2,7 @@
 
 This is the contract for the common model API layer on the own runtime. Every cluster that builds a part of it codes against the names, signatures and shapes here. The base modules (`registry.js`, `cost.js`) and the test fakes already exist. Everything else is specified only by its interface. The owning cluster writes the implementation.
 
-Status: offline only. Nothing here has run on the real Anthropic API, and the paid Anthropic probe (K7, `scripts/q5-anthropic.ps1`) has not run either. The facts marked **unverified** come from the planning dossier and must be confirmed by that probe before anyone relies on them. The user's decisions are recorded in `DECISIONS.md` (用户定的（2026-11-07，Provider）, and the developer defaults under 开发时定的，用户还没有确认（2026-11-07，Provider）), and the rule text in `CLAUDE.md` sections 4, 6 and 8.2. `provider_rules` opens for Anthropic only in the same commit as those rows (section 11.3).
+Status: offline only for the bot, which has not been connected to the real Anthropic API. The paid Anthropic probe (K7, `scripts/q5-anthropic.ps1` or `.sh`) passed once on 2026-12-03 (one sample; section 14 says what it showed). The facts still marked **unverified** come from the planning dossier and were not settled by that run. The user's decisions are recorded in `DECISIONS.md` (用户定的（2026-11-07，Provider）, and the developer defaults under 开发时定的，用户还没有确认（2026-11-07，Provider）), and the rule text in `CLAUDE.md` sections 4, 6 and 8.2. `provider_rules` opens for Anthropic only in the same commit as those rows (section 11.3).
 
 ## 0. Invariants nobody may break
 
@@ -558,6 +558,8 @@ It needs, together:
 `provider-golden.test.mjs` pins each golden's canonical hash. Never regenerate them: a mismatch means the OpenRouter path changed.
 
 ## 14. Unverified facts (confirm with the paid probe, K7)
+
+Seen once in the probe run of 2026-12-03 (three calls, all HTTP 200): Haiku 5.5 accepted thinking disabled with effort low and a format, and its JSON was valid; `usage.inference_geo` (`global`) and `usage.speed` (`standard`) were present, with `service_tier`; `cache_creation_input_tokens`, `cache_read_input_tokens` and `cache_creation` were present; `body.model` matched the requested id; the model check returned the capability leaves the probe reads (`effort`, `structured_outputs`, `thinking_disabled`). Opus 5.5 at effort low spent 38 and 98 thinking tokens with `max_tokens` 1000. The list below is as it was before the run; the items above are one sample, and the rest are untouched.
 
 - That Haiku 5.5 accepts `thinking: {type: 'disabled'}` with `output_config.effort: 'low'` and `output_config.format`.
 - Whether Opus 5.5 at effort low leaves text within `max_tokens` 3000, given that thinking counts toward it.

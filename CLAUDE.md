@@ -122,7 +122,7 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
 | `CLO_ANTHROPIC_API_KEY` | Anthropic 的对话 Key，只在 own 运行时、在用的接口是 Anthropic 时要。放在专用的非默认工作区里（见第 8.2 节）。启动时只交给可洛进程，名字换成 `CLO_PROVIDER_API_KEY`；那时 `OPENROUTER_API_KEY` 不给。Gateway 永远拿不到它。dry-run 不需要 |
 | `CLO_TEST_ANTHROPIC_API_KEY` | Anthropic 的探测 Key，只给 `q5-anthropic.ps1` 用。放在另一个专用的探测工作区里，月度上限或预付费额度不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给任何进程 |
 
-**模型接口只有两种：OpenRouter 和 Anthropic。** openclaw 运行时只能用 OpenRouter。own 运行时可以用 `clo provider use` 换成直连 Anthropic，这条路只在离线测试里验证过，真实 Anthropic 上还没有跑过。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
+**模型接口只有两种：OpenRouter 和 Anthropic。** openclaw 运行时只能用 OpenRouter。own 运行时可以用 `clo provider use` 换成直连 Anthropic，这条路只在离线测试里验证过，可洛本身还没有接过真实 Anthropic；付费探测跑通过一次（2026-12-03，一次样本，见 `DECISIONS.md`）。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
 
 **机器人账号**由用户用单独的 QQ 号在 q.qq.com 创建和管理，个人认证、手机确认、群主开关都由用户和群主本人做，不要自动操作。换号不保证隔离风险。启动后 `clo status` 显示脱敏的 AppID 和 READY 用户名，用户核对后 `clo ack identity`。
 
@@ -209,7 +209,7 @@ gate 在自写通道里，模型调用之前运行，不依赖通知型 hook，�
 
 - 只接受具体型号：主模型 `claude-opus-5-5`，判定模型 `claude-haiku-5-5`。不接受 `-latest`、带日期的快照和别的型号线，也没有选择器，要换型号就改配置。
 - 接口不返回价格。价格是手抄进 `versions.lock.json` 的价格表，`clo model lock --provider anthropic` 从它锁定，第一次和涨价时都要 `--confirm-price`，输出超过每百万 token $30 同样要。费用按 token 乘锁定价在本地算。
-- 主模型的 `effort` 不能是 `none`（Opus 关不掉思考）。判定模型的 `none` 发成关闭思考加 effort low。这两条是开发时定的，还没有在真实 API 上确认。
+- 主模型的 `effort` 不能是 `none`（Opus 关不掉思考）。判定模型的 `none` 发成关闭思考加 effort low。这两条是开发时定的，付费探测里各见过一次（2026-12-03）：Opus 在 effort low 下带思考，Haiku 关闭思考加 effort low 加输出格式被接受。
 - 不发 `stream`、`fallbacks`、beta 请求头、`speed`、`inference_geo`、工具。响应显示走了美国区或快速模式，或者这两项读不到时，按更贵的价格结算，告警并暂停付费（`anthropic_price_unexpected`），owner 解除。
 
 **两种接口都一样：** 启用 QQ 时任何模型变更都要 `--qq-platform-notified`，表示用户已向平台报告（协议 §4.2）。`clo provider use` 也算一次模型变更，而且回复所需的消息换了接收方，所以它清除每个群的“已告知”和 D3 记录，重新告知、重新记录之后才能 live。

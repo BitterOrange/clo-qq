@@ -27,7 +27,7 @@
 | 自己的运行时（own）上的 Q3 到 Q7 | 2026-11-17 在用户的 Ubuntu 机器上、测试群里做了 Q3、Q4（dry-run）、Q6（live，只回应真实 @）、Q7（点名、插话），每种情况只看了一两条消息，见 `DECISIONS.md`。own 的 Q5 阶段**未做**：下一行的探测不算 own 的 Q5，Q5 要真实模型加 mock QQ，探测里没有 QQ，也没有 gate、出口和账本 |
 | own 的付费探测（Q5 探测工具，不接 QQ） | 跑过一次（2026-11-07），真实 OpenRouter，两个回合，实际 $0.0338；2026-11-17 在 Ubuntu 上又跑了一次，实际 $0.0316。两次样本，只说明回合程序和 OpenRouter 客户端能跑通，见下面“付费探测工具”的 own 版本 |
 | own 上的联网搜索 | **只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常）**，真实群未做。其余是离线测试（mock QQ、mock 模型、mock 搜索）。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本）。搜索打开时 `clo mode live` 不再一律拒绝（用户 2026-12-02 同意），照常逐项检查 |
-| own 上直连 Anthropic | **未做**。只有离线测试（mock Anthropic），真实 Anthropic 上一次都没有跑过。Anthropic 的付费探测（`q5-anthropic.ps1`）也没有跑过，见下面“付费探测工具”的 Anthropic 版本 |
+| own 上直连 Anthropic | **未做**。只有离线测试（mock Anthropic），可洛本身还没有接过真实 Anthropic。Anthropic 的付费探测（`q5-anthropic.ps1`）跑通过一次（2026-12-03），见下面“付费探测工具”的 Anthropic 版本 |
 
 ## 在哪里验证过
 
@@ -331,7 +331,22 @@
 
 **这只是一次运行。** 回答内容没有记录，人设和回答质量没有观察。没有观察到的：own 下的判定调用、真实 QQ、拒答、1 小时缓存、中止的请求怎么计费。这次运行没有 gate、出口和账本，只有回合程序和 OpenRouter 客户端，所以它不算 own 在 QQ 上的验收。
 
-**Anthropic 版本（`scripts\q5-anthropic.ps1`）：没有跑过。** Linux 上是 `scripts/q5-anthropic.sh`，参数写成 `--approve --max-usd 0.10 --hard-cap-attested`。 代码在 `src/tools/q5-anthropic.mjs`，和上面的工具分开，只有离线测试。金额要你另外确认，运行前还要有探测工作区的上限。
+**Anthropic 版本（`scripts\q5-anthropic.ps1`）：跑通过一次（2026-12-03，Linux，一次样本）。**
+
+| 项 | 这一次看到的 |
+|---|---|
+| 运行 | `scripts/q5-anthropic.sh --approve --max-usd 0.10 --hard-cap-attested`，5 个请求都是 HTTP 200，没有重试 |
+| 型号检查 | 两个型号都返回了探测要用的能力项：Opus 有 effort；Haiku 有 effort、结构化输出、关闭思考 |
+| 冷回合（Opus） | 输入 68，缓存写入 1521，输出 198，其中思考 38；本地算 $0.011837 |
+| 热回合（Opus） | 输入 71，缓存读 1521，输出 344，其中思考 98；本地算 $0.007469 |
+| 判定（Haiku，关闭思考） | 输入 1172，输出 30，没有思考；返回的 JSON 合格；本地算 $0.000133 |
+| 用量字段 | `inference_geo` 是 `global`，`speed` 是 `standard`，`service_tier` 也有返回；返回的型号和请求的一致 |
+| 合计 | 本地按 token 算 $0.019439，界限 $0.098233。没有和控制台对照过，要用户自己看 |
+| 没有看到的 | 出错、拒答、余额或上限用完的返回形状；中断的请求收不收费；带搜索字段的判定；正式大小的提示词（这次的系统文字只有内容范围一份） |
+
+这一次探测 Key 和机器人 Key 在同一个工作区（月度上限 $90），是用户接受的（`DECISIONS.md`）。
+
+Linux 上是 `scripts/q5-anthropic.sh`，参数写成 `--approve --max-usd 0.10 --hard-cap-attested`。 代码在 `src/tools/q5-anthropic.mjs`，和上面的工具分开，只有离线测试。金额要你另外确认，运行前还要有探测工作区的上限。
 
 ```powershell
 .\scripts\q5-anthropic.ps1                                          # 只看计划，不发请求，不读 .env

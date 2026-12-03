@@ -729,7 +729,7 @@ test('DECISIONS records the provider decisions: the user section, the unconfirme
   const dev = sectionOf(DECISIONS, PROVIDER_DEV, OPEN);
   for (const item of ['按你来', '规划 D2', '规划 D3', '规划 D4', '规划 D5', '规划 D7', '规划 D8', '约 $20', '自动充值', '`clo ack hard-cap`', '指纹', '`hard_cap_unverified`',
     '对账：不可用（本地估算）', 'Admin Key', '`clo budget accept-unsettled`', '`clo budget clear-pause`', '不用 Anthropic SDK', '不加新依赖', '`--qq-platform-notified`',
-    '“已告知”', '其他 OpenAI 兼容接口仍然不能用', '`LIVE_RULES_RECORDED`', '真实 Anthropic 上一次都没有跑过', '要用户本人看过']) {
+    '“已告知”', '其他 OpenAI 兼容接口仍然不能用', '`LIVE_RULES_RECORDED`', '可洛本身还没有接过真实 Anthropic', '要用户本人看过']) {
     assert.ok(user.includes(item), `the user section has ${item}`);
   }
   for (const item of ['规划 D6', '1.10 倍', '规划 D9', '`thinking: disabled`', '规划 D10', '`anthropic_permission`', '规划 D11', '`enforced_spend_limit_reached`', '规划 D12',
@@ -761,7 +761,7 @@ test('CLAUDE.md describes both providers in sections 4, 6 and 8.2, and still exc
   for (const key of [KEY_ENV.openrouter, KEY_ENV.anthropic, PROBE_KEY_ENV.anthropic]) assert.ok(s4.includes(`\`${key}\``), `section 4 lists ${key}`);
   assert.match(s4, /\*\*模型接口只有两种：OpenRouter 和 Anthropic。\*\*/);
   assert.match(s4, /其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用/);
-  assert.match(s4, /真实 Anthropic 上还没有跑过/);
+  assert.match(s4, /可洛本身还没有接过真实 Anthropic/);
   assert.match(s4, /`hard_cap`.*`key_valid`.*`provider_rules`/);
   for (const item of ['**OpenRouter**', '**Anthropic**', '`claude-opus-5-5`', '`claude-haiku-5-5`', '不用 SDK', '`clo model lock --provider anthropic`', '`clo provider use`', '`--qq-platform-notified`', '不流式']) {
     assert.ok(s6.includes(item), `section 6 has ${item}`);
@@ -779,11 +779,11 @@ test('no doc says the Anthropic path ran for real, and each says how to configur
   assert.throws(() => assertGone(`${README}\n直连 Anthropic 在真实 Anthropic 上跑过一次。`, ran, 'README with a planted claim'), /still says/);
   const docs = [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['DECISIONS', DECISIONS_TEXT()], ['own-runtime', OWN_DOC], ['design', DESIGN_DOC], ['contract', CONTRACT_DOC], ['cost-options', read('docs/cost-options.md')]];
   for (const [name, text] of docs) assertGone(text, ran, name);
-  for (const [name, text] of [['README', README], ['own-runtime', OWN_DOC], ['DECISIONS', DECISIONS_TEXT()]]) assert.match(text, /真实 Anthropic 上一次都没有跑过/, name);
+  for (const [name, text] of [['README', README], ['own-runtime', OWN_DOC], ['DECISIONS', DECISIONS_TEXT()]]) assert.match(text, /可洛本身还没有接过真实 Anthropic/, name);
   assert.match(DEPLOYMENT, /\| own 上直连 Anthropic \| \*\*未做\*\*/);
-  assert.match(DEPLOYMENT, /\*\*Anthropic 版本（`scripts\\q5-anthropic\.ps1`）：没有跑过。\*\*/);
-  assert.match(DESIGN_DOC, /12\. \*\*Model providers\*\*.*nothing has run on real Anthropic/);
-  assert.match(CONTRACT_DOC, /Nothing here has run on the real Anthropic API/);
+  assert.match(DEPLOYMENT, /\*\*Anthropic 版本（`scripts\\q5-anthropic\.ps1`）：跑通过一次（2026-12-03，Linux，一次样本）。\*\*/);
+  assert.match(DESIGN_DOC, /12\. \*\*Model providers\*\*.*the bot itself has not been connected to real Anthropic/);
+  assert.match(CONTRACT_DOC, /the bot, which has not been connected to the real Anthropic API/);
   // README: the steps, in order, with the commands the console has.
   const block = README.slice(README.indexOf('### 模型接口（只在新运行时）'), README.indexOf('### 在线条件和重启'));
   const steps = ['mode dry-run', 'stop.ps1', 'provider add anthropic', 'CLO_ANTHROPIC_API_KEY', 'model lock --provider anthropic', 'provider use anthropic --confirm', 'ack hard-cap anthropic --kind workspace_monthly', 'notice-done', 'ack d3', 'start.ps1', 'mode live'].map((x) => block.indexOf(x));
