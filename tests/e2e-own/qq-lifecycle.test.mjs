@@ -13,6 +13,24 @@ import { assertEveryPostLegal, netAttempts, sleep, startBot, startOwnStack, unti
 const REFUSED = 3;
 const TERMINAL = 4;
 
+// Takes the write lock on a second connection. The bot is still writing its READY status (connected,
+// last_ready_at, ...) when startOwnStack returns. Seen once in a full run: BEGIN IMMEDIATE threw
+// "database is locked".
+// Only that error is retried, for up to 10 s; once this returns the lock is held.
+const SQLITE_BUSY = 5;
+async function takeWriteLock(db, ms = 10000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      return;
+    } catch (err) {
+      if (err?.errcode !== SQLITE_BUSY || Date.now() >= deadline) throw err;
+      await sleep(25);
+    }
+  }
+}
+
 async function oneMessageOneReply(s) {
   const model = s.agentRequests().length;
   const posts = s.messagePosts().length;
@@ -211,7 +229,7 @@ describe('fatal close while the database is locked', () => {
       const opened = s.qq.opened();
       other = new DatabaseSync(s.paths.db);
       other.exec('PRAGMA busy_timeout=0');
-      other.exec('BEGIN IMMEDIATE');
+      await takeWriteLock(other);
       s.qq.closeAll(4914);
       await until(() => s.event('connection_fatal').some((e) => e.closeCode === 4914), 'fatal close seen', 90000);
       await sleep(3000);
