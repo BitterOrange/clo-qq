@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ANTHROPIC_CAPABILITY_LEAVES, anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, priceBookProblems, priceFor, resolveSelector, validateModels } from '../../src/clo-plugin/lib/core/models.js';
+import { ANTHROPIC_CAPABILITY_LEAVES, anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromPriceBook, priceBookProblems, priceFor, resolveSelector, searchLockUsable, searchPriceBookProblems, validateModels } from '../../src/clo-plugin/lib/core/models.js';
 import { computeMicros, worstCaseMicros } from '../../src/clo-plugin/lib/core/providers/cost.js';
 import { ANTHROPIC_VERSION } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { FAKE_ANTHROPIC_KEY } from '../harness/fake-keys.mjs';
@@ -426,4 +426,57 @@ test('checkAnthropicModels makes no call without a Key, a base, models or a vali
   assert.equal((await check(same, both)).ok, true);
   assert.equal(same.calls.length, 1);
   assert.equal(anthropicModelChecks({ ...anthropicCfg(), activeProvider: 'openrouter', providers: { openrouter: { kind: 'openrouter' } } }), null);
+});
+
+// ---- The Search API's lock: one hand-entered figure, the price of a request ----
+const SEARCH_BOOK = () => ({ checkedOn: '2000-01-01', source: 'test fixture', unverified: [], requestUsd: 0.005 });
+const SEARCH_ID = 'perplexity-search-api';
+
+test('searchPriceBookProblems: a date, a source, nothing unverified and a positive price', () => {
+  assert.deepEqual(searchPriceBookProblems(SEARCH_BOOK()), [], 'control');
+  const pathsOf = (over) => searchPriceBookProblems({ ...SEARCH_BOOK(), ...over }).map((p) => p.path);
+  assert.deepEqual(pathsOf({ checkedOn: 'today' }), ['checkedOn']);
+  assert.deepEqual(pathsOf({ source: ' ' }), ['source']);
+  assert.deepEqual(pathsOf({ unverified: ['requestUsd'] }), ['unverified'], 'a price not found in the source cannot be locked');
+  assert.deepEqual(pathsOf({ unverified: 'none' }), ['unverified']);
+  for (const bad of [0, -1, '0.005', null, Infinity, undefined]) assert.deepEqual(pathsOf({ requestUsd: bad }), ['requestUsd'], String(bad));
+  assert.deepEqual(searchPriceBookProblems(null), [{ path: '', message: 'no price book' }]);
+});
+
+test('lockSearchFromPriceBook: a first lock and any increase need --confirm-price; a fall or the same price does not', () => {
+  const first = lockSearchFromPriceBook(SEARCH_BOOK());
+  assert.equal(first.ok, false);
+  assert.deepEqual(first.errors.map((e) => e.path), ['price']);
+  assert.deepEqual(first.price, { requestUsd: 0.005 }, 'the refusal carries the price the flag would confirm');
+  assert.equal(first.lock, null);
+  const ok = lockSearchFromPriceBook(SEARCH_BOOK(), { confirmPrice: true });
+  assert.deepEqual([ok.ok, ok.lock], [true, { id: SEARCH_ID, price: { requestUsd: 0.005 } }], 'control');
+  const previous = ok.lock;
+  assert.equal(lockSearchFromPriceBook(SEARCH_BOOK(), { previous }).ok, true, 'the same price relocks');
+  assert.equal(lockSearchFromPriceBook({ ...SEARCH_BOOK(), requestUsd: 0.004 }, { previous }).ok, true, 'a fall relocks');
+  const up = lockSearchFromPriceBook({ ...SEARCH_BOOK(), requestUsd: 0.006 }, { previous });
+  assert.deepEqual([up.ok, up.errors.map((e) => e.path)], [false, ['price']]);
+  assert.equal(lockSearchFromPriceBook({ ...SEARCH_BOOK(), requestUsd: 0.006 }, { previous, confirmPrice: true }).ok, true, 'control: confirmed');
+  // A previous lock of another shape or id is no previous lock.
+  for (const prev of [{ id: 'perplexity/sonar-pro', price: { inputPerM: 3, outputPerM: 15, requestUsd: 0.005 } }, { id: SEARCH_ID, price: { requestUsd: 0 } }, {}]) {
+    assert.equal(lockSearchFromPriceBook(SEARCH_BOOK(), { previous: prev }).ok, false, JSON.stringify(prev));
+  }
+  // A bad book locks nothing, confirmed or not.
+  const bad = lockSearchFromPriceBook({ ...SEARCH_BOOK(), unverified: ['requestUsd'] }, { confirmPrice: true });
+  assert.deepEqual([bad.ok, bad.lock, bad.errors.map((e) => e.path)], [false, null, ['priceBook.unverified']]);
+});
+
+test('searchLockUsable: each provider takes only its own lock shape and id', () => {
+  const px = { id: SEARCH_ID, price: { requestUsd: 0.005 } };
+  const sonar = { id: 'perplexity/sonar-pro', price: { inputPerM: 3, outputPerM: 15, requestUsd: 0.005 } };
+  assert.equal(searchLockUsable(px, SEARCH_ID, 'perplexity-search'), true);
+  assert.equal(searchLockUsable(sonar, 'perplexity/sonar-pro'), true, 'control: the Sonar lock, by default');
+  assert.equal(searchLockUsable(sonar, 'perplexity/sonar-pro', 'openrouter-sonar'), true);
+  assert.equal(searchLockUsable(px, SEARCH_ID), false, 'a per-request lock is no Sonar lock');
+  assert.equal(searchLockUsable(sonar, SEARCH_ID, 'perplexity-search'), false, 'nor the other way: the id differs');
+  assert.equal(searchLockUsable({ ...px, id: 'x' }, SEARCH_ID, 'perplexity-search'), false);
+  for (const bad of [0, -0.005, '0.005', null, NaN]) assert.equal(searchLockUsable({ id: SEARCH_ID, price: { requestUsd: bad } }, SEARCH_ID, 'perplexity-search'), false, String(bad));
+  assert.equal(searchLockUsable(null, SEARCH_ID, 'perplexity-search'), false);
+  assert.equal(searchLockUsable(px, SEARCH_ID, 'none'), false);
+  assert.equal(searchLockUsable(px, SEARCH_ID, 'brave'), false);
 });

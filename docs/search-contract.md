@@ -1,6 +1,8 @@
 # Search contract (own runtime only)
 
-This is the implementation contract for web search. The user's decisions are in `DECISIONS.md` ("用户定的（2026-11-17，搜索）"), the rules in `CLAUDE.md` section 6. Where this file and the code disagree, the code and `DECISIONS.md` win, and this file is corrected.
+This is the implementation contract for web search. The user's decisions are in `DECISIONS.md` ("用户定的（2026-11-17，搜索）" and, for the second provider, "用户定的（2026-12-03，直连 Anthropic 和 Perplexity）"), the rules in `CLAUDE.md` section 6.
+
+There are two search providers, and at most one is in use. Sections 1 to 10 describe `openrouter-sonar`, the one that has run. Section 11 describes `perplexity-search`, which calls Perplexity's Search API directly: it is built offline only, has never sent a real request, and cannot go live in this build. Where section 11 says nothing, the two behave the same. Where this file and the code disagree, the code and `DECISIONS.md` win, and this file is corrected.
 
 ## 0. Status
 
@@ -10,14 +12,15 @@ This is the implementation contract for web search. The user's decisions are in 
 | Adapter, the bot's search client and Key, price lock (`clo search lock`), ledger tier, counters, search pauses, light reconciliation, `clo budget` and `clo status` lines | Implemented, offline tests only (section 10) |
 | Decision schema and prompt addendum, query cleaning, the gate's search step, the material and the search notes in the primary turn, the source line | Implemented, offline tests only (section 10) |
 | `clo search enable`/`disable`/`show`, the per-group switch, the guard against hand edits, the live checks of the search Key, the probe tool | Implemented, offline tests only (sections 8 and 10). The probe ran three times with `--approve` on the user's machine; the third completed (section 9) |
+| The second provider `perplexity-search` (section 11): adapter, per-request price lock, attested cap, switch, live refusal, probe tool | Implemented, offline tests only. **No request has been sent to `api.perplexity.ai`; the probe has not been run with `--approve`; `clo mode live` refuses while it is the search provider** |
 | Any real request (OpenRouter, Perplexity, QQ) | **One probe sample (2026-12-02) and one short run in a test group (2026-12-03).** In the test group the bot made three searches over four answered messages; all three succeeded and the source line appeared (section 9). No real group has been run |
 
-`SEARCH_RULES_RECORDED` in `src/clo-plugin/lib/core/providers/searchRegistry.js` is true since 2026-12-02: the paid probe in section 9 completed once and the user then allowed live with search on (`DECISIONS.md`, "用户定的（2026-12-02，搜索）"). `clo mode live` with search on now runs its checks as usual and `search_rules` passes. A build where the constant is false refuses live while search is on; the tests cover that through an injected value.
+`SEARCH_RULES_RECORDED` in `src/clo-plugin/lib/core/providers/searchRegistry.js` is a flag per provider. For `openrouter-sonar` it is true since 2026-12-02; for `perplexity-search` it is false (section 11). For `openrouter-sonar`: the paid probe in section 9 completed once and the user then allowed live with search on (`DECISIONS.md`, "用户定的（2026-12-02，搜索）"). `clo mode live` with search on `openrouter-sonar` now runs its checks as usual and `search_rules` passes. A provider whose flag is false refuses live while it is the search provider; the tests cover the other value of each flag through an injected one.
 
 ## 1. Scope
 
 - **Own runtime only.** On the OpenClaw runtime, `searchProvider` other than `none` is refused by config validation (so `clo apply` and `clo start`) and by `doctor` (`search_off`), with the reason that search is on the own runtime only. `render.js` is unchanged: `web_search`, `web_fetch` and `x_search` stay denied, `plugins.allow` stays `clo` and `openrouter`, and `@openclaw/perplexity-plugin` stays locked and unused. The decision request body on the OpenClaw route stays byte-identical.
-- **One path.** The gate calls `perplexity/sonar-pro` on OpenRouter (`/chat/completions`) through the project's one send loop (`providers/modelChat.js`), with the search Key. The primary model's request still carries no `tools`. Sonar's text is untrusted material placed in the primary turn's user message; Claude writes the reply, and the whole reply goes through the exit as before.
+- **One path per provider, one provider at a time.** On `openrouter-sonar` the gate calls `perplexity/sonar-pro` on OpenRouter (`/chat/completions`) through the project's one send loop (`providers/modelChat.js`), with the search Key. The primary model's request still carries no `tools`. Sonar's text is untrusted material placed in the primary turn's user message; Claude writes the reply, and the whole reply goes through the exit as before.
 - **Same with an Anthropic chat provider.** The chat goes straight to Anthropic, search still goes through OpenRouter to Perplexity on the search Key. The search Key's daily limit is search's hard cap either way.
 - **Who triggers it.** A real @ or a reply to Clo in a group with search on buys one extra decision call that only asks whether to search and for the query terms (not bought when the search tier or the daily count is spent, or search is paused). That call never decides whether to answer: failure, timeout or bad output means "no search" and the answer goes ahead. A name mention gets the same two fields from the decision it already buys. Interjections never search in this build. The crisis route never searches.
 - **Not in scope:** DMs (closed in this build), search on the OpenClaw runtime, search as a model tool.
@@ -28,9 +31,10 @@ This is the implementation contract for web search. The user's decisions are in 
 
 | Field | Meaning |
 |---|---|
-| `searchProvider` | `none` (default) or `openrouter-sonar`. Required |
+| `searchProvider` | `none` (default), `openrouter-sonar` or `perplexity-search` (section 11). Required |
 | `acks.search` | `{ provider, at }`, with `provider` equal to `searchProvider`. Required while search is on. Written by `clo search enable` (section 8), so turning search on by editing `searchProvider` alone is refused |
-| `budget.searchKeyDailyLimitUsd` | Positive. Required while search is on: the search Key's daily limit as set on OpenRouter. No default, and the project ships no value |
+| `budget.searchKeyDailyLimitUsd` | Positive. Required while search is on `openrouter-sonar`: the search Key's daily limit as set on OpenRouter. No default, and the project ships no value. Not required on `perplexity-search`, which has no such limit |
+| `acks.searchCap[provider]` (optional) | Only for `perplexity-search`: the owner's declared cap, written by `clo ack search-cap` (section 11) |
 | `search` (optional) | `perAnswer` (1–2, default 2), `perDay` (1–10, default 10), `maxTokens` (≤ 1000, default 600), `resultMaxChars` (≤ 3000, default 1500), `queryMaxChars` (≤ 80, default 80); `baseUrl` only in test mode, on loopback. Unknown fields are refused. The model is not configurable |
 | `timeouts.searchMs` (optional) | 1–30000, default 20000, per search call |
 | `qq.groups[id].search` (optional) | Boolean, off when left out. Set while search is off globally, it only warns |
@@ -173,7 +177,7 @@ With search on, `livePreconditions` (`config.js`) adds, from facts `gatherLiveFa
 | `search_key` | `CLO_SEARCH_API_KEY` is in `.env` and equals neither `CLO_CHAT_API_KEY` nor `CLO_TEST_API_KEY` |
 | `search_key_limit` | the search Key's `/key` (read through `ledger.readSearchKey`) has a daily limit equal to `budget.searchKeyDailyLimitUsd`, reset daily, at least one search hold, and a `usage_daily` figure |
 | `search_process_key` | the `search_key` control the bot writes at each start (`src/bot/main.mjs`: the salted hash of the `CLO_SEARCH_KEY` it holds, or `none`) matches `.env` |
-| `search_rules` | `SEARCH_RULES_RECORDED` |
+| `search_rules` | `SEARCH_RULES_RECORDED[searchProvider]` |
 
 The search Key is sent to `/key` only when the search rules are recorded, D3 is recorded and `search_key` passes. Otherwise it is never read, and `search_key_limit` says it was not checked.
 
@@ -207,7 +211,7 @@ The user set the amounts on 2026-11-19: a search Key daily limit of $0.40 and a 
 
 ## 10. Tests (CLAUDE.md section 10)
 
-Every behaviour gets an offline test with its positive control in the same run, against mocks only. Written so far:
+Every behaviour gets an offline test with its positive control in the same run, against mocks only. The tests of the second provider are listed in section 11. Written so far:
 
 - `tests/unit/search-config.test.mjs` (config, effective, the price in it, live refusal, env, secrets) and the search cases in `tests/unit/doctor.test.mjs`.
 - `tests/unit/search-adapter.test.mjs`: body, success in each citation shape, source names (host labels only, a title never), no source, the text cut, every failure shape, HTTP errors without provider text, the send loop, the bot's search Key and base, the mock.
@@ -225,3 +229,71 @@ Every behaviour gets an offline test with its positive control in the same run, 
 - `tests/e2e-own/search.test.mjs` (the real bot, mock QQ, mock chat, mock search): success with the search Key, the query alone and source names without a URL, and a group not admitted searching nothing; timeout and no source said as such, with no source line; a rule-hit query and an id in a query leave nothing, and a failed decision still answers; web text with commands, a Key request, a URL and a turn marker does nothing past the exit; chat on Anthropic with search on OpenRouter.
 
 Not written: a scan of every file the bot writes for search queries and results (the plan's `provider-refusal` extension). The logging is metadata only by design (`search_call` lines carry status, reason, counts and cost), but no test reads the files back yet.
+
+## 11. Second provider: `perplexity-search` (implemented offline only, not run)
+
+Decided by the user on 2026-12-03 (`DECISIONS.md`, "用户定的（2026-12-03，直连 Anthropic 和 Perplexity）"). Everything in this section was built and tested against a loopback mock (`tests/harness/mock-perplexity.mjs`). No request has been sent to Perplexity, the probe has not been run with `--approve`, and every statement about Perplexity's behaviour comes from its documentation as read on 2026-12-03. `openrouter-sonar` stays selectable as the way back; its request body (pinned by `tests/fixtures/provider-golden/sonar-search-body.json`), Key handling, Key-limit check and reconciliation are unchanged.
+
+### 11.1 The request and the material
+
+- `POST https://api.perplexity.ai/search`, header `Authorization: Bearer <key>`, body exactly `{ query: <one string>, max_results: 5 }`. No other field, no other host, no SDK. It goes through the same send loop (`providers/modelChat.js`) and the same step (`search.js`) as Sonar, so the one retry for a connection that provably never left is the only retry.
+- Perplexity calls no model for this request and returns no answer text: `results[]` of `{ title, url, snippet, date?, last_updated? }` and an `id`.
+- The adapter is `providers/perplexitySearchAdapter.js`, pure like the Sonar one. Its `request` refuses any base other than `https://api.perplexity.ai` or a loopback address, before anything is sent. `search.baseUrl` may only be one of those two; the effective reader refuses a `perplexity-search` block on another host and a Sonar block on `api.perplexity.ai`. The base never falls back to the OpenRouter one.
+- Kept results: among the first 5, those with a string `title`, `url` and `snippet`, a usable host label (the same `hostLabel` as Sonar's source names) and a snippet that is not empty once cleaned. A second result from a host already kept is dropped whole, so texts and names stay one to one.
+- Material for the primary turn, in place of Sonar's text: for each kept result its title (at most 120 code points), the date when it is a plain `YYYY-MM-DD`, and the snippet, each result cut to an equal share of `resultMaxChars` and the whole cut to `resultMaxChars`. It is untrusted material exactly as Sonar's text is, and `materialOf` in `search.js` is unchanged: a local-rule hit on the text makes the search `refused`, a leak shape makes it `failed`.
+- Sources are `{ name }` host labels of the kept results only. URLs, titles as source names, and the response `id` never leave the adapter. The source line is built by the same code (1 to 3 names).
+- No kept result, or an empty `results`: `no_source`, and no web text reaches the model. A body that is not an object or has no `results` array: `error` / `bad_body`. An HTTP error: `error` / `http` with only the status, a short `error.type` and, for 402, the limit source `perplexity_credits`; `error.message` is never read.
+- The daily count (10), the per-answer limit (2), query cleaning (`withheld`, `refused`), the hold before the call and the search tier are the shared ones.
+
+### 11.2 The Key
+
+- `.env` name `CLO_SEARCH_PERPLEXITY_API_KEY`. It must differ from every other Key in `.env`.
+- `clo start` hands it to the bot only, as `CLO_SEARCH_KEY` with `CLO_SEARCH_KEY_PROVIDER=perplexity-search`, and only while `searchProvider` is `perplexity-search`. Then `CLO_SEARCH_API_KEY` is not handed over, and the other way round. The Gateway never gets either. The bot uses the Key only while the tag, the provider it opened with and the provider in the effective file all agree.
+- The probe Key `CLO_TEST_PERPLEXITY_API_KEY` is read only by the probe tool, never by `clo start`.
+- No `/key` request, and no other read of usage, limits or balance, is ever sent to Perplexity: `readSearchKey`, the light reconciliation and the search tick's Key read return before touching the Key on this provider. The mock refuses anything but `POST /search`, and the tests fail on any other request.
+
+### 11.3 Money
+
+- Price: a fixed price per request, from a hand-entered price book in `versions.lock.json` (`models.priceBooks['perplexity-search']`: `requestUsd` 0.005, `checkedOn`, `source`). `clo search lock --provider perplexity-search [--confirm-price]` reads no catalog and writes `models.locks.searchPerplexity`: `{ id: 'perplexity-search-api', price: { requestUsd } }`. `--confirm-price` is needed the first time and on any increase. The price was copied from the pricing page and has not been checked with a real request; if Perplexity changes it, the local count is wrong until the book is corrected.
+- Hold: the locked price (5000 micros), taken before the call in the same transaction as the counts.
+- Settlement (`cost.js` `searchRequestMicros`): any HTTP 200 the adapter classified (results, no usable result, or an unreadable body) settles at the locked price; the documentation says a successful response with no results is billed. Everything else stays unsettled and is counted at the hold, which is the same amount: a timeout, an abort or a lost connection (unknown whether billed), and also 400, 401 and 429. The documentation says those three are not billed, but the existing code releases a row only when the request provably never left, and nothing here can check a bill, so they stay counted. This over-counts by $0.005 for each such request. Unsettled rows settle at the hold after 15 minutes, as on Sonar.
+- Rows carry `provider='search'` like Sonar's and the lock id `perplexity-search-api` as their model. They are left out of the figure the light reconciliation compares with the OpenRouter search Key, which did not pay for them.
+- Hard cap: Perplexity has no per-Key or daily limit and no usage read. The only stop on its side is the prepaid credit balance with auto-reload off. The owner declares it: `clo ack search-cap perplexity-search --usd <balance> --prepaid-no-reload [--confirm]`. The command is refused in live, beside a running process, without the Key, and when the Key equals any other Key in `.env`; `--confirm` is needed above 31 times the local daily budget. It writes `acks.searchCap['perplexity-search']` (`{ kind: 'prepaid_balance', usd, prepaidNoReload: true, at }`) and binds the declaration to the Key's fingerprint in `clo.db` (`search_cap_key:perplexity-search`).
+- `acks.searchCap` in `config.json` can be edited by hand; only the fingerprint in `clo.db` binds it to a Key. The amount is the owner's statement on the day of the declaration, not a reading. Nothing detects a top-up, auto-reload being turned on, or other Keys of the same Perplexity project spending the same balance.
+- The declaration is checked at every bot start (`src/bot/main.mjs`), again before the Key is used for a request (`src/bot/services.mjs`), and in the ledger before a claim takes any count or hold. A missing or malformed declaration, or a Key that is not the one bound, sets the pause `search_cap_paused:perplexity-search` (value `search_hard_cap`, or `search_rules` while the rules flag is false) and the search is not made. It stops search only: the answer goes ahead without one, and chat is not paused. Only a new `clo ack search-cap` lifts it. The Sonar path never reads it.
+- Pauses in `search_paused` on this provider: HTTP 402 sets `credits`; 401 or 403 sets `key_rejected`. Neither admits the 10-minute trial, and only the owner lifts them (`clo budget clear-search-pause`). Other failures count toward the shared 3-failure pause. **Unverified:** that an empty balance answers 402 (the FAQ says so; the real status and body have not been seen, and it may show as 401).
+- `clo budget`, `clo status` and `clo search show` say that search spend on this provider is a local count that cannot be reconciled, that it is counted at the hand-entered price, and that a fault could spend the whole balance. They print no Key reading.
+
+### 11.4 Switching, the live checks and the probe
+
+- `clo search enable --provider perplexity-search --confirm [--qq-platform-notified]` is the only way to select it, and `--provider openrouter-sonar` the way back. A switch (off to a provider, or one provider to the other) is a model change like `clo provider use`: refused in live and beside a process, it clears `acks.d3` and every group's `noticeGiven`, needs `--qq-platform-notified` when QQ is enabled, and records a change in `models.changes`. It is refused while a search row is held or unsettled (the owner settles them at their hold with `clo budget accept-unsettled`; never at 0). On a change of provider it clears the old provider's `search_paused`, last Key reading, residual and limit-seen state and failure streak, in the same transaction as the record. Declarations and cap pauses stay with their own provider.
+- A hand edit of `searchProvider` (to, from or between providers) is refused by the same guard as before (`assertApplicable`).
+- `clo search disable` is unchanged: allowed in live, clears nothing. The reset and the refusals happen at the next `enable` of a different provider. This differs from a literal reading of the user's decision 7, which names the switch to `none` too; it is reported to the user as open.
+- Live checks with `perplexity-search`: `search_key_limit` is not evaluated (there is no limit to read) and `search_hard_cap` takes its place: the declaration is well formed, its amount covers at least one search hold, and the fingerprint in `clo.db` matches the Key in `.env`. `search_key` requires `CLO_SEARCH_PERPLEXITY_API_KEY`, different from every other Key. `search_lock` reads `models.locks.searchPerplexity`. `search_process_key` is as before. `search_rules` fails: `SEARCH_RULES_RECORDED['perplexity-search']` is false, so `clo mode live` refuses while this provider is selected. The user decides after a paid probe. An effective file edited by hand to live with this provider is refused the same way, and the bot started on such a file sends nothing to the search address and records the pause.
+- The probe (`src/tools/perplexity-probe.mjs`, run through `scripts/perplexity-probe.sh` or `scripts/perplexity-probe.ps1`) is **built and not run**. Without `--approve` it prints the exact request bodies, the host and the bound, makes no request and does not read `.env`. With `--approve --max-usd <cap> --balance-attested` it would read only `CLO_TEST_PERPLEXITY_API_KEY` and send at most 3 fixed searches ($0.015 bound) to `api.perplexity.ai` only, `POST /search` only, each body compared with the plan just before it leaves, redirects refused, nothing retried. Its own count differs from the ledger's in one point: a request that left and got anything but HTTP 200 is counted at the price, except 400, 401 and 429, which it lists as documented not billed and counts at 0. There is no Key-limit preflight because there is nothing to read; `--balance-attested` is the user's statement and the only bound on Perplexity's side, and a separate probe Key does not separate the spend. Results (`captures/perplexity-probe-results.jsonl`) hold field names, counts, numbers and classifications only: no query, title, snippet, URL, response id or provider error text. The cap for a run has not been agreed with the user.
+
+### 11.5 Unverified, all of it
+
+Nothing below has been observed. Each is what the code assumes from the documentation.
+
+| Assumption | State |
+|---|---|
+| The body `{ query, max_results }` is accepted and `results[]` carries `title`, `url`, `snippet` | Unverified (documentation only) |
+| How long snippets are, and whether `title` is always present | Unverified. A result without a string title is dropped |
+| $0.005 per successful request; a 200 with no results is billed; 400, 401 and 429 are not | Unverified (pricing page and search overview). The ledger counts all of them |
+| An empty balance answers 402, and what its body looks like | Unverified (FAQ only) |
+| Whether a timed-out or aborted request is billed | Unverified, counted as billed |
+| How often raw snippets hit the local rules, which makes the whole search `refused` | Unverified. Snippets are raw page text, so this may happen more often than with a Sonar summary. The probe counts it |
+| Through the bot on QQ | Not run, and cannot be in this build: live is refused |
+
+### 11.6 Tests
+
+- `tests/unit/perplexity-adapter.test.mjs`: the body, header and URL, the host refusal, the classify table, the same-host drop, the cuts.
+- `tests/unit/mock-perplexity.test.mjs`: the mock accepts only `POST /search` with the exact body and Bearer Key.
+- `tests/unit/provider-golden.test.mjs`: the Sonar search body, unchanged. `tests/unit/provider-cost.test.mjs`: the per-request figures and holds.
+- `tests/unit/ledger-search-perplexity.test.mjs`: the hold; what settles and what stays at the hold; `credits` and `key_rejected` without a trial; the cap pause stopping search while chat still reserves and Sonar ignores it; a changed Key refused before any counter; no `/key` request, with a Sonar read as the control; the reset on a switch.
+- `tests/unit/search-config.test.mjs`, `tests/unit/models.test.mjs`: config and effective shapes, the price-book lock, the live codes per provider.
+- `tests/unit/gate-search-perplexity.test.mjs`, `tests/unit/bot-main.test.mjs`: the full send path to the mock in-process with the rules flag injected; a Key change means no search and an answer; a Key tagged for one provider is never used on the other.
+- `tests/unit/cli-search-perplexity.test.mjs`, `tests/unit/cli-mode.test.mjs`, `tests/unit/lifecycle-own.test.mjs`, `tests/unit/lifecycle.test.mjs`: lock, enable and switch, the ack and its refusals, the budget and status lines, live refused with `search_rules`, which Key each process gets.
+- `tests/unit/perplexity-probe.test.mjs`: the plan with no request and no `.env` read; a run against an injected fake; the pre-send guard; the result filter.
+- `tests/e2e-own/search-perplexity.test.mjs`: the real bot on a live effective file with this provider sends nothing to the search mock, answers the @ and records the pause; a Sonar stack searches the same question, as the control.

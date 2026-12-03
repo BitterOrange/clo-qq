@@ -364,7 +364,7 @@ export function createProbeFetch({ http, baseUrl, key, plan }) {
 const RESULT_KEYS = new Set([
   'at', 'kind', 'id', 'role', 'state', 'stopReason', 'class', 'reason', 'httpStatus', 'errorType', 'limitSource', 'stop', 'finish', 'modelMatches',
   'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'cacheWrite1hTokens', 'thinkingTokens', 'thinkingBlocks', 'textBlocks',
-  'contentChars', 'geo', 'speed', 'usageKeys', 'flags', 'usageMissing', 'computedUsd', 'countedUsd', 'worstUsd', 'preGeoWorstUsd', 'inputBoundTokens',
+  'contentChars', 'geo', 'speed', 'usageKeys', 'flags', 'notes', 'usageMissing', 'computedUsd', 'countedUsd', 'worstUsd', 'preGeoWorstUsd', 'inputBoundTokens',
   'maxTokens', 'requests', 'refusedRequests', 'durationMs', 'cacheHit', 'decisionValid', 'problems', 'caps', 'maxUsd', 'capUsd', 'totalUsd',
   'missingCount', 'completed', 'primaryModel', 'decisionModel', 'testMode', 'planCalls', 'refusedHosts', 'refusedReasons', 'requested', 'name', 'tokens',
 ]);
@@ -572,6 +572,7 @@ export async function runProbe({ plan, baseUrl, key, maxUsd, resultPath, say, fe
       cacheWrite1hTokens: num(usage?.cacheWrite1h),
       contentChars: typeof content === 'string' ? content.length : 0,
       flags: computed?.flags ?? [],
+      notes: computed?.notes ?? [],
       usageMissing: sent && computed === null,
       computedUsd: computed === null ? null : round6(computed.micros),
       countedUsd: round6(counted),

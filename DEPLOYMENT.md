@@ -27,6 +27,7 @@
 | 自己的运行时（own）上的 Q3 到 Q7 | 2026-11-17 在用户的 Ubuntu 机器上、测试群里做了 Q3、Q4（dry-run）、Q6（live，只回应真实 @）、Q7（点名、插话），每种情况只看了一两条消息，见 `DECISIONS.md`。own 的 Q5 阶段**未做**：下一行的探测不算 own 的 Q5，Q5 要真实模型加 mock QQ，探测里没有 QQ，也没有 gate、出口和账本 |
 | own 的付费探测（Q5 探测工具，不接 QQ） | 跑过一次（2026-11-07），真实 OpenRouter，两个回合，实际 $0.0338；2026-11-17 在 Ubuntu 上又跑了一次，实际 $0.0316。两次样本，只说明回合程序和 OpenRouter 客户端能跑通，见下面“付费探测工具”的 own 版本 |
 | own 上的联网搜索 | **只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常）**，真实群未做。其余是离线测试（mock QQ、mock 模型、mock 搜索）。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本）。搜索打开时 `clo mode live` 不再一律拒绝（用户 2026-12-02 同意），照常逐项检查 |
+| own 上的第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API） | **未做**。只有离线实现和离线测试（mock Perplexity）：没有向 `api.perplexity.ai` 发过任何请求，付费探测（`scripts/perplexity-probe.sh`）写好了没有跑，这个接口打开时 `clo mode live` 拒绝（`search_rules`）。硬上限是用户声明的预付余额（用户说的是 $20，自动充值关闭），程序读不到 |
 | own 上直连 Anthropic | **未做**。只有离线测试（mock Anthropic），可洛本身还没有接过真实 Anthropic。Anthropic 的付费探测（`q5-anthropic.ps1`）跑通过一次（2026-12-03），见下面“付费探测工具”的 Anthropic 版本 |
 
 ## 在哪里验证过
@@ -358,6 +359,18 @@ Linux 上是 `scripts/q5-anthropic.sh`，参数写成 `--approve --max-usd 0.10 
 - **兜底：** Anthropic 没有按 Key 的每日限额。能拦住请求的只有探测工作区的月度花费上限或预付费余额，所以要 `-HardCapAttested`：你声明 `CLO_TEST_ANTHROPIC_API_KEY` 在一个专用的探测工作区里，它的上限或余额不高于你愿意损失的数。程序读不到这个上限。
 - **之后：** 工具不对账。跑完要你自己在 Anthropic 控制台的用量页上对照工具记下的数。结果写到 `captures/q5-anthropic.jsonl`，只有数字和分类，没有提示词、回答、服务方的错误文字和请求编号。
 
+**Perplexity Search API 版本（`scripts/perplexity-probe.sh`，Windows 上 `scripts\perplexity-probe.ps1`）：写好了，没有跑过。** 代码在 `src/tools/perplexity-probe.mjs`，只有离线测试。金额要你另外确认。
+
+```bash
+scripts/perplexity-probe.sh                                               # 只看计划，不发请求，不读 .env
+scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金额要你另外确认
+```
+
+- **发什么：** 最多 3 次固定的搜索，`POST https://api.perplexity.ai/search`，请求体只有 `query` 和 `max_results`。只连这一个地址，不接 QQ，不启动可洛进程，不读也不改 `config.json`。每个请求体发出前和计划逐项比对，什么都不重试。
+- **花多少：** 每次固定 $0.005，上限 $0.015，`--max-usd` 低于它就拒绝。这个数是手抄的价格，没有核对过。发出去的请求只要不是 HTTP 200 就按 $0.005 计；400、401、429 文档说不收费，工具单独列出、按 0 计（这一点和机器人的账本不同，账本照样计入）。
+- **兜底：** Perplexity 没有按 Key 的限额，也读不到用量，所以没有读 Key 的预检。能拦住请求的只有预付余额加关闭自动充值，所以要 `--balance-attested`：你声明 `CLO_TEST_PERPLEXITY_API_KEY` 所在的 Perplexity 项目余额不高于你愿意损失的数，自动充值是关的。同一个项目下的 Key 花的是同一份余额，单独的探测 Key 隔不开花费。
+- **之后：** 工具不对账，跑完要你自己在 Perplexity 的用量页上对照。结果写到 `captures/perplexity-probe-results.jsonl`，只有字段名、个数、数字和分类，没有检索词、标题、摘录、网址和服务方的错误文字。
+
 ## 自己的运行时（own）
 
 细节在 [docs/own-runtime.md](docs/own-runtime.md)。这里只列状态。
@@ -374,6 +387,7 @@ Linux 上是 `scripts/q5-anthropic.sh`，参数写成 `--approve --max-usd 0.10 
 | 会话库、`clawhub.ai`、按成员删除 | **缺口都没有关闭**。按代码 own 下没有会话库，也不访问 `clawhub.ai`，离线测试里也没看到，但真实运行没有确认；以前的会话库切换后照样留着；按成员删除仍做不到 |
 | 付费探测 | 按 2026-11-06 的新计划：两个回合，第 2 回合放得下才发，最坏 $0.094144，最多 2 次模型调用，读 `CLO_TEST_API_KEY`，`scripts\q5-probe.ps1 -Runtime own`。在真实 OpenRouter 上跑过两次：2026-11-07 合计 $0.0338，2026-11-17 在 Ubuntu 上合计 $0.0316，两回合都完成。见上面“付费探测工具”里的 own 版本 |
 | 联网搜索 | 只在 own 上有。`clo search enable` 打开（算一次模型变更），每群 `clo group set <群> --search on`。只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常），真实群没有跑过，其余只离线测过。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本），实际 $0.00715；探测工具 `scripts\search-probe.ps1` 按工具里的价格上限最坏 $0.0619。搜索打开时 `clo mode live` 照常逐项检查。见 README 的“联网搜索” |
+| 第二个搜索接口 | `perplexity-search`：直连 Perplexity 的 Search API，用 `clo search enable --provider perplexity-search` 换（算一次模型变更）。**只离线实现，没有发过真实请求，付费探测没有跑，打开时不能 live。** 硬上限靠 `clo ack search-cap` 声明的预付余额，搜索花费只是本地计数，没法对账。`openrouter-sonar` 留着作回退 |
 | `/stop` 同一秒的消息 | own 下跳过，不调模型，不发失败句，不预留（带危险词的除外）。openclaw 下的情况见“还没解决，要部署者决定”里 `/stop` 那一条。切换时要在 README 里改写这一条 |
 
 ## 测试结果

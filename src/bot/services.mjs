@@ -10,8 +10,12 @@ import { createLedger } from '../clo-plugin/lib/core/ledger.js';
 import { createLog } from '../clo-plugin/lib/core/log.js';
 import { adapterFor } from '../clo-plugin/lib/core/providers/index.js';
 import { createChatClient } from '../clo-plugin/lib/core/providers/modelChat.js';
+import { createPerplexitySearchAdapter } from '../clo-plugin/lib/core/providers/perplexitySearchAdapter.js';
 import { createSearchAdapter } from '../clo-plugin/lib/core/providers/searchAdapter.js';
-import { SEARCH_CHILD_KEY, searchOfEffective } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import {
+  SEARCH_CAP_CODES, SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_PERPLEXITY, searchCapControlKey, searchCapsOf, searchOfEffective,
+  searchRulesRecorded, searchStartCheck,
+} from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import {
   CHILD_KEY, hardCapControlKey, hardCapPauseKey, LIVE_CODES, liveStartCheck, providerOfEffective, providerRulesRecorded,
 } from '../clo-plugin/lib/core/providers/registry.js';
@@ -30,31 +34,79 @@ export function liveSecrets(env) {
 }
 
 /**
- * The search Key, only while the effective file has search on (own runtime, a known provider) and only when it is not
- * the chat Key: a search spend on the chat Key would read as the chat Key's unexplained residual. clo start refuses
- * the same Key already; this holds for a process started any other way. Null otherwise.
+ * The search block the process may still act on: the effective file's, only while it names the search provider the
+ * services opened with. opened undefined means the caller did not pin one (a read-only question about the file as it
+ * is now). Null with search off, an unreadable file, or another provider.
  */
-export function searchKeyOf(env, getEffective) {
-  const key = env[SEARCH_CHILD_KEY];
-  if (typeof key !== 'string' || key === '') return null;
-  if (key === env.OPENROUTER_API_KEY || key === env.CLO_PROVIDER_API_KEY) return null;
+function searchNow(getEffective, opened) {
   try {
-    return searchOfEffective(getEffective()) ? key : null;
+    const search = searchOfEffective(getEffective());
+    if (!search) return null;
+    return opened === undefined || search.provider === opened ? search : null;
   } catch {
     return null;
   }
 }
 
 /**
- * Where a search request may go: the search block's own base, whatever the chat provider is (decision D5: with an
- * Anthropic chat provider, search still goes through OpenRouter on its own Key). Null with search off.
+ * The search Key, only while the effective file has search on (own runtime, a known provider) and only when it is not
+ * the chat Key: a search spend on the chat Key would read as the chat Key's unexplained residual. clo start refuses
+ * the same Key already; this holds for a process started any other way.
+ * And only for the provider it was handed over for: clo start names that provider beside the Key (CLO_SEARCH_KEY_PROVIDER),
+ * and the Key is given out only while that name, the provider the services opened with and the provider the file names
+ * now are one and the same. So an OpenRouter Key never goes to Perplexity's host, or the other way round, after the
+ * file changes under a running process. A Key with no name beside it is given to nobody. Null otherwise.
  */
-export function searchBaseOf(getEffective) {
+export function searchKeyOf(env, getEffective, opened) {
+  const key = env[SEARCH_CHILD_KEY];
+  if (typeof key !== 'string' || key === '') return null;
+  if (key === env.OPENROUTER_API_KEY || key === env.CLO_PROVIDER_API_KEY) return null;
+  const search = searchNow(getEffective, opened);
+  return search && env[SEARCH_KEY_TAG] === search.provider ? key : null;
+}
+
+/**
+ * Where a search request may go: the search block's own base, whatever the chat provider is (decision D5: with an
+ * Anthropic chat provider, search still goes to its own provider on its own Key). Null with search off, or once the
+ * file names another search provider than the one the services opened with.
+ */
+export function searchBaseOf(getEffective, opened) {
+  const base = searchNow(getEffective, opened)?.baseUrl;
+  return typeof base === 'string' && base !== '' ? base : null;
+}
+
+/** The adapter of the search provider the services open with. One per provider, fixed here. */
+export function searchAdapterFor(search) {
+  const make = search?.provider === SEARCH_PERPLEXITY ? createPerplexitySearchAdapter : createSearchAdapter;
+  return make({ resultMaxChars: search?.resultMaxChars });
+}
+
+/**
+ * The search start check again, at the last point before the search Key leaves this process: true when it may be used
+ * now. A provider whose cap is its Key's own limit needs nothing more. On a provider whose cap is the owner's
+ * attestation, unless the file reads dry-run (where the gate searches nothing), the check runs as in live mode on the
+ * file as it is now and on the Key held: the ack still a prepaid balance with auto-reload off, bound to this very Key,
+ * and the rules recorded for that provider. A failure pauses search under that provider's cap pause and gives no Key:
+ * the turn is answered without a search. Any failure to read says no.
+ */
+export function searchKeyUseAllowed({ getEffective, store, ledger, key, opened, rulesRecorded = searchRulesRecorded }) {
   try {
-    const base = searchOfEffective(getEffective())?.baseUrl;
-    return typeof base === 'string' && base !== '' ? base : null;
+    const eff = getEffective();
+    const search = searchOfEffective(eff);
+    if (!search || (opened !== undefined && search.provider !== opened)) return false;
+    if (searchCapsOf(search.provider)?.hardCap !== 'attested') return true;
+    if (eff.mode === 'dry-run') return true;
+    const check = searchStartCheck({
+      search, mode: 'live', ack: search.hardCap ?? null,
+      control: store.getControl(searchCapControlKey(search.provider)),
+      keyFp: key ? store.key(key) : null,
+      rulesRecorded,
+    });
+    if (check.ok) return true;
+    if (Object.values(SEARCH_CAP_CODES).includes(check.code)) ledger?.pauseSearchCap(search.provider, check.code, 'request');
+    return false;
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -196,14 +248,24 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
   const adapter = adapterFor(kind ?? 'openrouter');
   const makeClient = factories.createChatClient ?? createChatClient;
   const makeRunner = factories.createTurnRunner ?? createTurnRunner;
-  // Search has a client of its own, on the same send loop, with its own Key and base. Its adapter's text cut is fixed
-  // when the services open, as the provider is.
-  const getSearchKey = () => searchKeyOf(env, getEffective);
-  const getSearchBaseUrl = () => searchBaseOf(getEffective);
+  // Search has a client of its own, on the same send loop, with its own Key and base. Its provider, and with it the
+  // adapter and the adapter's text cut, is fixed when the services open, as the chat provider is: a file that names
+  // another search provider later gets no Key and no base from this process.
+  const searchProvider = searchOfEffective(eff)?.provider ?? null;
+  // Only a test replaces this (factories): whether live with search is recorded as allowed for a provider.
+  const searchRules = factories.searchRulesRecorded ?? searchRulesRecorded;
+  const getSearchKey = () => searchKeyOf(env, getEffective, searchProvider);
+  const getSearchBaseUrl = () => searchBaseOf(getEffective, searchProvider);
+  // The client's own getter is the start check again; the ledger keeps the plain one, which it only fingerprints and,
+  // on a provider whose Key can be read, reads the Key with.
+  const getSearchKeyToSend = () => {
+    const key = getSearchKey();
+    return key !== null && searchKeyUseAllowed({ getEffective, store, ledger, key, opened: searchProvider, rulesRecorded: searchRules }) ? key : null;
+  };
   try {
-    ledger = createLedger({ store, getEffective, fetch, getKey, getSearchKey, log, now, runtime: 'own' });
+    ledger = createLedger({ store, getEffective, fetch, getKey, getSearchKey, log, now, runtime: 'own', searchRules });
     const searchClient = makeClient({
-      adapter: createSearchAdapter({ resultMaxChars: searchOfEffective(eff)?.resultMaxChars }), fetch, getKey: getSearchKey, getBaseUrl: getSearchBaseUrl, log, now,
+      adapter: searchAdapterFor(searchOfEffective(eff)), fetch, getKey: getSearchKeyToSend, getBaseUrl: getSearchBaseUrl, log, now,
     });
     const client = makeClient({ adapter, fetch, getKey, getBaseUrl, log, now });
     // The gate's search step. A connect retry asks what a turn's retry asks, and that search is not paused.
@@ -226,6 +288,7 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
     let closed = false;
     return {
       effectivePath, store, ledger, policy, getEffective, decide, log, runGen, client, getKey, readSystemPrompt, provider, searchClient, getSearchKey, searchStep,
+      searchProvider, searchRules,
       secrets: () => liveSecrets(env),
       /** The dispatchTurn the gate calls. getExit returns the exit once the connection has made it. */
       createDispatch(getExit) {

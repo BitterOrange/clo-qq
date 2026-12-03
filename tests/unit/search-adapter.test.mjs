@@ -202,13 +202,25 @@ test('through the one send loop: the search Key in its header, the answer classi
 
 test('the bot\'s search Key: only with search on, never the chat Key; its base is the search block\'s; it is a secret', () => {
   const on = () => ({ search: { provider: 'openrouter-sonar', baseUrl: 'http://127.0.0.1:9/api/v1' } });
-  const env = { CLO_SEARCH_KEY: FAKE_SEARCH_KEY, OPENROUTER_API_KEY: FAKE_OPENROUTER_KEY, CLO_QQ_APP_SECRET: 'qq-secret' };
+  const env = { CLO_SEARCH_KEY: FAKE_SEARCH_KEY, CLO_SEARCH_KEY_PROVIDER: 'openrouter-sonar', OPENROUTER_API_KEY: FAKE_OPENROUTER_KEY, CLO_QQ_APP_SECRET: 'qq-secret' };
   assert.equal(searchKeyOf(env, on), FAKE_SEARCH_KEY, 'control');
+  assert.equal(searchKeyOf(env, on, 'openrouter-sonar'), FAKE_SEARCH_KEY, 'control: and for the provider the services opened with');
+  // The Key belongs to one provider: handed over for another, or with no name, or once the file or the process is on
+  // another, it is given to nobody.
+  const { CLO_SEARCH_KEY_PROVIDER: _tag, ...untagged } = env;
+  assert.equal(searchKeyOf(untagged, on), null, 'a Key with no provider named beside it');
+  assert.equal(searchKeyOf({ ...env, CLO_SEARCH_KEY_PROVIDER: 'perplexity-search' }, on), null, 'a Key handed over for the other provider');
+  assert.equal(searchKeyOf(env, on, 'perplexity-search'), null, 'services opened on the other provider');
+  const px = () => ({ search: { provider: 'perplexity-search', baseUrl: 'http://127.0.0.1:9' } });
+  assert.equal(searchKeyOf(env, px, 'openrouter-sonar'), null, 'the file moved to the other provider under a running process');
+  assert.equal(searchBaseOf(px, 'openrouter-sonar'), null, 'and its base is not given either');
+  assert.equal(searchBaseOf(on, 'openrouter-sonar'), 'http://127.0.0.1:9/api/v1', 'control');
   assert.equal(searchKeyOf(env, () => ({})), null, 'search off');
   assert.equal(searchKeyOf(env, () => null), null, 'no file');
   assert.equal(searchKeyOf(env, () => { throw new Error('read'); }), null);
   assert.equal(searchKeyOf({ ...env, CLO_SEARCH_KEY: FAKE_OPENROUTER_KEY }, on), null, 'the chat Key is never the search Key');
-  assert.equal(searchKeyOf({ CLO_SEARCH_KEY: 'k', CLO_PROVIDER_API_KEY: 'k' }, on), null, 'nor the Anthropic chat Key');
+  assert.equal(searchKeyOf({ CLO_SEARCH_KEY: 'k', CLO_SEARCH_KEY_PROVIDER: 'openrouter-sonar', CLO_PROVIDER_API_KEY: 'k' }, on), null, 'nor the Anthropic chat Key');
+  assert.equal(searchKeyOf({ CLO_SEARCH_KEY: 'k', CLO_SEARCH_KEY_PROVIDER: 'openrouter-sonar', CLO_PROVIDER_API_KEY: 'other' }, on), 'k', 'control: a Key of its own');
   assert.equal(searchKeyOf({ OPENROUTER_API_KEY: FAKE_OPENROUTER_KEY }, on), null, 'none given');
   assert.equal(searchBaseOf(on), 'http://127.0.0.1:9/api/v1');
   assert.equal(searchBaseOf(() => ({})), null);

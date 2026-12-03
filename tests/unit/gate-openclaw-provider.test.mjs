@@ -48,7 +48,7 @@ for (const [label, file] of Object.entries(FILES)) {
   });
 }
 
-test('own on the same anthropic file (positive control): the bot prices the tokens itself, ignores any cost figure, and US-only inference pauses', async () => {
+test('own on the same anthropic file (positive control): the bot prices the tokens itself, ignores any cost figure, prices US-only inference at 1.1x without a pause, and pauses on fast mode', async () => {
   const withCost = await settle(anthropicEffective(), { ...BARE_USAGE, geo: 'global', costUsd: 0.01 }, 'own');
   // 900 x $4/M + 40 x $20/M + 4000 x $5/M.
   assert.deepEqual({ m: withCost.rows[0].actual_micros, src: withCost.rows[0].source }, { m: 24400, src: 'computed' });
@@ -56,8 +56,14 @@ test('own on the same anthropic file (positive control): the bot prices the toke
 
   const us = await settle(anthropicEffective(), BARE_USAGE, 'own');
   assert.deepEqual({ m: us.rows[0].actual_micros, src: us.rows[0].source }, { m: 26840, src: 'computed' });
-  assert.equal(us.paused, 'anthropic_price_unexpected');
-  assert.ok(us.alerts.includes('price_unexpected'));
+  assert.equal(us.paused, null, 'US-only pricing is accepted');
+  assert.equal(us.alerts.includes('price_unexpected'), false);
+
+  // 24400 x 2.
+  const fast = await settle(anthropicEffective(), { ...BARE_USAGE, geo: 'global', speed: 'fast' }, 'own');
+  assert.deepEqual({ m: fast.rows[0].actual_micros, src: fast.rows[0].source }, { m: 48800, src: 'computed' });
+  assert.equal(fast.paused, 'anthropic_price_unexpected');
+  assert.ok(fast.alerts.includes('price_unexpected'));
 });
 
 test('own on the implicit openrouter entry: settlement is the host order too, reported cost first (control for the runtime split)', async () => {

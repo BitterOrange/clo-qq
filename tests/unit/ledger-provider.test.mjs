@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { createLedger } from '../../src/clo-plugin/lib/core/ledger.js';
 import { createLog } from '../../src/clo-plugin/lib/core/log.js';
+import { computeMicros, GEO_US_MULTIPLIER } from '../../src/clo-plugin/lib/core/providers/cost.js';
 import {
   ANTHROPIC_LIMIT_SOURCES, HARD_CAP_PAUSE, PRICE_PAUSE, hardCapControlKey, hardCapPauseKey, providerOfEffective,
 } from '../../src/clo-plugin/lib/core/providers/registry.js';
@@ -627,4 +628,35 @@ test('on the own runtime an unreadable file names no provider; on the OpenClaw p
   a.ledger.noteProviderError({ httpStatus: 402 });
   assert.equal(paused(a), 'anthropic_credits');
   a.store.close();
+});
+
+// US-only inference settles at x1.1 and is accepted, so the holds on Anthropic carry the multiplier: a settlement at
+// that rate never exceeds what was reserved.
+test('anthropic holds carry the US-only multiplier and cover a US settlement of the same tokens (control: openrouter holds do not)', () => {
+  const models = {
+    primary: { contextTokens: 6000, maxTokens: 1200, price: { inputPerM: 5, outputPerM: 25, cacheReadPerM: 0.5, cacheWritePerM: 6.25 } },
+    decision: { maxTokens: 150, price: { inputPerM: 1, outputPerM: 5 } },
+  };
+  const holds = (shape) => {
+    const h = setup(shape);
+    h.eff.models = models;
+    const out = Object.fromEntries(['reply_required', 'reply_optional', 'decision', 'search_decision'].map((k) => [k, h.ledger.holdMicros(k)]));
+    h.store.close();
+    return out;
+  };
+  const plain = holds('named');
+  const an = holds('anthropic');
+  assert.equal(GEO_US_MULTIPLIER, 1.1);
+  for (const k of Object.keys(plain)) {
+    assert.ok(plain[k] > 0, k);
+    assert.equal(an[k], Math.ceil(plain[k] * GEO_US_MULTIPLIER), k);
+    assert.ok(an[k] > plain[k], k);
+  }
+  // The reply at its worst: all input as five-minute cache writes, all output, served from the US.
+  const worstReply = computeMicros({ input: 0, output: 1200, cacheRead: 0, cacheWrite: 6000, cacheWrite1h: 0, geo: 'us', speed: 'standard' }, models.primary.price);
+  assert.deepEqual(worstReply.flags, []);
+  assert.ok(worstReply.micros > plain.reply_required, 'control: the hold without the multiplier would not cover it');
+  assert.ok(an.reply_required >= worstReply.micros);
+  const worstDecision = computeMicros({ input: 4000, output: 150, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, geo: 'us', speed: 'standard' }, models.decision.price);
+  assert.ok(an.decision >= worstDecision.micros);
 });

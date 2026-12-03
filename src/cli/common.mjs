@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { activeKindOf, buildEffective, ConfigError, createEffectiveReader, liveConfigProblems, loadBusinessConfig, lockFitProblems, providerOfConfig, providerOfEffective, resolvePaths, runtimeOf, validateBusinessConfig } from '../clo-plugin/lib/core/config.js';
 import { ACTIVE_PROVIDER_CONTROL, providerRecord } from '../clo-plugin/lib/core/providers/registry.js';
-import { SEARCH_ENABLED_CONTROL, SEARCH_LOCK_KEY, SEARCH_OFF, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { SEARCH_CAPS, SEARCH_ENABLED_CONTROL, SEARCH_LOCK_ID, SEARCH_LOCK_KEYS, SEARCH_MODEL, SEARCH_OFF, SEARCH_PERPLEXITY, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { createLedger } from '../clo-plugin/lib/core/ledger.js';
 import { createLog } from '../clo-plugin/lib/core/log.js';
 import { ensurePrivateDirs, tryNarrowMode } from '../clo-plugin/lib/core/private-fs.js';
@@ -115,29 +115,37 @@ export function readModelsLock(paths, kind = 'openrouter') {
   return models?.locks?.[kind] ?? null;
 }
 
-// The hand-entered price book of a kind whose API returns no price: models.priceBooks.<kind>, or null.
+// The hand-entered price book of a kind whose API returns no price: models.priceBooks.<kind>, or null. The Search API's
+// book sits beside the chat kinds', under its search provider's name.
 export function readPriceBook(paths, kind) {
-  if (kind !== 'anthropic') return null;
+  if (kind !== 'anthropic' && kind !== SEARCH_PERPLEXITY) return null;
   return readVersionsLock(paths)?.models?.priceBooks?.[kind] ?? null;
 }
 
-// The search model's lock, models.locks.search: { id, price }, or null. It is not a chat kind's lock and never stands
-// for one; readModelsLock never returns it.
-export function readSearchLock(paths) {
-  return readVersionsLock(paths)?.models?.locks?.[SEARCH_LOCK_KEY] ?? null;
+// A search provider's lock: { id, price }, or null. Each provider has its own (models.locks.search for Sonar,
+// models.locks.searchPerplexity for the Search API), so one never stands for the other. It is not a chat kind's lock
+// either; readModelsLock never returns it. A name that is no search provider has none.
+export function readSearchLock(paths, provider = SEARCH_SONAR) {
+  if (!Object.hasOwn(SEARCH_LOCK_KEYS, provider)) return null;
+  return readVersionsLock(paths)?.models?.locks?.[SEARCH_LOCK_KEYS[provider]] ?? null;
 }
 
-// Records `clo search lock`. Only models.locks.search changes: the lock is a price, not a model change. Turning search
-// on is the model change, and its command records that in the history.
-export function writeSearchLock(ctx, lock) {
+// What a search provider is called in the lock and in the model-change history: its model, or with no model its lock id.
+export const searchModelName = (provider) => SEARCH_MODEL[provider] ?? SEARCH_LOCK_ID[provider] ?? null;
+
+// Records `clo search lock`. Only that provider's lock changes: the lock is a price, not a model change. Turning
+// search on is the model change, and its command records that in the history.
+export function writeSearchLock(ctx, lock, provider = SEARCH_SONAR) {
+  if (!Object.hasOwn(SEARCH_LOCK_KEYS, provider)) throw new CliError(`没有这种搜索接口：${provider}`);
   const file = readVersionsLock(ctx.paths) ?? {};
-  file.models = { ...file.models, locks: { ...file.models?.locks, [SEARCH_LOCK_KEY]: lock } };
+  file.models = { ...file.models, locks: { ...file.models?.locks, [SEARCH_LOCK_KEYS[provider]]: lock } };
   writeAtomic(ctx.paths.versionsLock, `${JSON.stringify(file, null, 2)}\n`);
 }
 
 // Records `clo search enable` and `clo search disable` in the model-change history: turning search on adds a model and a
 // recipient (protocol section 4.2), so it is a model change; turning it off is recorded too, so the history says when
-// search was on. The chat locks are left as they are.
+// search was on. state: on, off, or switch when one provider replaces another without a disable in between. The chat
+// locks are left as they are.
 export function recordSearchChange(ctx, { state, model, qqPlatformNotified = false }) {
   const file = readVersionsLock(ctx.paths) ?? {};
   const history = file.models?.changes ?? [];
@@ -205,7 +213,7 @@ function assertLockFits(cfg, lock) {
 
 // Under the own runtime there is no host config: openclaw is null, and of the workspace only the system prompt is used.
 function renderWith(ctx, cfg, lock, env) {
-  const searchLock = searchOnInConfig(cfg) ? readSearchLock(ctx.paths) : null;
+  const searchLock = searchOnInConfig(cfg) ? readSearchLock(ctx.paths, searchProviderOf(cfg)) : null;
   const effective = buildEffective(cfg, { paths: ctx.paths, modelsLock: lock, searchLock, env, now: ctx.now });
   const openclaw = runtimeOf(effective) === 'openclaw' ? renderOpenclaw(cfg, effective, ctx.paths, { testMode: isTestMode(env) }) : null;
   const workspace = renderWorkspace(ctx.paths.repoRoot, effective);
@@ -279,9 +287,9 @@ export function runningSearchRecord(ctx) {
   return searchOfEffective(readEffective(ctx))?.provider ?? SEARCH_OFF;
 }
 
-// Decision D7: turning search on is a model change, so it goes through `clo search enable` alone, which asks for the
-// attestation and clears each group's noticeGiven and acks.d3. searchProvider and acks.search both sit in config.json,
-// so a hand edit of the two would otherwise pass validation. Turning it off goes through `clo search disable`, which
+// Decision D7: turning search on is a model change, and so is moving it to another search provider, so both go through
+// `clo search enable` alone, which asks for the attestation and clears each group's noticeGiven and acks.d3.
+// searchProvider and acks.search both sit in config.json, so a hand edit of the two would otherwise pass validation. Turning it off goes through `clo search disable`, which
 // keeps the record right, so a later hand edit back on cannot pass as the state already recorded. searchSwitch is set
 // only by those two commands, before they record the new state.
 function assertSearchUnchanged(ctx, cfg) {
@@ -289,6 +297,9 @@ function assertSearchUnchanged(ctx, cfg) {
   const running = runningSearchRecord(ctx);
   if (next === running) return;
   const turnOn = next !== SEARCH_OFF;
+  if (turnOn && Object.hasOwn(SEARCH_CAPS, running)) {
+    throw new CliError(`config.json 的搜索接口（${next}）不是这套安装记录的这个（${running}）。换搜索接口算一次模型变更，只能用 clo search enable --provider <接口> --confirm。先把 searchProvider 改回 ${running}。`);
+  }
   throw new CliError(turnOn
     ? `config.json 打开了搜索（${next}），但这套安装没有用 clo search enable 打开过。打开搜索算一次模型变更，只能用 clo search enable --confirm：它会要求 --qq-platform-notified（启用 QQ 时），并清除每个群的“已告知”和 D3 记录。先把 config.json 的 searchProvider 改回 ${running}。`
     : `config.json 关掉了搜索，但这套安装记录的是打开（${running}）。关搜索直接运行 clo search disable，它会同时更新记录。`);

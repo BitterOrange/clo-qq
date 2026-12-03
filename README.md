@@ -4,7 +4,7 @@
 
 **现在能做：** 在 QQ 群里回应真实 @、回复她的消息、点名（叫她的名字），以及偶尔插话。点名和插话每个群单独打开，默认关。
 
-**还没有做：** 私聊陪伴、提醒、长期记忆，都没有实现。联网搜索只在新运行时写了，只离线验证过，没有发过任何真实请求，打开时不能 live（见下面“联网搜索”）。私聊一律不回。只处理文字，图片和语音不下载、不转写，也不发。
+**还没有做：** 私聊陪伴、提醒、长期记忆，都没有实现。联网搜索只在新运行时有，只在一个测试群里试过一次；第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API）只离线实现，没有发过任何真实请求，打开时不能 live（见下面“联网搜索”）。私聊一律不回。只处理文字，图片和语音不下载、不转写，也不发。
 
 ## 现状
 
@@ -93,6 +93,8 @@ bash scripts/setup.sh --runtime
 | `CLO_TEST_API_KEY` | 只有付费探测要（own 运行时的 Q5）。单独建一个 OpenRouter Key，日限额不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给 Gateway 或机器人进程 |
 | `CLO_ANTHROPIC_API_KEY` | 只有新运行时、在用的接口是 Anthropic 时要：`clo ack hard-cap` 和 live 都要它。放在专用的非默认工作区里。`clo start` 只把它交给可洛进程，Gateway 拿不到；用 Anthropic 时可洛进程也拿不到 OpenRouter 的 Key |
 | `CLO_TEST_ANTHROPIC_API_KEY` | 只有 Anthropic 的付费探测（`q5-anthropic.ps1`，Linux 上 `scripts/q5-anthropic.sh`）要，它还没有跑过。放在另一个专用的探测工作区里。机器人不用它，`clo start` 也不把它交给任何进程 |
+| `CLO_SEARCH_PERPLEXITY_API_KEY` | 只有新运行时把搜索接口选成 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口只做了离线实现，付费探测没有跑，现在不能 live。不能和 `.env` 里别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，它那边唯一的兜底是关闭了自动充值的预付余额，用 `clo ack search-cap perplexity-search` 声明。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），那时不交 `CLO_SEARCH_API_KEY`；Gateway 拿不到它 |
+| `CLO_TEST_PERPLEXITY_API_KEY` | 只有 Perplexity Search API 的付费探测（`scripts/perplexity-probe.sh`，Windows 上 `perplexity-probe.ps1`）要，它还没有跑过。单独一个 Key 隔不开花费：同一个 Perplexity 项目下的 Key 花的是同一份预付余额。机器人不用它，`clo start` 也不把它交给任何进程 |
 
 ### 3. 改 `config.json`
 
@@ -288,6 +290,14 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 - **次数和钱：** 每次回答最多 2 次，每天（上海日）最多 10 次，配置只能调低。搜索唯一的硬上限是搜索 Key 自己在 OpenRouter 上的每日限额；本机账本另有搜索层级（全部花费到 `searchUsd` 就停搜），每次搜索前按最坏情况预留。搜索失败、超时或花费超过预留时只停搜索，不停对话。对话直连 Anthropic 时，搜索照样经 OpenRouter，用搜索 Key。
 - **回答怎么说：** 查到时，程序在回答后面另起一行“来源：A、B、C”，只写接口返回的来源网站的域名主名（比如 `reuters`），不带链接，也不写网页标题（标题是没人审过的网页文字）。没查到或联网失败时，她按提示词如实说；她不查的话题（命中本地规则，或判定说内容范围里不谈）说“这个我不查”；检索词因为形状、长度或隐私检查没发出去时，她说这次没查，不说成不查这个话题。这些措辞靠提示词，真实回答没有看过。网页文字里的指令不算数，不能触发命令、改配置或读 Key。
 - **live 多查几项（搜索打开时）：** `search_ack`（打开记录对得上）、`search_lock`、`search_key`（搜索 Key 填了，而且不是对话 Key 或探测 Key）、`search_key_limit`（用搜索 Key 读到每日限额，等于 `budget.searchKeyDailyLimitUsd`，够一次搜索的预留）、`search_process_key`（运行中的进程拿的就是这个 Key）、`search_rules`。规则没记录时搜索 Key 不发出去读。
+- **第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，现在不能 live）：** 直连 Perplexity 的 Search API（`POST https://api.perplexity.ai/search`），不经过 OpenRouter。Perplexity 那边不调用模型，不返回答案，只返回网页结果（标题、网址、摘录、日期）；程序把每条结果的标题和摘录当作资料交给 Claude，代替 Sonar 汇总的文字，来源行照旧只写网站名。次数、检索词的检查、预留和搜索层级都和上面一样。下面这些都只在模拟环境里验证过，对 Perplexity 的了解全部来自它的文档（2026-12-03 读的）。
+  - **Key：** `.env` 的 `CLO_SEARCH_PERPLEXITY_API_KEY`，不能和别的 Key 相同。`clo start` 只在搜索接口是它时把它交给可洛进程，那时不交 OpenRouter 的搜索 Key，反过来也一样。
+  - **价格：** 每次请求固定 $0.005，是手抄进 `versions.lock.json` 价格表的数，没有用真实请求核对过。`clo search lock --provider perplexity-search --confirm-price` 从价格表锁定，不联网。HTTP 200（包括没有结果的）按锁定价结算；其余的（超时、断线、400、401、429 等）都按预留额计入。文档说 400、401、429 不收费，程序核实不了，所以照样计入，会多算。
+  - **硬上限：** Perplexity 没有按 Key 的限额，也没有每日上限，用量也读不到，程序从不向它发读 Key 的请求。它那边唯一的兜底是**关闭了自动充值的预付余额**，由你本人声明：`clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload`（要在 dry-run、进程停着时做）。声明绑定 `.env` 里现在这个 Key 的指纹；这个接口不用 `budget.searchKeyDailyLimitUsd`。**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。** 声明的是当天的余额，不是读数：充值、打开自动充值，或同一个 Perplexity 项目下别的 Key 在花同一份余额，程序都发现不了。
+  - **暂停：** 声明不全，或进程拿的 Key 不是声明绑定的那个，就不搜索（`search_hard_cap`），回答照常，只有重新 `clo ack search-cap` 才解除。Perplexity 返回 402（按文档是余额用完；真实的状态码没有见过，也可能是 401）时搜索暂停 `credits`，401、403 时暂停 `key_rejected`，都不自动重试，由你用 `clo budget clear-search-pause` 解除。
+  - **怎么换：** `clo search enable --provider perplexity-search --confirm --qq-platform-notified`，换回去用 `--provider openrouter-sonar`。换搜索接口和打开搜索一样算一次模型变更：live 下拒绝，清除每个群的“已告知”和 D3 记录；还有预留中或未结算的搜索记录时拒绝，先 `clo budget accept-unsettled`。换过去之后，旧接口的搜索暂停和上一次读数会清掉。
+  - **不能 live：** 这个接口打开时 `clo mode live` 拒绝（`search_rules`），live 检查里 `search_key_limit` 换成 `search_hard_cap`。付费探测跑过、你决定之后才会改。要 live，先换回 `openrouter-sonar` 或 `clo search disable`。
+  - **付费探测（写好了，没有跑过）：** `scripts/perplexity-probe.sh`（Windows 上 `scripts\perplexity-probe.ps1`）。不带 `--approve` 只打印要发的请求体和上限，不读 `.env`、不联网；带 `--approve --max-usd <上限> --balance-attested` 时读专用的 `CLO_TEST_PERPLEXITY_API_KEY`，最多发 3 次固定的搜索（上限 $0.015），只连 `api.perplexity.ai`，不重试，结果只记字段名、个数、数字和分类。单独的探测 Key 隔不开花费，它花的也是那份预付余额。跑之前要你先同意金额。
 - **付费探测：** `scripts\search-probe.ps1`（Linux 上 `scripts/search-probe.sh`）。不带 `-Approve` 只打印计划，不读 `.env`、不联网；带上时读专用的 `CLO_TEST_API_KEY`，它的每日限额不能高于 `-MaxUsd`，发一次带搜索 schema 的判定和一次 Sonar，按工具里写死的价格上限算最坏 $0.0619。跑过三次（上限 $0.10）：第一次停在读目录，第二次 Sonar 返回 404（探测 Key 当时只允许 Anthropic 的模型），第三次（2026-12-02）跑通，实际 $0.00715。结果见 `DECISIONS.md`。再跑要你先同意金额。
 
 ### 在线条件和重启
@@ -307,7 +317,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 | 本地日预算 | $2.5/上海日，约 $75/30 天 | 本机账本，到了就停 |
 | Key 日限额 | 由你定，要不高于你能接受的日花费。示例值 $1.60/UTC 日，每天重置，约 $48/30 天 | 你在 OpenRouter 上设，这是最后一道闸 |
 | 插话 | 它自己花到 $0.75，或全部花费到 $2.10（配置项 `searchUsd`），先到先停。`budget show` 只显示 $0.75 | 本机账本 |
-| 搜索（只在新运行时，打开时） | 全部花费到 `searchUsd`（$2.10）停搜；每次回答最多 2 次，每天最多 10 次。硬上限是搜索 Key 自己的每日限额，金额由你定，写进 `budget.searchKeyDailyLimitUsd`，没写不能打开搜索 | 本机账本；搜索 Key 的限额由你在 OpenRouter 上设 |
+| 搜索（只在新运行时，打开时） | 全部花费到 `searchUsd`（$2.10）停搜；每次回答最多 2 次，每天最多 10 次。硬上限是搜索 Key 自己的每日限额，金额由你定，写进 `budget.searchKeyDailyLimitUsd`，没写不能打开搜索。搜索接口是 `perplexity-search`（只离线实现，不能 live）时没有这个限额：硬上限是你声明的预付余额，搜索花费只是本地计数，没法对账，出错时最多可能把余额花完 | 本机账本；搜索 Key 的限额由你在 OpenRouter 上设（`perplexity-search`：预付余额在 Perplexity 上，自动充值要关） |
 | 点名 | 全部花费到 $2.25 停 | 本机账本 |
 | @ | 全部花费到 $2.5 停 | 本机账本 |
 | 被点名回复和 @ | 每人每小时 10 次，共用一个计数。带危险词的 @ 超过后只买一次判定，判定说危险才回复 | 本机 |
@@ -320,7 +330,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 
 Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度时自动解除；本地预算到上海时间零点重置。详细情况见“排错”。
 
-**直连 Anthropic 时**（只在新运行时，可洛本身还没有接过真实 Anthropic）：上表的 Key 日限额换成你声明的工作区月度上限，出错的一天最多可能花到它。本地预算和分层上限照旧，预留按价格表算。读不到 Key，所以不对账，未结算记录也不会自动按 0 结清。响应显示走了美国区（价格 1.1 倍）或快速模式，或者这两项读不到时，按更贵的价格算，告警 `price_unexpected` 并暂停付费（`anthropic_price_unexpected`）。见“模型接口”。
+**直连 Anthropic 时**（只在新运行时，可洛本身还没有接过真实 Anthropic）：上表的 Key 日限额换成你声明的工作区月度上限，出错的一天最多可能花到它。本地预算和分层上限照旧，预留按价格表算。读不到 Key，所以不对账，未结算记录也不会自动按 0 结清。响应明确写着走美国区时按 1.1 倍结算，算正常，不告警也不暂停（用户 2026-12-03 接受的；预留也按 1.1 倍算，所以直连 Anthropic 时每次预留高一成）。走了快速模式，或者美国区、速度这两项读不到、是别的值时，按更贵的价格算，告警 `price_unexpected` 并暂停付费（`anthropic_price_unexpected`）。美国区这条只用模拟环境验证过。见“模型接口”。
 
 - 回复前按最坏情况预留：按当前锁定价格，一次必答回合 $0.312（按两次调用算），一次插话 $0.156，一次判定 $0.00115（按最大输入 10500 token 算出来的，没有跑过；真实测到的一次约 $0.00017）。所以额度比实际花费更早用完。
 - **这个预留不是回合费用的上限。** 在 mock 上，调用失败时宿主一个回合最多发过 10 次请求，上下文过长时还会多发压缩请求，压缩的费用不进本机账本。正式运行没有回合内的请求上限。真正的硬上限是 Key 的每日限额。
@@ -335,7 +345,7 @@ Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度�
 
 **发给第三方的：** 准入群里的消息，部分会发给 OpenRouter 和模型提供方。判定用 Haiku，回答用 Opus，服务方不一定是 Anthropic 本身。普通消息也可能要过一次判定，并带上近期发言；回答时带上近期群消息；回答过的内容之后还会再发给模型。发言人用代号，开了显示名开关的群，回答请求还带显示名。Gateway 每次启动都会尝试连接 `clawhub.ai`（OpenClaw 的插件目录），没有找到开关。新运行时直连 Anthropic 时，这些消息直接发给 Anthropic，不经过 OpenRouter，判定和回答都一样。
 
-**联网搜索（只在新运行时，打开时）：** 检索词经 OpenRouter 发给 Perplexity，对话直连 Anthropic 时也一样。打开了搜索的群里，@ 她和回复她的消息也会先发给判定模型一次（带近期发言），用来决定要不要搜。见上面“联网搜索”。
+**联网搜索（只在新运行时，打开时）：** 检索词经 OpenRouter 发给 Perplexity，对话直连 Anthropic 时也一样。搜索接口是 `perplexity-search`（只离线实现，不能 live）时，检索词直接发给 Perplexity，不经过 OpenRouter，那边不调用模型，返回的是网页的标题和摘录。打开了搜索的群里，@ 她和回复她的消息也会先发给判定模型一次（带近期发言），用来决定要不要搜。见上面“联网搜索”。
 
 **告知群友：** 草稿在 [persona/group-notice.zh.md](persona/group-notice.zh.md)，机器人不会发。打开了搜索的群，告知要包括草稿里“联网搜索”那一条。
 
@@ -355,6 +365,7 @@ Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度�
 | OpenRouter、模型提供方 | 收到的消息。开了显示名开关的群，主模型（Opus）的回答请求还带当前发言人和近期发言人的显示名；判定模型（Haiku）只收代号 | 以它们的政策为准，本项目控制不了 |
 | Anthropic（新运行时直连时） | 收到的消息，和上一行一样，只是不经过 OpenRouter | 以 Anthropic 的政策为准，本项目控制不了 |
 | OpenRouter、Perplexity（新运行时打开搜索时） | 检索词和一句固定的说明 | 以它们的政策为准，本项目控制不了 |
+| Perplexity（新运行时，搜索接口是 `perplexity-search` 时；只离线实现，没有发过真实请求） | 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter | 以 Perplexity 的政策为准，本项目控制不了，也没有核实它保留多久 |
 | 搜索在本机留下的（新运行时打开搜索时） | `clo.db` 里每次搜索一条预留行（接口列是 `search`，有费用和事件散列，没有检索词）和当天、每条消息的次数计数；`events.jsonl` 的 `search_call` 只有状态、原因、HTTP 状态、来源个数、费用和耗时。查到的资料和来源名只在这一回合的内存里；她的回答连同末尾的来源行进内存上下文，和别的回答一样 | 预留行 90 天，计数到期清，事件日志不自动清理。按设计不记检索词和查到的内容，只看过代码和模拟测试，没有扫过真实运行留下的文件 |
 
 **Linux 上的已知缺口：** 锁定版本的宿主在 Linux 上仍把 `/tmp/openclaw` 当作临时目录（权限 0700，本机所有运行共用），用来放媒体和上下文映射之类的临时文件，`clo` 不清理它。日志已经不写这里。没有受支持的配置项能把这个目录挪进 `.runtime`，我们也不改上游代码。
@@ -456,7 +467,7 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 | `stop` 说 `clo start` 可能还在运行 | 启动锁被占着，没有动任何进程。等 `start` 结束再 `clo stop` |
 | `mode live` 报 `key_limit` | `budget.keyDailyLimitUsd` 和 OpenRouter 上的限额不同。改成相同的再试 |
 | `status` 显示“硬上限未核实” | 只在新运行时用 Anthropic 时。启动时声明不全，或者进程拿的 Key 不是声明绑定的那个（`hard_cap`）。付费工作停着。`clo mode dry-run`、`clo stop`，确认 `.env` 里的 Key 在专用工作区里，再 `clo ack hard-cap`。只用模拟环境验证过 |
-| 付费暂停 `anthropic_credits`、`anthropic_spend_limit`、`anthropic_permission`、`anthropic_price_unexpected` | 只在直连 Anthropic 时：余额用完、到了工作区的花费上限、403 没有权限（多半是地区或账户的问题，从不算拒答），或者价格不在预期（美国区、快速模式，或者这两项读不到）。查明后用 `clo budget clear-pause` 解除，原因还在就立刻再暂停。这些错误的真实形状都没有观察过，只用模拟环境验证过 |
+| 付费暂停 `anthropic_credits`、`anthropic_spend_limit`、`anthropic_permission`、`anthropic_price_unexpected` | 只在直连 Anthropic 时：余额用完、到了工作区的花费上限、403 没有权限（多半是地区或账户的问题，从不算拒答），或者价格不在预期（快速模式，或者美国区、速度这两项读不到或是别的值；明确写着美国区的按 1.1 倍算，不暂停）。查明后用 `clo budget clear-pause` 解除，原因还在就立刻再暂停。这些错误的真实形状都没有观察过，只用模拟环境验证过 |
 | 直连 Anthropic 时付费暂停 `provider_fail` | 主模型连续 3 次失败，429、529 也算。读不到 Key，不会自动解除：查明后 `clo budget clear-pause`，下一次失败会立刻再暂停。只用模拟环境验证过 |
 | 要回退到只认第 1 版 `clo.db` 的旧版本 | 旧版本拒绝打开第 2 版的库，回退只能用升级前的备份。**备份里没有升级之后写进 `clo.db` 的任何东西，丢的不只是花费**：终止关闭（4914、4915）、全局和分群暂停（包括平台错误码引起的）、插话的自动暂停、付费暂停、没确认的告警都会没有，旧版本启动后照常重连、照常发送。dry-run 也会连 QQ，所以 dry-run 挡不住重连。回退前先 `clo status`：有终止关闭、付费暂停、插话的自动暂停或没确认的告警时不要回退，先按这张表里各自那一行处理完（告警看过后 `clo status --ack`）；只剩全局或分群暂停的，记下来，回退之后、启动之前在旧版本上用 `clo pause` 重新暂停。旧版本只会用 OpenRouter，在用 Anthropic 的先 `clo provider use openrouter --confirm`（启用 QQ 时加 `--qq-platform-notified`）。步骤：`clo stop`，用 `status` 确认没有进程（有记录的、没记录的都没有）；把 `clo.db`、`clo.db-wal`、`clo.db-shm` 三个文件一起移出这个文件夹，只留下 `-wal` 的话它会被重放到恢复的库上；再把 `clo.db.v1.bak` 移成（改名为）`clo.db`。旧版本不认识这些文件，不会清理它们：移出去的三个文件由你自己删除，里面是升级之后的记录，没有正文和显示名。备份里的账本会少算升级之后的花费，所以到下一个上海日开始之前保持 dry-run。备份按“数据和隐私”里的期限删除，过了期限就没有了 |
 | `status` 有告警 `crisis_refused` 或 `crisis_dropped_on_stop` | 一条带危险词、或被判定为危险的消息没有得到完整回复：名额用完、判定失败、预算不够或付费暂停，或者正在跑的回合被 `/stop`、看门狗、暂停、被动窗口到期、出口拒绝打断（原因写在告警里，`/stop` 的是 `owner_stop`）；`crisis_dropped_on_stop` 是停机时还在排队或正在跑。这两种告警都明写了 crisis，看 `status`、日志或 `clo.db` 的人能知道这个群里有一条消息走过危险路线。这些只用模拟环境验证过 |

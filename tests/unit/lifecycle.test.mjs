@@ -1063,6 +1063,22 @@ test('the Anthropic Key is read from .env and counted for duplicates, but the Ga
   for (const k of ['CLO_ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY', 'CLO_PROVIDER_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY']) assert.equal(host[k], undefined, k);
 });
 
+test('both search Keys are read from .env by their own names, and the Gateway env never gets either under any name', () => {
+  const r = makeRoot('env-search-keys', null);
+  roots.push(r);
+  const f = join(r.root, 'x.env');
+  writeFileSync(f, `CLO_CHAT_API_KEY=k\nCLO_SEARCH_API_KEY=s1\nCLO_SEARCH_PERPLEXITY_API_KEY=p1\nCLO_SEARCH_PERPLEXITY_API_KEY=p2\nPERPLEXITY_API_KEY=nope\nCLO_TEST_PERPLEXITY_API_KEY=nope\n`);
+  const secrets = parseEnvFile(f);
+  assert.deepEqual(secrets, { CLO_CHAT_API_KEY: 'k', CLO_SEARCH_API_KEY: 's1', CLO_SEARCH_PERPLEXITY_API_KEY: 'p2' }, 'the last line wins; the upstream name and the probe name are not read');
+  assert.deepEqual(duplicateEnvNames(f), ['CLO_SEARCH_PERPLEXITY_API_KEY']);
+  const ctx = makeContext({ env: testEnv(r.root), stdout: { write() {} }, stderr: { write() {} } });
+  const parent = { ...ctx.env, PERPLEXITY_API_KEY: 'parent', CLO_SEARCH_KEY: 'parent', CLO_SEARCH_KEY_PROVIDER: 'perplexity-search', CLO_SEARCH_PERPLEXITY_API_KEY: 'parent', CLO_TEST_PERPLEXITY_API_KEY: 'parent' };
+  const host = gatewayEnv(ctx.paths, parent, { secrets, token: 'T' });
+  assert.equal(host.OPENROUTER_API_KEY, 'k', 'positive control: the chat key passes');
+  for (const v of ['s1', 'p2', 'parent']) assert.ok(!Object.values(host).includes(v), `${v} is nowhere in the Gateway env`);
+  for (const k of ['CLO_SEARCH_API_KEY', 'CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY', 'PERPLEXITY_API_KEY', 'CLO_SEARCH_KEY', 'CLO_SEARCH_KEY_PROVIDER']) assert.equal(host[k], undefined, k);
+});
+
 test('requireSecrets in live asks for the active kind\'s Key; test mode refuses a non-loopback Anthropic base', () => {
   const live = { ...withProviders(enabledConfig(), { active: 'anthropic', anthropicBaseUrl: 'http://127.0.0.1:9' }), mode: 'live' };
   const base = { CLO_QQ_APP_ID: APP_ID, CLO_QQ_APP_SECRET: FAKE_SECRET };

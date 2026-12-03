@@ -1,6 +1,7 @@
 // Catalog validation, the opus-latest selector, prices and hold arithmetic. For Anthropic direct: the price book, its
 // lock, and the model capability read.
 import { ANTHROPIC_VERSION, MODEL_ID_RULES } from './providers/registry.js';
+import { SEARCH_LOCK_ID, SEARCH_PERPLEXITY, SEARCH_SONAR } from './providers/searchRegistry.js';
 
 const OPUS_ROW = /^anthropic\/claude-opus-(\d+)(?:\.(\d+))?$/;
 const ALIAS_ROW = '~anthropic/claude-opus-latest';
@@ -428,10 +429,43 @@ export function lockSearchFromCatalog(model, catalog, { previous = null, confirm
   return errors.length ? { ok: false, errors, lock: null, price } : { ok: true, errors, lock: { id: model, price }, price };
 }
 
-// Whether a lock record is a usable search lock for model.
-export function searchLockUsable(lock, model) {
+// The Search API's hand-entered price book: { checkedOn, source, unverified: [], requestUsd }. The API returns no
+// price, so the figure is typed in from the pricing page, with the day it was read and where.
+export function searchPriceBookProblems(book) {
+  const out = [];
+  if (!isObj(book)) return [{ path: '', message: 'no price book' }];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(book.checkedOn ?? '')) out.push({ path: 'checkedOn', message: 'must be YYYY-MM-DD' });
+  if (!(typeof book.source === 'string' && book.source.trim())) out.push({ path: 'source', message: 'required' });
+  if (!(Array.isArray(book.unverified) && book.unverified.every((p) => typeof p === 'string' && p))) out.push({ path: 'unverified', message: 'must be a list of field names' });
+  else if (book.unverified.length > 0) out.push({ path: 'unverified', message: `a price not found in the source cannot be locked (${book.unverified.join(', ')})` });
+  if (!(typeof book.requestUsd === 'number' && Number.isFinite(book.requestUsd) && book.requestUsd > 0)) out.push({ path: 'requestUsd', message: 'must be a positive number' });
+  return out;
+}
+
+// The Search API's lock from that book: { ok, errors, lock: { id, price: { requestUsd } }, price }. Nothing is written
+// here. --confirm-price is needed on the first lock and on any increase: every request is counted at this figure and
+// nothing reconciles it, so a rise has to be seen. A fall locks without it; it only over-counts until relocked.
+export function lockSearchFromPriceBook(book, { previous = null, confirmPrice = false } = {}) {
+  const errors = [];
+  const err = (path, message) => { errors.push({ path, message }); };
+  const problems = searchPriceBookProblems(book);
+  for (const p of problems) err(`priceBook.${p.path}`, p.message);
+  const id = SEARCH_LOCK_ID[SEARCH_PERPLEXITY];
+  const price = problems.length === 0 ? { requestUsd: book.requestUsd } : null;
+  if (price && !confirmPrice) {
+    if (!searchLockUsable(previous, id, SEARCH_PERPLEXITY)) err('price', 'a first lock needs --confirm-price');
+    else if (price.requestUsd > previous.price.requestUsd) err('price', 'the book price is above the locked one; pass --confirm-price');
+  }
+  return errors.length ? { ok: false, errors, lock: null, price } : { ok: true, errors, lock: { id, price }, price };
+}
+
+// Whether a lock record is a usable search lock for id (the model on Sonar, the fixed lock id on the Search API).
+// provider says which price shape counts: the Search API's lock has one figure, the price of a request, above 0.
+export function searchLockUsable(lock, model, provider = SEARCH_SONAR) {
   const p = lock?.price;
   const pos = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  if (provider === SEARCH_PERPLEXITY) return isObj(lock) && lock.id === model && isObj(p) && pos(p.requestUsd);
+  if (provider !== SEARCH_SONAR) return false;
   return isObj(lock) && lock.id === model && isObj(p) && pos(p.inputPerM) && pos(p.outputPerM)
     && typeof p.requestUsd === 'number' && Number.isFinite(p.requestUsd) && p.requestUsd >= 0;
 }

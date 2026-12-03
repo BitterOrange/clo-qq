@@ -102,6 +102,22 @@ export const searchBlock = (over = {}) => ({
   resultMaxChars: 1500, queryMaxChars: 80, searchMs: 20000, price: { ...SEARCH_PRICE }, ...over,
 });
 
+// The search block config.js writes on the Search API provider: no model, its own base, one price per request, and the
+// owner's cap declaration. The base is a loopback address nothing listens on; a test with a mock passes its own.
+export const PERPLEXITY_CAP_ACK = Object.freeze({ kind: 'prepaid_balance', usd: 20, prepaidNoReload: true, at: '2000-01-01T00:00:00.000Z' });
+export const perplexitySearchBlock = (over = {}) => ({
+  provider: 'perplexity-search', model: null, baseUrl: 'http://127.0.0.1:9', perAnswer: 2, perDay: 10, resultMaxChars: 1500, queryMaxChars: 80,
+  searchMs: 20000, price: { requestUsd: 0.005 }, hardCap: { ...PERPLEXITY_CAP_ACK }, ...over,
+});
+
+// The same on the Search API provider. Its hard cap is attested, so the budget carries no search Key limit.
+export function perplexityEffective(over = {}) {
+  const eff = makeEffective({ runtime: 'own' });
+  eff.search = perplexitySearchBlock();
+  for (const g of Object.values(eff.qq.groups)) g.search = true;
+  return deepMerge(eff, over);
+}
+
 // An effective file of the own runtime with search on, and on in both groups unless over says otherwise.
 export function searchEffective(over = {}) {
   const eff = makeEffective({ runtime: 'own', budget: { searchKeyDailyLimitUsd: 0.5 } });
@@ -213,7 +229,8 @@ export function fakeExit(over = {}) {
 // runtime: the process's own runtime for the gate and the ledger; left out, their default (openclaw), as before.
 // searchClient: with runtime 'own', the gate gets the real search step (search.js) over this client, the harness's
 // ledger and the real policy. searchSecrets: what the step treats as the process's secrets.
-export function makeHarness({ effective, decide, dispatch, exit, dbFile, start = T0, attach = true, runGen = 'gen-1', log, runtime, searchClient, searchSecrets = [] } = {}) {
+// searchRules and getSearchKey go to the ledger: what a provider with an attested cap is checked against at each claim.
+export function makeHarness({ effective, decide, dispatch, exit, dbFile, start = T0, attach = true, runGen = 'gen-1', log, runtime, searchClient, searchSecrets = [], searchRules, getSearchKey } = {}) {
   const clock = { t: start };
   const now = () => clock.t;
   const eff = { current: effective === undefined ? makeEffective() : effective };
@@ -238,7 +255,7 @@ export function makeHarness({ effective, decide, dispatch, exit, dbFile, start =
   const logs = [];
   const logFn = log ?? ((event, data) => logs.push({ event, ...data }));
   const pinned = runtime === undefined ? {} : { runtime };
-  const ledger = createLedger({ store, getEffective, fetch: async () => { throw new Error('no network in this test'); }, getKey: () => 'FAKE-KEY', now, log: logFn, ...pinned });
+  const ledger = createLedger({ store, getEffective, fetch: async () => { throw new Error('no network in this test'); }, getKey: () => 'FAKE-KEY', now, log: logFn, ...pinned, ...(searchRules ? { searchRules } : {}), ...(getSearchKey ? { getSearchKey } : {}) });
   const policy = loadRealPolicy();
 
   const decideCalls = [];

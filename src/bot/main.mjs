@@ -10,7 +10,9 @@ import {
   renewConsumerLease, runtimeOf, startControls, stopRun, STOP_REQUEST_KEY,
 } from '../clo-plugin/lib/channels/qq/startup.js';
 import { hardCapControlKey, LIVE_CODES, liveStartCheck } from '../clo-plugin/lib/core/providers/registry.js';
-import { SEARCH_CHILD_KEY, SEARCH_KEY_CONTROL } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import {
+  SEARCH_CAP_CODES, SEARCH_CHILD_KEY, SEARCH_KEY_CONTROL, searchCapControlKey, searchOfEffective, searchRulesRecorded, searchStartCheck,
+} from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { keyOf, openBotServices } from './services.mjs';
 
 const USER_AGENT = `clo-qq/1 (Node/${process.versions.node})`;
@@ -74,6 +76,27 @@ export function startCheck({ store, ledger, eff, provider, key }) {
     keyFp: key ? store.key(key) : null,
   });
   if (!check.ok && (check.code === LIVE_CODES.hardCap || check.code === LIVE_CODES.providerRules)) ledger.pauseHardCap(provider.kind, 'start', check.code);
+  return check;
+}
+
+/**
+ * The same check for search, on the search Key this process holds: in live mode on a search provider whose spend rests
+ * on an attested cap (a prepaid balance with auto-reload off), the ack must still stand and be bound to this very Key,
+ * and the project's rules must allow live on that provider. A failure pauses search alone, under that provider's cap
+ * pause, which only a new `clo ack search-cap` lifts; the run goes on and answers without searching. A pass lifts
+ * nothing, in dry-run too. Returns the check's result.
+ */
+export function searchStartCheckOf({ store, ledger, eff, key, rulesRecorded = searchRulesRecorded }) {
+  const search = searchOfEffective(eff);
+  const check = searchStartCheck({
+    search,
+    mode: eff ? eff.mode : 'live',
+    ack: search?.hardCap ?? null,
+    control: search ? store.getControl(searchCapControlKey(search.provider)) : null,
+    keyFp: key ? store.key(key) : null,
+    rulesRecorded,
+  });
+  if (!check.ok && Object.values(SEARCH_CAP_CODES).includes(check.code)) ledger.pauseSearchCap(search.provider, check.code, 'start');
   return check;
 }
 
@@ -162,6 +185,9 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
     // The file this run was refused or accepted on, not a second read of it.
     const check = startCheck({ store, ledger, eff, provider: services.provider, key: heldKey });
     if (!check.ok) log('start_check', { code: check.code });
+    // The Key as the search client would get it: only for the provider it was handed over for.
+    const searchCheck = searchStartCheckOf({ store, ledger, eff, key: services.getSearchKey?.() ?? null, rulesRecorded: services.searchRules });
+    if (!searchCheck.ok) log('start_check', { code: searchCheck.code });
   } catch {
     log('status_error', { reason: 'start' });
     close();

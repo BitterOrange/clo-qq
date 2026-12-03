@@ -4,7 +4,10 @@
 // settleMicros keeps usageMicros for the OpenClaw runtime; the own runtime on OpenRouter settles at the reported cost,
 // prices the tokens only when none was reported, and compares the two for an alert.
 
-// Inference served from the US only, and fast mode. Both are priced here, never requested, and flagged when seen.
+import { searchCapsOf } from './searchRegistry.js';
+
+// Inference served from the US only, and fast mode. Both are priced here and never requested. US-only is accepted and
+// only noted; fast mode is flagged when seen.
 export const GEO_US_MULTIPLIER = 1.1;
 export const FAST_MULTIPLIER = 2;
 // Cache writes when the price book gives no rate of its own: 1.25x the input rate for five minutes, 2x for an hour.
@@ -61,10 +64,12 @@ function cardFor(price, promptTokens) {
 // Reported presence matters:
 //   cacheWrite1h: a number when the split by lifetime is known; null when writes were reported without the split, which
 //     prices all of cacheWrite at the 1h rate; absent when the provider has no such split, which prices it at 5 minutes.
-//   geo: 'global' or absent is standard; 'us' is x1.1; null or anything else is unknown and priced as 'us'.
+//   geo: 'global' or absent is standard; 'us' is x1.1 and accepted (the user took US-region pricing, and the holds
+//     on Anthropic carry the multiplier); null or anything else is unknown and priced as 'us'.
 //   speed: 'standard' or absent is standard; 'fast' is x2; null or anything else is unknown and priced as 'fast'.
-// Flags: 'geo_us', 'geo_unknown', 'speed_fast', 'speed_unknown', 'cache_1h', 'cache_unsplit'. Any flag means the
-// figure is not the standard price the holds assume.
+// Flags: 'geo_unknown', 'speed_fast', 'speed_unknown', 'cache_1h', 'cache_unsplit'. Any flag means the figure is not
+// a price the holds assume, and the caller pauses paid work on it.
+// Notes: 'geo_us', present only when there is one. A note says how the figure was priced and pauses nothing.
 export function computeMicros(usage, price) {
   if (!usage || typeof usage !== 'object' || !price || typeof price !== 'object') return null;
   const input = tokens(usage.input);
@@ -80,6 +85,7 @@ export function computeMicros(usage, price) {
   const c = cardFor(price, prompt);
   if (!c) return null;
   const flags = [];
+  const notes = [];
   let writeRate = c.cacheWritePerM;
   if (split === null && cacheWrite > 0) {
     writeRate = c.cacheWrite1hPerM;
@@ -90,14 +96,15 @@ export function computeMicros(usage, price) {
     + cacheWrite * writeRate + cacheWrite1h * c.cacheWrite1hPerM;
   if (usage.geo !== undefined && usage.geo !== 'global') {
     micros *= GEO_US_MULTIPLIER;
-    flags.push(usage.geo === 'us' ? 'geo_us' : 'geo_unknown');
+    if (usage.geo === 'us') notes.push('geo_us');
+    else flags.push('geo_unknown');
   }
   if (usage.speed !== undefined && usage.speed !== 'standard') {
     micros *= FAST_MULTIPLIER;
     flags.push(usage.speed === 'fast' ? 'speed_fast' : 'speed_unknown');
   }
   const total = ceilMicros(micros);
-  return total > 0 ? { micros: total, source: 'computed', flags } : null;
+  return total > 0 ? { micros: total, source: 'computed', flags, ...(notes.length ? { notes } : {}) } : null;
 }
 
 // The alert an own-runtime OpenRouter settlement raises when the reported cost is above the computed one by more than
@@ -185,6 +192,39 @@ export function searchMicros(usage, price) {
   const micros = (input + cacheRead + cacheWrite) * r.inputPerM + output * r.outputPerM + r.requestUsd * 1e6;
   const total = ceilMicros(micros);
   return total > 0 ? { micros: total, source: 'computed' } : null;
+}
+
+// ---- A search provider billed per request (the Perplexity Search API) ----
+// Its lock's price is { requestUsd }: one fixed price for each request the provider handled, whatever came back.
+
+const requestRate = (price) => {
+  const usd = price && typeof price === 'object' ? rate(price.requestUsd) : null;
+  return usd !== null && usd > 0 ? ceilMicros(usd * 1e6) : null;
+};
+
+// What one request settles at, from the adapter's result: the locked price for any answer the provider handled with a
+// 200 (results, no usable result, or a body this code cannot read: all are billed, an empty result list included). Null
+// for everything else, which leaves the row unsettled and counted at its hold: an error status is documented as not
+// billed but is kept counted (nothing can check it), and a timeout, an abort or a lost connection may have been billed.
+export function searchRequestMicros(r, price) {
+  if (!r || typeof r !== 'object' || r.status !== 200) return null;
+  const handled = r.kind === 'ok' || r.kind === 'no_source' || (r.kind === 'error' && r.reason === 'bad_body');
+  if (!handled) return null;
+  const micros = requestRate(price);
+  return micros === null ? null : { micros, source: 'computed' };
+}
+
+// What one search call is held at before it is sent. search: the effective file's search block, whose provider says
+// how it is billed. Per request: the locked
+// price, which is also all a handled request can settle at. Else the token worst case. Throws when the price is not
+// locked: a hold must never read it as 0.
+export function searchHoldMicros(search, { inputTokens } = {}) {
+  if (searchCapsOf(search?.provider)?.billing === 'per_request') {
+    const micros = requestRate(search.price);
+    if (micros === null) throw new Error('searchHoldMicros: search price is not locked');
+    return micros;
+  }
+  return searchWorstMicros({ inputTokens, maxTokens: search?.maxTokens }, search?.price);
 }
 
 // One search call at its worst: inputTokens of prompt, maxTokens of output, and the per-call fee. Throws when the price

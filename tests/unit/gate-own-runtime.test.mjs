@@ -822,7 +822,7 @@ test('own on anthropic: a reply settles computed from its tokens at the locked p
   assert.deepEqual({ m: orow.actual_micros, src: orow.source }, { m: 10000, src: 'model.usage' });
 });
 
-test('own on anthropic: US-only inference settles at 1.1x and pauses paid work until the owner looks (control: global pauses nothing)', async () => {
+test('own on anthropic: US-only inference settles at 1.1x within its hold and pauses nothing; an unknown geo or fast mode pauses paid work until the owner looks', async () => {
   const h = stack({ kind: 'anthropic' });
   h.usage = { ...ANTHROPIC_USAGE };
   await h.ask({ text: '一个问题' });
@@ -833,11 +833,27 @@ test('own on anthropic: US-only inference settles at 1.1x and pauses paid work u
   assert.deepEqual(h.postedTo(e), [REPLY], 'the reply had already gone out');
   const [row] = h.reservations(e);
   assert.deepEqual({ s: row.status, m: row.actual_micros, src: row.source }, { s: 'settled', m: 26840, src: 'computed' });
+  assert.ok(row.actual_micros <= row.held_micros, 'the hold on Anthropic carries the US-only multiplier');
+  assert.equal(h.pausedBy(), null, 'US-only pricing is accepted: no pause');
+  assert.equal(h.alertKinds().includes('price_unexpected'), false, 'and no alert');
+
+  // Positive controls: what is not accepted still pauses, each on its own stack.
+  for (const [over, micros, reason] of [[{ geo: null }, 26840, 'geo_unknown'], [{ geo: 'eu' }, 26840, 'geo_unknown'], [{ speed: 'fast' }, 48800, 'speed_fast'], [{ geo: 'us', speed: 'fast' }, 53680, 'speed_fast']]) {
+    const p = stack({ kind: 'anthropic' });
+    p.usage = { ...ANTHROPIC_USAGE, ...over };
+    const pe = await p.ask({ text: '一个问题' });
+    assert.deepEqual(p.postedTo(pe), [REPLY], 'the reply had already gone out');
+    const [prow] = p.reservations(pe);
+    assert.deepEqual({ s: prow.status, m: prow.actual_micros, src: prow.source }, { s: 'settled', m: micros, src: 'computed' }, reason);
+    assert.equal(p.pausedBy(), 'anthropic_price_unexpected', reason);
+    assert.deepEqual(p.store.listAlerts().find((x) => x.kind === 'price_unexpected')?.detail, { reason });
+  }
+
+  h.usage = { ...ANTHROPIC_USAGE, speed: 'fast' };
+  await h.ask({ text: '第三个问题' });
   assert.equal(h.pausedBy(), 'anthropic_price_unexpected');
-  const alert = h.store.listAlerts().find((x) => x.kind === 'price_unexpected');
-  assert.deepEqual(alert?.detail, { reason: 'geo_us' });
-  const after = await h.ask({ text: '第三个问题' });
-  assert.equal(h.runs.length, 2, 'no paid turn while paused');
+  const after = await h.ask({ text: '第四个问题' });
+  assert.equal(h.runs.length, 3, 'no paid turn while paused');
   assert.deepEqual(h.postedTo(after), [LINES.modelFailed]);
 });
 

@@ -242,11 +242,12 @@ test('a warm turn that reads nothing from the cache is recorded as a miss', asyn
   assert.match(r.out, /read nothing from the cache/);
 });
 
-test('a US-only answer is counted at 1.1x, flagged, and still within the bound', async () => {
+test('a US-only answer is counted at 1.1x, noted and not flagged, and still within the bound', async () => {
   const r = await run({}, { onPost: (body, n) => json(200, message(body, { usage: { ...turnUsage(n > 1), inference_geo: 'us' }, text: body.model === DECISION_ID ? DECISION_TEXT : CANARY })) });
   assert.equal(r.stopReason, null, r.out);
   assert.equal(r.calls[0].geo, 'us');
-  assert.deepEqual(r.calls[0].flags, ['geo_us']);
+  assert.deepEqual(r.calls[0].flags, []);
+  assert.deepEqual(r.calls[0].notes, ['geo_us']);
   assert.equal(r.calls[0].countedUsd, ceilMicros((40 * 4 + 1500 * 5 + 120 * 20) * 1.1) / 1e6);
 });
 

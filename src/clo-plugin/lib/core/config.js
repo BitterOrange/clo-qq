@@ -10,8 +10,8 @@ import {
   providerOfConfig, providerOfEffective, providerRulesRecorded,
 } from './providers/registry.js';
 import {
-  SEARCH_BLOCK_FIELDS, SEARCH_BLOCK_LIMITS, SEARCH_CEILINGS, SEARCH_DEFAULTS, SEARCH_MODEL, SEARCH_OFF, SEARCH_PROVIDERS, SEARCH_RUNTIMES,
-  searchOnInConfig, searchProviderOf, searchRulesRecorded,
+  SEARCH_BLOCK_FIELDS, SEARCH_BLOCK_LIMITS, SEARCH_CEILINGS, SEARCH_DEFAULT_BASE, SEARCH_DEFAULTS, SEARCH_LOCK_ID, SEARCH_MODEL, SEARCH_OFF,
+  SEARCH_PROVIDERS, SEARCH_RUNTIMES, searchCapAckProblems, searchCapsOf, searchOnInConfig, searchProviderOf, searchRulesRecorded,
 } from './providers/searchRegistry.js';
 
 export { providerOfConfig, providerOfEffective };
@@ -280,11 +280,19 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   return { ok: errors.length === 0, errors, warnings };
 }
 
+// A provider with a fixed host of its own: a search base is that host, or loopback in test mode. Others (Sonar) go to
+// the OpenRouter base and take a base of their own in test mode only.
+const searchOwnBase = (provider) => SEARCH_DEFAULT_BASE[provider] ?? null;
+const attestedSearch = (provider) => searchCapsOf(provider)?.hardCap === 'attested';
+
 // Search (docs/search-contract.md). Off by default and on the OpenClaw runtime always. On, it needs the console's
-// record of turning it on (acks.search, written by the same command that clears D3 and every group's notice) and the
-// search Key's daily limit, which is its only hard cap. The optional limits can only be lowered.
+// record of turning it on (acks.search, written by the same command that clears D3 and every group's notice) and, on a
+// provider whose hard cap is its Key's daily limit, that limit. A provider whose cap is the owner's attestation
+// (acks.searchCap, written by `clo ack search-cap`) needs no limit here; the live checks ask for the attestation. The
+// optional limits can only be lowered.
 function validateSearch(cfg, err, testMode) {
   const provider = searchProviderOf(cfg);
+  const ownBase = searchOwnBase(provider);
   if (cfg.searchProvider === undefined || !SEARCH_PROVIDERS.includes(cfg.searchProvider)) err('searchProvider', `must be one of ${SEARCH_PROVIDERS.join(', ')}`);
   const block = cfg.search;
   if (block !== undefined) {
@@ -297,7 +305,17 @@ function validateSearch(cfg, err, testMode) {
       for (const f of SEARCH_BLOCK_LIMITS) {
         if (block[f] !== undefined && !(isPosInt(block[f]) && block[f] <= SEARCH_CEILINGS[f])) err(`search.${f}`, `must be an integer from 1 to ${SEARCH_CEILINGS[f]}`);
       }
-      if (block.baseUrl !== undefined && !(testMode && isLoopbackUrl(block.baseUrl))) err('search.baseUrl', 'allowed only in test mode, on loopback');
+      if (block.baseUrl !== undefined && block.baseUrl !== ownBase && !(testMode && isLoopbackUrl(block.baseUrl))) {
+        err('search.baseUrl', ownBase ? `must be ${ownBase}; a loopback address only in test mode` : 'allowed only in test mode, on loopback');
+      }
+    }
+  }
+  const caps = cfg.acks?.searchCap;
+  if (caps !== undefined) {
+    if (!isObj(caps)) err('acks.searchCap', 'must be an object');
+    else for (const [name, ack] of Object.entries(caps)) {
+      if (!attestedSearch(name)) err(`acks.searchCap.${name}`, 'not a search provider with an attested cap');
+      else if (!isObj(ack)) err(`acks.searchCap.${name}`, 'must be an object; declare it with clo ack search-cap');
     }
   }
   const ms = cfg.timeouts?.searchMs;
@@ -309,6 +327,11 @@ function validateSearch(cfg, err, testMode) {
   // Only `clo search enable` writes both, so search turned on by editing searchProvider is refused here.
   const ack = cfg.acks?.search;
   if (!(isObj(ack) && ack.provider === provider && isStr(ack.at))) err('acks.search', 'must name searchProvider; turn search on with clo search enable');
+  if (attestedSearch(provider)) {
+    // A test must never reach the real host: in test mode the mock's address has to be named.
+    if (testMode && !isLoopbackUrl(isObj(block) ? block.baseUrl : undefined)) err('search.baseUrl', 'required in test mode, on loopback');
+    return;
+  }
   if (limit === undefined) err('budget.searchKeyDailyLimitUsd', "required while search is on: the search Key's daily limit on OpenRouter, as set there");
 }
 
@@ -520,7 +543,8 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
   // Only with search on, so every effective file written with it off stays as it was.
   if (searchOnInConfig(cfg)) {
     effective.search = searchOf(cfg, searchLock);
-    effective.budget.searchKeyDailyLimitUsd = b.searchKeyDailyLimitUsd;
+    // Only where the search Key has a limit to compare with. A provider on an attested cap has none.
+    if (!attestedSearch(searchProviderOf(cfg))) effective.budget.searchKeyDailyLimitUsd = b.searchKeyDailyLimitUsd;
     for (const [id, g] of Object.entries(cfg.qq.groups)) groups[id].search = g.search === true;
   }
   return effective;
@@ -528,9 +552,22 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
 
 // The effective search block: the provider, its one model, where it is sent, the limits with their defaults, and the
 // locked price (null until `clo search lock`; with no price the ledger holds nothing for search, so nothing is sent).
+// A provider with no model (the Search API) has model null, its own host and never the OpenRouter base, no maxTokens,
+// a price of one figure per request, and the owner's cap attestation for the bot to re-check at start.
 function searchOf(cfg, searchLock) {
   const block = isObj(cfg.search) ? cfg.search : {};
   const provider = searchProviderOf(cfg);
+  if (SEARCH_MODEL[provider] === undefined) {
+    const baseUrl = block.baseUrl ?? searchOwnBase(provider);
+    if (!isStr(baseUrl)) throw new ConfigError('invalid config: search.baseUrl');
+    const out = { provider, model: null, baseUrl };
+    for (const f of SEARCH_BLOCK_LIMITS) if (f !== 'maxTokens') out[f] = block[f] ?? SEARCH_DEFAULTS[f];
+    out.searchMs = cfg.timeouts.searchMs ?? SEARCH_DEFAULTS.searchMs;
+    out.price = searchLockUsable(searchLock, SEARCH_LOCK_ID[provider], provider) ? { requestUsd: searchLock.price.requestUsd } : null;
+    const ack = cfg.acks?.searchCap?.[provider];
+    out.hardCap = isObj(ack) ? structuredClone(ack) : null;
+    return out;
+  }
   const model = SEARCH_MODEL[provider];
   const out = { provider, model, baseUrl: block.baseUrl ?? openrouterBaseOf(cfg) };
   for (const f of SEARCH_BLOCK_LIMITS) out[f] = block[f] ?? SEARCH_DEFAULTS[f];
@@ -606,13 +643,36 @@ export function lockFitProblems(cfg, lock) {
   return out;
 }
 
+const hostOf = (url) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+};
+
+// A search block this build knows, on a runtime with search, whose provider, base and price belong together: a block
+// that would send one provider's request or Key to the other's host reads as no config at all.
+function searchShapeOk(e) {
+  const s = e.search;
+  if (s === undefined) return true;
+  if (!isObj(s) || !SEARCH_PROVIDERS.includes(s.provider) || s.provider === SEARCH_OFF || !SEARCH_RUNTIMES.includes(runtimeOf(e))) return false;
+  const ownBase = searchOwnBase(s.provider);
+  if (ownBase) {
+    const id = SEARCH_LOCK_ID[s.provider];
+    return s.model === null && (s.baseUrl === ownBase || isLoopbackUrl(s.baseUrl))
+      && (s.price === undefined || s.price === null || searchLockUsable({ id, price: s.price }, id, s.provider));
+  }
+  if (Object.values(SEARCH_DEFAULT_BASE).some((b) => hostOf(b) === hostOf(s.baseUrl))) return false;
+  return s.price === undefined || s.price === null || searchLockUsable({ id: s.model, price: s.price }, s.model);
+}
+
 function isEffectiveShape(e) {
   // A runtime or a provider kind this build does not know reads as no config at all, so nothing runs on a guess.
   return isObj(e) && e.version === 1 && (e.mode === 'dry-run' || e.mode === 'live') && (e.runtime === undefined || RUNTIMES.includes(e.runtime))
     && (e.apiProvider === undefined || (isObj(e.apiProvider) && PROVIDER_KINDS.includes(e.apiProvider.kind)))
     // A search block this build does not know, or one on a runtime without search, reads the same way.
-    && (e.search === undefined || (isObj(e.search) && SEARCH_PROVIDERS.includes(e.search.provider) && e.search.provider !== SEARCH_OFF && SEARCH_RUNTIMES.includes(runtimeOf(e))
-      && (e.search.price === undefined || e.search.price === null || searchLockUsable({ id: e.search.model, price: e.search.price }, e.search.model))))
+    && searchShapeOk(e)
     && isObj(e.qq) && isObj(e.qq.groups) && isObj(e.budget) && isObj(e.limits) && isObj(e.window) && isObj(e.paths);
 }
 
@@ -651,8 +711,9 @@ export function liveConfigProblems(cfg) {
   if (!(allowed.length > 0 && allowed.every((id) => groups[id]?.noticeGiven === true))) failed.push('notice');
   if (cfg?.acks?.q0Recorded !== true) failed.push('q0');
   if (!hasText(cfg?.acks?.d3)) failed.push('d3');
-  // Search turned on by hand while live would spend before its rules are recorded.
-  if (searchOnInConfig(cfg) && !searchRulesRecorded()) failed.push('search_rules');
+  // Search turned on by hand while live, or moved by hand to a provider whose rules are not recorded, would spend
+  // before they are.
+  if (searchOnInConfig(cfg) && !searchRulesRecorded(searchProviderOf(cfg))) failed.push('search_rules');
   return failed;
 }
 
@@ -670,8 +731,12 @@ export function liveConfigProblems(cfg) {
 //   search_key: the search Key is in .env and is neither the chat Key nor the probe Key (facts.searchKeyOk);
 //   search_key_limit: facts.searchKey, its /key read, has a daily limit equal to budget.searchKeyDailyLimitUsd and at
 //   least one search hold (facts.searchHoldMicros); search_process_key: the running process holds this Key.
+// On a search provider whose Key cannot be read, search_key_limit is not checked and no /key read is made. In its place:
+//   search_hard_cap: acks.searchCap[provider] is a prepaid balance with auto-reload off that covers one search hold, and
+//   facts.searchCapKeyMatches is true (the attested Key is the one in .env).
 // rulesRecorded is the registry's, and only a test passes another. With search on, search_rules needs the search
-// registry's record (searchRules, which only a test replaces), so live is refused until the probe's rules have landed.
+// registry's record for the provider in use (searchRules, which only a test replaces), so live is refused on a provider
+// until its probe's rules have landed. It is checked whatever search_hard_cap says, so both show.
 export function livePreconditions(cfg, facts = {}, { rulesRecorded = providerRulesRecorded, searchRules = searchRulesRecorded } = {}) {
   const provider = providerOfConfig(cfg);
   const failed = [];
@@ -725,12 +790,22 @@ export function livePreconditions(cfg, facts = {}, { rulesRecorded = providerRul
     check('search_ack', facts.searchAckMatches === true);
     check('search_lock', facts.searchLocked === true);
     check('search_key', facts.searchKeyOk === true);
-    check('search_key_limit', skDaily && isNum(budget?.searchKeyDailyLimitUsd) && usdToMicros(budget.searchKeyDailyLimitUsd) === sk.limitMicros
-      && isNum(searchHold) && sk.limitMicros >= searchHold);
+    const searchProvider = searchProviderOf(cfg);
+    if (attestedSearch(searchProvider)) {
+      // The provider's own stop rests on the owner's word, bound to one Key: a prepaid balance that cannot refill.
+      const ack = cfg.acks?.searchCap?.[searchProvider];
+      const covers = isNum(searchHold) && isPos(ack?.usd) && usdToMicros(ack.usd) >= searchHold;
+      check('search_hard_cap', searchCapAckProblems(ack).length === 0 && covers && facts.searchCapKeyMatches === true);
+    } else {
+      check('search_key_limit', skDaily && isNum(budget?.searchKeyDailyLimitUsd) && usdToMicros(budget.searchKeyDailyLimitUsd) === sk.limitMicros
+        && isNum(searchHold) && sk.limitMicros >= searchHold);
+    }
     check('search_process_key', facts.searchProcessKeyMatches === true);
-    check('search_rules', searchRules() === true);
+    check('search_rules', searchRules(searchProvider) === true);
   }
-  const urls = [qq.apiBaseUrl, qq.tokenBaseUrl, cfg?.openrouter?.baseUrl, cfg?.search?.baseUrl, ...entryUrls].filter((u) => u !== undefined && u !== '');
+  // A search base that is the provider's own real host is not an override.
+  const searchBase = cfg?.search?.baseUrl === searchOwnBase(searchProviderOf(cfg)) ? undefined : cfg?.search?.baseUrl;
+  const urls = [qq.apiBaseUrl, qq.tokenBaseUrl, cfg?.openrouter?.baseUrl, searchBase, ...entryUrls].filter((u) => u !== undefined && u !== '');
   check('base_urls', urls.length === 0 || testMode);
   check('no_paid_pause', !facts.paidPaused);
   // Holds refuse an unlocked price anyway, so this only gives a clearer refusal at the console.

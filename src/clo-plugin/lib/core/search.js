@@ -1,11 +1,12 @@
 // The search step of the own runtime (docs/search-contract.md sections 5 and 6): query cleaning, the calls, their
-// settlement, and what the primary turn is told. It never posts anything: Sonar's text is material in the primary
-// turn's user message, and the reply goes through the exit like any other. Nothing here logs a query, a result or a
+// settlement, and what the primary turn is told. It never posts anything: the provider's text (Sonar's answer, or the
+// Search API's result titles and snippets) is material in the primary turn's user message, and the reply goes through
+// the exit like any other. Nothing here logs a query, a result or a
 // source name; the log keeps statuses, counts, times, HTTP statuses and figures.
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { findUrls } from './urls.js';
-import { searchMicros } from './providers/cost.js';
+import { searchMicros, searchRequestMicros } from './providers/cost.js';
 import { searchAdapter as defaultAdapter } from './providers/searchAdapter.js';
 import { SEARCH_CEILINGS, searchOfEffective } from './providers/searchRegistry.js';
 
@@ -124,7 +125,7 @@ const refusedAll = () => ({ status: 'refused', items: [{ status: 'refused' }], s
 export function createSearchStep({ client, ledger, policy, getEffective, log = () => {}, now = Date.now, secrets = () => [], beforeRetry = null }) {
   const adapter = client?.adapter ?? defaultAdapter;
 
-  // Material Sonar returned, as the turn may see it: refused when the text hits a local rule (decision D6), failed when
+  // Material the provider returned, as the turn may see it: refused when the text hits a local rule (decision D6), failed when
   // it carries a leak, and only the source names that pass the same checks.
   function materialOf(r, { rawIds, held }) {
     try {
@@ -150,12 +151,13 @@ export function createSearchStep({ client, ledger, policy, getEffective, log = (
 
   // Settles one call by its reservation, never by event: the reply's row is on the same event. Not sent: released. A
   // figure: settled at it (above the hold pauses search). No figure: unsettled, counted at the hold until it settles.
+  // A provider billed per request has no usage to read: a handled 200 settles at the locked price of one request.
   function settleCall(id, r, price) {
     if (r.kind === 'not_sent') {
       ledger.releaseSearch(id);
       return null;
     }
-    const known = searchMicros(r.usage, price);
+    const known = adapter.billing === 'per_request' ? searchRequestMicros(r, price) : searchMicros(r.usage, price);
     if (known) {
       ledger.settleSearch(id, { actualMicros: known.micros, source: known.source, model: r.usage?.model ?? null });
       return known.micros;

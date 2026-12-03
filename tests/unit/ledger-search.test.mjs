@@ -518,7 +518,8 @@ test('the snapshot status shows: on, the pause, today\'s count and spend', () =>
   h.ledger.settleSearch(c.id, { actualMicros: 3000, source: 'model.usage' });
   h.ledger.pauseSearch('key_limit');
   assert.deepEqual(h.ledger.searchSnapshot(), {
-    on: true, paused: 'key_limit', countToday: 1, perDay: 10, spentMicros: 3000, searchUsd: 2.1, keyDailyLimitUsd: 0.5, priceLocked: true,
+    on: true, provider: 'openrouter-sonar', keyReadable: true, capUsd: null, capPaused: null,
+    paused: 'key_limit', countToday: 1, perDay: 10, spentMicros: 3000, searchUsd: 2.1, keyDailyLimitUsd: 0.5, priceLocked: true,
   });
   const snap = h.store.statusSnapshot();
   assert.equal(snap.searchPaused, 'key_limit');

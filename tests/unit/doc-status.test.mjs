@@ -1056,7 +1056,8 @@ test('CLAUDE.md section 6 and DECISIONS.md record the decided search path, own r
   for (const item of ['“解除吧，按你的建议做”', '`SEARCH_RULES_RECORDED` 改成 true', '一次跑通的探测', '搜索还没有在真实 QQ 上跑过', '仍然只能由用户本人做']) assert.ok(lifted.includes(item), `the 2026-12-02 decision has ${item}`);
 
   // The gate the docs describe is the code's: recorded since the user's decision, and nothing says search ran through the bot.
-  assert.equal(SEARCH_RULES_RECORDED, true, 'the docs say the user lifted the refusal on 2026-12-02');
+  assert.equal(SEARCH_RULES_RECORDED['openrouter-sonar'], true, 'the docs say the user lifted the refusal on 2026-12-02');
+  assert.equal(SEARCH_RULES_RECORDED['perplexity-search'], false, 'the second provider is built offline only: no probe has run and the user has not decided');
   assert.match(read('src/cli/clo.mjs'), /search_rules: '这个版本没有记录搜索进入 live 的项目规则/, 'positive control: the console still explains the refusal a build without the rules gives');
   const CONTRACT = read('docs/search-contract.md');
   assert.match(CONTRACT, /`SEARCH_RULES_RECORDED`[^\n]*is true since 2026-12-02/);
@@ -1105,4 +1106,115 @@ test('the console and the notice draft are described as not run on real QQ, the 
   const stale = ['搜索还没做完', '名字沿用了还没做的搜索额度', '以后由 `clo search enable` 写', '**Not written yet**', 'Live checks (console step, not written)', '还没有写，现在只能手改配置打开', 'Still to write with their steps', '**Must be `none` in this build**'];
   assert.throws(() => assertGone(`${README}\n搜索还没做完`, stale, 'planted'), /still says/);
   for (const name of PUBLIC_DOCS) assertGone(read(name), stale, name);
+});
+
+// The second search provider (2026-12-03): decided, built offline only, never sent a request, refused in live. The docs
+// say so in every place that names it, and the figures in them are the code's.
+test('perplexity-search is described as offline only, live refused and its probe not run; the cap decision and the keys are recorded', async () => {
+  const { SEARCH_RULES_RECORDED, SEARCH_KEY_ENVS, SEARCH_PROBE_KEY_ENV, SEARCH_CAPS, SEARCH_LOCK_KEYS, SEARCH_MAX_RESULTS } = await import('../../src/clo-plugin/lib/core/providers/searchRegistry.js');
+  const probe = await import('../../src/tools/perplexity-probe.mjs');
+  const PX = 'perplexity-search';
+  const keyName = SEARCH_KEY_ENVS[PX];
+  const probeKey = SEARCH_PROBE_KEY_ENV[PX];
+  assert.deepEqual([keyName, probeKey], ['CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY'], 'the names the user chose');
+  // What the docs say is what the code has.
+  assert.equal(SEARCH_RULES_RECORDED[PX], false, 'the docs say live is refused');
+  assert.deepEqual(SEARCH_CAPS[PX], { keyReadable: false, hardCap: 'attested', billing: 'per_request' }, 'the docs say no Key read and an attested cap');
+  const book = JSON.parse(read('versions.lock.json')).models.priceBooks[PX];
+  assert.deepEqual({ usd: book.requestUsd, unverified: book.unverified, on: book.checkedOn }, { usd: 0.005, unverified: [], on: '2026-12-03' });
+  assert.equal(probe.PRICE_MICROS, 5000);
+  assert.equal(probe.MAX_CALLS * probe.PRICE_MICROS, 15000, 'the $0.015 bound in the docs');
+  assert.equal(SEARCH_MAX_RESULTS, 5);
+
+  const CLAUDE = read('CLAUDE.md');
+  const s4 = sectionOf(CLAUDE, '## 4. 配置与接入体验', '## 5. ');
+  const s6 = sectionOf(CLAUDE, '### 默认搜索方案', '### 搜索行为');
+  const s76 = sectionOf(CLAUDE, '### 7.6 记忆要求', '### 7.7 ');
+  const s82 = sectionOf(CLAUDE, '### 8.2 预算', '### 8.3 ');
+  for (const key of [keyName, probeKey]) assert.ok(CLAUDE.split('\n').some((l) => l.startsWith(`| \`${key}\` |`)), `section 4 lists ${key}`);
+  const keyRow = CLAUDE.split('\n').find((l) => l.startsWith(`| \`${keyName}\` |`));
+  for (const item of ['只做了离线实现', '不能 live', '`clo ack search-cap`', 'Gateway 永远拿不到它', '`CLO_SEARCH_API_KEY` 不给']) assert.ok(keyRow.includes(item), `the key row has ${item}`);
+  assert.match(s4, /`openrouter-sonar` 和 `perplexity-search` 都只在 own 运行时，同一时间只用一个；后者只做了离线实现，不能 live/);
+  for (const item of ['**第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，不能 live）：**', '`POST https://api.perplexity.ai/search`', '只有 `query` 和 `max_results`', `\`${keyName}\``, '不经过 OpenRouter', '不调用模型', '$0.005', '从不向它发 `/key` 请求', '`search_rules`', '`clo search enable --provider <接口> --confirm`', '写好了，没有跑过']) {
+    assert.ok(s6.includes(item), `section 6 has ${item}`);
+  }
+  assert.match(s76, /搜索接口是 `perplexity-search` 时，搜索词直接发给 Perplexity，不经过 OpenRouter/);
+  assert.match(s82, /\| 预付余额（Perplexity，搜索接口是 `perplexity-search` 时） \|[^\n]*余额 \$20、自动充值关闭、最低充值 \$10[^\n]*`clo ack search-cap perplexity-search`[^\n]*程序读不到余额/);
+  for (const item of ['搜索花费只是本地计数，没法对账', '出错时最多可能把声明的余额花完', '只有重新 `clo ack search-cap` 才解除', '这些只离线验证过']) assert.ok(s82.includes(item), `section 8.2 has ${item}`);
+
+  // The contract: its own section, the status row, and what binds the declaration.
+  const CONTRACT = read('docs/search-contract.md');
+  const s11 = CONTRACT.slice(CONTRACT.indexOf('## 11. Second provider: `perplexity-search` (implemented offline only, not run)'));
+  assert.ok(s11.length > 2000, 'positive control: the section was found');
+  assert.match(CONTRACT, /`SEARCH_RULES_RECORDED`[^\n]*for `perplexity-search` it is false/);
+  assert.match(CONTRACT, /\*\*No request has been sent to `api\.perplexity\.ai`; the probe has not been run with `--approve`; `clo mode live` refuses while it is the search provider\*\*/);
+  for (const item of ['body exactly `{ query: <one string>, max_results: 5 }`', `\`${keyName}\``, `\`${probeKey}\``, `\`models.locks.${SEARCH_LOCK_KEYS[PX]}\``, 'No `/key` request', '`clo ack search-cap perplexity-search --usd <balance> --prepaid-no-reload [--confirm]`', 'can be edited by hand; only the fingerprint in `clo.db` binds it', '`search_hard_cap` takes its place', "`SEARCH_RULES_RECORDED['perplexity-search']` is false", '**built and not run**', 'that an empty balance answers 402', 'This over-counts by $0.005', 'a fault could spend the whole balance', 'it is reported to the user as open']) {
+    assert.ok(s11.includes(item), `contract section 11 has ${item}`);
+  }
+  // The golden the contract names exists, so "unchanged" has something behind it.
+  assert.ok(existsSync(join(ROOT, 'tests/fixtures/provider-golden/sonar-search-body.json')), 'the Sonar body golden');
+
+  // README, DEPLOYMENT, own-runtime.
+  const searchSection = sectionOf(README, '### 联网搜索（只在新运行时）', '### 在线条件和重启');
+  for (const item of ['**第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，现在不能 live）：**', `\`${keyName}\``, 'clo search lock --provider perplexity-search --confirm-price', 'clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload', '**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。**', '`search_key_limit` 换成 `search_hard_cap`', '**付费探测（写好了，没有跑过）：**', `\`${probeKey}\``, '上限 $0.015', '会多算']) {
+    assert.ok(searchSection.includes(item), `README search section has ${item}`);
+  }
+  for (const key of [keyName, probeKey]) assert.ok(README.split('\n').some((l) => l.startsWith(`| \`${key}\` |`)), `README .env table lists ${key}`);
+  assert.match(README, /\| Perplexity（新运行时，搜索接口是 `perplexity-search` 时；只离线实现，没有发过真实请求） \| 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter \|[^\n]*没有核实它保留多久 \|/, 'a data-retention row of its own');
+  assert.match(README, /\| OpenRouter、Perplexity（新运行时打开搜索时） \| 检索词和一句固定的说明 \|/, 'positive control: the Sonar row stays');
+  assert.match(DEPLOYMENT, /\| own 上的第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API） \| \*\*未做\*\*。[^\n]*没有向 `api\.perplexity\.ai` 发过任何请求[^\n]*`search_rules`/);
+  assert.match(DEPLOYMENT, /\*\*Perplexity Search API 版本（`scripts\/perplexity-probe\.sh`，Windows 上 `scripts\\perplexity-probe\.ps1`）：写好了，没有跑过。\*\*/);
+  assert.match(OWN_DOC, /- \*\*第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，不能 live）：\*\*/);
+  assert.match(OWN_DOC, /\| 没有 \| `search-perplexity\.test\.mjs` \|[^\n]*只有 mock，真实接口没有跑过/);
+  for (const f of ['scripts/perplexity-probe.sh', 'scripts/perplexity-probe.ps1', 'src/tools/perplexity-probe.mjs', 'tests/e2e-own/search-perplexity.test.mjs']) assert.ok(existsSync(join(ROOT, f)), `${f} exists, as the docs say`);
+
+  // The notice: one paragraph per search provider, and the Sonar wording stays.
+  const notice = read('persona/group-notice.zh.md');
+  assert.match(notice, /- \*\*检索词发给谁（搜索接口是 `openrouter-sonar` 时）：\*\* 检索词经 OpenRouter 发给 Perplexity（模型 `perplexity\/sonar-pro`）/);
+  assert.match(notice, /- \*\*检索词发给谁（搜索接口是 `perplexity-search` 时）：\*\* 检索词直接发给 Perplexity 的搜索接口，不经过 OpenRouter，Perplexity 那边不调用模型[^\n]*这个接口还没有发过真实请求/);
+  assert.match(notice, /按在用的搜索接口留一段/);
+
+  // DECISIONS: the cap row is decided in the user's own words, and the status line is there.
+  const section = sectionOf(DECISIONS_TEXT(), '## 用户定的（2026-12-03，直连 Anthropic 和 Perplexity）', '## 待定（决策点 D）');
+  const capRow = section.split('\n').find((l) => l.startsWith('| Search API 的硬上限 |'));
+  for (const item of ['**定了：关闭了自动充值的预付余额', '“预付余额现在是20，自动充值关了，最低充值金是$10。”', '余额 $20，自动充值关闭，最低充值 $10', '这是用户的陈述，程序读不到余额', '`clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload`', '付费探测的金额还没有问用户']) {
+    assert.ok(capRow.includes(item), `the cap row has ${item}`);
+  }
+  assert.match(section, /\| 实现状态（2026-12-03，搜索直连） \| \*\*只离线实现，live 拒绝，探测没有跑。\*\*/);
+  assert.match(section, /\| 开发时定的，用户还没有确认（搜索直连） \|[^\n]*`clo search disable` 没有改/);
+  const undecided = ['| Search API 的硬上限 | **没有定。**', '现在还没有代码读它', '这要改代码，还没有改', '下面是用户的决定，都还没有实现或实测'];
+  assert.throws(() => assertGone(`${section}\n| Search API 的硬上限 | **没有定。** |`, undecided, 'planted'), /still says/, 'positive control: the old row is caught');
+  assertGone(section, undecided, 'DECISIONS');
+
+  // Nothing says it ran, went live or was verified. Positive control: a planted claim is caught.
+  const ran = ['在真实 Perplexity 上跑过', 'Perplexity 探测已运行', 'Perplexity 的付费探测跑通', '`perplexity-search` 已上线', '`perplexity-search` 可以 live', 'ran against real Perplexity', 'the Perplexity probe ran', '`perplexity-search` is live'];
+  assert.throws(() => assertGone(`${README}\nPerplexity 的付费探测跑通过一次。`, ran, 'README with a planted claim'), /still says/);
+  for (const name of [...PUBLIC_DOCS, 'CLAUDE.md', 'persona/group-notice.zh.md', '.env.example']) assertGone(read(name), ran, name);
+});
+
+// US-region pricing on Anthropic (the user's decision of 2026-12-03): priced at x1.1 and otherwise normal. The docs say
+// what the code does, and the old "pauses on US" wording is gone.
+test('the docs say US-only inference is priced at 1.1x without a pause, as cost.js does, and an unknown geo or fast mode still pauses', async () => {
+  const { computeMicros } = await import('../../src/clo-plugin/lib/core/providers/cost.js');
+  const price = { inputPerM: 4, outputPerM: 20 };
+  const usage = (over) => ({ input: 1000, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, geo: 'global', speed: 'standard', ...over });
+  assert.deepEqual(computeMicros(usage({ geo: 'us' }), price), { micros: 4400, source: 'computed', flags: [], notes: ['geo_us'] }, 'accepted: no flag, so nothing pauses');
+  assert.deepEqual(computeMicros(usage({ geo: null }), price).flags, ['geo_unknown'], 'positive control: an unreadable geo is still flagged');
+  assert.deepEqual(computeMicros(usage({ speed: 'fast' }), price).flags, ['speed_fast'], 'positive control: fast mode is still flagged');
+
+  const CLAUDE = read('CLAUDE.md');
+  const s6 = sectionOf(CLAUDE, '## 6. 模型接口与联网搜索', '### 默认搜索方案');
+  assert.match(s6, /响应明确写着走美国区（`usage\.inference_geo` 正好是 `us`）时按 1\.1 倍结算，算正常，不告警也不暂停/);
+  assert.match(s6, /Anthropic 上的预留也按 1\.1 倍算/);
+  assert.match(s6, /这一项读不到或是别的值，或者不是标准速度（快速模式、读不到）时，按更贵的价格结算，告警并暂停付费（`anthropic_price_unexpected`）/);
+  assert.match(s6, /美国区这条只在离线测试里验证过，真实响应里没有见过 `us`/);
+  assert.match(CONTRACT_DOC, /\| \| exactly `'us'` \| ×1\.1, note `geo_us`, no flag: accepted \(the user's decision of 2026-12-03\) \|/);
+  assert.match(CONTRACT_DOC, /`us` with fast mode pauses on `speed_fast` alone/);
+  assert.match(CONTRACT_DOC, /multiplies the reply, decision and search-decision holds by `GEO_US_MULTIPLIER`/);
+  assert.match(README, /响应明确写着走美国区时按 1\.1 倍结算，算正常，不告警也不暂停/);
+  const row = sectionOf(DECISIONS_TEXT(), '## 用户定的（2026-12-03，直连 Anthropic 和 Perplexity）', '## 待定（决策点 D）').split('\n').find((l) => l.startsWith('| 美国区价格 |'));
+  assert.match(row, /\*\*可以接受。\*\*.*代码已改（2026-12-03），只有离线测试.*预留也乘 1\.1.*这一点要用户确认/);
+  const stale = ["| | `'us'` | ×1.1, flag `geo_us` |", '响应显示走了美国区或快速模式，或者这两项读不到时', '响应显示走了美国区（价格 1.1 倍）或快速模式', '价格不在预期（美国区、快速模式，或者这两项读不到）'];
+  assert.throws(() => assertGone(`${CLAUDE}\n响应显示走了美国区或快速模式，或者这两项读不到时，按更贵的价格结算，告警并暂停付费。`, stale, 'planted'), /still says/, 'positive control: the old wording is caught');
+  for (const name of [...PUBLIC_DOCS, 'CLAUDE.md']) assertGone(read(name), stale, name);
 });

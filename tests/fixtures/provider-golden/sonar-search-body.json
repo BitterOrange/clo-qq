@@ -1,0 +1,12 @@
+{
+  "body": "{\"model\":\"perplexity/sonar-pro\",\"stream\":false,\"max_tokens\":600,\"usage\":{\"include\":true},\"messages\":[{\"role\":\"system\",\"content\":\"用简体中文简要回答这个检索问题，只写来源支持的事实，说明信息的时间。纯文本，不要 Markdown，不要网址。\"},{\"role\":\"user\",\"content\":\"F1 比赛 结果\"}]}",
+  "request": {
+    "url": "http://127.0.0.1:9/api/v1/chat/completions",
+    "method": "POST",
+    "headers": {
+      "Authorization": "Bearer GOLDEN-FAKE-KEY",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"model\":\"perplexity/sonar-pro\",\"stream\":false,\"max_tokens\":600,\"usage\":{\"include\":true},\"messages\":[{\"role\":\"system\",\"content\":\"用简体中文简要回答这个检索问题，只写来源支持的事实，说明信息的时间。纯文本，不要 Markdown，不要网址。\"},{\"role\":\"user\",\"content\":\"F1 比赛 结果\"}]}"
+  }
+}

@@ -456,19 +456,21 @@
 
 ## 用户定的（2026-12-03，直连 Anthropic 和 Perplexity）
 
-用户有了 Anthropic 的 API Key，也注册了 Perplexity API Platform，要把 own 运行时的对话改成直连 Anthropic，搜索改成直连 Perplexity。下面是用户的决定，都还没有实现或实测，状态以代码和后面的实测记录为准。
+用户有了 Anthropic 的 API Key，也注册了 Perplexity API Platform，要把 own 运行时的对话改成直连 Anthropic，搜索改成直连 Perplexity。下面是用户的决定。实现到哪一步见表里最后一行“实现状态”；搜索直连只做了离线实现，没有发过真实请求。状态以代码和后面的实测记录为准。
 
 | 事项 | 决定 |
 |---|---|
 | 搜索走哪条路 | **Perplexity 的 Search API（`POST https://api.perplexity.ai/search`），直连。** 它不调用模型、不生成答案，只返回网页结果（标题、网址、摘录、日期），答案由 Claude 读摘录后写。这替换 2026-11-17 搜索决定里“只经 OpenRouter 请求 `perplexity/sonar-pro`”这一条；OpenRouter 的搜索路径保留作回退。依据是 2026-12-03 读到的 Perplexity 文档：Sonar chat completions 在 2026-09-27 结束支持，请求被改写成 Agent API 请求；Agent API 自己选模型，费用数字是估算；Search API 每次成功请求固定 $0.005。这些只读过文档，没有发过请求 |
-| Search API 的硬上限 | **没有定。** 文档里没有按 Key 的限额和每日上限，只有预付余额加关闭自动充值。用户要先看 Perplexity API Platform 再定；定之前不写搜索直连的代码以外的东西，不做付费探测 |
+| Search API 的硬上限 | **定了：关闭了自动充值的预付余额，这是 Perplexity 那边唯一能拦住请求的东西。** 用户说的原话是：“预付余额现在是20，自动充值关了，最低充值金是$10。”也就是余额 $20，自动充值关闭，最低充值 $10。这是用户的陈述，程序读不到余额，也核实不了。文档里没有按 Key 的限额和每日上限，也没有读用量的接口，所以搜索花费只是本地计数，没法对账，出错时最多可能把余额花完；同一个 Perplexity 项目下的 Key 共用这份余额。做法仿照 Anthropic 的硬上限声明：`clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload`，绑定搜索 Key 的指纹，live 下拒绝，每次启动和用 Key 之前重新核对；Key 换了就不搜索（回答照常），只有重新声明才解除。充值或打开自动充值之后要重新声明，程序发现不了。付费探测的金额还没有问用户 |
 | Anthropic 工作区 | 用户说：能建非默认工作区，月度上限设了 $90，自动充值关闭，Key 已放进 `.env`。$90 高于文档示例的约 $20，出错的一天最多可能花到它 |
-| 美国区价格 | **可以接受。** 响应明确写着走美国区（价格 ×1.1）时按正常价格处理，不再暂停付费。读不到这一项、或是别的值，仍然暂停。这要改代码，还没有改 |
+| 美国区价格 | **可以接受。** 响应明确写着走美国区（价格 ×1.1）时按正常价格处理，不再暂停付费。读不到这一项、或是别的值，仍然暂停；快速模式照旧暂停。代码已改（2026-12-03），只有离线测试，真实响应里没有见过美国区。连带的一处用户没有说过：为了让“预留不低于结算”还成立，Anthropic 上的回复、判定和搜索判定的预留也乘 1.1，所以直连 Anthropic 时每次预留高一成。这一点要用户确认 |
 | Anthropic 付费探测 | **同意第 1 次，上限 $0.10。** 探测 Key 和机器人 Key 在同一个工作区（月度上限 $90）。项目规则要求探测 Key 放在另一个专用工作区，用户说“接受同一个工作区，直接跑”：探测在服务方那边的上限就是这个工作区的上限，不是 $0.10。这条放宽只针对探测 |
-| Perplexity 的 Key 叫什么 | `CLO_SEARCH_PERPLEXITY_API_KEY`，用户定的名字。和 `CLO_SEARCH_API_KEY`（OpenRouter 的搜索 Key）分开，这样 OpenRouter 的 Key 不会被发到 Perplexity。现在还没有代码读它 |
+| Perplexity 的 Key 叫什么 | `CLO_SEARCH_PERPLEXITY_API_KEY`，用户定的名字。和 `CLO_SEARCH_API_KEY`（OpenRouter 的搜索 Key）分开，这样 OpenRouter 的 Key 不会被发到 Perplexity。`clo start` 只在搜索接口是 `perplexity-search` 时把它交给可洛进程，那时不交 OpenRouter 的搜索 Key，反过来也一样。探测 Key 叫 `CLO_TEST_PERPLEXITY_API_KEY`，只有探测工具读 |
 | 一次切完还是分两次 | **一次切完。** 对话换 Anthropic 和搜索换 Perplexity 在同一个窗口里做，只重新告知一次。所以真正的切换要等搜索直连做好 |
 | 所在地 | 用户确认：本人、测试机和群成员都在 Anthropic 和 Perplexity 支持的地区内。项目不核验 |
 | Linux 上的探测脚本 | 加了 `scripts/q5-anthropic.sh`，因为真实测试在 Ubuntu 上做（见“Ubuntu 上做真实 QQ 测试”） |
+| 实现状态（2026-12-03，搜索直连） | **只离线实现，live 拒绝，探测没有跑。** 搜索接口 `perplexity-search` 写好了（`docs/search-contract.md` 第 11 节），只在模拟的 Perplexity 上测过，没有向 `api.perplexity.ai` 发过任何请求。它的“规则已记录”标记是 false，所以它打开时 `clo mode live` 拒绝（`search_rules`），要等付费探测跑过、用户决定之后再改。探测工具 `scripts/perplexity-probe.sh` 写好了，没有带 `--approve` 跑过，金额没有问过用户。`openrouter-sonar` 留着作回退，请求体、Key、限额检查和对账都没有变。对 Perplexity 的了解全部来自 2026-12-03 读的文档 |
+| 开发时定的，用户还没有确认（搜索直连） | ① 文档说 400、401、429 不收费，账本照样按 $0.005 计入（程序核实不了账单，现有代码只在确认没发出去时才释放预留），会多算。② `clo search disable` 没有改：live 下照样能关，不清除任何东西；用户说“换搜索接口算一次模型变更”时把关掉也算在内，现在的做法是下一次打开另一个接口时才拒绝和清理。③ 余额用完按文档是 402，真实的状态码没有见过，401、403 另记成 `key_rejected`，都由 owner 解除。④ 摘录是网页原文，命中本地规则时整次搜索按“不查”处理，可能比 Sonar 的汇总更常发生，探测会数。⑤ 声明的余额是声明当天的数，充值之后不会自动更新 |
 
 ## 待定（决策点 D）
 

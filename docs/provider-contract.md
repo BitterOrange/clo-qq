@@ -188,7 +188,7 @@ model = shortString(body.model)
 geo   = shortString(usage.inference_geo) ?? null   // never omitted
 speed = shortString(usage.speed) ?? null           // never omitted
 ```
-  **Unverified:** the response field names `usage.inference_geo` and `usage.speed`. If the real API omits them, every Anthropic settlement flags `geo_unknown`/`speed_unknown` and pauses. That fails safe, and the probe would show it at once.
+  **Unverified:** the response field names `usage.inference_geo` and `usage.speed`. If the real API omits them, every Anthropic settlement flags `geo_unknown`/`speed_unknown` and pauses. That fails safe, and the probe would show it at once. Only the exact value `'us'` is accepted as US-only inference (section 6).
   - A body with no `usage` gives `usage: null`, which is never free.
   - A count is a finite number at or above 0. An unreadable count is never read as 0, because `computeMicros` would then settle billed tokens below their hold for good, and nothing reconciles an Anthropic Key. The adapter maps:
     - `input_tokens` or `output_tokens` that is not a count: `input` or `output` is `null`. `computeMicros` then gives `null` and the row stays unsettled, counted at its hold.
@@ -257,7 +257,7 @@ createChatClient({ adapter, fetch = globalThis.fetch, getKey, getBaseUrl, log = 
 
 ```
 usageMicros(usage, price)        -> { micros, source: 'model.usage' | 'computed' } | null
-computeMicros(usage, price)      -> { micros, source: 'computed', flags: string[] } | null
+computeMicros(usage, price)      -> { micros, source: 'computed', flags: string[], notes?: string[] } | null
 settleMicros(usage, price, { kind, runtime }) -> { micros, source, flags } | null
 worstCaseMicros({ input, output }, price, { geoUs = true } = {}) -> micros   // throws without a usable price or counts
 GEO_US_MULTIPLIER = 1.1, FAST_MULTIPLIER = 2
@@ -288,12 +288,14 @@ GEO_US_MULTIPLIER = 1.1, FAST_MULTIPLIER = 2
 | | `null` while `cacheWrite > 0` | all of `cacheWrite` at the 1h rate, flag `cache_unsplit` |
 | | absent | `cacheWrite` at the five-minute rate, no flag |
 | `geo` | absent or `'global'` | standard |
-| | `'us'` | ×1.1, flag `geo_us` |
+| | exactly `'us'` | ×1.1, note `geo_us`, no flag: accepted (the user's decision of 2026-12-03) |
 | | `null` or any other value | ×1.1, flag `geo_unknown` |
 | `speed` | absent or `'standard'` | standard |
 | | `'fast'` | ×2, flag `speed_fast` |
 | | `null` or any other value | ×2, flag `speed_unknown` |
 
+- The result is `{ micros, source: 'computed', flags }`, plus `notes` when there is one. A flag means the figure is not a price the holds assume: the settlement sites pause paid work on any flag (`PRICE_PAUSE`) and raise `PRICE_ALERT`. A note only says how the figure was priced: nothing reads it to pause or alert. `geo_us` is the only note. So a response whose `usage.inference_geo` is exactly `us` settles at ×1.1 and is otherwise normal; a missing or unknown geo, and any speed other than `standard`, pause as before. `us` with fast mode pauses on `speed_fast` alone.
+- The holds follow: on kind `anthropic`, `ledger.holdMicros` multiplies the reply, decision and search-decision holds by `GEO_US_MULTIPLIER` (rounded up), so a US-only settlement of the same tokens never exceeds its hold, and `requiredHoldMicros` (the live check of one required reply against the cap) uses the same figure. Holds on OpenRouter are unchanged. The decision named settlement only; the 10% higher holds on Anthropic are a consequence reported to the user.
 - The multipliers stack and apply to every token class. **Unverified:** both points, though each choice only over-counts. The 2× fast rate is the documented Opus 5.5 figure and is applied to any model.
 - Rounding: up to the next micro, after a float sum is rounded to 1e-6 micro, so 4400.000000000001 is 4400.
 - Zero tokens, or an unusable usage or price, give `null`.
@@ -511,7 +513,7 @@ checkAnthropicModels({ fetch, baseUrl, key, ids, signal }) -> { ok, rows: [{ id,
 ## 11. Pauses, alerts, logs
 
 ### 11.1 Alerts
-- `PRICE_ALERT` (`price_unexpected`, detail `{flags}`).
+- `PRICE_ALERT` (`price_unexpected`, detail `{flags}`). Never raised for US-only inference alone, which is a note, not a flag (section 6).
 - `cost_above_computed` (K9 only).
 - `paid_paused` with `{reason}`, as today.
 
@@ -563,7 +565,7 @@ Seen once in the probe run of 2026-12-03 (three calls, all HTTP 200): Haiku 5.5 
 
 - That Haiku 5.5 accepts `thinking: {type: 'disabled'}` with `output_config.effort: 'low'` and `output_config.format`.
 - Whether Opus 5.5 at effort low leaves text within `max_tokens` 3000, given that thinking counts toward it.
-- The usage field names `inference_geo` and `speed`, and the workspace default geo.
+- The usage field names `inference_geo` and `speed`, and the workspace default geo. The value `us` has never been seen: the accepted-US path is offline tests only.
 - Whether `cache_read_input_tokens` and `cache_creation_input_tokens` are ever absent or `null`, and that the `cache_creation` leaves sum to `cache_creation_input_tokens`.
 - That `body.model` echoes the bare id.
 - The error shapes for exhausted credits, spend limits and region or permission 403s, and where `enforced_spend_limit_reached` sits.

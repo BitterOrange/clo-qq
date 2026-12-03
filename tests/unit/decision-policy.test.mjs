@@ -983,7 +983,7 @@ test('anthropic: a decision cut at max_tokens with broken JSON is a skip settled
   assert.deepEqual({ i: b.invalid, m: b.actualMicros, s: b.costSource }, { i: 'json', m: HAIKU_MICROS, s: 'computed' });
 });
 
-test('anthropic: unreadable usage prices nothing, so the hold stays counted; US-only inference is priced 1.1x and flagged', async () => {
+test('anthropic: unreadable usage prices nothing, so the hold stays counted; US-only inference is priced 1.1x with no flag, fast mode is flagged', async () => {
   for (const usage of [undefined, haikuUsage({ input_tokens: 'x' }), haikuUsage({ output_tokens: null })]) {
     const body = haikuMessage(answer());
     if (usage === undefined) delete body.usage;
@@ -994,7 +994,11 @@ test('anthropic: unreadable usage prices nothing, so the hold stays counted; US-
   }
   const us = await ask(kindDecider('anthropic', { respond: () => jsonResponse(haikuMessage(answer(), { usage: haikuUsage({ inference_geo: 'us' }) })) }));
   assert.equal(us.actualMicros, 121);
-  assert.deepEqual(us.costFlags, ['geo_us']);
+  assert.deepEqual(us.costFlags, [], 'US-only is accepted: nothing for the gate to pause on');
+  const fast = await ask(kindDecider('anthropic', { respond: () => jsonResponse(haikuMessage(answer(), { usage: haikuUsage({ speed: 'fast' }) })) }));
+  assert.deepEqual({ m: fast.actualMicros, f: fast.costFlags }, { m: HAIKU_MICROS * 2, f: ['speed_fast'] }, 'control: a price that is not accepted still carries its flag');
+  const unknown = await ask(kindDecider('anthropic', { respond: () => jsonResponse(haikuMessage(answer(), { usage: haikuUsage({ inference_geo: 'eu' }) })) }));
+  assert.deepEqual({ m: unknown.actualMicros, f: unknown.costFlags }, { m: 121, f: ['geo_unknown'] });
   const plain = await ask(kindDecider('anthropic'));
   assert.deepEqual({ m: plain.actualMicros, f: plain.costFlags }, { m: HAIKU_MICROS, f: [] }, 'positive control');
 });
@@ -1102,7 +1106,7 @@ function anthropicGate(respond) {
   return { h, box };
 }
 
-test('through the own gate on anthropic: a decision settles computed from its tokens, and US-only inference pauses paid work', async () => {
+test('through the own gate on anthropic: a decision settles computed from its tokens; US-only inference settles at 1.1x and pauses nothing, fast mode pauses paid work', async () => {
   const { h, box } = anthropicGate(() => jsonResponse(haikuMessage(answer({ action: 'skip' }))));
   const a = await h.sendAndFlush(h.event({ text: '第一条普通消息' }));
   assert.equal(h.state(a), 'skipped:decision_skip');
@@ -1114,8 +1118,17 @@ test('through the own gate on anthropic: a decision settles computed from its to
   box.respond = () => jsonResponse(haikuMessage(answer({ action: 'skip' }), { usage: haikuUsage({ inference_geo: 'us' }) }));
   const b = await h.sendAndFlush(h.event({ text: '第二条普通消息' }));
   const usRow = h.reservations(b).find((r) => r.category === 'decision');
-  assert.deepEqual({ s: usRow.status, m: usRow.actual_micros, src: usRow.source }, { s: 'settled', m: 121, src: 'computed' }, 'still settled, at the dearer figure');
-  assert.equal(h.store.getControl('paid_paused'), 'anthropic_price_unexpected');
+  assert.deepEqual({ s: usRow.status, m: usRow.actual_micros, src: usRow.source }, { s: 'settled', m: 121, src: 'computed' }, 'settled at the dearer figure');
+  assert.ok(usRow.actual_micros <= usRow.held_micros, 'the hold on Anthropic covers the US-only rate');
+  assert.equal(h.store.getControl('paid_paused'), null, 'US-only pricing is accepted: no pause');
+  assert.equal(h.store.listAlerts().some((x) => x.kind === 'price_unexpected'), false, 'and no alert');
+
+  h.advance(9 * 60000);
+  box.respond = () => jsonResponse(haikuMessage(answer({ action: 'skip' }), { usage: haikuUsage({ speed: 'fast' }) }));
+  const c = await h.sendAndFlush(h.event({ text: '第三条普通消息' }));
+  const fastRow = h.reservations(c).find((r) => r.category === 'decision');
+  assert.deepEqual({ s: fastRow.status, m: fastRow.actual_micros, src: fastRow.source }, { s: 'settled', m: HAIKU_MICROS * 2, src: 'computed' }, 'still settled, at the dearer figure');
+  assert.equal(h.store.getControl('paid_paused'), 'anthropic_price_unexpected', 'positive control: a price that is not accepted pauses');
   assert.ok(h.store.listAlerts().some((x) => x.kind === 'price_unexpected'));
   await h.close();
 });

@@ -218,6 +218,34 @@ test('search: start gives the bot the search Key as CLO_SEARCH_KEY only while se
   assert.equal(on.env.OPENROUTER_API_KEY, FAKE_KEY);
   for (const k of ['CLO_SEARCH_API_KEY', 'PERPLEXITY_API_KEY']) assert.equal(on.env[k], undefined, k);
   assert.deepEqual(effectiveOf(s.root).search?.provider, 'openrouter-sonar', 'start applied the search block');
+  assert.equal(on.env.CLO_SEARCH_KEY_PROVIDER, 'openrouter-sonar', 'with the name of the provider the Key belongs to');
+
+  // The second search provider: only its own Key is handed over, with its name, and the OpenRouter search Key stays
+  // behind. What `clo search enable --provider perplexity-search` records is written here by hand.
+  const PPLX_VALUE = 'pplx-FAKE-SEARCH-KEY-FOR-TEST';
+  appendFileSync(join(s.root, '.env'), `CLO_SEARCH_PERPLEXITY_API_KEY=${PPLX_VALUE}\nCLO_TEST_PERPLEXITY_API_KEY=pplx-FAKE-PROBE-KEY-FOR-TEST\n`);
+  const px = configOf(s.root);
+  px.searchProvider = 'perplexity-search';
+  px.acks = { ...px.acks, search: { provider: 'perplexity-search', at: '2026-12-03T00:00:00.000Z' } };
+  px.search = { ...px.search, baseUrl: 'http://127.0.0.1:9' };
+  writeFileSync(cfgFile, JSON.stringify(px, null, 2));
+  const handPx = await s.run(['start']);
+  assert.notEqual(handPx.code, 0, 'a hand edit to the other search provider is refused before any process');
+  assert.match(`${handPx.out}${handPx.err}`, /换搜索接口算一次模型变更/);
+  withDb(s.root, (store) => store.setControl('search_enabled', 'perplexity-search', 'test'));
+  rmSync(report, { force: true });
+  const startedPx = await s.run(['start']);
+  assert.equal(startedPx.code, 0, `${startedPx.out}${startedPx.err}`);
+  assert.ok(!`${startedPx.out}${startedPx.err}`.includes(PPLX_VALUE), 'printed the Perplexity Key');
+  const onPx = await fakeBot(s.root);
+  assert.equal((await s.run(['stop'])).code, 0);
+  assert.equal(onPx.env.CLO_SEARCH_KEY, PPLX_VALUE, 'the Perplexity Key, under the one child name');
+  assert.equal(onPx.env.CLO_SEARCH_KEY_PROVIDER, 'perplexity-search');
+  assert.ok(!Object.values(onPx.env).includes(SEARCH_VALUE), 'the OpenRouter search Key is not handed over then');
+  assert.ok(!Object.values(onPx.env).includes('pplx-FAKE-PROBE-KEY-FOR-TEST'), 'the probe Key never is');
+  for (const k of ['CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY', 'CLO_SEARCH_API_KEY', 'PERPLEXITY_API_KEY']) assert.equal(onPx.env[k], undefined, k);
+  assert.equal(onPx.env.OPENROUTER_API_KEY, FAKE_KEY, 'control: the chat Key still passes');
+  assert.equal(effectiveOf(s.root).search?.provider, 'perplexity-search');
 });
 
 test('start, status, second start, stop under own: private Node, allowlisted env, no port, own PID only', { timeout: 120000 }, async () => {

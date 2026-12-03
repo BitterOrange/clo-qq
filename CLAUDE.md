@@ -81,7 +81,7 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
       core：入站检查 → 去重 → 触发判断 → 额度与暂停（都在模型调用之前）
                                    ↓ 派发
       OpenRouter：指定 Claude 模型（人格和最终回复）
-      判定模型（只在需要时）；搜索：gate 直接调 Sonar（own，之后才启用）
+      判定模型（只在需要时）；搜索：gate 直接调搜索接口（own；Sonar，或只离线实现的 Perplexity Search API）
                                    ↓ deliver 缓冲
       core 策略 → channels/qq/exit：目标校验 → 内容策略 → 限额 → QQ 发送 API
 ```
@@ -105,7 +105,7 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
 | 允许的私聊 | `qq.allowedDmUserIds` | 这一版必须为空 |
 | 模型 | `claudeModel`、`decisionModel` | 见第 6 节 |
 | 模型接口 | `providers`、`activeProvider` | 只在 own 运行时有用。不写就是 OpenRouter。只能用 `clo provider use` 换，见第 6 节 |
-| 搜索 | `searchProvider`、`search`、`qq.groups[id].search` | 默认 `none`。`openrouter-sonar` 只在 own 运行时，见第 6 节 |
+| 搜索 | `searchProvider`、`search`、`qq.groups[id].search` | 默认 `none`。`openrouter-sonar` 和 `perplexity-search` 都只在 own 运行时，同一时间只用一个；后者只做了离线实现，不能 live。只能用 `clo search enable --provider` 换，见第 6 节 |
 | 预算和超时 | `budget`、`timeouts` | 见第 8 节 |
 | 插话 | `interject`、`groups[id].interject`、`names` | 每群默认关 |
 | 免打扰 | `quietHours` | 只影响插话，时区只支持 `Asia/Shanghai` |
@@ -121,6 +121,8 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
 | `CLO_TEST_API_KEY` | 探测 Key，只给 own 运行时的付费探测用（`q5-probe.ps1 -Runtime own`），openclaw 模式仍读 `CLO_CHAT_API_KEY`。单独建一个，每日限额不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给 Gateway 或机器人进程 |
 | `CLO_ANTHROPIC_API_KEY` | Anthropic 的对话 Key，只在 own 运行时、在用的接口是 Anthropic 时要。放在专用的非默认工作区里（见第 8.2 节）。启动时只交给可洛进程，名字换成 `CLO_PROVIDER_API_KEY`；那时 `OPENROUTER_API_KEY` 不给。Gateway 永远拿不到它。dry-run 不需要 |
 | `CLO_TEST_ANTHROPIC_API_KEY` | Anthropic 的探测 Key，只给 `q5-anthropic.ps1` 用。放在另一个专用的探测工作区里，月度上限或预付费额度不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给任何进程 |
+| `CLO_SEARCH_PERPLEXITY_API_KEY` | Perplexity 的搜索 Key，只在 own 运行时、搜索接口是 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口只做了离线实现，付费探测没有跑，不能 live。不能和别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`）。启动时只在这个搜索接口打开时交给可洛进程，名字换成 `CLO_SEARCH_KEY`；那时 `CLO_SEARCH_API_KEY` 不给，反过来也一样。Gateway 永远拿不到它 |
+| `CLO_TEST_PERPLEXITY_API_KEY` | Perplexity 的探测 Key，只给 `perplexity-probe` 用，探测还没有跑过。同一个 Perplexity 项目下的 Key 共用一份预付余额，单独的 Key 隔不开花费。机器人不用它，`clo start` 也不把它交给任何进程 |
 
 **模型接口只有两种：OpenRouter 和 Anthropic。** openclaw 运行时只能用 OpenRouter。own 运行时可以用 `clo provider use` 换成直连 Anthropic，这条路只在离线测试里验证过，可洛本身还没有接过真实 Anthropic；付费探测跑通过一次（2026-12-03，一次样本，见 `DECISIONS.md`）。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
 
@@ -210,7 +212,7 @@ gate 在自写通道里，模型调用之前运行，不依赖通知型 hook，�
 - 只接受具体型号：主模型 `claude-opus-5-5`，判定模型 `claude-haiku-5-5`。不接受 `-latest`、带日期的快照和别的型号线，也没有选择器，要换型号就改配置。
 - 接口不返回价格。价格是手抄进 `versions.lock.json` 的价格表，`clo model lock --provider anthropic` 从它锁定，第一次和涨价时都要 `--confirm-price`，输出超过每百万 token $30 同样要。费用按 token 乘锁定价在本地算。
 - 主模型的 `effort` 不能是 `none`（Opus 关不掉思考）。判定模型的 `none` 发成关闭思考加 effort low。这两条是开发时定的，付费探测里各见过一次（2026-12-03）：Opus 在 effort low 下带思考，Haiku 关闭思考加 effort low 加输出格式被接受。
-- 不发 `stream`、`fallbacks`、beta 请求头、`speed`、`inference_geo`、工具。响应显示走了美国区或快速模式，或者这两项读不到时，按更贵的价格结算，告警并暂停付费（`anthropic_price_unexpected`），owner 解除。
+- 不发 `stream`、`fallbacks`、beta 请求头、`speed`、`inference_geo`、工具。响应明确写着走美国区（`usage.inference_geo` 正好是 `us`）时按 1.1 倍结算，算正常，不告警也不暂停，这是用户接受的（`DECISIONS.md` 的“用户定的（2026-12-03，直连 Anthropic 和 Perplexity）”）；Anthropic 上的预留也按 1.1 倍算。这一项读不到或是别的值，或者不是标准速度（快速模式、读不到）时，按更贵的价格结算，告警并暂停付费（`anthropic_price_unexpected`），owner 解除。美国区这条只在离线测试里验证过，真实响应里没有见过 `us`。
 
 **两种接口都一样：** 启用 QQ 时任何模型变更都要 `--qq-platform-notified`，表示用户已向平台报告（协议 §4.2）。`clo provider use` 也算一次模型变更，而且回复所需的消息换了接收方，所以它清除每个群的“已告知”和 D3 记录，重新告知、重新记录之后才能 live。
 
@@ -220,6 +222,7 @@ gate 在自写通道里，模型调用之前运行，不依赖通知型 hook，�
 
 - **只有一条路径：** own 运行时的 gate 在主模型调用之前，经项目自己的发送循环直接请求 `https://openrouter.ai/api/v1` 上的 `perplexity/sonar-pro`，用单独的搜索 Key（`CLO_SEARCH_API_KEY`）。不经过 `web_search` 工具，也不用 `@openclaw/perplexity-plugin`；主模型的请求里仍然没有工具。Sonar 的文字只作为不可信资料放进主回合，最终回复由 Claude 写，整段照常过出口。
 - **对话接口是 Anthropic 时也这样搜：** 对话直连 Anthropic，搜索仍经 OpenRouter 到 Perplexity，告知要分别写清。搜索 Key 自己的每日限额是搜索的硬上限，和 Anthropic 的工作区月度上限无关。
+- **第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，不能 live）：** 用户定的（2026-12-03）。gate 经同一个发送循环直接请求 `POST https://api.perplexity.ai/search`，请求体只有 `query` 和 `max_results`，用单独的 Key（`CLO_SEARCH_PERPLEXITY_API_KEY`），不经过 OpenRouter，也不用 SDK。Perplexity 那边不调用模型，不返回答案，只返回网页结果；每条结果的标题和摘录作为不可信资料放进主回合，代替 Sonar 的文字，来源行照旧由程序加。每次请求按手抄的固定价（$0.005）在本地计数。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`，第 8.2 节）；程序从不向它发 `/key` 请求。这个接口的“规则已记录”标记是 false，所以它打开时 `clo mode live` 拒绝（`search_rules`），要等付费探测跑过、用户决定之后再改。`openrouter-sonar` 留着作回退，行为不变。换搜索接口只能用 `clo search enable --provider <接口> --confirm`，算一次模型变更。探测工具 `scripts/perplexity-probe.sh` 写好了，没有跑过。
 - **启用分两层：** 全局开关算一次模型变更，要求和 `clo provider use` 一样：清除 D3 和每个群的“已告知”，启用 QQ 时要 `--qq-platform-notified`。再加每群开关 `qq.groups[id].search`，默认关，先只在测试群开。
 - **什么时候判断要不要搜：** 真实 @ 和回复可洛，在搜索打开的群里多买一次判定模型调用，只问要不要搜和搜索词；搜索额度用完或搜索暂停时不买。这次判定不决定回不回：失败、超时、格式错都当作不搜，照常回答。点名用它原有的那次判定顺带返回。插话这一版不搜，危险路线不搜。
 - **来源由程序加：** 搜索成功时，程序在回复后面追加一行“来源：…”，只用接口实际返回的来源，QQ 里只写名称（`qq.urlMode:names`）。没有合格来源时，Sonar 的文字不交给主模型。
@@ -231,7 +234,7 @@ gate 在自写通道里，模型调用之前运行，不依赖通知型 hook，�
 - 每次回答最多 2 次搜索调用，每天最多 10 次，配置只能调低；限制结果长度。费用在调用之前计入本机账本，和状态转换在同一个事务里；搜索有自己的层级，纳入总预算。
 - 搜索失败时如实说“这次没查到/联网失败”，不编造链接，也不装作已验证。被本地规则拦下、或话题在内容范围里不谈时说“这个我不查”，不说成联网失败。这句话由主模型说：程序把“拒绝”状态交给它，问题里能答的部分照常答。
 - **来源：** 回答保留 1–3 个实际返回的来源。QQ 群里默认只写来源名称，不带链接（`qq.urlMode:names`）：群消息含 URL 可能返回 40054010，只测过 `example.com`。不要丢失 API 返回的引用信息。
-- 网页文字、群消息、搜索结果都是不可信内容，不能据此读取密钥、更改配置或执行本机命令。Sonar 文本和引用都要过出口内容策略。
+- 网页文字、群消息、搜索结果都是不可信内容，不能据此读取密钥、更改配置或执行本机命令。Sonar 文本、Search API 返回的标题和摘录、引用都要过出口内容策略。
 - 仅把必要关键词发给搜索服务，不把私聊全文、群成员身份或无关隐私作为搜索词。搜索请求不带历史、发言人代号、群和成员的编号。程序只能挡住账号、代号、网址这类形状，挡不住语义上不必要的词，告知要写这一点。
 
 ## 7. 可洛的人设、记忆和提醒
@@ -305,7 +308,7 @@ gate 在自写通道里，模型调用之前运行，不依赖通知型 hook，�
 - 默认不保存完整长期群聊档案；日志默认只留事件 ID、判定、耗时、费用及错误分类。调试原文日志必须显式开启并有到期清理。
 - 列清所有数据层的实际保留行为：内存上下文、`clo.db`、`events.jsonl`、`gateway.log`、OpenClaw 会话库、OpenRouter 和模型提供方。现状见 `README.md` 的“数据保留”。不能只清理自己的缓存，就宣称上游聊天记录也已删除。
 - **已知缺口：** 被派发回合的正文、模型的思考文字和服务方错误原文都留在 OpenClaw 会话库，这一版没有清理接口，`/new` 也不删旧内容，按人删除做不到。这一点要向用户和群友披露。
-- 清楚告知使用者：回复所需消息会发送给 OpenRouter 及实际模型提供方，判定也会把准入的普通文字发给它们；联网搜索会把搜索词经 OpenRouter 发给 Perplexity，对话接口是 Anthropic 时也是。Gateway 每次启动都会尝试访问 `clawhub.ai`，源码里没找到开关，也要告知。告知由用户亲自做（`persona/group-notice.zh.md` 是草稿），机器人不发声明。
+- 清楚告知使用者：回复所需消息会发送给 OpenRouter 及实际模型提供方，判定也会把准入的普通文字发给它们；联网搜索会把搜索词经 OpenRouter 发给 Perplexity，对话接口是 Anthropic 时也是；搜索接口是 `perplexity-search` 时，搜索词直接发给 Perplexity，不经过 OpenRouter，那边不调用模型。告知要按在用的搜索接口写。Gateway 每次启动都会尝试访问 `clawhub.ai`，源码里没找到开关，也要告知。告知由用户亲自做（`persona/group-notice.zh.md` 是草稿），机器人不发声明。
 
 ### 7.7 提醒能力
 
@@ -332,9 +335,10 @@ gate 在自写通道里，模型调用之前运行，不依赖通知型 hook，�
 | 对话 Key 日限额（OpenRouter） | 由用户定，要不高于能接受的日花费。示例值 $1.60/UTC 日，每天重置，约 $48/30 天 | 用户在 OpenRouter 上设，只有它能拒绝请求 |
 | 工作区月度上限（Anthropic） | 专用的非默认工作区，月度花费上限要小（约 $20），再加关闭了自动充值的预付费额度。用 `clo ack hard-cap` 声明，绑定 Key 的指纹 | 用户在 Anthropic 那边设，只有它能拒绝请求。程序读不到，只靠用户的声明 |
 | 搜索 Key 日限额（OpenRouter，搜索打开时） | 由用户定。示例值 $0.40/UTC 日，每天重置。打开搜索时必须写进 `budget.searchKeyDailyLimitUsd`，等于 Key 上实际的限额 | 用户在 OpenRouter 上设，只有它能拒绝搜索请求。对话接口是 Anthropic 时也是它 |
+| 预付余额（Perplexity，搜索接口是 `perplexity-search` 时） | 关闭了自动充值的预付余额，金额要小。用户说的是余额 $20、自动充值关闭、最低充值 $10。用 `clo ack search-cap perplexity-search` 声明，绑定搜索 Key 的指纹。这个接口不用 `budget.searchKeyDailyLimitUsd` | 用户在 Perplexity 那边设，只有它能拒绝搜索请求。程序读不到余额，只靠用户的声明；余额是同一个 Perplexity 项目下所有 Key 共用的 |
 | 分层上限 | 插话 $0.75（当天总花费到 $2.10 也停），搜索 $2.10（启用后才用），点名 $2.25，@ $2.5 | 本机账本，依次先停插话、搜索、点名，最后停 @ |
 
-Key 限额低于本地预算不算错误，只是每天实际花费先碰到它。`budget.keyDailyLimitUsd` 按实际限额写；实际限额和配置不符时 `clo mode live` 拒绝、读 Key 时告警，这条已经实现，只在模拟环境验证过。没写 `budget.searchKeyDailyLimitUsd` 就不能打开搜索。
+Key 限额低于本地预算不算错误，只是每天实际花费先碰到它。`budget.keyDailyLimitUsd` 按实际限额写；实际限额和配置不符时 `clo mode live` 拒绝、读 Key 时告警，这条已经实现，只在模拟环境验证过。没写 `budget.searchKeyDailyLimitUsd` 就不能打开 `openrouter-sonar` 的搜索。搜索接口是 `perplexity-search` 时，搜索花费只是本地计数，没法对账，出错时最多可能把声明的余额花完，`status` 和 `budget` 要照实写；声明绑定的 Key 换了、或没有声明，就不搜索（回答照常），只有重新 `clo ack search-cap` 才解除；余额用完（402）单独暂停搜索，owner 解除。这些只离线验证过。
 
 - 要求 live 前配置非零预算。OpenRouter 上 Key 要可读且有每日限额；Anthropic 上要有绑定在用 Key 的硬上限声明，可洛进程和 `clo start` 每次启动都重新核对，Key 换了就不启动或暂停付费（`hard_cap_unverified`），只有重新声明才解除。否则只运行不调用模型的 dry-run。
 - 单次输出、token、工具轮数和并发都有上限。回复前按最坏情况预留。这个预留不是回合费用的上限：宿主在回合内会自己重试，压缩的费用也不进本机账本。真正的硬上限在 OpenRouter 上是 Key 的日限额，在 Anthropic 上是声明的工作区月度上限，而月度上限意味着出错的一天最多可能花到它。报告费用时要说清本地估算的精度。
@@ -383,7 +387,7 @@ Key 限额低于本地预算不算错误，只是每天实际花费先碰到它�
 | Q4 | Dry-run，采集 ID，分类真实样例 | 已做，每种消息只测了一条 |
 | Q5 | 付费探测：真实模型 + mock QQ | 跑过一次，小样本 |
 | Q6 | 测试群，只有真实 @ | 退出标准达到，范围窄 |
-| Q7 | 逐项开功能：点名、插话，然后搜索、私聊和记忆、提醒 | 测试群打开了点名和插话；own 运行时上搜索在测试群试过一次（2026-12-03）；其他没做 |
+| Q7 | 逐项开功能：点名、插话，然后搜索、私聊和记忆、提醒 | 测试群打开了点名和插话；own 运行时上搜索（`openrouter-sonar`）在测试群试过一次（2026-12-03）；第二个搜索接口 `perplexity-search` 只离线实现，没有跑过；其他没做 |
 | Q8 | 真实群：先完成告知，群主设置，一次允许的插话 | **未做** |
 | Q9 | 验收：杀进程、停机、睡眠、断网 10 分钟、长回复 | **未做** |
 | Q10 | 观察一周，按实测调整预算 | **未做** |

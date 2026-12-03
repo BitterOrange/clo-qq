@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs';
 import { providerOfConfig, providerOfEffective, runtimeOf } from '../clo-plugin/lib/core/config.js';
 import { hardCapPauseKey } from '../clo-plugin/lib/core/providers/registry.js';
+import { SEARCH_CAP_PAUSE, searchCapAckProblems, searchCapsOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { isQuietHours, shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
 import { maskId, readConfig, readEffective } from './common.mjs';
@@ -79,9 +80,18 @@ export function collectStatus(ctx) {
   report.budget = effective?.budget ?? null;
   // Search as the running process reads it: on only when the effective file carries the block (own runtime only).
   const search = effective?.search ?? null;
+  // attested: the provider's Key cannot be read, so the cap is the owner's declared prepaid balance (capUsd, null while
+  // undeclared) and the spend is a local count. capPaused: that provider's cap pause.
+  const attested = searchCapsOf(search?.provider)?.hardCap === 'attested';
   report.search = search
-    ? { on: true, perDay: search.perDay, priceLocked: Boolean(search.price), keyDailyLimitUsd: effective.budget?.searchKeyDailyLimitUsd ?? null, groupsOn: Object.values(effective.qq?.groups ?? {}).filter((g) => g.search === true).length }
+    ? {
+      on: true, provider: search.provider, perDay: search.perDay, priceLocked: Boolean(search.price), keyDailyLimitUsd: effective.budget?.searchKeyDailyLimitUsd ?? null,
+      groupsOn: Object.values(effective.qq?.groups ?? {}).filter((g) => g.search === true).length,
+      attested, capUsd: attested && searchCapAckProblems(search.hardCap).length === 0 ? search.hardCap.usd : null, capPaused: null,
+    }
     : { on: false };
+  // From the snapshot, which reads it for the provider the console turned on (search_enabled).
+  if (attested) report.search.capPaused = report.db?.searchCapPaused ?? null;
   return report;
 }
 
@@ -140,8 +150,19 @@ export function formatStatus(s) {
   if (sr.on || d.searchPaused || (d.spendToday.search ?? 0) > 0) {
     const count = sr.on ? `${d.searchCountToday ?? 0}/${sr.perDay} 次` : `${d.searchCountToday ?? 0} 次`;
     const price = sr.on && !sr.priceLocked ? '；价格还没锁定（clo search lock），不会搜索' : '';
-    const key = sr.on ? `；搜索 Key 日限额（配置）$${sr.keyDailyLimitUsd}，只有它能拒绝请求` : '';
-    lines.push(`搜索：${sr.on ? `打开（${sr.groupsOn} 个群）` : '关闭'}；今日 ${count}，花费 ${us(d.spendToday.search ?? 0)}${b ? `（当天总花费到 $${b.searchUsd} 停）` : ''}；搜索暂停：${d.searchPaused ?? '否'}${price}${key}`);
+    if (sr.on && sr.attested) {
+      const cap = sr.capUsd === null ? '硬上限还没有声明（clo ack search-cap）' : `硬上限：你声明的预付余额 $${sr.capUsd}（声明时的数，不是现在的余额）`;
+      lines.push(`搜索：打开（${sr.provider}，${sr.groupsOn} 个群）；今日 ${count}，搜索花费（本地计数） ${us(d.spendToday.search ?? 0)}${b ? `（当天总花费到 $${b.searchUsd} 停）` : ''}；搜索暂停：${d.searchPaused ?? (sr.capPaused ? SEARCH_CAP_PAUSE : '否')}${price}；${cap}。这个接口没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，没法对账，出错时最多可能把余额花完`);
+      if (sr.capPaused) {
+        const why = sr.capPaused === 'search_rules'
+          ? '这个搜索接口进入 live 的项目规则还没有记录（付费探测没有跑，用户还没有决定）'
+          : '声明的硬上限和进程用的搜索 Key 对不上，或声明不完整';
+        lines.push(`搜索硬上限未核实：${sr.provider} 的搜索已暂停（${sr.capPaused}），回答照常，只是不搜索。${why}。只有在 dry-run、进程停止时重新 clo ack search-cap ${sr.provider} 才解除。`);
+      }
+    } else {
+      const key = sr.on ? `；搜索 Key 日限额（配置）$${sr.keyDailyLimitUsd}，只有它能拒绝请求` : '';
+      lines.push(`搜索：${sr.on ? `打开（${sr.groupsOn} 个群）` : '关闭'}；今日 ${count}，花费 ${us(d.spendToday.search ?? 0)}${b ? `（当天总花费到 $${b.searchUsd} 停）` : ''}；搜索暂停：${d.searchPaused ?? '否'}${price}${key}`);
+    }
   }
   // ref_key is null both when ref_idx is missing and when it is not a string. Only exit_post's refState tells them apart.
   lines.push(`未结算：${d.unsettled} 笔，${us(d.unsettledMicros)}；发送结果不确定：${d.sendsUncertain} 条；bot_refs：${d.botRefsSeen}（已发送但没有可用 ref_idx：${d.sendsNoRef} 条）；今日按内容类别跳过：${d.skipClassToday}`);

@@ -40,7 +40,7 @@ test('.env.example holds placeholders only, under the current names', () => {
     assert.match(line, /^[A-Z_]+=$/, 'a value in .env.example');
     names.push(line.slice(0, -1));
   }
-  assert.deepEqual(names, ['CLO_QQ_APP_ID', 'CLO_QQ_APP_SECRET', 'CLO_CHAT_API_KEY', 'CLO_SEARCH_API_KEY', 'CLO_TEST_API_KEY', 'CLO_ANTHROPIC_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY']);
+  assert.deepEqual(names, ['CLO_QQ_APP_ID', 'CLO_QQ_APP_SECRET', 'CLO_CHAT_API_KEY', 'CLO_SEARCH_API_KEY', 'CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_API_KEY', 'CLO_ANTHROPIC_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY']);
   assert.match(text, /only with OpenRouter/);
   assert.match(text, /OpenAI-compatible endpoints are not\s+(# )?supported yet/);
   // The search key is read now, only with search on, and goes to the bot alone under its child name.

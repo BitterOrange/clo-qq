@@ -87,7 +87,7 @@ test('no spawn in src inherits it either, so the console and the probe hold to t
 const WINDOWS_ENV_SHAPE = IS_WINDOWS ? false : 'Windows only: asserts the Windows environment shape';
 
 test('the OS tools get only what they need from a hostile parent', () => {
-  const env = osToolEnv({ SystemRoot: 'C:\\W', TEMP: 'C:\\T', PSModulePath: 'C:\\M', OPENROUTER_API_KEY: 'x', CLO_QQ_APP_SECRET: 'x', HTTP_PROXY: 'x', NODE_OPTIONS: 'x', ANTHROPIC_API_KEY: 'x', CLO_ANTHROPIC_API_KEY: 'x', CLO_PROVIDER_API_KEY: 'x', CLO_TEST_ANTHROPIC_API_KEY: 'x' });
+  const env = osToolEnv({ SystemRoot: 'C:\\W', TEMP: 'C:\\T', PSModulePath: 'C:\\M', OPENROUTER_API_KEY: 'x', CLO_QQ_APP_SECRET: 'x', HTTP_PROXY: 'x', NODE_OPTIONS: 'x', ANTHROPIC_API_KEY: 'x', CLO_ANTHROPIC_API_KEY: 'x', CLO_PROVIDER_API_KEY: 'x', CLO_TEST_ANTHROPIC_API_KEY: 'x', CLO_SEARCH_PERPLEXITY_API_KEY: 'x', CLO_TEST_PERPLEXITY_API_KEY: 'x', CLO_SEARCH_KEY: 'x', CLO_SEARCH_KEY_PROVIDER: 'x' });
   assert.deepEqual(env, { SystemRoot: 'C:\\W', PSModulePath: 'C:\\M', TEMP: 'C:\\T' });
 });
 
@@ -95,9 +95,10 @@ test('the clean environment drops provider keys, QQ secrets and proxies from a h
   const parent = {
     SystemRoot: 'C:\\W', TEMP: 'C:\\T', OPENROUTER_API_KEY: 'x', PERPLEXITY_API_KEY: 'x', CLO_QQ_APP_SECRET: 'x', HTTP_PROXY: 'x', https_proxy: 'x', NODE_OPTIONS: 'x', CLO_TEST_ROOT: 'x',
     ANTHROPIC_API_KEY: 'x', CLO_ANTHROPIC_API_KEY: 'x', CLO_PROVIDER_API_KEY: 'x', CLO_TEST_ANTHROPIC_API_KEY: 'x',
+    CLO_SEARCH_PERPLEXITY_API_KEY: 'x', CLO_TEST_PERPLEXITY_API_KEY: 'x', CLO_SEARCH_KEY: 'x', CLO_SEARCH_KEY_PROVIDER: 'x',
   };
   const env = cleanChildEnv({ EXTRA: '1' }, parent);
-  for (const k of ['OPENROUTER_API_KEY', 'PERPLEXITY_API_KEY', 'CLO_QQ_APP_SECRET', 'HTTP_PROXY', 'https_proxy', 'NODE_OPTIONS', 'CLO_TEST_ROOT', 'ANTHROPIC_API_KEY', 'CLO_ANTHROPIC_API_KEY', 'CLO_PROVIDER_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY']) assert.equal(env[k], undefined, k);
+  for (const k of ['OPENROUTER_API_KEY', 'PERPLEXITY_API_KEY', 'CLO_QQ_APP_SECRET', 'HTTP_PROXY', 'https_proxy', 'NODE_OPTIONS', 'CLO_TEST_ROOT', 'ANTHROPIC_API_KEY', 'CLO_ANTHROPIC_API_KEY', 'CLO_PROVIDER_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY', 'CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY', 'CLO_SEARCH_KEY', 'CLO_SEARCH_KEY_PROVIDER']) assert.equal(env[k], undefined, k);
   assert.equal(env.SystemRoot, 'C:\\W');
   assert.equal(env.TEMP, 'C:\\T');
   assert.equal(env.EXTRA, '1');
@@ -106,7 +107,7 @@ test('the clean environment drops provider keys, QQ secrets and proxies from a h
 });
 
 const NOT_WINDOWS = IS_WINDOWS ? 'not Windows only: asserts the environment shape of the other platforms' : false;
-const HOSTILE = ['OPENROUTER_API_KEY', 'PERPLEXITY_API_KEY', 'CLO_QQ_APP_SECRET', 'HTTP_PROXY', 'https_proxy', 'ALL_PROXY', 'NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'CLO_TEST_ROOT', 'CLO_TEST_PROC_ROOT', 'ANTHROPIC_API_KEY', 'CLO_ANTHROPIC_API_KEY', 'CLO_PROVIDER_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY'];
+const HOSTILE = ['OPENROUTER_API_KEY', 'PERPLEXITY_API_KEY', 'CLO_QQ_APP_SECRET', 'HTTP_PROXY', 'https_proxy', 'ALL_PROXY', 'NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'CLO_TEST_ROOT', 'CLO_TEST_PROC_ROOT', 'ANTHROPIC_API_KEY', 'CLO_ANTHROPIC_API_KEY', 'CLO_PROVIDER_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY', 'CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY', 'CLO_SEARCH_KEY', 'CLO_SEARCH_KEY_PROVIDER'];
 const hostileParent = () => ({ HOME: '/home/someone', USER: 'someone', SHELL: '/bin/bash', PATH: '/opt/node22/bin:/usr/local/bin:/usr/bin:/bin', TMPDIR: '/var/tmp/t', TEMP: '/var/tmp/t', ...Object.fromEntries(HOSTILE.map((k) => [k, 'x'])) });
 
 test('off Windows the OS-tool environment takes no key, proxy or loader setting from a hostile parent', { skip: NOT_WINDOWS }, () => {

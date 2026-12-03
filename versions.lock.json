@@ -85,6 +85,13 @@
             }
           }
         }
+      },
+      "perplexity-search": {
+        "$comment": "Entered by hand; the Perplexity Search API returns no price. USD for one successful POST /search with the default search type (the pricing page lists $5.00 per 1,000 requests; the cheaper Fast Search type is never requested). A successful response with no results is billed; invalid, rate-limited and upstream-failed requests are documented as not billed. Not checked with a real request. A figure not found in the source goes in unverified, and nothing listed there can be locked. Not a lock: `models.locks.searchPerplexity` is written only by the console (clo search lock --provider perplexity-search).",
+        "checkedOn": "2026-12-03",
+        "source": "https://docs.perplexity.ai/docs/getting-started/pricing",
+        "unverified": [],
+        "requestUsd": 0.005
       }
     }
   }

@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { hmacKey, shanghaiDay, shanghaiDayStart } from './ids.js';
 import { sanitizeData } from './log.js';
 import { mkdirPrivate, PRIVATE_FILE_MODE, PRIVATE_MODES, tryNarrowMode } from './private-fs.js';
-import { SEARCH_PAUSE_KEY, searchDayCounter } from './providers/searchRegistry.js';
+import { SEARCH_CAP_PAUSE, SEARCH_ENABLED_CONTROL, SEARCH_PAUSE_KEY, searchCapPauseKey, searchCapsOf, searchDayCounter } from './providers/searchRegistry.js';
 
 export const SCHEMA_VERSION = 2;
 export const NON_TERMINAL_STATES = ['received', 'queued', 'deciding', 'approved', 'dispatching', 'delivering'];
@@ -461,6 +461,18 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
     });
   }
 
+  // The cap pause of the search provider the console turned on (search_enabled), or null. Only a provider whose cap
+  // is the owner's attestation has one; it sits in a control of its own, beside search_paused.
+  function searchCapPause() {
+    const provider = getControl(SEARCH_ENABLED_CONTROL);
+    return searchCapsOf(provider)?.hardCap === 'attested' ? getControl(searchCapPauseKey(provider)) : null;
+  }
+
+  // What stops search now, as status and the pause state show it: the search_paused value, else that cap pause's name.
+  function searchBlock() {
+    return getControl(SEARCH_PAUSE_KEY) ?? (searchCapPause() !== null ? SEARCH_CAP_PAUSE : null);
+  }
+
   function spendByTier(localDay) {
     const out = { interject: 0, named: 0, addressed: 0, search: 0, none: 0 };
     for (const r of q(`SELECT tier, COALESCE(SUM(CASE status WHEN 'settled' THEN actual_micros WHEN 'released' THEN 0 ELSE held_micros END), 0) AS m
@@ -578,7 +590,7 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
         paid: getControl('paid_paused'),
         terminal: getControl('terminal_close'),
         // Search's own pause (docs/search-contract.md section 7): it stops search, never chat.
-        search: getControl(SEARCH_PAUSE_KEY),
+        search: searchBlock(),
       };
     },
 
@@ -665,7 +677,9 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
         // A dedupe answer (qq_code set) is marked sent with no response body, so it says nothing about ref_idx.
         sendsNoRef: q("SELECT COUNT(*) AS n FROM sends WHERE state='sent' AND ref_key IS NULL AND qq_code IS NULL").get().n,
         skipClassToday: peekCounter(`skip_class:${day}`),
-        searchPaused: getControl(SEARCH_PAUSE_KEY),
+        searchPaused: searchBlock(),
+        // The code of that cap pause (search_hard_cap or search_rules), for status to say which.
+        searchCapPaused: searchCapPause(),
         searchCountToday: peekCounter(searchDayCounter(day)),
       };
     },

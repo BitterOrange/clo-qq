@@ -64,6 +64,10 @@ export const TEST_ANTHROPIC_BOOK = () => ({
   },
 });
 
+// A fixed price book of the Search API for tests: one figure, the price of a request. Written under its search
+// provider's name: writePriceBook(root, TEST_PERPLEXITY_BOOK(), 'perplexity-search').
+export const TEST_PERPLEXITY_BOOK = () => ({ checkedOn: '2000-01-01', source: 'test fixture', unverified: [], requestUsd: 0.005 });
+
 export function writePriceBook(root, book = TEST_ANTHROPIC_BOOK(), kind = 'anthropic') {
   const file = join(root, 'versions.lock.json');
   const lock = readJson(file);

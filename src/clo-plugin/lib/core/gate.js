@@ -210,8 +210,9 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // named prices nothing, which leaves the hold counted.
   const settleKind = (eff) => (runtime === 'own' ? providerOfEffective(eff)?.kind ?? null : 'openrouter');
 
-  // A figure the price could not take at the standard rate (US-only inference, fast mode, a one-hour or unsplit cache
-  // write) still settles as computed, which only over-counts, and pauses paid work until the owner has looked.
+  // A figure the price could not take at an accepted rate (fast mode, an unknown inference geo, a one-hour or unsplit
+  // cache write) still settles as computed, which only over-counts, and pauses paid work until the owner has looked.
+  // US-only inference is accepted: cost.js prices it at x1.1 and reports it as a note, never as a flag.
   function priceUnexpected(flags) {
     if (!Array.isArray(flags) || flags.length === 0) return;
     tryQuietly(() => {

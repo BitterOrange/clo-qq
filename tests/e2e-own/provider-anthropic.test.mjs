@@ -104,17 +104,26 @@ describe('Anthropic active, attested and bound to the Key the bot holds', () => 
     assert.ok(!s.alerts().some((a) => a.kind === PRICE_ALERT), 'standard geo and speed raise nothing');
   });
 
-  test('a US-only answer settles at 1.1x, alerts and pauses; the owner clears it', async () => {
+  test('a US-only answer settles at 1.1x and pauses nothing; a fast-mode answer alerts and pauses, and the owner clears it', async () => {
     s.model.setScript(() => ({ text: '美国区的回答。', geoUs: true, usage: { prompt_tokens: 1000, completion_tokens: 100 } }));
     const row = await ask(s, '换个区');
     assert.equal(row.state, 'completed');
     const [hold] = s.allReservations().filter((r) => r.event_key === row.event_key);
     assert.equal(hold.source, 'computed');
     assert.equal(hold.actual_micros, 7700, 'settled at its computed figure, 7000 x 1.1');
+    assert.ok(hold.actual_micros <= hold.held_micros, 'within the hold');
+    assert.ok(!s.alerts().some((a) => a.kind === PRICE_ALERT), 'US-only pricing is accepted: no alert');
+    assert.equal(s.control('paid_paused'), null, 'and no pause');
+
+    s.model.setScript(() => ({ text: '快速模式的回答。', speedFast: true, usage: { prompt_tokens: 1000, completion_tokens: 100 } }));
+    const fastRow = await ask(s, '再换一个');
+    assert.equal(fastRow.state, 'completed');
+    const [fast] = s.allReservations().filter((r) => r.event_key === fastRow.event_key);
+    assert.equal(fast.actual_micros, 14000, 'settled at its computed figure, 7000 x 2');
     const alert = s.alerts().find((a) => a.kind === PRICE_ALERT);
     assert.ok(alert, 'the price flag raised an alert');
     // Alert details keep only log keys, so the gate sends the flags as one string under reason.
-    assert.deepEqual(JSON.parse(alert.detail).reason.split(' '), ['geo_us']);
+    assert.deepEqual(JSON.parse(alert.detail).reason.split(' '), ['speed_fast']);
     assert.equal(s.control('paid_paused'), PRICE_PAUSE);
     assert.equal((await ownerClears(s)).cleared, true);
     assert.equal(s.control('paid_paused'), null);

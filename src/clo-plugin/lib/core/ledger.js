@@ -7,10 +7,11 @@ import {
   PROVIDER_KINDS, hardCapControlKey, hardCapPauseKey, providerOfEffective,
 } from './providers/registry.js';
 import { pauseRank } from './store.js';
-import { searchWorstMicros } from './providers/cost.js';
+import { GEO_US_MULTIPLIER, searchHoldMicros } from './providers/cost.js';
 import {
-  SEARCH_HOLD_INPUT_TOKENS, SEARCH_OWNER_CLEARS, SEARCH_PAUSE_KEY, SEARCH_PAUSE_REASONS, SEARCH_ROW_PROVIDER, SEARCH_TIER,
-  searchDayCounter, searchEventCounter, searchOfEffective, searchPauseRank,
+  SEARCH_CAP_CODES, SEARCH_CAP_PAUSE, SEARCH_CAPS, SEARCH_HOLD_INPUT_TOKENS, SEARCH_LAST_PROVIDER, SEARCH_LOCK_ID, SEARCH_OWNER_CLEARS,
+  SEARCH_PAUSE_KEY, SEARCH_PAUSE_REASONS, SEARCH_ROW_PROVIDER, SEARCH_TIER, searchCapControlKey, searchCapPauseKey,
+  searchCapsOf, searchDayCounter, searchEventCounter, searchOfEffective, searchPauseRank, searchRulesRecorded, searchStartCheck,
 } from './providers/searchRegistry.js';
 
 const KEY_TIMEOUT_MS = 8000;
@@ -60,7 +61,8 @@ export const SEARCH_DECISION_INPUT_TOKENS = 11500;
 
 export const usdToMicros = (usd) => Math.round(usd * 1e6);
 
-// Search (docs/search-contract.md section 7). The search Key's daily limit is search's only hard cap; these are local.
+// Search (docs/search-contract.md section 7). On OpenRouter the search Key's daily limit is search's only hard cap; on
+// a provider whose Key cannot be read it is the owner's attested prepaid balance. These are local.
 const SEARCH_STREAK_KEY = 'search_fail_streak';
 const SEARCH_RETRY_MS = 10 * 60000;
 const SEARCH_RESIDUAL_COUNT = 'search_residual_over';
@@ -68,6 +70,10 @@ const SEARCH_KEY_LIMIT_SEEN = 'search_key_limit_seen';
 // The last light reconciliation, for `clo budget` to show: the UTC day, the search Key's figure and the local rows' total.
 export const SEARCH_LAST_READ = 'search_key_last_read';
 const SEARCH_LIFTED_BY_READ = new Set(['key_limit', 'residual', 'key_read_failed']);
+const SEARCH_CAP_CODE_SET = new Set(Object.values(SEARCH_CAP_CODES));
+// Rows of a provider whose Key cannot be read carry that provider's lock id as their model. They never explain the
+// OpenRouter search Key's day figure: that Key did not pay for them.
+const UNREAD_SEARCH_MODELS = Object.keys(SEARCH_CAPS).filter((p) => SEARCH_CAPS[p].keyReadable !== true).map((p) => SEARCH_LOCK_ID[p]);
 // What a search row settles at when no figure came for it: its hold, never less (decision D3).
 const SEARCH_HOLD_SOURCE = 'search_hold';
 const searchDayExpiry = (at) => shanghaiDayStart(at) + 2 * DAY_MS;
@@ -102,8 +108,10 @@ function microsOf(v) {
 // Each call resolves the provider once, from the very eff it uses, so one call never mixes two reads of the file. On the
 // own runtime an unreadable file names no provider: the implicit OpenRouter entry would read and pause on the wrong Key.
 // getSearchKey: the search Key, on the own runtime with search on only. It is never the chat Key, and it is read only
-// against the search block's own base.
-export function createLedger({ store, getEffective, fetch = globalThis.fetch, getKey, getSearchKey = () => null, log = () => {}, now = Date.now, setTimer = setInterval, clearTimer = clearInterval, runtime = 'openclaw', getProvider = (eff) => (eff == null && runtime === 'own' ? null : providerOfEffective(eff)) }) {
+// against the search block's own base, and only on a search provider whose Key can be read: no /key request ever goes
+// to another one.
+// searchRules: whether live with search is recorded as allowed for a provider. Only a test passes another.
+export function createLedger({ store, getEffective, fetch = globalThis.fetch, getKey, getSearchKey = () => null, log = () => {}, now = Date.now, setTimer = setInterval, clearTimer = clearInterval, runtime = 'openclaw', getProvider = (eff) => (eff == null && runtime === 'own' ? null : providerOfEffective(eff)), searchRules = searchRulesRecorded }) {
   if (runtime !== 'openclaw' && runtime !== 'own') throw new TypeError('createLedger: runtime must be openclaw or own');
   const { q } = store;
   const provider = (eff) => {
@@ -228,7 +236,10 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       } else if (tier === SEARCH_TIER) {
         // Search is never on under the OpenClaw runtime, whatever the file says.
         if (runtime !== 'own' || !searchOfEffective(eff)) return { ok: false, reason: 'search_off' };
-        if (!searchAdmitted && store.getControl(SEARCH_PAUSE_KEY) !== null) return { ok: false, reason: 'search_paused' };
+        if (!searchAdmitted) {
+          const blocked = searchBlockReason(eff);
+          if (blocked !== null) return { ok: false, reason: blocked === SEARCH_CAP_PAUSE ? SEARCH_CAP_PAUSE : 'search_paused' };
+        }
         if (after > usdToMicros(b.searchUsd)) return { ok: false, reason: 'total' };
       } else {
         return { ok: false, reason: 'tier' };
@@ -245,21 +256,25 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   function holdMicros(kind) {
     const eff = getEffective();
     if (!eff) throw new Error('ledger: no effective config');
-    // One search call at its worst: held prompt, the output cap and the per-call fee (docs/search-contract.md 7).
+    // One search call at its worst: held prompt, the output cap and the per-call fee (docs/search-contract.md 7). On a
+    // provider billed per request, the locked price of one request.
     if (kind === 'search') {
       const search = searchOfEffective(eff);
       if (!search) throw new Error('ledger: search is off');
-      return searchWorstMicros({ inputTokens: SEARCH_HOLD_INPUT_TOKENS, maxTokens: search.maxTokens }, search.price);
+      return searchHoldMicros(search, { inputTokens: SEARCH_HOLD_INPUT_TOKENS });
     }
     const { primary, decision } = eff.models;
+    // Anthropic may serve a call from the US only, which settles at x1.1 and is accepted. The hold carries the
+    // multiplier, so a settlement at that rate never exceeds what was reserved.
+    const geo = (micros) => (provider(eff)?.kind === 'anthropic' ? Math.ceil(micros * GEO_US_MULTIPLIER) : micros);
     if (kind === 'decision' || kind === 'search_decision') {
       if (!decision.price) throw new Error('ledger: decision price is not locked');
       const input = kind === 'decision' ? DECISION_INPUT_TOKENS : SEARCH_DECISION_INPUT_TOKENS;
-      return Math.ceil(input * decision.price.inputPerM + decision.maxTokens * decision.price.outputPerM);
+      return geo(Math.ceil(input * decision.price.inputPerM + decision.maxTokens * decision.price.outputPerM));
     }
     // The process's own runtime, fixed when it was built: the host process can still make its hidden second call
     // whatever a later clo apply wrote to the file.
-    return replyHoldMicros(kind, primary, runtime);
+    return geo(replyHoldMicros(kind, primary, runtime));
   }
 
   const setSettled = (id, actualMicros, source, model) => q(`UPDATE reservations SET status='settled', actual_micros=?, source=?, model=COALESCE(?, model), settled_at=?
@@ -602,6 +617,57 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
 
   // ---- Search ----
 
+  const searchKeyReadable = (search) => searchCapsOf(search?.provider)?.keyReadable === true;
+  const searchCapAttested = (search) => searchCapsOf(search?.provider)?.hardCap === 'attested';
+  // The cap pause of the provider in use, or null. A provider whose cap is its Key's own limit never reads the control.
+  const searchCapPauseOf = (search) => (searchCapAttested(search) ? store.getControl(searchCapPauseKey(search.provider)) : null);
+
+  // What stops search now, trials aside: the search_paused value, else SEARCH_CAP_PAUSE while the cap pause of the
+  // provider in use is set, else null. Chat never reads either.
+  function searchBlockReason(eff = getEffective()) {
+    const paused = store.getControl(SEARCH_PAUSE_KEY);
+    if (paused !== null) return paused;
+    const search = runtime === 'own' ? searchOfEffective(eff) : null;
+    return searchCapPauseOf(search) !== null ? SEARCH_CAP_PAUSE : null;
+  }
+
+  // The start check again, on the Key this process holds: null, or the code it fails with. Only in live and only on a
+  // provider whose cap is attested: the ack must still be a prepaid balance with auto-reload off, bound to this very
+  // Key, and the rules must allow live on that provider.
+  function searchCapProblem(eff, search) {
+    if (!searchCapAttested(search)) return null;
+    let keyFp = null;
+    try {
+      const key = getSearchKey();
+      keyFp = typeof key === 'string' && key !== '' ? store.key(key) : null;
+    } catch {
+      keyFp = null;
+    }
+    const check = searchStartCheck({
+      search, mode: eff?.mode === 'dry-run' ? 'dry-run' : 'live', ack: search.hardCap ?? null,
+      control: store.getControl(searchCapControlKey(search.provider)), keyFp, rulesRecorded: searchRules,
+    });
+    return check.ok ? null : check.code;
+  }
+
+  function checkSearchProvider(provider) {
+    if (!searchCapAttested({ provider })) throw new TypeError('ledger: not a search provider with an attested cap');
+  }
+
+  // Not a search_paused reason: a control of its own per provider, so it never replaces another pause, lifting it never
+  // clears one, and it binds only while its provider is the one in use. Only a new `clo ack search-cap` lifts it.
+  function pauseSearchCap(provider, code = SEARCH_CAP_CODES.hardCap, by = 'ledger') {
+    checkSearchProvider(provider);
+    if (!SEARCH_CAP_CODE_SET.has(code)) throw new TypeError('ledger.pauseSearchCap: unknown code');
+    store.tx(() => {
+      const key = searchCapPauseKey(provider);
+      if (store.getControl(key) === code) return;
+      store.setControl(key, code, String(by).slice(0, 32));
+      store.addAlert('search_paused', { reason: SEARCH_CAP_PAUSE, code });
+      log('search_paused', { reason: SEARCH_CAP_PAUSE, code });
+    });
+  }
+
   // A lower rank never replaces a higher one; an equal rank replaces. Search only: paid_paused is not touched.
   function pauseSearch(reason, by = 'ledger') {
     if (!SEARCH_PAUSE_REASONS.includes(reason)) throw new TypeError('ledger.pauseSearch: unknown reason');
@@ -634,8 +700,9 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   }
 
   // One search call: the per-answer count, the day's count and the hold commit together, or none of them do.
-  // -> { ok: true, id, heldMicros } | { ok: false, reason } with reason one of search_off, search_paused, paid_paused,
-  //    hard_cap_paused, price, answer_cap, day_cap, total, provider.
+  // -> { ok: true, id, heldMicros } | { ok: false, reason } with reason one of search_off, search_paused,
+  //    search_cap_paused (the attested cap of the provider in use; never hard_cap_unverified, which is the chat cap and
+  //    comes from the row's own reservation), paid_paused, hard_cap_unverified, price, answer_cap, day_cap, total, provider.
   function claimSearch({ eventKey, model = null } = {}) {
     if (typeof eventKey !== 'string' || !eventKey) throw new TypeError('ledger.claimSearch: eventKey');
     const eff = getEffective();
@@ -647,15 +714,25 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     } catch {
       return { ok: false, reason: 'price' };
     }
+    // Before the transaction and before any counter or hold: a Key that is not the attested one searches nothing. The
+    // pause is written outside the transaction, so nothing that refuses the claim later can roll it back.
+    const capCode = searchCapProblem(eff, search);
+    if (capCode !== null) {
+      pauseSearchCap(search.provider, capCode, 'request');
+      return { ok: false, reason: SEARCH_CAP_PAUSE };
+    }
+    // A provider with no model has rows named by its lock id, whatever the caller passed.
+    const rowModel = search.model ? model ?? search.model : SEARCH_LOCK_ID[search.provider] ?? null;
     const at = now();
     try {
       return store.tx(() => {
         if (store.getControl('paid_paused') !== null) throw new SearchRefused('paid_paused');
+        if (searchCapPauseOf(search) !== null) throw new SearchRefused(SEARCH_CAP_PAUSE);
         if (!admitSearch()) throw new SearchRefused('search_paused');
         if (!store.bumpCounter(searchEventCounter(eventKey), at + DAY_MS, search.perAnswer).ok) throw new SearchRefused('answer_cap');
         if (!store.bumpCounter(searchDayCounter(shanghaiDay(at)), searchDayExpiry(at), search.perDay).ok) throw new SearchRefused('day_cap');
         // admitSearch has decided about the search pause, a failure pause's trial included.
-        const r = reserveRow({ tier: SEARCH_TIER, category: 'search', heldMicros, eventKey, model: model ?? search.model, provider: SEARCH_ROW_PROVIDER }, { searchAdmitted: true });
+        const r = reserveRow({ tier: SEARCH_TIER, category: 'search', heldMicros, eventKey, model: rowModel, provider: SEARCH_ROW_PROVIDER }, { searchAdmitted: true });
         if (!r.ok) throw new SearchRefused(r.reason);
         return { ok: true, id: r.id, heldMicros };
       });
@@ -669,8 +746,9 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   // asks this first, so no decision is bought for a search that would be refused. The claim itself decides.
   // extraMicros: holds the caller will take before the search is claimed (the decision and the reply), so the total is
   // read as the claim will find it.
-  // Why a search could not be claimed now, or null when it could: search_off, paid_paused, search_paused, day_cap,
-  // budget, error. Read-only; the claim itself checks again.
+  // Why a search could not be claimed now, or null when it could: search_off, paid_paused, search_paused,
+  // search_cap_paused, day_cap, budget, error. Read-only (a failing cap check is reported, not recorded); the claim
+  // itself checks again.
   function searchRoomReason({ extraMicros = 0, at = now() } = {}) {
     if (!Number.isInteger(extraMicros) || extraMicros < 0) return 'error';
     try {
@@ -684,6 +762,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
         const wait = eff?.budget?.searchRetryMs ?? SEARCH_RETRY_MS;
         if (at - store.controlUpdatedAt(SEARCH_PAUSE_KEY) < wait) return 'search_paused';
       }
+      if (searchCapPauseOf(search) !== null || searchCapProblem(eff, search) !== null) return SEARCH_CAP_PAUSE;
       if (store.peekCounter(searchDayCounter(shanghaiDay(at))) >= search.perDay) return 'day_cap';
       return spent(at).effectiveMicros + extraMicros + holdMicros('search') <= usdToMicros(eff.budget.searchUsd) ? null : 'budget';
     } catch {
@@ -707,9 +786,21 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   }
 
   // Search failures stop search only: chat goes on. A 402, or one of OpenRouter's limit sources, is the search Key's
-  // limit or the account's credits: search pauses until a read of its Key shows room.
+  // limit or the account's credits: search pauses until a read of its Key shows room. On a provider whose Key cannot be
+  // read no read could lift that, so a 402 pauses as credits and a 401 or 403 as key_rejected, both until the owner
+  // clears them, with no trial: every try is counted as billed.
   function noteSearchError({ httpStatus = null, limitSource = null } = {}) {
-    if (httpStatus === 402 || (httpStatus === 403 && LIMIT_SOURCES.has(limitSource))) {
+    const search = runtime === 'own' ? searchOfEffective(getEffective()) : null;
+    if (search && !searchKeyReadable(search)) {
+      if (httpStatus === 402) {
+        pauseSearch('credits');
+        return;
+      }
+      if (httpStatus === 401 || httpStatus === 403) {
+        pauseSearch('key_rejected');
+        return;
+      }
+    } else if (httpStatus === 402 || (httpStatus === 403 && LIMIT_SOURCES.has(limitSource))) {
       pauseSearch('key_limit');
       return;
     }
@@ -731,8 +822,9 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     });
   }
 
-  // The owner says the cause is dealt with: cost_above_hold (after a look at the price lock) and fail only. The others
-  // end with a read of the search Key.
+  // The owner says the cause is dealt with: cost_above_hold (after a look at the price lock), fail, and the two a
+  // provider whose Key cannot be read pauses under (credits, key_rejected). The others end with a read of the search
+  // Key. The cap pause is not here: only a new `clo ack search-cap` lifts it.
   function clearSearchPause(by = 'cli') {
     return store.tx(() => {
       const reason = store.getControl(SEARCH_PAUSE_KEY);
@@ -762,7 +854,8 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
 
   async function readSearchKey(eff) {
     const search = searchOfEffective(eff);
-    if (runtime !== 'own' || !search) throw new Error('search key read unsupported');
+    // Before the Key is even fetched: a Key this provider cannot read with must never reach a /key endpoint.
+    if (runtime !== 'own' || !search || !searchKeyReadable(search)) throw new Error('search key read unsupported');
     const key = getSearchKey();
     if (!key) throw new Error('search key read failed: no key');
     const res = await fetch(`${search.baseUrl}/key`, {
@@ -785,9 +878,12 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   }
 
   // What the local search rows of a UTC day come to: settled at their figure, released at 0, the rest at their hold.
+  // Only the rows the OpenRouter search Key could have paid for: a row of a provider whose Key cannot be read is told
+  // by its model and left out, so it never explains that Key's figure.
   function searchLocalUtc(day) {
+    const others = UNREAD_SEARCH_MODELS.map(() => '?').join(', ');
     return q(`SELECT COALESCE(SUM(CASE status WHEN 'settled' THEN actual_micros WHEN 'released' THEN 0 ELSE held_micros END), 0) AS m
-              FROM reservations WHERE utc_day=? AND provider=?`).get(day, SEARCH_ROW_PROVIDER).m;
+              FROM reservations WHERE utc_day=? AND provider=? AND (model IS NULL OR model NOT IN (${others}))`).get(day, SEARCH_ROW_PROVIDER, ...UNREAD_SEARCH_MODELS).m;
   }
 
   // Says so once per difference: the search Key's limit should be budget.searchKeyDailyLimitUsd, reset daily.
@@ -811,7 +907,9 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   // in a row pauses search; a Key with no room left pauses search; a clean read lifts what a read can lift.
   async function reconcileSearch(at = now(), { atStart = false } = {}) {
     const startEff = getEffective();
-    if (runtime !== 'own' || !searchOfEffective(startEff) || !getSearchKey()) return { ok: false, unsupported: true };
+    // Nothing to read on a provider whose Key cannot be read: the local count is all there is. The Key is not fetched.
+    if (runtime !== 'own' || !searchKeyReadable(searchOfEffective(startEff))) return { ok: false, unsupported: true };
+    if (!getSearchKey()) return { ok: false, unsupported: true };
     const readStartedAt = now();
     let k;
     try {
@@ -825,7 +923,8 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     searchKeyFailures = 0;
     lastSearchReadAt = at;
     const eff = getEffective();
-    if (!searchOfEffective(eff)) return { ok: false, gapMicros: null, paused: store.getControl(SEARCH_PAUSE_KEY) };
+    // The file may have changed during the read: a figure read for another search provider explains nothing here.
+    if (!searchKeyReadable(searchOfEffective(eff)) || searchOfEffective(eff).provider !== searchOfEffective(startEff).provider) return { ok: false, gapMicros: null, paused: store.getControl(SEARCH_PAUSE_KEY) };
     return store.tx(() => {
       noteSearchKeyLimit(k, eff);
       const local = searchLocalUtc(utcDay(at));
@@ -846,12 +945,14 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   }
 
   // Each tick: expired search rows settle at their hold, then the search Key is read at the first live tick, after any
-  // search row since the last read, and every ten minutes. Off, or with no search Key, nothing is read.
+  // search row since the last read, and every ten minutes. Off, with no search Key, or on a provider whose Key cannot
+  // be read, nothing is read.
   async function searchTick() {
     const at = now();
     settleExpiredSearch(at);
     const eff = getEffective();
-    if (!eff || eff.mode !== 'live' || runtime !== 'own' || !searchOfEffective(eff) || !getSearchKey()) return;
+    if (!eff || eff.mode !== 'live' || runtime !== 'own' || !searchKeyReadable(searchOfEffective(eff))) return;
+    if (!getSearchKey()) return;
     if (!searchStarted) {
       searchStarted = true;
       await reconcileSearch(at, { atStart: true });
@@ -863,12 +964,65 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     if (fresh > 0 || due || open > 0 || SEARCH_LIFTED_BY_READ.has(store.getControl(SEARCH_PAUSE_KEY))) await reconcileSearch(at);
   }
 
-  // What status shows for search: the pause, today's count and spend, and the limits it runs under.
+  // `clo ack search-cap`: binds the attestation to this Key's fingerprint and lifts that provider's cap pause, together.
+  // Whatever search_paused holds stays as it is.
+  function attestSearchCap(provider, key, by = 'cli') {
+    checkSearchProvider(provider);
+    if (typeof key !== 'string' || key === '') throw new TypeError('ledger.attestSearchCap: no key');
+    store.tx(() => {
+      store.setControl(searchCapControlKey(provider), store.key(key), String(by).slice(0, 32));
+      store.delControl(searchCapPauseKey(provider));
+    });
+  }
+
+  // Whether the attested fingerprint is this Key's. No Key, or no attestation, is not a match.
+  function searchCapKeyMatches(provider, key) {
+    checkSearchProvider(provider);
+    const control = store.getControl(searchCapControlKey(provider));
+    return typeof key === 'string' && key !== '' && control !== null && control === store.key(key);
+  }
+
+  // Before `clo search enable` moves the install to another search provider (next). The console calls it with no
+  // process running, so a search row still held belongs to a run that is gone: it becomes unsettled, and what has
+  // waited long enough settles at its hold, never at 0. It refuses while a search row is still open: that money belongs
+  // to the old provider, and the owner settles it first. Otherwise it clears what only the old provider's Key reads or
+  // calls could end: the search pause, the last read, the residual and limit records and the failure streak.
+  // Attestations and cap pauses stay with their provider.
+  function resetSearchForSwitch(next, by = 'cli') {
+    if (!Object.hasOwn(SEARCH_CAPS, next)) throw new TypeError('ledger.resetSearchForSwitch: unknown search provider');
+    const out = store.tx(() => {
+      q("UPDATE reservations SET status='unsettled' WHERE status='held' AND provider=?").run(SEARCH_ROW_PROVIDER);
+      settleExpiredSearch();
+      if (q("SELECT COUNT(*) AS n FROM reservations WHERE provider=? AND status IN ('held','unsettled')").get(SEARCH_ROW_PROVIDER).n > 0) return { ok: false, reason: 'reservations' };
+      store.delControl(SEARCH_PAUSE_KEY);
+      store.delControl(SEARCH_LAST_READ);
+      store.delControl(SEARCH_RESIDUAL_COUNT);
+      store.delControl(SEARCH_KEY_LIMIT_SEEN);
+      q('DELETE FROM counters WHERE key=?').run(SEARCH_STREAK_KEY);
+      store.setControl(SEARCH_LAST_PROVIDER, next, String(by).slice(0, 32));
+      return { ok: true };
+    });
+    if (out.ok) {
+      searchKeyFailures = 0;
+      searchStarted = false;
+      lastSearchReadAt = 0;
+    }
+    return out;
+  }
+
+  // What status shows for search: the provider, the pause, today's count and spend, and the limits it runs under.
+  // keyReadable false means the spend is a local count nothing reconciles; capUsd is then the balance the owner
+  // declared (a statement, not a reading) and capPaused that provider's cap pause.
   function searchSnapshot(at = now()) {
     const eff = getEffective();
     const search = searchOfEffective(eff);
+    const attested = runtime === 'own' && searchCapAttested(search);
     return {
       on: runtime === 'own' ? search !== null : false,
+      provider: search?.provider ?? null,
+      keyReadable: search ? searchKeyReadable(search) : null,
+      capUsd: attested && typeof search.hardCap?.usd === 'number' ? search.hardCap.usd : null,
+      capPaused: attested ? store.getControl(searchCapPauseKey(search.provider)) : null,
       paused: store.getControl(SEARCH_PAUSE_KEY),
       countToday: store.peekCounter(searchDayCounter(shanghaiDay(at))),
       perDay: search?.perDay ?? null,
@@ -1042,7 +1196,16 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     noteSearchError,
     noteSearchOk,
     pauseSearch,
-    searchPaused: () => store.getControl(SEARCH_PAUSE_KEY),
+    // What stops search now: the search_paused value, or search_cap_paused for the cap pause of the provider in use.
+    searchPaused: () => searchBlockReason(),
+    pauseSearchCap,
+    searchCapPaused(provider) {
+      checkSearchProvider(provider);
+      return store.getControl(searchCapPauseKey(provider));
+    },
+    attestSearchCap,
+    searchCapKeyMatches,
+    resetSearchForSwitch,
     clearSearchPause,
     settleExpiredSearch,
     reconcileSearch,

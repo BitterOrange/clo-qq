@@ -7,7 +7,7 @@
 // content to the model alone), while a host label is a bare [a-z0-9-] word.
 // The field names of the citations are unverified (section 9): all three shapes seen in documentation are read.
 import { mapUsage, openrouterAdapter } from './openrouterAdapter.js';
-import { SEARCH_CEILINGS, SEARCH_DEFAULTS } from './searchRegistry.js';
+import { SEARCH_CEILINGS, SEARCH_DEFAULTS, SEARCH_SONAR } from './searchRegistry.js';
 
 export const MAX_SOURCES = 5;
 
@@ -73,8 +73,9 @@ export function sourceNames(body, message) {
   return names;
 }
 
-// The answer text: control characters but line breaks out, at most limit code points. Null when empty.
-function textOf(content, limit) {
+// The answer text: control characters but line breaks out, at most limit code points. Null when empty. The Search API
+// adapter cleans its snippets with it too.
+export function textOf(content, limit) {
   if (typeof content !== 'string') return null;
   const text = content.replace(/\r\n?/g, '\n').replace(/[\p{Cf}]|(?![\n\t])\p{Cc}/gu, '').trim();
   if (!text) return null;
@@ -124,6 +125,9 @@ export function createSearchAdapter({ resultMaxChars = SEARCH_DEFAULTS.resultMax
   const limit = Number.isInteger(resultMaxChars) && resultMaxChars > 0 ? Math.min(resultMaxChars, SEARCH_CEILINGS.resultMaxChars) : SEARCH_DEFAULTS.resultMaxChars;
   return Object.freeze({
     kind: 'search',
+    provider: SEARCH_SONAR,
+    // Settled at the reported cost, else the tokens at the lock (cost.js searchMicros).
+    billing: 'usage',
     retryEvent: 'search_retry',
     resultMaxChars: limit,
 

@@ -8,8 +8,10 @@ import { Server } from 'node:net';
 import { join } from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { anthropicEffective, GROUP_A, makeEffective, MEMBER, OWNER, ROOT, tempDir } from '../fixtures/inbound.mjs';
-import { FAKE_ANTHROPIC_KEY } from '../harness/fake-keys.mjs';
+import { anthropicEffective, GROUP_A, makeEffective, MEMBER, OWNER, perplexitySearchBlock, ROOT, searchBlock, tempDir } from '../fixtures/inbound.mjs';
+import { FAKE_ANTHROPIC_KEY, FAKE_PERPLEXITY_KEY, FAKE_SEARCH_KEY } from '../harness/fake-keys.mjs';
+import { BODY_KEYS, PERPLEXITY_ID_MARKER, startMockPerplexity } from '../harness/mock-perplexity.mjs';
+import { SEARCH_KEY_TAG, searchCapControlKey, searchCapPauseKey } from '../../src/clo-plugin/lib/core/providers/searchRegistry.js';
 import { hardCapControlKey, hardCapPauseKey } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { startMockOpenRouter } from '../harness/mock-openrouter.mjs';
 import { startMockQq } from '../harness/mock-qq.mjs';
@@ -39,7 +41,7 @@ registerHooks({
   },
 });
 
-const { EXIT, STOP_REQUEST_KEY, errorClass, installProcessHandlers, runBot, startCheck } = await import('../../src/bot/main.mjs');
+const { EXIT, STOP_REQUEST_KEY, errorClass, installProcessHandlers, runBot, searchStartCheckOf, startCheck } = await import('../../src/bot/main.mjs');
 const { CONSUMER_LEASE_KEY, LEASE_STALE_MS, stopRun } = await import('../../src/clo-plugin/lib/channels/qq/startup.js');
 const { openBotServices } = await import('../../src/bot/services.mjs');
 const { openStore } = await import('../../src/clo-plugin/lib/core/store.js');
@@ -1212,5 +1214,265 @@ test('startCheck with no file to read fails closed on anthropic (hard_cap, pause
     assert.equal(store.getControl(hardCapPauseKey('openrouter')), null);
   } finally {
     orServices.close();
+  }
+});
+
+// ---- the search provider the bot opens with: Perplexity's Search API beside Sonar. Offline only, on a loopback mock. ----
+
+const PX = 'perplexity-search';
+const SONAR = 'openrouter-sonar';
+async function mockPx() {
+  const m = await startMockPerplexity();
+  mocks.push(m);
+  return m;
+}
+// The own runtime's file with search on the Search API at the mock, the cap declared in it.
+const pxSite = (qq, px, { mode = 'live', search = {}, or = null } = {}) => site(qq, { or, over: { mode, search: perplexitySearchBlock({ baseUrl: px.base, ...search }) } });
+// What clo start hands the bot for it: the Key under its child name, tagged with the provider it is for.
+const pxEnv = (s, over = {}) => envFor(s, { CLO_SEARCH_KEY: FAKE_PERPLEXITY_KEY, [SEARCH_KEY_TAG]: PX, ...over });
+// The rules as they would read once recorded; this build's own say no for this provider.
+const RULES_OK = { searchRulesRecorded: () => true };
+const attest = (s, key = FAKE_PERPLEXITY_KEY) => peek(s, (store) => store.setControl(searchCapControlKey(PX), store.key(key), 'cli'));
+const searchOnce = (services, eventKey = 'E1') => services.searchStep.run({ eventKey, request: { refused: false, queries: ['今天的新闻'] }, deadlineAt: Date.now() + 280000 });
+const searchRowsOf = (store) => store.q("SELECT status, held_micros, actual_micros, model FROM reservations WHERE provider='search' ORDER BY created_at, rowid").all().map((r) => ({ ...r }));
+
+test('services on perplexity-search: one POST /search with the query and the count alone, on the tagged Key; settled at the locked price; no Key read ever', async () => {
+  const qq = await mockQq();
+  const px = await mockPx();
+  const s = pxSite(qq, px);
+  attest(s);
+  const services = openBotServices(s.effectivePath, { env: pxEnv(s), factories: RULES_OK });
+  try {
+    assert.equal(services.searchProvider, PX);
+    assert.equal(services.searchClient.adapter.provider, PX);
+    assert.equal(services.secrets().includes(FAKE_PERPLEXITY_KEY), true, 'the exit refuses text carrying it');
+    const out = await searchOnce(services);
+    assert.equal(out.status, 'ok');
+    assert.equal(JSON.stringify(out).includes(PERPLEXITY_ID_MARKER), false, 'the response id goes nowhere');
+    assert.equal(px.requests.length, 1);
+    const [r] = px.requests;
+    assert.deepEqual([r.rejected, r.url, r.headers.authorization], [null, '/search', `Bearer ${FAKE_PERPLEXITY_KEY}`]);
+    assert.deepEqual(Object.keys(r.body), BODY_KEYS);
+    assert.deepEqual(r.body, { query: '今天的新闻', max_results: 5 });
+    assert.equal(r.raw.includes(KEY), false, 'the chat Key is not in it');
+    assert.deepEqual(searchRowsOf(services.store), [{ status: 'settled', held_micros: 5000, actual_micros: 5000, model: 'perplexity-search-api' }]);
+    // The ledger's tick and reconciliation ask Perplexity nothing.
+    await services.ledger.searchTick();
+    assert.deepEqual(await services.ledger.reconcileSearch(), { ok: false, unsupported: true });
+    assert.deepEqual(px.violations, [], 'no /key, no other route');
+    assert.equal(px.requests.length, 1);
+    assert.equal(services.store.getControl(searchCapPauseKey(PX)), null);
+  } finally {
+    services.close();
+  }
+});
+
+test('perplexity-search in live under this build\'s own rules sends nothing and pauses search only; chat is not held up', async () => {
+  const qq = await mockQq();
+  const px = await mockPx();
+  const s = pxSite(qq, px);
+  attest(s);
+  // No factory: the registry's record, which is false for this provider until a probe and a decision.
+  const services = openBotServices(s.effectivePath, { env: pxEnv(s) });
+  try {
+    const out = await searchOnce(services);
+    assert.notEqual(out.status, 'ok');
+    assert.equal(px.requests.length, 0, 'nothing left the process');
+    assert.equal(services.store.getControl(searchCapPauseKey(PX)), 'search_rules');
+    assert.deepEqual(searchRowsOf(services.store), [], 'nothing held or counted');
+    assert.equal(services.store.getControl('paid_paused'), null);
+    assert.equal(services.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'C' }).ok, true, 'chat reserves');
+    assert.equal(services.getKey(), KEY, 'and keeps its Key');
+  } finally {
+    services.close();
+  }
+  // Control: the same site and Key with the rules injected as recorded sends one.
+  const t = pxSite(qq, px);
+  attest(t);
+  const ok = openBotServices(t.effectivePath, { env: pxEnv(t), factories: RULES_OK });
+  try {
+    assert.equal((await searchOnce(ok)).status, 'ok');
+    assert.equal(px.requests.length, 1);
+  } finally {
+    ok.close();
+  }
+});
+
+test('perplexity-search: a Key the cap is not bound to never leaves the process; search pauses, the answer is not refused (control: the bound Key searches)', async () => {
+  const qq = await mockQq();
+  const px = await mockPx();
+  const cases = [
+    ['a new Key in .env', (s) => attest(s, 'pplx-THE-OLD-FAKE-KEY')],
+    ['no declaration bound at all', () => {}],
+  ];
+  for (const [label, bind] of cases) {
+    const s = pxSite(qq, px);
+    bind(s);
+    const services = openBotServices(s.effectivePath, { env: pxEnv(s), factories: RULES_OK });
+    try {
+      const out = await searchOnce(services);
+      assert.notEqual(out.status, 'ok', label);
+      assert.equal(px.requests.length, 0, `${label}: no request`);
+      assert.equal(services.store.getControl(searchCapPauseKey(PX)), 'search_hard_cap', label);
+      assert.deepEqual(searchRowsOf(services.store), [], label);
+      assert.equal(services.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'C' }).ok, true, `${label}: chat reserves`);
+      // The client alone, asked directly, gives the Key nothing to ride on either.
+      const direct = await services.searchClient.post({ query: 'x', max_results: 5 });
+      assert.deepEqual([direct.kind, direct.reason], ['not_sent', 'unavailable'], label);
+      assert.equal(px.requests.length, 0);
+    } finally {
+      services.close();
+    }
+  }
+  // A declaration weakened in the file under a running process: checked again at the request.
+  const w = pxSite(qq, px);
+  attest(w);
+  const services = openBotServices(w.effectivePath, { env: pxEnv(w), factories: RULES_OK });
+  try {
+    assert.equal((await searchOnce(services, 'A')).status, 'ok', 'control: bound and declared');
+    assert.equal(px.requests.length, 1);
+    rewrite(w, (eff) => { eff.search.hardCap.prepaidNoReload = false; });
+    assert.equal(services.getEffective().search.hardCap.prepaidNoReload, false, 'the reader sees the new file');
+    assert.notEqual((await searchOnce(services, 'B')).status, 'ok');
+    assert.equal(px.requests.length, 1, 'nothing more was sent');
+    assert.equal(services.store.getControl(searchCapPauseKey(PX)), 'search_hard_cap');
+  } finally {
+    services.close();
+  }
+});
+
+test('the search Key goes only to the provider it was handed over for: a Sonar Key never reaches Perplexity, nor the reverse (controls: each matching pair sends)', async () => {
+  const qq = await mockQq();
+  const px = await mockPx();
+  const or = [];
+  const fetch = async (url, init) => {
+    if (String(url).startsWith(px.base)) return globalThis.fetch(url, init);
+    or.push({ url: String(url), auth: init?.headers?.Authorization ?? null });
+    return new Response(JSON.stringify({ model: 'perplexity/sonar-pro', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'mock 结果。' } }], search_results: [{ title: 'Mock', url: 'https://news.mocknews.com/a' }], usage: { prompt_tokens: 20, completion_tokens: 40, cost: 0.0056 } }), { status: 200 });
+  };
+  const sonarSite = () => site(qq, { over: { search: searchBlock({ baseUrl: 'http://127.0.0.1:9/api/v1' }), budget: { searchKeyDailyLimitUsd: 0.5 } } });
+  const sonarEnv = (s, over = {}) => envFor(s, { CLO_SEARCH_KEY: FAKE_SEARCH_KEY, [SEARCH_KEY_TAG]: SONAR, ...over });
+  const run = async (s, env) => {
+    const services = openBotServices(s.effectivePath, { env, fetch, factories: RULES_OK });
+    try {
+      const out = await searchOnce(services);
+      return { status: out.status, key: services.getSearchKey(), rows: searchRowsOf(services.store).length };
+    } finally {
+      services.close();
+    }
+  };
+  const attested = () => {
+    const s = pxSite(qq, px);
+    // Bound to whatever Key the wrong env carries, so only the tag stands between that Key and the request.
+    attest(s, FAKE_SEARCH_KEY);
+    return s;
+  };
+
+  // A Key handed over for Sonar, under a file that names the Search API.
+  const wrong = attested();
+  const a = await run(wrong, sonarEnv(wrong));
+  assert.equal(a.key, null);
+  assert.notEqual(a.status, 'ok');
+  // An untagged Key (a start from before the tag) goes nowhere either.
+  const untagged = attested();
+  const u = await run(untagged, envFor(untagged, { CLO_SEARCH_KEY: FAKE_SEARCH_KEY }));
+  assert.equal(u.key, null);
+  assert.equal(px.requests.length, 0, 'Perplexity saw no request, so no OpenRouter Key');
+  // A Key handed over for the Search API, under a file that names Sonar.
+  const b = sonarSite();
+  const rb = await run(b, pxEnv(b));
+  assert.equal(rb.key, null);
+  assert.notEqual(rb.status, 'ok');
+  assert.deepEqual(or.filter((c) => c.url.includes('/chat/completions')), [], 'OpenRouter saw no search request, so no Perplexity Key');
+  assert.equal(or.some((c) => c.auth === `Bearer ${FAKE_PERPLEXITY_KEY}`), false, 'nor on a Key read');
+
+  // Controls: each Key under its own provider's file sends exactly one.
+  const c = pxSite(qq, px);
+  attest(c);
+  assert.equal((await run(c, pxEnv(c))).status, 'ok');
+  assert.deepEqual(px.requests.map((r) => r.headers.authorization), [`Bearer ${FAKE_PERPLEXITY_KEY}`]);
+  const d = sonarSite();
+  assert.equal((await run(d, sonarEnv(d))).status, 'ok');
+  assert.deepEqual(or.filter((x) => x.url.endsWith('/chat/completions')).map((x) => x.auth), [`Bearer ${FAKE_SEARCH_KEY}`]);
+  assert.deepEqual(px.violations, []);
+});
+
+test('a file moved to the other search provider under a running bot: the Key and the base go nowhere (control: before the edit it searches)', async () => {
+  const qq = await mockQq();
+  const px = await mockPx();
+  const s = pxSite(qq, px);
+  attest(s);
+  const services = openBotServices(s.effectivePath, { env: pxEnv(s), factories: RULES_OK });
+  try {
+    assert.equal((await searchOnce(services, 'A')).status, 'ok', 'control');
+    assert.equal(px.requests.length, 1);
+    rewrite(s, (eff) => {
+      eff.search = searchBlock({ baseUrl: px.base });
+      eff.budget.searchKeyDailyLimitUsd = 0.5;
+    });
+    assert.equal(services.getEffective().search.provider, SONAR, 'the reader sees the new file');
+    assert.equal(services.getSearchKey(), null);
+    assert.notEqual((await searchOnce(services, 'B')).status, 'ok');
+    assert.equal(px.requests.length, 1, 'the Perplexity Key was not sent as a Sonar request to that address');
+    assert.deepEqual(px.violations, [], 'and no Key read went there');
+  } finally {
+    services.close();
+  }
+});
+
+test('search start check: a cap not bound to the Key held pauses search at start and the run goes on; dry-run and Sonar pause nothing', async () => {
+  const qq = await mockQq();
+  const px = await mockPx();
+  // The chat Key reads at a mock, so a paid pause seen here could only come from the search check.
+  const or = await mockOr();
+  // In this build's own rules the run pauses as search_rules even with the cap in order; the run still connects.
+  const cases = [
+    ['bound to another Key', (s) => attest(s, 'pplx-ANOTHER-FAKE-KEY'), {}, 'search_hard_cap'],
+    ['no binding', () => {}, {}, 'search_hard_cap'],
+    ['no Key handed over', (s) => attest(s), { CLO_SEARCH_KEY: undefined }, 'search_hard_cap'],
+    ['bound, rules not recorded in this build', (s) => attest(s), {}, 'search_rules'],
+  ];
+  for (const [i, [label, bind, envOver, want]] of cases.entries()) {
+    const s = pxSite(qq, px, { or });
+    bind(s);
+    const { ctl, run } = start(s, { env: pxEnv(s, envOver) });
+    await until(() => qq.identifies.length === i + 1, `identify (${label}): the run is not refused`);
+    peek(s, (store) => {
+      assert.equal(store.getControl(searchCapPauseKey(PX)), want, label);
+      assert.equal(store.getControl('paid_paused'), null, `${label}: chat is not paused`);
+      assert.equal(store.getControl('search_paused'), null, label);
+    });
+    assert.ok(events(s).some((e) => e.event === 'start_check' && e.code === want), label);
+    ctl.abort();
+    assert.equal((await ends(run, 'an aborted run')).code, EXIT.ok, label);
+  }
+  // Dry-run: nothing is sent there, so nothing is checked.
+  const dry = pxSite(qq, px, { mode: 'dry-run' });
+  const d = start(dry, { env: pxEnv(dry) });
+  await until(() => qq.identifies.length === cases.length + 1, 'identify');
+  peek(dry, (store) => assert.equal(store.getControl(searchCapPauseKey(PX)), null));
+  d.ctl.abort();
+  await ends(d.run, 'an aborted run');
+  assert.equal(px.requests.length + px.violations.length, 0, 'a start asks Perplexity nothing');
+
+  // The function itself, with the rules injected: the bound Key passes and pauses nothing; Sonar needs no check.
+  const s = pxSite(qq, px);
+  attest(s);
+  const services = openBotServices(s.effectivePath, { env: pxEnv(s), factories: RULES_OK });
+  try {
+    const { store, ledger } = services;
+    const eff = services.getEffective();
+    assert.deepEqual(searchStartCheckOf({ store, ledger, eff, key: FAKE_PERPLEXITY_KEY, rulesRecorded: () => true }), { ok: true });
+    assert.equal(store.getControl(searchCapPauseKey(PX)), null, 'control: a pass pauses nothing');
+    assert.deepEqual(searchStartCheckOf({ store, ledger, eff, key: 'pplx-OTHER', rulesRecorded: () => true }), { ok: false, code: 'search_hard_cap' });
+    assert.equal(store.getControl(searchCapPauseKey(PX)), 'search_hard_cap');
+    // A pass does not lift a pause: only a new declaration does.
+    assert.deepEqual(searchStartCheckOf({ store, ledger, eff, key: FAKE_PERPLEXITY_KEY, rulesRecorded: () => true }), { ok: true });
+    assert.equal(store.getControl(searchCapPauseKey(PX)), 'search_hard_cap');
+    const sonarEff = { ...eff, search: searchBlock() };
+    assert.deepEqual(searchStartCheckOf({ store, ledger, eff: sonarEff, key: null, rulesRecorded: () => false }), { ok: true }, 'Sonar stands on its Key limit');
+    assert.deepEqual(searchStartCheckOf({ store, ledger, eff: { ...eff, search: undefined }, key: null }), { ok: true }, 'search off');
+  } finally {
+    services.close();
   }
 });

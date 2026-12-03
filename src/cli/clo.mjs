@@ -6,14 +6,19 @@ import { activeKindOf, ConfigError, livePreconditions, OPENROUTER_BASE_URL, prov
 import { checkSentinels, loadPolicy, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.js';
 import { shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { createLedger, SEARCH_LAST_READ } from '../clo-plugin/lib/core/ledger.js';
-import { anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromCatalog, resolveSelector, searchLockUsable, validateModels } from '../clo-plugin/lib/core/models.js';
-import { searchWorstMicros } from '../clo-plugin/lib/core/providers/cost.js';
-import { SEARCH_CHILD_KEY, SEARCH_DEFAULTS, SEARCH_ENABLED_CONTROL, SEARCH_HOLD_INPUT_TOKENS, SEARCH_KEY_CONTROL, SEARCH_KEY_ENV, SEARCH_MODEL, SEARCH_OFF, SEARCH_PAUSE_KEY, SEARCH_PROVIDERS, SEARCH_RUNTIMES, searchDayCounter, searchOnInConfig, searchProviderOf, searchRulesRecorded } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromCatalog, lockSearchFromPriceBook, resolveSelector, searchLockUsable, validateModels } from '../clo-plugin/lib/core/models.js';
+import { searchHoldMicros } from '../clo-plugin/lib/core/providers/cost.js';
+import {
+  SEARCH_CAP_PAUSE, SEARCH_CAPS, SEARCH_CHILD_KEY, SEARCH_DEFAULTS, SEARCH_ENABLED_CONTROL, SEARCH_HOLD_INPUT_TOKENS, SEARCH_KEY_CONTROL, SEARCH_KEY_ENVS,
+  SEARCH_LAST_PROVIDER, SEARCH_LOCK_ID, SEARCH_OFF, SEARCH_PAUSE_KEY, SEARCH_PERPLEXITY, SEARCH_PROBE_KEY_ENV, SEARCH_RUNTIMES, SEARCH_SONAR,
+  searchCapAckProblems, searchCapAckRefusal, searchCapControlKey, searchCapPauseKey, searchCapsOf, searchDayCounter, searchLastProviderOf,
+  searchOnInConfig, searchProviderOf, searchRulesRecorded,
+} from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCapControlKey, KEY_ENV, liveStartCheck, providerRecord, providerRulesRecorded } from '../clo-plugin/lib/core/providers/registry.js';
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { apply as applyRender, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
+import { apply as applyRender, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
-import { assertRuntimeSwitchAllowed, assertTestModeWired, inspectGateway, inspectStartLock, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, startLockFile, startRuntime, stopGateway, withStartLock } from './lifecycle.mjs';
+import { assertRuntimeSwitchAllowed, assertTestModeWired, inspectGateway, inspectStartLock, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, sharedSecretNames, startLockFile, startRuntime, stopGateway, withStartLock } from './lifecycle.mjs';
 import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind } from './status.mjs';
 import { IS_WINDOWS, isEntryPath } from './platform.mjs';
 import { liveBotLease, releaseLeaseOfPid, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
@@ -35,10 +40,13 @@ const USAGE = `用法：clo <命令>
         [--confirm-price] [--qq-platform-notified]
   provider list | show | add anthropic
            use <接口> --confirm [--qq-platform-notified]   换模型接口，算一次模型变更
-  search show | lock [--confirm-price]   查看搜索状态；从模型目录锁定搜索模型的价格（只在 own 运行时用）
-         enable --confirm [--qq-platform-notified]   打开搜索，算一次模型变更 | disable   关掉搜索
+  search show [--provider <搜索接口>] | lock [--provider <搜索接口>] [--confirm-price]
+              查看搜索状态；锁定搜索的价格（只在 own 运行时用）。搜索接口：openrouter-sonar（默认）、perplexity-search
+         enable [--provider <搜索接口>] --confirm [--qq-platform-notified]   打开搜索或换搜索接口，算一次模型变更
+         disable   关掉搜索
   ack identity | q0 | d3 <决定> | terminal
       hard-cap <接口> --kind workspace_monthly --usd <金额> --prepaid-no-reload [--confirm]
+      search-cap perplexity-search --usd <余额> --prepaid-no-reload [--confirm]
   doctor [--config-only] [--json]
   start
   stop`;
@@ -141,10 +149,28 @@ const LIVE_HINTS = {
   models: '模型没有锁定（clo model refresh）',
 };
 
+// What the search codes say on a provider whose cap is the owner's attestation. The openrouter-sonar strings stay in
+// LIVE_HINTS as they were.
+const searchLiveHints = (provider) => {
+  const name = SEARCH_KEY_ENVS[provider];
+  return {
+    search_rules: `搜索接口 ${provider} 只做了离线实现：付费探测没有跑，用户还没有决定它能不能进入 live（见 DECISIONS.md），它打开时不能 live。要 live，先 clo search disable，或换回 ${SEARCH_SONAR}（clo search enable --provider ${SEARCH_SONAR} --confirm）`,
+    search_hard_cap: `这个搜索接口没有按 Key 的限额，也读不到用量，要有你本人对硬上限的声明（clo ack search-cap ${provider} --usd <余额> --prepaid-no-reload）：关闭了自动充值的预付余额，金额至少够一次搜索的预留，而且声明绑定的就是 .env 里现在这个 ${name}。换过 Key 要先停进程，再重新声明`,
+    search_lock: `搜索的单次价格没有锁定（clo search lock --provider ${provider} --confirm-price）`,
+    search_key: `.env 里没有 ${name}，或它和 .env 里别的 Key（对话的、另一个搜索接口的、探测用的）是同一个。搜索要单独一个 Key`,
+    search_process_key: `运行中的可洛进程拿的不是 .env 里这个 ${name}，或没有拿到搜索 Key。改过 .env 要先 clo stop 再 clo start`,
+  };
+};
+
 // keyName: the .env name of the active kind's Key. facts: what gatherLiveFacts found, for short codes only.
 // runtime: config.json's. The own runtime has no Gateway, so its Key hints name the bot process instead.
-function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}, runtime = 'openclaw') {
+// searchProvider: config.json's; a provider on an attested cap has its own wording for the search codes.
+function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}, runtime = 'openclaw', searchProvider = SEARCH_OFF) {
   const own = runtime === 'own';
+  if (searchAttested(searchProvider)) {
+    const hint = searchLiveHints(searchProvider)[code];
+    if (hint) return hint;
+  }
   if ((code === 'key_readable' || code === 'key_valid') && !hasKey) return `.env 里没有 ${keyName}`;
   if (code === 'reconciled' && failed.includes('gateway_key')) {
     return own ? '这次没有对账：可洛进程用的 Key 和 .env 对不上时不对账，先解决 gateway_key' : '这次没有对账：Gateway 用的 Key 和 .env 对不上时不对账，先解决 gateway_key';
@@ -182,22 +208,46 @@ export function shownNotes(report) {
   return report.checks.filter((c) => !c.ok && SHOWN_WARNINGS.includes(c.id)).map((c) => `提醒：${c.detail}`);
 }
 
-// Search's facts, while it is on. Its Key goes to OpenRouter's /key only once nothing else refuses search live: its
-// project rules recorded (searchRules), D3 recorded and the Key itself fit. Values are compared, never printed.
+const searchAttested = (provider) => searchCapsOf(provider)?.hardCap === 'attested';
+
+// Every Key name .env may hold: the chat kinds', the search providers' and the probes'. A search Key has to differ from
+// all the others. Names only; the probes' Keys are read here to compare, never handed to anything.
+const ALL_KEY_ENVS = Object.freeze([...new Set([...Object.values(KEY_ENV), ...Object.values(SEARCH_KEY_ENVS), 'CLO_TEST_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY', ...Object.values(SEARCH_PROBE_KEY_ENV)])]);
+
+// What one search is held at on this provider and lock, as the ledger computes it; null when it cannot be priced.
+function searchHoldOf(provider, lock, maxTokens) {
+  try {
+    return searchHoldMicros({ provider, price: lock?.price, maxTokens: maxTokens ?? SEARCH_DEFAULTS.maxTokens }, { inputTokens: SEARCH_HOLD_INPUT_TOKENS });
+  } catch {
+    return null;
+  }
+}
+
+// Search's facts, while it is on. On OpenRouter its Key goes to /key only once nothing else refuses search live: its
+// project rules recorded (searchRules), D3 recorded and the Key itself fit. On a provider whose Key cannot be read
+// nothing is sent at all, whatever searchRules says: the fact is whether the attested Key is the one in .env. Values
+// are compared, never printed.
 async function gatherSearchFacts(ctx, cfg, store, facts, secrets, searchRules) {
   const provider = searchProviderOf(cfg);
-  const lock = readSearchLock(ctx.paths);
+  const lock = readSearchLock(ctx.paths, provider);
   const eff = readEffective(ctx);
   facts.searchAckMatches = cfg.acks?.search?.provider === provider && store.getControl(SEARCH_ENABLED_CONTROL) === provider;
-  facts.searchLocked = searchLockUsable(lock, SEARCH_MODEL[provider]);
-  facts.searchHoldMicros = facts.searchLocked ? searchWorstMicros({ inputTokens: SEARCH_HOLD_INPUT_TOKENS, maxTokens: eff?.search?.maxTokens ?? SEARCH_DEFAULTS.maxTokens }, lock.price) : null;
-  const key = secrets[SEARCH_KEY_ENV] ?? null;
-  const others = [secrets[KEY_ENV.openrouter], secrets.CLO_TEST_API_KEY].filter(Boolean);
-  facts.searchKeyOk = Boolean(key) && !others.includes(key);
+  facts.searchLocked = searchLockUsable(lock, SEARCH_LOCK_ID[provider], provider);
+  facts.searchHoldMicros = facts.searchLocked ? searchHoldOf(provider, lock, eff?.search?.maxTokens) : null;
+  const keyName = SEARCH_KEY_ENVS[provider];
+  const key = (keyName && secrets[keyName]) || null;
+  facts.searchKeyOk = Boolean(key) && sharedSecretNames(secrets, keyName).length === 0;
   facts.searchProcessKeyMatches = Boolean(key) && store.getControl(SEARCH_KEY_CONTROL) === store.key(key);
   facts.searchKey = null;
+  if (searchCapsOf(provider)?.keyReadable !== true) {
+    // No ledger is built: there is no read to make, and no /key request ever goes to this provider.
+    facts.searchKeyRead = 'unsupported';
+    const control = store.getControl(searchCapControlKey(provider));
+    facts.searchCapKeyMatches = Boolean(key) && control !== null && control === store.key(key);
+    return;
+  }
   facts.searchKeyRead = 'skipped';
-  if (searchRules() !== true || !cfg.acks?.d3 || !facts.searchKeyOk) return;
+  if (searchRules(provider) !== true || !cfg.acks?.d3 || !facts.searchKeyOk) return;
   const ledger = createLedger({ store, getEffective: () => eff, fetch: ctx.fetch, getKey: () => null, getSearchKey: () => key, log: ctx.log, now: ctx.now, runtime: 'own' });
   try {
     facts.searchKey = await ledger.readSearchKey();
@@ -259,7 +309,7 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
   // ledger.holdMicros('reply_required') itself, on the effective file just rendered, so the runtime's own hold rule
   // applies. Without a price it is null, and 'models' or the ledger refuses anyway.
   facts.requiredHoldMicros = requiredHoldMicros(readEffective(ctx));
-  const secrets = parseEnvFile(ctx.paths.envFile, [...new Set([...Object.values(KEY_ENV), SEARCH_KEY_ENV, 'CLO_TEST_API_KEY'])]);
+  const secrets = parseEnvFile(ctx.paths.envFile, ALL_KEY_ENVS);
   const envKey = kind ? (secrets[KEY_ENV[kind]] ?? null) : null;
   return withStoreAsync(ctx, async (store) => {
     const number = (k) => {
@@ -327,7 +377,7 @@ async function cmdModeLive(ctx) {
     ctx.out('拒绝进入 live，以下条件未满足：');
     const keyName = KEY_ENV[activeKindOf(cfg)] ?? KEY_ENV.openrouter;
     const hasKey = Boolean(parseEnvFile(ctx.paths.envFile)[keyName]);
-    for (const code of result.failed) ctx.out(`  ${code}：${liveHint(code, result.failed, hasKey, keyName, facts, runtimeOf(cfg))}`);
+    for (const code of result.failed) ctx.out(`  ${code}：${liveHint(code, result.failed, hasKey, keyName, facts, runtimeOf(cfg), searchProviderOf(cfg))}`);
     const hint = hasKey ? '' : renamedKeyHint(renamedEnvNames(ctx.paths.envFile), [keyName]);
     if (hint) ctx.out(hint);
     ctx.log('cli_mode_refused', { count: result.failed.length });
@@ -501,7 +551,7 @@ function cmdGroup(ctx, { positional, flags }) {
     saveAndApply(ctx, cfg);
     ctx.out(`群 ${group.label}：插话 ${group.interject ? '开' : '关'}，点名 ${group.nameMention ? '开' : '关'}，显示名 ${group.displayNames === true ? '开' : '关'}，搜索 ${group.search === true ? '开' : '关'}。`);
     if (flags['--display-names'] === 'on') ctx.out('这个开关属于决策点 D5（告知和同意）：群友的显示名会发给主模型。开启前请先告知这个群。');
-    if (searchTurnedOn) ctx.out(`已清除这个群的“已告知”：@ 和点名的消息会先发给判定模型决定要不要搜，检索词发给 ${SEARCH_RECIPIENTS['openrouter-sonar']}。请你本人按告知草稿重新告知这个群，再 clo group notice-done ${group.label}。${searchOnInConfig(cfg) ? '' : '搜索全局还关着，这个开关现在不起作用（clo search enable）。'}`);
+    if (searchTurnedOn) ctx.out(`已清除这个群的“已告知”：@ 和点名的消息会先发给判定模型决定要不要搜，检索词发给 ${SEARCH_RECIPIENTS[searchOnInConfig(cfg) ? searchProviderOf(cfg) : SEARCH_SONAR] ?? SEARCH_RECIPIENTS[SEARCH_SONAR]}。请你本人按告知草稿重新告知这个群，再 clo group notice-done ${group.label}。${searchOnInConfig(cfg) ? '' : '搜索全局还关着，这个开关现在不起作用（clo search enable）。'}`);
     return 0;
   }
   if (sub === 'notice-done') {
@@ -595,31 +645,56 @@ function cmdBudget(ctx, { positional }) {
       }
       const note = hardCapNote(snap);
       if (note) ctx.out(note);
-      // Search: while it is on, and while anything of it is left. Its only hard cap is the search Key's daily limit.
+      // Search: while it is on, and while anything of it is left. On OpenRouter its only hard cap is the search Key's
+      // daily limit; on a provider whose Key cannot be read it is the prepaid balance the owner declared.
       const sr = effective?.search ?? null;
+      const attested = searchAttested(sr?.provider);
+      const capPaused = attested ? store.getControl(searchCapPauseKey(sr.provider)) : null;
       const searchPaused = store.getControl(SEARCH_PAUSE_KEY);
       const searchSpent = s.byTier.search ?? 0;
       if (sr || searchPaused !== null || searchSpent > 0) {
         const count = store.peekCounter(searchDayCounter(shanghaiDay(ctx.now())));
-        ctx.out(`搜索：今日 ${count}${sr ? `/${sr.perDay}` : ''} 次，花费 ${usd(searchSpent)}${b ? ` / 全部到 $${b.searchUsd} 停` : ''}。搜索暂停：${searchPaused ?? '否'}`);
-        const lastRead = searchLastRead(store);
-        if (lastRead) ctx.out(`搜索 Key 最近一次读到的当日用量（UTC 日 ${lastRead.day}）：${usd(lastRead.providerMicros)}，本地同一天的搜索记录 ${usd(lastRead.localMicros)}。OpenRouter 的用量会滞后。`);
-        if (sr) ctx.out(`配置写的搜索 Key 日限额：$${b?.searchKeyDailyLimitUsd}。这是搜索唯一的硬上限，由 OpenRouter 执行；本地只按 UTC 日粗略对照这个 Key 的当日用量，不逐笔对账。`);
+        if (attested) {
+          const price = sr.price?.requestUsd;
+          ctx.out(`搜索（${sr.provider}）：今日 ${count}/${sr.perDay} 次，搜索花费（本地计数） ${usd(searchSpent)}${b ? ` / 全部到 $${b.searchUsd} 停` : ''}。搜索暂停：${searchPaused ?? (capPaused ? `${SEARCH_CAP_PAUSE}（${capPaused}）` : '否')}`);
+          const cap = searchCapAckProblems(sr.hardCap).length === 0 ? `你声明的预付余额 $${sr.hardCap.usd}（声明时的数，不是现在的余额）` : '还没有声明（clo ack search-cap）';
+          const counted = typeof price === 'number' ? `每次按手抄的锁定价 $${price} 计，Perplexity 改价的话会少算，直到重新核对价格表` : '价格还没锁定，不会搜索';
+          ctx.out(`硬上限：${cap}。Perplexity 没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，没法对账；${counted}；出错时最多可能把余额花完。`);
+          if (capPaused) ctx.out(`搜索的硬上限声明没有通过核对（${capPaused}），搜索已暂停，回答照常。只有重新 clo ack search-cap ${sr.provider} 才解除。`);
+        } else {
+          ctx.out(`搜索：今日 ${count}${sr ? `/${sr.perDay}` : ''} 次，花费 ${usd(searchSpent)}${b ? ` / 全部到 $${b.searchUsd} 停` : ''}。搜索暂停：${searchPaused ?? '否'}`);
+          const lastRead = searchLastRead(store);
+          if (lastRead) ctx.out(`搜索 Key 最近一次读到的当日用量（UTC 日 ${lastRead.day}）：${usd(lastRead.providerMicros)}，本地同一天的搜索记录 ${usd(lastRead.localMicros)}。OpenRouter 的用量会滞后。`);
+          if (sr) ctx.out(`配置写的搜索 Key 日限额：$${b?.searchKeyDailyLimitUsd}。这是搜索唯一的硬上限，由 OpenRouter 执行；本地只按 UTC 日粗略对照这个 Key 的当日用量，不逐笔对账。`);
+        }
+        // Set only once the install has moved between search providers: today's rows may belong to both.
+        if (store.getControl(SEARCH_LAST_PROVIDER) !== null) ctx.out(`现在用的搜索接口：${sr?.provider ?? '无（搜索关着）'}。今天换过搜索接口的话，上面的搜索花费包含两个接口的记录。`);
       }
       return 0;
     }
     if (sub === 'clear-search-pause') {
+      const sr = effective?.search ?? null;
+      const attested = searchAttested(sr?.provider);
+      const capPaused = attested ? store.getControl(searchCapPauseKey(sr.provider)) : null;
+      // Not a search_paused reason, and nothing here lifts it.
+      const capNote = capPaused ? `搜索的硬上限声明没有通过核对（${capPaused}），搜索仍暂停；只有重新 clo ack search-cap ${sr.provider} 才解除。` : '';
       const { cleared, reason } = ledger.clearSearchPause('cli');
       if (reason === null) {
-        ctx.out('现在没有搜索暂停。');
-        return 0;
+        ctx.out(capNote || '现在没有搜索暂停。');
+        return capNote ? 1 : 0;
       }
       if (!cleared) {
-        ctx.out(`搜索暂停 ${reason} 由读取搜索 Key 解除（读到有余额、读数和本地记录对得上），这个命令不动它。`);
+        ctx.out(attested
+          ? `搜索暂停 ${reason} 是另一个搜索接口留下的，这个命令不动它。${capNote}`
+          : `搜索暂停 ${reason} 由读取搜索 Key 解除（读到有余额、读数和本地记录对得上），这个命令不动它。`);
         return 1;
       }
-      const why = reason === 'cost_above_hold' ? '先核对搜索模型的锁定价格（clo search lock），预留比实际少的话还会再暂停。' : '下一次搜索失败会重新计数。';
-      ctx.out(`已解除搜索暂停 ${reason}。${why}`);
+      const why = {
+        cost_above_hold: '先核对搜索模型的锁定价格（clo search lock），预留比实际少的话还会再暂停。',
+        credits: '充值之后解除才有用：余额还是空的话，下一次搜索会再暂停，而且那次请求按已收费计。充值或打开自动充值后要重新 clo ack search-cap。',
+        key_rejected: '先确认 .env 里的搜索 Key 没有被删除或停用；余额用完也可能表现为 401（没有核实过）。换了 Key 要先停进程，再重新 clo ack search-cap。',
+      }[reason] ?? '下一次搜索失败会重新计数。';
+      ctx.out(`已解除搜索暂停 ${reason}。${why}${capNote}`);
       return 0;
     }
     if (sub === 'accept-unsettled') {
@@ -850,15 +925,42 @@ function lockFromBook(ctx, cfg, flags) {
 
 // --- search ---
 
-// `clo search lock [--confirm-price]`: the search model's price from the OpenRouter catalog, a read with no Key, into
-// models.locks.search. A price, not a model change: turning search on is the model change. While search is on the
+// The search provider a command names with --provider, or null when it names none. 'none' is not one: turning search
+// off is `clo search disable`.
+function searchProviderArg(flags) {
+  const v = flags['--provider'];
+  if (v === undefined) return null;
+  if (typeof v !== 'string' || !Object.hasOwn(SEARCH_CAPS, v)) throw new CliError(`--provider 只能是 ${Object.keys(SEARCH_CAPS).join(' 或 ')}。`);
+  return v;
+}
+
+// `clo search lock [--provider <p>] [--confirm-price]`: a search provider's price into its own lock. For Sonar, from the
+// OpenRouter catalog, a read with no Key. For the Search API, from the hand-entered book in versions.lock.json, with
+// no network at all. A price, not a model change: turning search on is the model change. While that provider is on, the
 // effective file is rendered again, so the running process's holds use the new price at its next read.
 async function lockSearch(ctx, cfg, flags) {
-  const provider = cfg.searchProvider && cfg.searchProvider !== SEARCH_OFF ? cfg.searchProvider : 'openrouter-sonar';
-  const model = SEARCH_MODEL[provider];
-  const catalog = await loadCatalog(ctx, cfg);
-  const previous = readSearchLock(ctx.paths);
+  const provider = searchProviderArg(flags) ?? (searchOnInConfig(cfg) && Object.hasOwn(SEARCH_CAPS, cfg.searchProvider) ? cfg.searchProvider : SEARCH_SONAR);
+  const previous = readSearchLock(ctx.paths, provider);
   const confirmPrice = Boolean(flags['--confirm-price']);
+  const on = searchProviderOf(cfg) === provider;
+  if (searchCapsOf(provider).billing === 'per_request') {
+    const book = readPriceBook(ctx.paths, provider);
+    const r = lockSearchFromPriceBook(book, { previous, confirmPrice });
+    if (!r.ok) {
+      const seen = r.price ? `\n价格表里的价格（${provider}）：每次请求 $${r.price.requestUsd}，核对日期 ${book.checkedOn}。对照服务方的价格页核对过再加 --confirm-price。` : '';
+      throw new CliError(`锁定没有通过：\n${r.errors.map((e) => `  ${e.path}: ${e.message}`).join('\n')}${seen}`);
+    }
+    if (on) assertApplicable(ctx, cfg);
+    writeSearchLock(ctx, r.lock, provider);
+    if (on) apply(ctx, cfg);
+    ctx.log('cli_search_lock', { model: r.lock.id });
+    ctx.out(`已锁定搜索接口 ${provider} 的价格：每次请求 $${r.lock.price.requestUsd}。价格取自 versions.lock.json 里手抄的价格表（核对日期 ${book.checkedOn}），接口本身不返回价格，也没有用真实请求核对过。`);
+    ctx.out(`单次搜索预留：${usd(searchHoldOf(provider, r.lock))}。每次请求都按这个价格在本地计数，没有读数可以对账。`);
+    if (!on) ctx.out(searchOnInConfig(cfg) ? `现在打开的是另一个搜索接口（${searchProviderOf(cfg)}），这只记下了价格。` : '搜索现在没有打开，这只记下了价格。');
+    return 0;
+  }
+  const model = searchModelName(provider);
+  const catalog = await loadCatalog(ctx, cfg);
   const r = lockSearchFromCatalog(model, catalog, { previous, confirmPrice, maxOutputPerM: cfg.budget?.maxOutputUsdPerMtok ?? undefined });
   if (!r.ok) {
     const seen = r.price
@@ -867,73 +969,117 @@ async function lockSearch(ctx, cfg, flags) {
     throw new CliError(`锁定没有通过：\n${r.errors.map((e) => `  ${e.path}: ${e.message}`).join('\n')}${seen}`);
   }
   const { lock } = r;
-  const on = searchOnInConfig(cfg);
   if (on) assertApplicable(ctx, cfg);
-  writeSearchLock(ctx, lock);
+  writeSearchLock(ctx, lock, provider);
   if (on) apply(ctx, cfg);
   ctx.log('cli_search_lock', { model: lock.id });
   ctx.out(`已锁定搜索模型 ${lock.id}：输入 $${lock.price.inputPerM}/百万 token，输出 $${lock.price.outputPerM}/百万 token，每次调用另加 $${lock.price.requestUsd}。目录里按次收费的字段名还没有用真实请求核实。`);
-  ctx.out(`单次搜索最坏预留：${usd(searchWorstMicros({ inputTokens: SEARCH_HOLD_INPUT_TOKENS, maxTokens: cfg.search?.maxTokens ?? SEARCH_DEFAULTS.maxTokens }, lock.price))}。`);
-  if (!on) ctx.out('搜索现在没有打开，这只记下了价格。');
+  ctx.out(`单次搜索最坏预留：${usd(searchHoldOf(provider, lock, cfg.search?.maxTokens))}。`);
+  if (!on) ctx.out(searchOnInConfig(cfg) ? `现在打开的是另一个搜索接口（${searchProviderOf(cfg)}），这只记下了价格。` : '搜索现在没有打开，这只记下了价格。');
   return 0;
 }
 
-// Who receives the search queries: what the group notice has to name (decision D5: through OpenRouter, whatever the
-// chat provider is).
-const SEARCH_RECIPIENTS = { 'openrouter-sonar': 'OpenRouter 和 Perplexity' };
+// Who receives the search queries: what the group notice has to name (decision D5: whatever the chat provider is).
+const SEARCH_RECIPIENTS = { [SEARCH_SONAR]: 'OpenRouter 和 Perplexity', [SEARCH_PERPLEXITY]: 'Perplexity（直连，不经过 OpenRouter）' };
+// What a search provider is, in a line of output.
+const searchLabel = (provider) => (searchCapsOf(provider)?.billing === 'per_request' ? `${provider}，Perplexity Search API，对方不调用模型` : `${provider}，模型 ${searchModelName(provider)}`);
+const SEARCH_RULES_NOTE = {
+  [SEARCH_SONAR]: '搜索进入 live 的项目规则在这个版本里没有记录，搜索打开时 clo mode live 会拒绝。',
+  [SEARCH_PERPLEXITY]: '这个搜索接口只做了离线实现：付费探测没有跑，用户还没有决定它能不能进入 live。它打开时 clo mode live 会拒绝（search_rules）。',
+};
 
-function searchShow(ctx, cfg) {
-  const provider = searchProviderOf(cfg);
-  const on = searchOnInConfig(cfg);
-  const model = SEARCH_MODEL[on ? provider : 'openrouter-sonar'];
-  const recorded = runningSearchRecord(ctx);
-  ctx.out(`搜索：${on ? `开（${provider}，模型 ${model}）` : '关'}${recorded === provider ? '' : `。注意：这套安装记录的是 ${recorded}，和 config.json 不一致，apply 和 start 会拒绝`}`);
-  if (!SEARCH_RUNTIMES.includes(runtimeOf(cfg))) ctx.out('运行时：openclaw。这一版只有 own 运行时能搜索。');
-  const lock = readSearchLock(ctx.paths);
-  if (searchLockUsable(lock, model)) {
-    ctx.out(`价格：已锁定，输入 $${lock.price.inputPerM}/百万 token，输出 $${lock.price.outputPerM}/百万 token，每次另加 $${lock.price.requestUsd}。单次最坏预留 ${usd(searchWorstMicros({ inputTokens: SEARCH_HOLD_INPUT_TOKENS, maxTokens: cfg.search?.maxTokens ?? SEARCH_DEFAULTS.maxTokens }, lock.price))}。`);
-  } else {
-    ctx.out('价格：还没锁定（clo search lock）。没有锁定价格时不会搜索。');
+// The cap lines of a provider on an attested cap: the declaration, and which Key it is bound to.
+function searchCapShow(ctx, cfg, provider, key) {
+  const ack = cfg.acks?.searchCap?.[provider];
+  const declared = searchCapAckProblems(ack).length === 0;
+  ctx.out(`硬上限：${declared ? `你声明的预付余额 $${ack.usd}，自动充值关闭（声明时的数，不是现在的余额）` : `还没有声明（clo ack search-cap ${provider} --usd <余额> --prepaid-no-reload）`}。这个接口没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，没法对账，出错时最多可能把余额花完。`);
+  if (declared && existsSync(ctx.paths.db)) {
+    const bound = withStore(ctx, (store) => {
+      const control = store.getControl(searchCapControlKey(provider));
+      return control === null ? '没有' : (Boolean(key) && control === store.key(key) ? '就是 .env 里现在这个' : '不是 .env 里现在这个，要重新声明');
+    });
+    ctx.out(`硬上限声明绑定的 Key：${bound}`);
   }
-  const secrets = parseEnvFile(ctx.paths.envFile, [SEARCH_KEY_ENV, KEY_ENV.openrouter, 'CLO_TEST_API_KEY']);
-  const key = secrets[SEARCH_KEY_ENV];
-  const shared = Boolean(key) && [secrets[KEY_ENV.openrouter], secrets.CLO_TEST_API_KEY].includes(key);
-  ctx.out(`搜索 Key：.env 的 ${SEARCH_KEY_ENV}，${key ? (shared ? '已填，但和对话 Key 或探测 Key 是同一个，不能用' : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}，Gateway 拿不到。`);
-  const limit = cfg.budget?.searchKeyDailyLimitUsd;
-  ctx.out(`搜索 Key 日限额：${limit === undefined ? '还没写（budget.searchKeyDailyLimitUsd）。金额由你定：先在 OpenRouter 上给这个 Key 设每日限额，再把同一个数写进 config.json' : `$${limit}，要和 OpenRouter 上的一样。这是搜索唯一的硬上限`}。`);
+}
+
+function searchShow(ctx, cfg, flags) {
+  const configured = searchProviderOf(cfg);
+  const on = searchOnInConfig(cfg);
+  // What the lines below describe: the provider named, else the one that is on, else the default one.
+  const provider = searchProviderArg(flags) ?? (on && Object.hasOwn(SEARCH_CAPS, configured) ? configured : SEARCH_SONAR);
+  const model = searchModelName(provider);
+  const recorded = runningSearchRecord(ctx);
+  ctx.out(`搜索：${on ? `开（${searchLabel(configured)}）` : '关'}${recorded === configured ? '' : `。注意：这套安装记录的是 ${recorded}，和 config.json 不一致，apply 和 start 会拒绝`}`);
+  if (provider !== configured && on) ctx.out(`下面是 ${provider} 的情况，它现在没在用。`);
+  if (!SEARCH_RUNTIMES.includes(runtimeOf(cfg))) ctx.out('运行时：openclaw。这一版只有 own 运行时能搜索。');
+  const perRequest = searchCapsOf(provider).billing === 'per_request';
+  const lock = readSearchLock(ctx.paths, provider);
+  if (!searchLockUsable(lock, SEARCH_LOCK_ID[provider], provider)) {
+    ctx.out(`价格：还没锁定（clo search lock${perRequest ? ` --provider ${provider}` : ''}）。没有锁定价格时不会搜索。`);
+  } else if (perRequest) {
+    ctx.out(`价格：已锁定，每次请求 $${lock.price.requestUsd}（手抄的价格表，没有用真实请求核对过）。单次预留 ${usd(searchHoldOf(provider, lock))}。`);
+  } else {
+    ctx.out(`价格：已锁定，输入 $${lock.price.inputPerM}/百万 token，输出 $${lock.price.outputPerM}/百万 token，每次另加 $${lock.price.requestUsd}。单次最坏预留 ${usd(searchHoldOf(provider, lock, cfg.search?.maxTokens))}。`);
+  }
+  const keyName = SEARCH_KEY_ENVS[provider];
+  const secrets = parseEnvFile(ctx.paths.envFile, ALL_KEY_ENVS);
+  const key = secrets[keyName];
+  const shared = sharedSecretNames(secrets, keyName);
+  if (provider === SEARCH_SONAR) {
+    ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? '已填，但和对话 Key 或探测 Key 是同一个，不能用' : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}，Gateway 拿不到。`);
+    const limit = cfg.budget?.searchKeyDailyLimitUsd;
+    ctx.out(`搜索 Key 日限额：${limit === undefined ? '还没写（budget.searchKeyDailyLimitUsd）。金额由你定：先在 OpenRouter 上给这个 Key 设每日限额，再把同一个数写进 config.json' : `$${limit}，要和 OpenRouter 上的一样。这是搜索唯一的硬上限`}。`);
+  } else {
+    ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? `已填，但和 ${shared.join('、')} 是同一个，不能用` : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}，只在这个搜索接口打开时交给它，Gateway 拿不到。`);
+    searchCapShow(ctx, cfg, provider, key);
+  }
   ctx.out(`次数：每次回答最多 ${cfg.search?.perAnswer ?? SEARCH_DEFAULTS.perAnswer} 次，每天（上海日）最多 ${cfg.search?.perDay ?? SEARCH_DEFAULTS.perDay} 次。插话不搜索。`);
   const groups = Object.values(cfg.qq?.groups ?? {});
   if (groups.length) ctx.out(`各群开关：${groups.map((g) => `${g.label} ${g.search === true ? '开' : '关'}`).join('，')}${on ? '' : '（全局关着，都不起作用）'}`);
-  ctx.out(`检索词发给 ${SEARCH_RECIPIENTS['openrouter-sonar']}，对话接口是哪一种都一样。`);
-  if (!searchRulesRecorded()) ctx.out('搜索进入 live 的项目规则在这个版本里没有记录，搜索打开时 clo mode live 会拒绝。');
+  ctx.out(`检索词发给 ${SEARCH_RECIPIENTS[provider]}，对话接口是哪一种都一样。${perRequest ? '对方不调用模型，返回的是网页的标题和摘录；它们作为不可信资料交给主模型。' : ''}`);
+  if (!searchRulesRecorded(provider)) ctx.out(SEARCH_RULES_NOTE[provider]);
   return 0;
 }
 
-// `clo search enable --confirm`: decision D7. A model change under protocol section 4.2 and a new recipient of text
-// (keywords go to OpenRouter and Perplexity), so it has what `clo provider use` has: dry-run, no process, the platform
-// attestation while QQ is enabled, and every group's notice and D3 cleared. The record in clo.db is what apply then
-// accepts, so a hand edit cannot do the same.
+// `clo search enable [--provider <p>] --confirm`: decision D7. Turning search on, and moving it from one search
+// provider to another, is a model change under protocol section 4.2 and a new recipient of text, so it has what
+// `clo provider use` has: dry-run, no process, the platform attestation while QQ is enabled, and every group's notice
+// and D3 cleared. The record in clo.db is what apply then accepts, so a hand edit cannot do the same.
+// Whenever the provider is not the one clo.db last held search state for (also after a disable in between), that
+// state goes first: the old provider's pause, last read and streak mean nothing to the new one, and its open rows are
+// its own money, so the move is refused while any is open. They are never settled at 0 here.
 function enableSearch(ctx, cfg, flags) {
-  const provider = 'openrouter-sonar';
-  const model = SEARCH_MODEL[provider];
-  if (searchOnInConfig(cfg) && runningSearchRecord(ctx) === searchProviderOf(cfg)) {
-    ctx.out(`搜索已经打开（${searchProviderOf(cfg)}）。`);
+  const provider = searchProviderArg(flags) ?? SEARCH_SONAR;
+  const model = searchModelName(provider);
+  const current = searchProviderOf(cfg);
+  const switching = searchOnInConfig(cfg) && current !== provider;
+  if (current === provider && runningSearchRecord(ctx) === provider) {
+    ctx.out(`搜索已经打开（${current}）。`);
     return 0;
   }
+  const perRequest = searchCapsOf(provider).billing === 'per_request';
   if (!flags['--confirm']) {
-    throw new CliError(`打开搜索算一次模型变更：多了搜索模型 ${model}，检索词会发给 ${SEARCH_RECIPIENTS[provider]}。每个群的“已告知”和 D3 记录都会清除，要重新告知、重新记录后才能 live。确认后加 --confirm。`);
+    if (switching) throw new CliError(`换搜索接口算一次模型变更：搜索从 ${current} 换到 ${provider}，检索词改发给 ${SEARCH_RECIPIENTS[provider]}。每个群的“已告知”和 D3 记录都会清除，要重新告知、重新记录后才能 live。确认后加 --confirm。`);
+    throw new CliError(perRequest
+      ? `打开搜索算一次模型变更：多了一个接收方，检索词会发给 ${SEARCH_RECIPIENTS[provider]}，对方不调用模型。每个群的“已告知”和 D3 记录都会清除，要重新告知、重新记录后才能 live。确认后加 --confirm。`
+      : `打开搜索算一次模型变更：多了搜索模型 ${model}，检索词会发给 ${SEARCH_RECIPIENTS[provider]}。每个群的“已告知”和 D3 记录都会清除，要重新告知、重新记录后才能 live。确认后加 --confirm。`);
   }
-  if (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live') throw new CliError('live 下不能打开搜索。先 clo mode dry-run，再 clo stop。');
+  const what = switching ? '换搜索接口' : '打开搜索';
+  if (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live') throw new CliError(`live 下不能${what}。先 clo mode dry-run，再 clo stop。`);
   const proc = processState(ctx);
-  if (proc.running) throw new CliError(`${proc.why}。进程运行时不能打开搜索：搜索 Key 只在启动时交给进程。先 clo stop。`);
+  if (proc.running) throw new CliError(`${proc.why}。进程运行时不能${what}：搜索 Key 只在启动时交给进程。先 clo stop。`);
   if (!SEARCH_RUNTIMES.includes(runtimeOf(cfg))) throw new CliError('搜索只在 own 运行时可用，OpenClaw 运行时这一版没有搜索。要用搜索，先把 runtime 改成 own。');
-  if (!searchLockUsable(readSearchLock(ctx.paths), model)) throw new CliError('搜索模型的价格还没锁定。先 clo search lock --confirm-price。');
-  if (cfg.budget?.searchKeyDailyLimitUsd === undefined) {
+  if (!searchLockUsable(readSearchLock(ctx.paths, provider), SEARCH_LOCK_ID[provider], provider)) {
+    throw new CliError(perRequest ? `搜索接口 ${provider} 的价格还没锁定。先 clo search lock --provider ${provider} --confirm-price。` : '搜索模型的价格还没锁定。先 clo search lock --confirm-price。');
+  }
+  if (searchCapsOf(provider).hardCap === 'key_daily_limit' && cfg.budget?.searchKeyDailyLimitUsd === undefined) {
     throw new CliError('config.json 还没写 budget.searchKeyDailyLimitUsd。金额由你定：先在 OpenRouter 上给搜索 Key 设每日限额（每天重置），再把同一个数写进 budget.searchKeyDailyLimitUsd。这个限额是搜索唯一的硬上限。');
   }
   const qqPlatformNotified = Boolean(flags['--qq-platform-notified']);
   if (cfg.qq?.enabled && !qqPlatformNotified) {
-    throw new CliError('启用 QQ 时打开搜索算一次模型变更：先由你本人向平台报告模型信息的变更（QQ 协议 §4.2，多了搜索模型），再加 --qq-platform-notified。');
+    throw new CliError(switching || perRequest
+      ? `启用 QQ 时${what}算一次模型变更：先由你本人向平台报告模型信息的变更（QQ 协议 §4.2，搜索接口和接收方变了），再加 --qq-platform-notified。`
+      : '启用 QQ 时打开搜索算一次模型变更：先由你本人向平台报告模型信息的变更（QQ 协议 §4.2，多了搜索模型），再加 --qq-platform-notified。');
   }
   const next = structuredClone(cfg);
   next.searchProvider = provider;
@@ -941,23 +1087,41 @@ function enableSearch(ctx, cfg, flags) {
   for (const g of Object.values(next.qq?.groups ?? {})) g.noticeGiven = false;
   // Everything that could refuse comes before the store and the files change.
   assertApplicable(ctx, next, { searchSwitch: true });
-  withStore(ctx, (store) => store.setControl(SEARCH_ENABLED_CONTROL, provider, 'cli'));
+  // One transaction: the old provider's state goes and the new record lands together. A refusal is returned, not
+  // thrown, so what the reset did on the way (rows of a run that is gone made unsettled, expired ones settled at their
+  // hold) stays, and `clo budget accept-unsettled` can then settle the rest.
+  const reset = withStore(ctx, (store) => store.tx(() => {
+    const moved = searchLastProviderOf(store.getControl(SEARCH_LAST_PROVIDER)) !== provider;
+    if (moved) {
+      const ledger = createLedger({ store, getEffective: () => readEffective(ctx), fetch: ctx.fetch, getKey: () => null, log: ctx.log, now: ctx.now, runtime: 'own' });
+      const out = ledger.resetSearchForSwitch(provider, 'cli');
+      if (!out.ok) return { ok: false, moved };
+    }
+    store.setControl(SEARCH_ENABLED_CONTROL, provider, 'cli');
+    return { ok: true, moved };
+  }));
+  if (!reset.ok) throw new CliError('还有预留中或未结算的搜索记录，它们属于旧的搜索接口。先 clo budget accept-unsettled（按预留额结清），再换。');
+  const { moved } = reset;
   writeConfig(ctx, next);
   printWarnings(ctx, next);
   apply(ctx, next);
-  recordSearchChange(ctx, { state: 'on', model, qqPlatformNotified });
-  ctx.log('cli_search', { state: 'on' });
+  recordSearchChange(ctx, { state: switching ? 'switch' : 'on', model, qqPlatformNotified });
+  ctx.log('cli_search', { state: switching ? 'switch' : 'on' });
   const on = Object.values(next.qq?.groups ?? {}).filter((g) => g.search === true).map((g) => g.label);
-  ctx.out(`已打开搜索（${provider}，模型 ${model}）。检索词发给 ${SEARCH_RECIPIENTS[provider]}。`);
+  ctx.out(`已打开搜索（${searchLabel(provider)}）。检索词发给 ${SEARCH_RECIPIENTS[provider]}。`);
+  if (switching) ctx.out(`搜索接口从 ${current} 换成了 ${provider}。`);
+  if (moved) ctx.out('旧搜索接口留下的搜索暂停、读数记录和失败计数已清除；它的硬上限声明和声明暂停留着，不动。');
   ctx.out(on.length ? `打开了搜索开关的群：${on.join('、')}。` : '还没有群打开搜索开关：clo group set <群> --search on，先只开测试群。');
-  ctx.out('已清除每个群的“已告知”和 D3 记录：请你本人重新告知各群（告知草稿要写上搜索），再 clo group notice-done <群>，并重新 clo ack d3 <决定>。');
+  ctx.out(`已清除每个群的“已告知”和 D3 记录：请你本人重新告知各群（告知草稿要写上搜索${perRequest ? '和它的接收方' : ''}），再 clo group notice-done <群>，并重新 clo ack d3 <决定>。`);
   if (next.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
-  if (!searchRulesRecorded()) ctx.out('搜索进入 live 的项目规则在这个版本里没有记录，搜索打开时 clo mode live 会拒绝。');
+  if (searchAttested(provider)) ctx.out(`这个搜索接口读不到 Key 的用量：进入 live 之前要 clo ack search-cap ${provider} --usd <余额> --prepaid-no-reload。`);
+  if (!searchRulesRecorded(provider)) ctx.out(SEARCH_RULES_NOTE[provider]);
   return 0;
 }
 
 // `clo search disable`: always allowed, in live too and beside a running process, since it only takes something away.
-// The running process stops searching at its next read of the effective file; the Key it holds stays unused.
+// The running process stops searching at its next read of the effective file; the Key it holds stays unused. Nothing
+// in clo.db is cleared here: the next `clo search enable` of another provider does that.
 function disableSearch(ctx, cfg) {
   const was = runningSearchRecord(ctx);
   if (!searchOnInConfig(cfg) && was === SEARCH_OFF) {
@@ -972,7 +1136,7 @@ function disableSearch(ctx, cfg) {
   writeConfig(ctx, next);
   printWarnings(ctx, next);
   apply(ctx, next);
-  recordSearchChange(ctx, { state: 'off', model: SEARCH_MODEL[SEARCH_PROVIDERS.includes(was) && was !== SEARCH_OFF ? was : 'openrouter-sonar'] });
+  recordSearchChange(ctx, { state: 'off', model: searchModelName(Object.hasOwn(SEARCH_CAPS, was) ? was : SEARCH_SONAR) });
   ctx.log('cli_search', { state: 'off' });
   ctx.out('已关掉搜索。运行中的进程下一条消息起不再搜索；各群的搜索开关保留，不起作用。');
   ctx.out('报给平台的模型信息和群里的告知，按需要由你本人更新（少了搜索模型和一个接收方）。');
@@ -984,7 +1148,7 @@ async function cmdSearch(ctx, { positional, flags }) {
   const cfg = readConfig(ctx);
   if (sub === 'lock') return lockSearch(ctx, cfg, flags);
   assertValid(ctx, cfg);
-  if (sub === 'show') return searchShow(ctx, cfg);
+  if (sub === 'show') return searchShow(ctx, cfg, flags);
   if (sub === 'enable') return enableSearch(ctx, cfg, flags);
   if (sub === 'disable') return disableSearch(ctx, cfg);
   throw new CliError(USAGE);
@@ -1092,6 +1256,7 @@ function cmdAck(ctx, { positional, flags }) {
     return 0;
   }
   if (sub === 'hard-cap') return ackHardCap(ctx, cfg, positional, flags);
+  if (sub === 'search-cap') return ackSearchCap(ctx, cfg, positional, flags);
   throw new CliError(USAGE);
 }
 
@@ -1138,6 +1303,46 @@ function ackHardCap(ctx, cfg, positional, flags) {
   ctx.log('cli_ack_hard_cap', { kind: provider.kind });
   ctx.out(`已记录 ${name} 的硬上限声明：专用工作区每月花费上限 $${ack.usd}，预付费额度，自动充值已关闭。声明绑定 .env 里现在这个 ${provider.keyEnv}；换了 Key，clo start 和 clo mode live 都会拒绝，要停下进程重新声明。`);
   ctx.out(`这个上限只靠你本人的声明，程序读不到，也核实不了。出错的一天里，最多可能花到 $${ack.usd}。`);
+  return 0;
+}
+
+const SEARCH_CAP_REFUSALS = {
+  not_attested: (name) => `${name} 的搜索花费上限是搜索 Key 自己的每日限额，由 clo mode live 读取核对，不用声明。`,
+  live: () => 'live 下不能声明搜索的硬上限：之后的 clo mode live 要重新检查整套声明。先 clo mode dry-run。',
+  ack: () => '搜索的硬上限声明只接受这一种：关闭了自动充值的预付余额（--prepaid-no-reload），--usd 写你现在在服务方控制台看到的余额，必须是正数。',
+};
+
+// `clo ack search-cap <search provider>`: the owner's word for the provider's own stop on a search provider whose Key
+// cannot be read: a prepaid balance with auto-reload off, bound to the fingerprint of the search Key in .env now. Only
+// in dry-run with no process, as with the chat cap. The Key must differ from every other Key in .env, the probes'
+// included: names are compared and printed, values never.
+function ackSearchCap(ctx, cfg, positional, flags) {
+  const provider = need(positional[1], '搜索接口名称');
+  if (!Object.hasOwn(SEARCH_CAPS, provider)) throw new CliError(`没有叫 ${provider} 的搜索接口。搜索接口：${Object.keys(SEARCH_CAPS).join('、')}。`);
+  const usdText = typeof flags['--usd'] === 'string' ? flags['--usd'].trim() : '';
+  const ack = { kind: 'prepaid_balance', usd: usdText === '' ? Number.NaN : Number(usdText), prepaidNoReload: flags['--prepaid-no-reload'] === true };
+  const mode = cfg.mode === 'live' || readEffective(ctx)?.mode === 'live' ? 'live' : cfg.mode;
+  const proc = processState(ctx);
+  const refusal = searchCapAckRefusal({ provider, ack, mode, processRunning: proc.running });
+  if (refusal === 'process') throw new CliError(`${proc.why}。运行中的进程用的是它启动时的 Key，不一定是 .env 里现在这个，所以这时不能声明。先 clo stop。`);
+  if (refusal) throw new CliError(`${SEARCH_CAP_REFUSALS[refusal](provider)}${refusal === 'ack' ? `（${searchCapAckProblems(ack).join('、')}）` : ''}`);
+  const keyName = SEARCH_KEY_ENVS[provider];
+  const secrets = parseEnvFile(ctx.paths.envFile, ALL_KEY_ENVS);
+  const key = secrets[keyName];
+  if (!key) throw new CliError(`.env 里没有 ${keyName}。声明要绑定到这个 Key，先由你本人填好。`);
+  const shared = sharedSecretNames(secrets, keyName);
+  if (shared.length) throw new CliError(`.env 的 ${keyName} 和 ${shared.join('、')} 是同一个 Key。搜索要单独一个 Key，不能和别的 Key 相同。没有记录声明。`);
+  if (ack.usd > 31 * cfg.budget.dailyUsd && !flags['--confirm']) {
+    throw new CliError(`$${ack.usd} 超过本地日预算的 31 倍（$${31 * cfg.budget.dailyUsd}）。余额越高，出错时可能花掉的越多。确实要这么高，加 --confirm。`);
+  }
+  const next = structuredClone(cfg);
+  next.acks.searchCap = { ...next.acks.searchCap, [provider]: { kind: ack.kind, usd: ack.usd, prepaidNoReload: true, at: new Date(ctx.now()).toISOString() } };
+  saveAndApply(ctx, next);
+  // After the config: a binding with no ack, or an ack with no binding, both still refuse live.
+  withStore(ctx, (store) => createLedger({ store, getEffective: () => readEffective(ctx), fetch: ctx.fetch, getKey: () => null, log: ctx.log, now: ctx.now, runtime: 'own' }).attestSearchCap(provider, key, 'cli'));
+  ctx.log('cli_ack_search_cap', { kind: provider });
+  ctx.out(`已记录 ${provider} 的搜索硬上限声明：预付余额 $${ack.usd}，自动充值已关闭。声明绑定 .env 里现在这个 ${keyName}；换了 Key 就不再搜索（回答照常），要停下进程重新声明。`);
+  ctx.out('这只是你本人的声明（声明当天的余额，不是读数），程序读不到余额也核实不了。余额是整个 Perplexity 项目共用的，同一项目下的其他 Key（包括探测 Key）也会花它。出错时最多可能把余额花完；充值或打开自动充值后要重新声明。');
   return 0;
 }
 

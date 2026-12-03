@@ -104,3 +104,29 @@ test('the OpenRouter adapter turnBody is byte-identical to the goldens', { skip:
     assert.equal(openrouterAdapter.systemTextOf(body), SYSTEM, `${name}: the system string is the one sent`);
   }
 });
+
+// The Sonar search request, pinned when a second search provider was added beside it: its body, address and Key
+// header must stay what they were. The body is built by the adapter the search step uses, and sent through the real
+// step so the bytes on the wire are the ones compared.
+const SONAR_PINNED = 'c9ec01953e76461cc7b1eb8b1c560d46d4660f51e66ec5a0d33ee3c1e97f24d6';
+test('the Sonar search request body, address and header are byte-identical to the golden', async () => {
+  const { createSearchAdapter } = await import('../../src/clo-plugin/lib/core/providers/searchAdapter.js');
+  const { createPerplexitySearchAdapter } = await import('../../src/clo-plugin/lib/core/providers/perplexitySearchAdapter.js');
+  const { createChatClient } = await import('../../src/clo-plugin/lib/core/providers/modelChat.js');
+  const g = golden('sonar-search-body.json');
+  assert.equal(canonicalHash('sonar-search-body.json'), SONAR_PINNED);
+  const args = { model: 'perplexity/sonar-pro', maxTokens: 600, query: 'F1 比赛 结果' };
+  const body = createSearchAdapter().searchBody(args);
+  assert.equal(JSON.stringify(body), g.body);
+  let sent = null;
+  const fetch = async (url, init) => {
+    sent = { url, method: init.method, headers: init.headers, body: init.body };
+    return new Response('{}', { status: 200 });
+  };
+  const client = createChatClient({ adapter: createSearchAdapter(), fetch, getKey: () => 'GOLDEN-FAKE-KEY', getBaseUrl: () => 'http://127.0.0.1:9/api/v1' });
+  await client.post(body);
+  assert.deepEqual({ url: sent.url, method: sent.method, headers: sent.headers, body: sent.body }, g.request);
+  // Positive control: the other provider's adapter builds a different body for the same arguments, so the comparison
+  // can fail.
+  assert.notEqual(JSON.stringify(createPerplexitySearchAdapter().searchBody(args)), g.body);
+});

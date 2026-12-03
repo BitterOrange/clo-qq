@@ -8,7 +8,7 @@ import { providerOfConfig, runtimeOf } from '../clo-plugin/lib/core/config.js';
 import { checkSentinels, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.js';
 import { extractPolicySection } from '../clo-plugin/lib/core/render.js';
 import { CHILD_KEY, MODEL_ID_RULES } from '../clo-plugin/lib/core/providers/registry.js';
-import { SEARCH_CHILD_KEY, SEARCH_OFF, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_OFF, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
 import { isTestMode, lockMatches, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureGatewayEnvClean, ensureOwnEnvClean, forbiddenOwnArgs, gatewayEnvForCheck, hostCliEnv, inspectArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
@@ -297,18 +297,22 @@ export function runDoctor(ctx, { level = FULL_LEVEL, run = spawnSync, packageRoo
     });
   } else {
     // On or off, the bot's env and effective.json agree with config.json: the search Key's name is there exactly when
-    // search is on.
+    // search is on, with the name of the search provider it belongs to beside it, and the effective file names that
+    // same provider.
     attempt('search_config', () => {
       if (!cfg) return '没有配置';
       const on = searchOnInConfig(cfg);
-      const child = ownEnvForCheck(paths, env, { kind: kind ?? 'openrouter', search: on });
+      const provider = searchProviderOf(cfg);
+      const child = ownEnvForCheck(paths, env, { kind: kind ?? 'openrouter', search: provider });
       const has = Object.hasOwn(child, SEARCH_CHILD_KEY);
       if (on && !has) return `搜索打开了，可洛进程的环境里却没有 ${SEARCH_CHILD_KEY} 这个名字，搜索 Key 传不过去`;
-      if (!on && has) return `搜索没有打开，可洛进程的环境里却有 ${SEARCH_CHILD_KEY}`;
+      if (!on && (has || Object.hasOwn(child, SEARCH_KEY_TAG))) return `搜索没有打开，可洛进程的环境里却有 ${SEARCH_CHILD_KEY} 或 ${SEARCH_KEY_TAG}`;
+      if (on && child[SEARCH_KEY_TAG] !== provider) return `可洛进程环境里的 ${SEARCH_KEY_TAG} 不是 config.json 的搜索接口（${provider}），搜索 Key 不会被使用`;
       const search = searchOfEffective(readJson(paths.effectiveJson));
       if ((search !== null) !== on) return 'effective.json 的搜索设置与 config.json 不一致，运行 clo apply';
+      if (on && search.provider !== provider) return 'effective.json 的搜索接口与 config.json 不一致，运行 clo apply';
       // Not a failure: with no locked price the ledger holds nothing for search, so nothing is searched.
-      const unpriced = on && !search.price ? '，价格还没锁定，不会搜索（clo search lock）' : '';
+      const unpriced = on && !search.price ? `，价格还没锁定，不会搜索（clo search lock${provider === SEARCH_SONAR ? '' : ` --provider ${provider}`}）` : '';
       return { ok: true, detail: on ? `搜索打开（${searchProviderOf(cfg)}）${unpriced}` : '搜索关闭' };
     });
   }
@@ -324,7 +328,7 @@ export function runDoctor(ctx, { level = FULL_LEVEL, run = spawnSync, packageRoo
   } else {
     attempt('bot_env', () => {
       if (!kind) return '没有能用的模型接口，不知道该给可洛进程哪个 Key';
-      const child = ownEnvForCheck(paths, env, { kind, search: cfg ? searchOnInConfig(cfg) : false });
+      const child = ownEnvForCheck(paths, env, { kind, search: cfg ? searchProviderOf(cfg) : false });
       const bad = [...ensureOwnEnvClean(child), ...Object.keys(child).filter((k) => k.startsWith('OPENCLAW_'))];
       if (bad.length) return `可洛进程的环境含有不该有的变量：${bad.join('、')}`;
       // Exactly one model Key, the one of the kind it runs on.

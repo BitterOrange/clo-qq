@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import {
-  COST_ABOVE_COMPUTED_ALERT, computeMicros, FAST_MULTIPLIER, GEO_US_MULTIPLIER, REPORTED_ABOVE_COMPUTED_MARGIN, searchMicros, searchWorstMicros, settleMicros, usageMicros, worstCaseMicros,
+  COST_ABOVE_COMPUTED_ALERT, computeMicros, FAST_MULTIPLIER, GEO_US_MULTIPLIER, REPORTED_ABOVE_COMPUTED_MARGIN, searchHoldMicros, searchMicros, searchRequestMicros, searchWorstMicros, settleMicros, usageMicros, worstCaseMicros,
 } from '../../src/clo-plugin/lib/core/providers/cost.js';
 import { usageMicros as gateUsageMicros } from '../../src/clo-plugin/lib/core/gate.js';
 import { createLedger } from '../../src/clo-plugin/lib/core/ledger.js';
@@ -90,17 +90,21 @@ test('computeMicros: the Haiku long-prompt card starts above 100000 prompt token
   assert.equal(computeMicros(std({ input: 200000 }), OPUS).micros, 800000);
 });
 
-test('computeMicros: US-only inference is x1.1, fast mode x2, and both are flagged', () => {
+test('computeMicros: US-only inference is x1.1 and only noted; fast mode is x2 and flagged', () => {
   assert.equal(GEO_US_MULTIPLIER, 1.1);
   assert.equal(FAST_MULTIPLIER, 2);
   const base = computeMicros(std({ input: 1000 }), OPUS);
   assert.deepEqual(base, { micros: 4000, source: 'computed', flags: [] });
-  assert.deepEqual(computeMicros(std({ input: 1000, geo: 'us' }), OPUS), { micros: 4400, source: 'computed', flags: ['geo_us'] });
+  // US-only is accepted: priced, noted, and never a flag (a flag pauses paid work).
+  assert.deepEqual(computeMicros(std({ input: 1000, geo: 'us' }), OPUS), { micros: 4400, source: 'computed', flags: [], notes: ['geo_us'] });
+  assert.equal('notes' in base, false, 'a standard figure carries no note');
   assert.deepEqual(computeMicros(std({ input: 1000, speed: 'fast' }), OPUS), { micros: 8000, source: 'computed', flags: ['speed_fast'] });
-  assert.deepEqual(computeMicros(std({ input: 1000, geo: 'us', speed: 'fast' }), OPUS), { micros: 8800, source: 'computed', flags: ['geo_us', 'speed_fast'] });
+  assert.deepEqual(computeMicros(std({ input: 1000, geo: 'us', speed: 'fast' }), OPUS), { micros: 8800, source: 'computed', flags: ['speed_fast'], notes: ['geo_us'] });
   // Reported but unreadable is priced at the dearer known rate, and flagged as unknown.
-  assert.deepEqual(computeMicros(std({ input: 1000, geo: null }), OPUS).flags, ['geo_unknown']);
-  assert.equal(computeMicros(std({ input: 1000, geo: 'eu' }), OPUS).micros, 4400);
+  assert.deepEqual(computeMicros(std({ input: 1000, geo: null }), OPUS), { micros: 4400, source: 'computed', flags: ['geo_unknown'] });
+  assert.deepEqual(computeMicros(std({ input: 1000, geo: 'eu' }), OPUS), { micros: 4400, source: 'computed', flags: ['geo_unknown'] });
+  // Only the exact string is accepted.
+  for (const geo of ['US', 'us ', 'usa', '', 0, {}]) assert.deepEqual(computeMicros(std({ input: 1000, geo }), OPUS).flags, ['geo_unknown'], JSON.stringify(geo));
   assert.deepEqual(computeMicros(std({ input: 1000, speed: null }), OPUS), { micros: 8000, source: 'computed', flags: ['speed_unknown'] });
   // Not reported at all (absent): the standard rate, as for a provider that has no such field.
   const { geo, speed, ...bare } = std({ input: 1000 });
@@ -139,7 +143,7 @@ test('settleMicros, no runtime named: OpenRouter is today\'s reported-first orde
   // Anthropic reports no cost; a costUsd that turned up anyway is not trusted over the tokens.
   const an = std({ input: 1000, output: 100, geo: 'us' });
   assert.deepEqual(settleMicros({ ...an, costUsd: 0.000001 }, OPUS, { kind: 'anthropic' }), computeMicros(an, OPUS));
-  assert.deepEqual(settleMicros(an, OPUS, { kind: 'anthropic' }), { micros: 6600, source: 'computed', flags: ['geo_us'] });
+  assert.deepEqual(settleMicros(an, OPUS, { kind: 'anthropic' }), { micros: 6600, source: 'computed', flags: [], notes: ['geo_us'] });
   assert.equal(settleMicros(std(), OPUS, { kind: 'anthropic' }), null);
   // An unknown kind settles nothing.
   assert.equal(settleMicros(reported, OR_PRICE, { kind: 'openai' }), null);
@@ -344,4 +348,47 @@ test('searchWorstMicros: the held prompt, the output cap and the fee; it throws 
   assert.throws(() => searchWorstMicros({ inputTokens: undefined, maxTokens: 600 }, SONAR), TypeError);
   // The bound is above any computed settlement within it, so only a reported figure can pass the hold.
   assert.ok(searchMicros({ input: 4000, output: 600, costUsd: null }, SONAR).micros <= searchWorstMicros({ inputTokens: 4000, maxTokens: 600 }, SONAR));
+});
+
+// ---- The Search API: one locked price per request (docs/search-contract.md, "Second provider") ----
+const PER_REQUEST = { requestUsd: 0.005 };
+
+test('searchRequestMicros: a handled 200 settles at the locked price, results or none or unreadable; everything else is unknown, never 0', () => {
+  const at = { micros: 5000, source: 'computed' };
+  assert.deepEqual(searchRequestMicros({ status: 200, kind: 'ok', reason: null }, PER_REQUEST), at);
+  assert.deepEqual(searchRequestMicros({ status: 200, kind: 'no_source', reason: 'no_source' }, PER_REQUEST), at, 'an empty result list is billed');
+  assert.deepEqual(searchRequestMicros({ status: 200, kind: 'error', reason: 'bad_body' }, PER_REQUEST), at, 'handled, though this code cannot read it');
+  for (const r of [
+    { status: 200, kind: 'error', reason: 'provider_error' },
+    { status: 400, kind: 'error', reason: 'http' },
+    { status: 401, kind: 'error', reason: 'http' },
+    { status: 402, kind: 'error', reason: 'http' },
+    { status: 429, kind: 'error', reason: 'http' },
+    { status: 500, kind: 'error', reason: 'http' },
+    { status: 201, kind: 'ok', reason: null },
+    { status: null, kind: 'error', reason: 'timeout' },
+    { status: null, kind: 'error', reason: 'aborted' },
+    { status: null, kind: 'error', reason: 'network' },
+    null, undefined, 'ok',
+  ]) assert.equal(searchRequestMicros(r, PER_REQUEST), null, JSON.stringify(r));
+  // No lock, no figure: never a 0.
+  for (const price of [null, {}, { requestUsd: 0 }, { requestUsd: -1 }, { requestUsd: '0.005' }, { inputPerM: 3, outputPerM: 15 }]) {
+    assert.equal(searchRequestMicros({ status: 200, kind: 'ok' }, price), null, JSON.stringify(price));
+  }
+  assert.deepEqual(searchRequestMicros({ status: 200, kind: 'ok' }, { requestUsd: 0.0000001 }), { micros: 1, source: 'computed' }, 'rounded up, never down to 0');
+});
+
+test('searchHoldMicros: the locked request price on the Search API, the token worst case on Sonar; an unlocked price throws', () => {
+  assert.equal(searchHoldMicros({ provider: 'perplexity-search', price: PER_REQUEST }, { inputTokens: 4000 }), 5000);
+  assert.equal(searchHoldMicros({ provider: 'perplexity-search', price: PER_REQUEST }), 5000, 'tokens play no part');
+  // The hold is exactly what a handled request settles at.
+  assert.equal(searchRequestMicros({ status: 200, kind: 'ok' }, PER_REQUEST).micros, searchHoldMicros({ provider: 'perplexity-search', price: PER_REQUEST }));
+  for (const price of [null, undefined, {}, { requestUsd: 0 }, { inputPerM: 3, outputPerM: 15 }]) {
+    assert.throws(() => searchHoldMicros({ provider: 'perplexity-search', price }), /not locked/, JSON.stringify(price));
+  }
+  // Control: the Sonar block is held as before, and a block with no provider reads as Sonar did.
+  assert.equal(searchHoldMicros({ provider: 'openrouter-sonar', maxTokens: 600, price: SONAR }, { inputTokens: 4000 }), 26000);
+  assert.equal(searchHoldMicros({ maxTokens: 600, price: SONAR }, { inputTokens: 4000 }), 26000);
+  assert.throws(() => searchHoldMicros({ provider: 'openrouter-sonar', maxTokens: 600, price: PER_REQUEST }, { inputTokens: 4000 }), /not locked/, 'a per-request price is no Sonar lock');
+  assert.throws(() => searchHoldMicros(null, { inputTokens: 4000 }));
 });
