@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { activeKindOf, ConfigError, livePreconditions, OPENROUTER_BASE_URL, providerOfConfig, runtimeOf } from '../clo-plugin/lib/core/config.js';
 import { checkSentinels, loadPolicy, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.js';
 import { shanghaiDay } from '../clo-plugin/lib/core/ids.js';
-import { createLedger } from '../clo-plugin/lib/core/ledger.js';
+import { createLedger, SEARCH_LAST_READ } from '../clo-plugin/lib/core/ledger.js';
 import { anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromCatalog, resolveSelector, searchLockUsable, validateModels } from '../clo-plugin/lib/core/models.js';
 import { searchWorstMicros } from '../clo-plugin/lib/core/providers/cost.js';
 import { SEARCH_CHILD_KEY, SEARCH_DEFAULTS, SEARCH_ENABLED_CONTROL, SEARCH_HOLD_INPUT_TOKENS, SEARCH_KEY_CONTROL, SEARCH_KEY_ENV, SEARCH_MODEL, SEARCH_OFF, SEARCH_PAUSE_KEY, SEARCH_PROVIDERS, SEARCH_RUNTIMES, searchDayCounter, searchOnInConfig, searchProviderOf, searchRulesRecorded } from '../clo-plugin/lib/core/providers/searchRegistry.js';
@@ -209,6 +209,17 @@ async function gatherSearchFacts(ctx, cfg, store, facts, secrets, searchRules) {
     facts.searchKeyReadProblem = m ? m[1] : 'network';
   }
   facts.searchKeyLimitHint = searchKeyLimitHint(cfg, facts);
+}
+
+// The last light reconciliation the bot stored, or null when there is none or it does not read as one.
+function searchLastRead(store) {
+  try {
+    const v = JSON.parse(store.getControl(SEARCH_LAST_READ) ?? 'null');
+    const ok = v && /^\d{4}-\d{2}-\d{2}$/.test(v.day) && Number.isSafeInteger(v.providerMicros) && Number.isSafeInteger(v.localMicros);
+    return ok ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 // Which part of search_key_limit failed, in the order the check reads them. The amounts are the Key's limit and the
@@ -570,7 +581,9 @@ function cmdBudget(ctx, { positional }) {
     if (sub === 'show') {
       const s = ledger.spent(ctx.now());
       const b = effective?.budget;
-      ctx.out(`今日（上海日）有效花费：${usd(s.effectiveMicros)}（本地 ${usd(s.localMicros)}，供应商 ${readable ? usd(s.providerMicros) : '读不到'}）`);
+      // The provider figure is the chat Key's. Search rows are charged to the search Key, so they are named apart.
+      const searchPart = (s.byTier.search ?? 0) > 0 ? `，其中搜索 ${usd(s.byTier.search)} 记在搜索 Key 上` : '';
+      ctx.out(`今日（上海日）有效花费：${usd(s.effectiveMicros)}（本地 ${usd(s.localMicros)}${searchPart}，供应商${searchPart ? '（对话 Key）' : ''} ${readable ? usd(s.providerMicros) : '读不到'}）`);
       ctx.out(`分层：插话 ${usd(s.byTier.interject)}${b ? ` / $${b.interjectUsd}` : ''}，点名 ${usd(s.byTier.named)}${b ? ` / 全部到 $${b.namedUsd} 停` : ''}，@ ${usd(s.byTier.addressed)}${b ? ` / 全部到 $${b.addressedUsd} 停` : ''}`);
       ctx.out(`未结算：${s.unsettled} 笔，${usd(s.unsettledMicros)}。付费暂停：${store.getControl('paid_paused') ?? '否'}`);
       if (readable) {
@@ -589,6 +602,8 @@ function cmdBudget(ctx, { positional }) {
       if (sr || searchPaused !== null || searchSpent > 0) {
         const count = store.peekCounter(searchDayCounter(shanghaiDay(ctx.now())));
         ctx.out(`搜索：今日 ${count}${sr ? `/${sr.perDay}` : ''} 次，花费 ${usd(searchSpent)}${b ? ` / 全部到 $${b.searchUsd} 停` : ''}。搜索暂停：${searchPaused ?? '否'}`);
+        const lastRead = searchLastRead(store);
+        if (lastRead) ctx.out(`搜索 Key 最近一次读到的当日用量（UTC 日 ${lastRead.day}）：${usd(lastRead.providerMicros)}，本地同一天的搜索记录 ${usd(lastRead.localMicros)}。OpenRouter 的用量会滞后。`);
         if (sr) ctx.out(`配置写的搜索 Key 日限额：$${b?.searchKeyDailyLimitUsd}。这是搜索唯一的硬上限，由 OpenRouter 执行；本地只按 UTC 日粗略对照这个 Key 的当日用量，不逐笔对账。`);
       }
       return 0;

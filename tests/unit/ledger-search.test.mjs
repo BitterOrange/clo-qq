@@ -356,6 +356,12 @@ test('the search Key is read with the search Key, at the search base, never with
   assert.equal(h.calls[0].auth, `Bearer ${FAKE_SEARCH_KEY}`);
   assert.equal(h.calls[0].redirect, 'error');
   assert.equal(h.store.q('SELECT COUNT(*) AS n FROM key_snapshots').get().n, 0, 'the chat side\'s snapshots are untouched');
+  // What the read saw is kept for `clo budget`: the UTC day and the two figures, nothing of the Key.
+  const kept = JSON.parse(h.store.getControl('search_key_last_read'));
+  assert.deepEqual(Object.keys(kept).sort(), ['day', 'localMicros', 'providerMicros']);
+  assert.match(kept.day, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(kept.providerMicros, r.providerMicros);
+  assert.equal(kept.localMicros, r.localMicros);
   await h.ledger.reconcile(h.clock.t, { atStart: true });
   assert.equal(h.calls[1].url, `${CHAT_BASE}/key`, 'control: the chat read goes to the chat base');
   assert.equal(h.calls[1].auth, `Bearer ${FAKE_OPENROUTER_KEY}`);

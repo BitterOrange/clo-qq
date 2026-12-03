@@ -128,6 +128,13 @@ test('budget and status show search while it is on; the owner lifts cost_above_h
   assert.equal(show.code, 0);
   assert.match(show.out, /搜索：今日 0\/10 次，花费 \$0\.0000 \/ 全部到 \$2\.1 停。搜索暂停：否/);
   assert.match(show.out, /搜索 Key 日限额：\$0\.5/);
+  assert.doesNotMatch(show.out, /最近一次读到的当日用量/, 'nothing to show before the bot has read the search Key');
+  // After a read the bot stored, budget shows both figures; a stored value that is not one is ignored.
+  withDb(r, (store) => store.setControl('search_key_last_read', JSON.stringify({ day: '2026-12-03', providerMicros: 24870, localMicros: 24870 }), 'ledger'));
+  assert.match((await clo(r, ['budget', 'show'])).out, /搜索 Key 最近一次读到的当日用量（UTC 日 2026-12-03）：\$0\.0249，本地同一天的搜索记录 \$0\.0249。/);
+  withDb(r, (store) => store.setControl('search_key_last_read', '{"day":"<x>","providerMicros":"1"}', 'ledger'));
+  assert.doesNotMatch((await clo(r, ['budget', 'show'])).out, /最近一次读到的当日用量/);
+  withDb(r, (store) => store.delControl('search_key_last_read'));
   const status = await clo(r, ['status']);
   assert.match(status.out, /搜索：打开（0 个群）；今日 0\/10 次/);
 

@@ -198,7 +198,7 @@ The probe completed once (2026-12-02, cap $0.10, counted $0.00715). Every "obser
 | Error shapes from Sonar other than that 404 (429, 402, refusals) | Unverified |
 | Through the bot in a QQ test group (2026-12-03, one account, five messages) | Observed: two real @ and one name mention searched, each HTTP 200 with 5 sources, $0.0092, $0.0084 and $0.0072, 1.9 to 4.7 seconds; each reply was sent (HTTP 200) and the user saw the source line with site names only. One real @ was decided as no search and answered as usual. One ordinary message got no reply. Answered turns with a search took 11 to 13 seconds, the one without 7.6 |
 | A failed, sourceless, refused or withheld search, the daily count running out, the search pause, and a real group | Not run on real QQ |
-| The light reconciliation against the search Key's `usage_daily` | Not observed to match: the provider figure the console showed was still $0 when read after the run |
+| The light reconciliation against the search Key's `usage_daily` | Not observed: the console did not show the search Key's figure at the time. The chat Key's figure lagged (still $0 twice, then equal to the local chat rows about half an hour later). `clo budget` now prints the last search Key reading next to the local search rows of the same UTC day (offline tests only) |
 
 The user set the amounts on 2026-11-19: a search Key daily limit of $0.40 and a probe cap of $0.10. The results are in `DECISIONS.md` ("平台实测得到的事实"), marked as one sample. No field differed from what the adapter already reads, so the adapter and the mocks were not changed.
 

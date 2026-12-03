@@ -65,6 +65,8 @@ const SEARCH_STREAK_KEY = 'search_fail_streak';
 const SEARCH_RETRY_MS = 10 * 60000;
 const SEARCH_RESIDUAL_COUNT = 'search_residual_over';
 const SEARCH_KEY_LIMIT_SEEN = 'search_key_limit_seen';
+// The last light reconciliation, for `clo budget` to show: the UTC day, the search Key's figure and the local rows' total.
+export const SEARCH_LAST_READ = 'search_key_last_read';
 const SEARCH_LIFTED_BY_READ = new Set(['key_limit', 'residual', 'key_read_failed']);
 // What a search row settles at when no figure came for it: its hold, never less (decision D3).
 const SEARCH_HOLD_SOURCE = 'search_hold';
@@ -824,6 +826,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       noteSearchKeyLimit(k, eff);
       const local = searchLocalUtc(utcDay(at));
       const gapMicros = k.usageDailyMicros - local;
+      store.setControl(SEARCH_LAST_READ, JSON.stringify({ day: utcDay(at), providerMicros: k.usageDailyMicros, localMicros: local }), 'ledger');
       const threshold = Math.max(usdToMicros(eff.budget.residualMinUsd), Math.ceil(eff.budget.residualPct * k.usageDailyMicros));
       const over = gapMicros > threshold;
       const overCount = over ? Number(store.getControl(SEARCH_RESIDUAL_COUNT) ?? 0) + 1 : 0;
