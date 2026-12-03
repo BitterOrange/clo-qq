@@ -264,7 +264,9 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
   return { code: EXIT.ok, reason: 'stopped' };
 }
 
-async function main() {
+// The process entry. factories reach openBotServices; only a test entry passes any (tests/fixtures/bot-entry-*.mjs,
+// started through CLO_TEST_BOT_ENTRY, which only test mode honours). clo start runs this file, which passes none.
+export async function main({ factories } = {}) {
   installProcessHandlers();
   const stop = new AbortController();
   let signals = 0;
@@ -281,7 +283,7 @@ async function main() {
       // Not every signal exists on every platform.
     }
   }
-  const { code, reason } = await runBot({ signal: stop.signal });
+  const { code, reason } = await runBot({ signal: stop.signal, ...(factories ? { factories } : {}) });
   if (code !== EXIT.ok) process.stderr.write(`clo-bot: ended (${reason})\n`);
   // Handles left by fetch or the SDK must not keep a stopped bot alive. The log is written synchronously.
   process.exit(code);

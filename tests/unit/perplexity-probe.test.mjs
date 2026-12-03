@@ -12,6 +12,7 @@ import {
   BODY_KEYS, buildPlan, CALLS, main, MAX_CALLS, PERPLEXITY_HOST, presendRefusal, PRICE_MICROS, PROBE_KEY_NAME, resolveEndpoint, RESULT_FILE,
   sanitizeResult, searchFacts, searchOnlyFetch, TEST_BASE_NAME,
 } from '../../src/tools/perplexity-probe.mjs';
+import { perplexitySearchAdapter } from '../../src/clo-plugin/lib/core/providers/perplexitySearchAdapter.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TEST_KEY = 'pplx-FAKE-PROBE-KEY-FOR-LOCAL-MOCK-ONLY';
@@ -106,6 +107,9 @@ test('the plan: three fixed bodies of query and max_results only, and a bound of
     assert.ok(Number.isInteger(c.body.max_results) && c.body.max_results >= 1 && c.body.max_results <= 5, c.id);
   }
   assert.equal(plan.totalWorstMicros, 15000);
+  // Each body is exactly what the bot's adapter would send for that query: the probe sees the bot's request shape.
+  for (const c of plan.calls) assert.deepEqual(c.body, perplexitySearchAdapter.searchBody({ query: c.body.query }), c.id);
+  assert.equal(plan.calls[0].body.max_results, 5, 'the bot asks for 5');
   assert.ok(/[一-鿿]/.test(plan.calls[0].body.query) && /^[\x20-\x7e]+$/.test(plan.calls[1].body.query), 'one Chinese query and one English');
 });
 

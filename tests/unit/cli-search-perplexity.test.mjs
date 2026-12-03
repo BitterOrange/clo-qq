@@ -182,7 +182,7 @@ test('search enable --provider perplexity-search: each refusal writes nothing; t
   assert.equal(effectiveOf(r).budget.searchKeyDailyLimitUsd, undefined);
   assert.match(ok.out, /已打开搜索（perplexity-search，Perplexity Search API，对方不调用模型）。检索词发给 Perplexity（直连，不经过 OpenRouter）/);
   assert.match(ok.out, /clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload/);
-  assert.match(ok.out, /只做了离线实现：付费探测没有跑，用户还没有决定.*clo mode live 会拒绝（search_rules）/);
+  assert.match(ok.out, /只做了离线实现：可洛进程没有用它发过真实请求（探测跑过一次，一次样本），用户还没有决定.*clo mode live 会拒绝（search_rules）/);
   assert.match(ok.out, /已清除每个群的“已告知”和 D3 记录/);
   // Enabled again: nothing more happens.
   const again = await clo(r, ENABLE_PX);
@@ -305,7 +305,9 @@ test('a disable in between does not keep the old provider\'s pause alive: the ne
   assert.equal((await clo(r, ENABLE_SONAR)).code, 0);
   withDb(r, (store) => store.setControl('search_paused', 'key_limit', 'ledger'));
   // Disable clears nothing (it runs in live and beside a process too).
-  assert.equal((await clo(r, ['search', 'disable'])).code, 0);
+  const offSonar = await clo(r, ['search', 'disable']);
+  assert.equal(offSonar.code, 0);
+  assert.match(offSonar.out, /（少了搜索模型和一个接收方）/, 'control: Sonar had a search model');
   assert.equal(control(r, 'search_paused'), 'key_limit', 'positive control: disable left the pause');
   // Enabling the same provider again keeps it: that pause is still about this provider's Key.
   assert.equal((await clo(r, ENABLE_SONAR)).code, 0);
@@ -317,8 +319,11 @@ test('a disable in between does not keep the old provider\'s pause alive: the ne
   assert.equal(control(r, 'search_paused'), null);
   assert.deepEqual(changesOf(r).map((c) => c.state), ['on', 'off', 'on', 'off', 'on'], 'after a disable it is an enable, not a switch');
   assert.equal(changesOf(r).at(-1).model, 'perplexity-search-api');
-  // Off again: the history names what was turned off.
-  assert.equal((await clo(r, ['search', 'disable'])).code, 0);
+  // Off again: the history names what was turned off, and the owner is not told a search model went away.
+  const offPx = await clo(r, ['search', 'disable']);
+  assert.equal(offPx.code, 0);
+  assert.match(offPx.out, /（少了一个接收方：Perplexity 的搜索接口，对方不调用模型）/);
+  assert.doesNotMatch(offPx.out, /少了搜索模型/);
   assert.deepEqual([changesOf(r).at(-1).state, changesOf(r).at(-1).model], ['off', 'perplexity-search-api']);
 });
 
@@ -374,7 +379,8 @@ test('ack search-cap: refusals record nothing; the declaration is bound to the K
   assert.equal(control(r, searchCapPauseKey(PX)), null);
   assert.ok(!`${ok.out}${ok.err}`.includes(FAKE_PERPLEXITY_KEY), 'the Key is never printed');
   assert.match(ok.out, /预付余额 \$20，自动充值已关闭。声明绑定 \.env 里现在这个 CLO_SEARCH_PERPLEXITY_API_KEY/);
-  assert.match(ok.out, /这只是你本人的声明（声明当天的余额，不是读数），程序读不到余额也核实不了。余额是整个 Perplexity 项目共用的，同一项目下的其他 Key（包括探测 Key）也会花它。出错时最多可能把余额花完；充值或打开自动充值后要重新声明。/);
+  assert.match(ok.out, /这只是你本人的声明（声明当天的余额，不是读数），程序读不到余额也核实不了。余额是整个 Perplexity 项目共用的，同一项目下的其他 Key（包括探测 Key）也会花它。出错时最多可能把余额花完。充值后要按新的余额重新声明。打开了自动充值，这个声明就不成立了，余额不再是上限：关掉自动充值再声明，否则不要用这个搜索接口。/);
+  assert.doesNotMatch(ok.out, /充值或打开自动充值后要重新/, 'auto-reload is not a state a declaration can cover');
   assert.doesNotMatch(ok.out, /可以搜索|可以 live|已核实/, 'it does not say search is usable or anything was verified');
   // The declaration does not turn the provider's live refusal off (decision 8).
   assert.equal(SEARCH_RULES_RECORDED[PX], false);
@@ -394,7 +400,7 @@ test('mode live is refused while searchProvider is perplexity-search, with searc
   const p = fakeProvider();
   const first = await clo(r, ['mode', 'live'], { fetch: p.fetch });
   assert.equal(first.code, 1);
-  assert.match(first.out, /search_rules：搜索接口 perplexity-search 只做了离线实现：付费探测没有跑，用户还没有决定/);
+  assert.match(first.out, /search_rules：搜索接口 perplexity-search 只做了离线实现：可洛进程没有用它发过真实请求（探测跑过一次，一次样本），用户还没有决定/);
   assert.match(first.out, /search_hard_cap：.*clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload/);
   assert.match(first.out, /search_process_key：.*CLO_SEARCH_PERPLEXITY_API_KEY/);
   assert.doesNotMatch(first.out, /search_key_limit：|search_lock：|search_ack：|search_key：/, 'no Key-limit check on this provider; the lock, the record and the Key are fine');
@@ -499,7 +505,7 @@ test('budget, status and show say the spend is a local count that cannot be reco
   assert.doesNotMatch(budget.out, /undefined|搜索 Key 日限额|最近一次读到的当日用量/, 'no Key-limit or last-read line, and nothing unset printed');
   assert.match(budget.out, /现在用的搜索接口：perplexity-search/);
   let status = await clo(r, ['status']);
-  assert.match(status.out, /搜索：打开（perplexity-search，0 个群）；今日 0\/10 次，搜索花费（本地计数） \$0\.0000.*搜索暂停：否；硬上限：你声明的预付余额 \$20（声明时的数，不是现在的余额）。这个接口没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，没法对账，出错时最多可能把余额花完/);
+  assert.match(status.out, /搜索：打开（perplexity-search，0 个群）；今日 0\/10 次，搜索花费（本地计数） \$0\.0000.*搜索暂停：否；硬上限：你声明的预付余额 \$20（声明时的数，不是现在的余额）。这个接口没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，按手抄的锁定价计，没法对账，出错时最多可能把余额花完/);
   assert.doesNotMatch(status.out, /undefined|搜索 Key 日限额/);
   const json = JSON.parse((await clo(r, ['status', '--json'])).out);
   assert.deepEqual([json.search.provider, json.search.attested, json.search.capUsd, json.search.capPaused], [PX, true, 20, null]);
@@ -531,13 +537,13 @@ test('budget, status and show say the spend is a local count that cannot be reco
   withDb(r, (store) => store.setControl(searchCapPauseKey(PX), 'search_hard_cap', 'request'));
   budget = await clo(r, ['budget', 'show']);
   assert.match(budget.out, /搜索暂停：search_cap_paused（search_hard_cap）/);
-  assert.match(budget.out, /搜索的硬上限声明没有通过核对（search_hard_cap），搜索已暂停，回答照常。只有重新 clo ack search-cap perplexity-search 才解除。/);
+  assert.match(budget.out, /搜索的硬上限声明没有通过核对（search_hard_cap），搜索已暂停，回答照常。只有在 dry-run、进程停止时重新 clo ack search-cap perplexity-search 才解除。/);
   status = await clo(r, ['status']);
   assert.match(status.out, /搜索暂停：search_cap_paused/);
   assert.match(status.out, /搜索硬上限未核实：perplexity-search 的搜索已暂停（search_hard_cap），回答照常，只是不搜索。.*重新 clo ack search-cap perplexity-search 才解除/);
   const kept = await clo(r, ['budget', 'clear-search-pause']);
   assert.equal(kept.code, 1);
-  assert.match(kept.out, /只有重新 clo ack search-cap perplexity-search 才解除/);
+  assert.match(kept.out, /只有在 dry-run、进程停止时重新 clo ack search-cap perplexity-search 才解除/);
   assert.equal(control(r, searchCapPauseKey(PX)), 'search_hard_cap');
   assert.equal((await clo(r, ['budget', 'accept-unsettled'])).code, 0);
   assert.equal(control(r, searchCapPauseKey(PX)), 'search_hard_cap', 'nor does accept-unsettled');
@@ -545,6 +551,22 @@ test('budget, status and show say the spend is a local count that cannot be reco
   assert.equal((await clo(r, ACK_PX)).code, 0);
   assert.equal(control(r, searchCapPauseKey(PX)), null, 'positive control: the declaration lifts it');
   assert.doesNotMatch((await clo(r, ['status'])).out, /搜索硬上限未核实/);
+
+  // search_rules: the declaration is fine, the project has not recorded the rules. No text calls it an unverified cap or
+  // says a new declaration lifts it; each says what does (moving back to openrouter-sonar).
+  withDb(r, (store) => store.setControl(searchCapPauseKey(PX), 'search_rules', 'request'));
+  budget = await clo(r, ['budget', 'show']);
+  assert.match(budget.out, /搜索暂停：search_cap_paused（search_rules）/);
+  assert.match(budget.out, /perplexity-search 的搜索在 live 下暂停（search_rules），回答照常。这个搜索接口进入 live 的项目规则还没有记录（用户还没有决定），live 下不搜索；声明本身没有问题，重新声明也不会让它在 live 里搜索。要 live 里搜索，换回 openrouter-sonar。/);
+  status = await clo(r, ['status']);
+  assert.match(status.out, /搜索在 live 下暂停：perplexity-search 的搜索已暂停（search_rules）[^\n]*重新声明也不会让它在 live 里搜索。要 live 里搜索，换回 openrouter-sonar。/);
+  const rulesKept = await clo(r, ['budget', 'clear-search-pause']);
+  assert.equal(rulesKept.code, 1);
+  assert.match(rulesKept.out, /重新声明也不会让它在 live 里搜索/);
+  for (const out of [budget.out, status.out, rulesKept.out]) {
+    assert.doesNotMatch(out, /搜索硬上限未核实|声明没有通过核对|才解除/, 'no cap wording for search_rules');
+  }
+  withDb(r, (store) => store.delControl(searchCapPauseKey(PX)));
 
   // show: the provider, the per-request price, the Key by name, the cap and which Key it is bound to, the recipient.
   const show = await clo(r, ['search', 'show']);
@@ -555,7 +577,7 @@ test('budget, status and show say the spend is a local count that cannot be reco
   assert.match(show.out, /硬上限：你声明的预付余额 \$20，自动充值关闭/);
   assert.match(show.out, /硬上限声明绑定的 Key：就是 \.env 里现在这个/);
   assert.match(show.out, /检索词发给 Perplexity（直连，不经过 OpenRouter）/);
-  assert.match(show.out, /只做了离线实现：付费探测没有跑，用户还没有决定/);
+  assert.match(show.out, /只做了离线实现：可洛进程没有用它发过真实请求（探测跑过一次，一次样本），用户还没有决定/);
   assert.doesNotMatch(show.out, /undefined|模型 perplexity|输入 \$|budget\.searchKeyDailyLimitUsd/, 'no token prices, no model, no Key limit');
   assert.ok(!show.out.includes(FAKE_PERPLEXITY_KEY));
   writeEnv(r, { ...ENV_BASE, CLO_SEARCH_PERPLEXITY_API_KEY: `${FAKE_PERPLEXITY_KEY}-OTHER` });
@@ -568,6 +590,13 @@ test('budget, status and show say the spend is a local count that cannot be reco
   assert.match(other.out, /下面是 openrouter-sonar 的情况，它现在没在用/);
   assert.match(other.out, /CLO_SEARCH_API_KEY，已填。/);
   assert.match(other.out, /检索词发给 OpenRouter 和 Perplexity/);
+  // A Sonar search Key equal to another Key is named by that Key's name, not called the chat or probe Key.
+  writeEnv(r, { ...ENV_BASE, CLO_SEARCH_API_KEY: FAKE_PERPLEXITY_KEY });
+  const clash = await clo(r, ['search', 'show', '--provider', SONAR]);
+  assert.match(clash.out, /CLO_SEARCH_API_KEY，已填，但和 CLO_SEARCH_PERPLEXITY_API_KEY 是同一个，不能用/);
+  assert.doesNotMatch(clash.out, /对话 Key 或探测 Key/);
+  assert.ok(!clash.out.includes(FAKE_PERPLEXITY_KEY));
+  writeEnv(r);
 });
 
 test('doctor: search_config follows the search provider; group set --search names the recipient of the provider in use', async () => {

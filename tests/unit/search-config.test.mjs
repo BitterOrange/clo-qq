@@ -344,6 +344,14 @@ test('ownEnv hands over only the Key of the search provider named, with its name
     for (const k of ['CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY', 'CLO_SEARCH_API_KEY']) assert.equal(px[k], undefined, `${kind}: ${k} never under its .env name`);
     assert.deepEqual(ensureOwnEnvClean(px), [], `${kind}: the bot env is clean with it`);
     assert.equal(modelKeyNames(px).length, 1, `${kind}: still exactly one model Key`);
+    // And it is that kind's Key, with either search provider.
+    const [modelName, modelValue] = kind === 'anthropic' ? ['CLO_PROVIDER_API_KEY', 'FAKE-ANTHROPIC-KEY'] : ['OPENROUTER_API_KEY', 'FAKE-CHAT-KEY'];
+    for (const [label, e] of [['perplexity-search', px], ['openrouter-sonar', sonar]]) {
+      assert.deepEqual(modelKeyNames(e), [modelName], `${kind} with ${label}: the model Key is ${modelName}`);
+      assert.equal(e[modelName], modelValue, `${kind} with ${label}`);
+      const other = kind === 'anthropic' ? 'FAKE-CHAT-KEY' : 'FAKE-ANTHROPIC-KEY';
+      assert.ok(!Object.values(e).includes(other), `${kind} with ${label}: the other kind's Key is nowhere`);
+    }
     // Anything that is not a search provider's name hands over nothing: a bare true, off, an unknown name.
     for (const search of [true, false, 'none', 'perplexity', undefined, null, {}]) {
       const none = ownEnv(envPaths, parent, { secrets: both, kind, search });

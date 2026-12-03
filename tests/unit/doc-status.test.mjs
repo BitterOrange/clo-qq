@@ -1041,7 +1041,7 @@ test('CLAUDE.md section 6 and DECISIONS.md record the decided search path, own r
   assert.throws(() => assertGone(`${CLAUDE}\n启用时只走一种路径：\`web_search\` → \`@openclaw/perplexity-plugin\`。`, oldPath, 'planted'), /still says/);
   assertGone(CLAUDE, oldPath, 'CLAUDE.md');
   const keyRow = CLAUDE.split('\n').find((l) => l.startsWith(`| \`${SEARCH_KEY_ENV}\` |`));
-  assert.ok(keyRow.includes(`\`${SEARCH_CHILD_KEY}\``) && keyRow.includes('Gateway 永远拿不到它') && keyRow.includes('不能和对话 Key、探测 Key 相同'), 'the key table row');
+  assert.ok(keyRow.includes(`\`${SEARCH_CHILD_KEY}\``) && keyRow.includes('Gateway 永远拿不到它') && keyRow.includes('不能和对话 Key、探测 Key 等别的 Key 相同') && keyRow.includes('搜索接口是 `perplexity-search` 时不交'), 'the key table row');
   assert.match(sectionOf(CLAUDE, '### 8.2 预算', '### 8.3 '), /\| 搜索 Key 日限额（OpenRouter，搜索打开时） \| 由用户定。示例值 \$0\.40\/UTC 日.*`budget\.searchKeyDailyLimitUsd`/);
 
   const DECISIONS = DECISIONS_TEXT();
@@ -1110,7 +1110,7 @@ test('the console and the notice draft are described as not run on real QQ, the 
 
 // The second search provider (2026-12-03): decided, built offline only, never sent a request, refused in live. The docs
 // say so in every place that names it, and the figures in them are the code's.
-test('perplexity-search is described as offline only, live refused and its probe not run; the cap decision and the keys are recorded', async () => {
+test('perplexity-search is described as offline only, live refused, never run by the bot and its probe run once; the cap decision, the probe result and the keys are recorded', async () => {
   const { SEARCH_RULES_RECORDED, SEARCH_KEY_ENVS, SEARCH_PROBE_KEY_ENV, SEARCH_CAPS, SEARCH_LOCK_KEYS, SEARCH_MAX_RESULTS } = await import('../../src/clo-plugin/lib/core/providers/searchRegistry.js');
   const probe = await import('../../src/tools/perplexity-probe.mjs');
   const PX = 'perplexity-search';
@@ -1133,9 +1133,11 @@ test('perplexity-search is described as offline only, live refused and its probe
   const s82 = sectionOf(CLAUDE, '### 8.2 预算', '### 8.3 ');
   for (const key of [keyName, probeKey]) assert.ok(CLAUDE.split('\n').some((l) => l.startsWith(`| \`${key}\` |`)), `section 4 lists ${key}`);
   const keyRow = CLAUDE.split('\n').find((l) => l.startsWith(`| \`${keyName}\` |`));
-  for (const item of ['只做了离线实现', '不能 live', '`clo ack search-cap`', 'Gateway 永远拿不到它', '`CLO_SEARCH_API_KEY` 不给']) assert.ok(keyRow.includes(item), `the key row has ${item}`);
+  for (const item of ['只做了离线实现', '机器人没有用它发过真实请求', '不能 live', '探测工具跑过一次（2026-12-03，一次样本）', '`clo ack search-cap`', 'Gateway 永远拿不到它', '`CLO_SEARCH_API_KEY` 不给']) assert.ok(keyRow.includes(item), `the key row has ${item}`);
+  const probeRow = CLAUDE.split('\n').find((l) => l.startsWith(`| \`${probeKey}\` |`));
+  assert.ok(probeRow.includes('探测跑过一次（2026-12-03，一次样本'), 'the probe Key row says the probe ran once');
   assert.match(s4, /`openrouter-sonar` 和 `perplexity-search` 都只在 own 运行时，同一时间只用一个；后者只做了离线实现，不能 live/);
-  for (const item of ['**第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，不能 live）：**', '`POST https://api.perplexity.ai/search`', '只有 `query` 和 `max_results`', `\`${keyName}\``, '不经过 OpenRouter', '不调用模型', '$0.005', '从不向它发 `/key` 请求', '`search_rules`', '`clo search enable --provider <接口> --confirm`', '写好了，没有跑过']) {
+  for (const item of ['**第二个搜索接口 `perplexity-search`（只离线实现，机器人没有用它发过真实请求，不能 live）：**', '`POST https://api.perplexity.ai/search`', '只有 `query` 和 `max_results`', `\`${keyName}\``, '不经过 OpenRouter', '不调用模型', '$0.005', '从不向它发 `/key` 请求', '`search_rules`', '`clo search enable --provider <接口> --confirm`', '跑过一次（2026-12-03，一次样本，每次 `max_results` 3）', '机器人自己的请求（`max_results` 5）没有发过，没有在 QQ 上跑过', '核实不了', '来源行照样会加，这一点还没定']) {
     assert.ok(s6.includes(item), `section 6 has ${item}`);
   }
   assert.match(s76, /搜索接口是 `perplexity-search` 时，搜索词直接发给 Perplexity，不经过 OpenRouter/);
@@ -1147,8 +1149,8 @@ test('perplexity-search is described as offline only, live refused and its probe
   const s11 = CONTRACT.slice(CONTRACT.indexOf('## 11. Second provider: `perplexity-search` (implemented offline only, not run)'));
   assert.ok(s11.length > 2000, 'positive control: the section was found');
   assert.match(CONTRACT, /`SEARCH_RULES_RECORDED`[^\n]*for `perplexity-search` it is false/);
-  assert.match(CONTRACT, /\*\*No request has been sent to `api\.perplexity\.ai`; the probe has not been run with `--approve`; `clo mode live` refuses while it is the search provider\*\*/);
-  for (const item of ['body exactly `{ query: <one string>, max_results: 5 }`', `\`${keyName}\``, `\`${probeKey}\``, `\`models.locks.${SEARCH_LOCK_KEYS[PX]}\``, 'No `/key` request', '`clo ack search-cap perplexity-search --usd <balance> --prepaid-no-reload [--confirm]`', 'can be edited by hand; only the fingerprint in `clo.db` binds it', '`search_hard_cap` takes its place', "`SEARCH_RULES_RECORDED['perplexity-search']` is false", '**built and not run**', 'that an empty balance answers 402', 'This over-counts by $0.005', 'a fault could spend the whole balance', 'it is reported to the user as open']) {
+  assert.match(CONTRACT, /\*\*The bot has sent no request to `api\.perplexity\.ai`\. The probe ran once with `--approve` \(2026-12-03, one sample, three requests with `max_results` 3, section 11\.5\)\. `clo mode live` refuses while it is the search provider\*\*/);
+  for (const item of ['body exactly `{ query: <one string>, max_results: 5 }`', `\`${keyName}\``, `\`${probeKey}\``, `\`models.locks.${SEARCH_LOCK_KEYS[PX]}\``, 'No `/key` request', '`clo ack search-cap perplexity-search --usd <balance> --prepaid-no-reload [--confirm]`', 'can be edited by hand; only the fingerprint in `clo.db` binds it', '`search_hard_cap` takes its place', "`SEARCH_RULES_RECORDED['perplexity-search']` is false", '**ran once** (2026-12-03, one sample', 'that version has not run', 'The bot has sent no request to Perplexity with this provider and it has not run on QQ', 'the keys `id` and `results` only: no usage, cost or server-time field', '`date` was on 5 of 9', 'cannot confirm it exactly', 'The bot\'s own body `{ query, max_results: 5 }` is accepted | Unverified', '`no_source` is rarely reached', '**Known limit:** the source line is added', '`（更新 YYYY-MM-DD）`', 'that an empty balance answers 402', 'This over-counts by $0.005', 'a fault could spend the whole balance', 'it is reported to the user as open']) {
     assert.ok(s11.includes(item), `contract section 11 has ${item}`);
   }
   // The golden the contract names exists, so "unchanged" has something behind it.
@@ -1156,39 +1158,46 @@ test('perplexity-search is described as offline only, live refused and its probe
 
   // README, DEPLOYMENT, own-runtime.
   const searchSection = sectionOf(README, '### 联网搜索（只在新运行时）', '### 在线条件和重启');
-  for (const item of ['**第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，现在不能 live）：**', `\`${keyName}\``, 'clo search lock --provider perplexity-search --confirm-price', 'clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload', '**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。**', '`search_key_limit` 换成 `search_hard_cap`', '**付费探测（写好了，没有跑过）：**', `\`${probeKey}\``, '上限 $0.015', '会多算']) {
+  for (const item of ['**第二个搜索接口 `perplexity-search`（只离线实现，机器人没有用它发过真实请求，现在不能 live）：**', `\`${keyName}\``, 'clo search lock --provider perplexity-search --confirm-price', 'clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload', '**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。**', '`search_key_limit` 换成 `search_hard_cap`', '**付费探测（跑过一次，2026-12-03，一次样本）：**', '你看到的控制台余额是 $19.99', '现在的版本每次要 5 条，和机器人一样，还没有跑过', '**结果不一定相关：**', `\`${probeKey}\``, '上限 $0.015', '会多算']) {
     assert.ok(searchSection.includes(item), `README search section has ${item}`);
   }
   for (const key of [keyName, probeKey]) assert.ok(README.split('\n').some((l) => l.startsWith(`| \`${key}\` |`)), `README .env table lists ${key}`);
-  assert.match(README, /\| Perplexity（新运行时，搜索接口是 `perplexity-search` 时；只离线实现，没有发过真实请求） \| 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter \|[^\n]*没有核实它保留多久 \|/, 'a data-retention row of its own');
+  assert.match(README, /\| Perplexity（新运行时，搜索接口是 `perplexity-search` 时；只离线实现，机器人没有用它发过真实请求） \| 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter \|[^\n]*没有核实它保留多久 \|/, 'a data-retention row of its own');
   assert.match(README, /\| OpenRouter、Perplexity（新运行时打开搜索时） \| 检索词和一句固定的说明 \|/, 'positive control: the Sonar row stays');
-  assert.match(DEPLOYMENT, /\| own 上的第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API） \| \*\*未做\*\*。[^\n]*没有向 `api\.perplexity\.ai` 发过任何请求[^\n]*`search_rules`/);
-  assert.match(DEPLOYMENT, /\*\*Perplexity Search API 版本（`scripts\/perplexity-probe\.sh`，Windows 上 `scripts\\perplexity-probe\.ps1`）：写好了，没有跑过。\*\*/);
-  assert.match(OWN_DOC, /- \*\*第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，不能 live）：\*\*/);
-  assert.match(OWN_DOC, /\| 没有 \| `search-perplexity\.test\.mjs` \|[^\n]*只有 mock，真实接口没有跑过/);
+  assert.match(DEPLOYMENT, /\| own 上的第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API） \| \*\*未做\*\*。[^\n]*可洛进程没有向 `api\.perplexity\.ai` 发过请求，也没有在 QQ 上跑过；付费探测[^\n]*跑过一次（2026-12-03，一次样本[^\n]*`search_rules`/);
+  assert.match(DEPLOYMENT, /\*\*Perplexity Search API 版本（`scripts\/perplexity-probe\.sh`，Windows 上 `scripts\\perplexity-probe\.ps1`）：跑过一次（2026-12-03，一次样本）。\*\*[^\n]*控制台余额显示 \$19\.99[^\n]*核实不了确切数[^\n]*现在的版本每次要 5 条，和机器人一样，还没有跑过/);
+  assert.match(OWN_DOC, /- \*\*第二个搜索接口 `perplexity-search`（只离线实现，可洛进程没有用它发过真实请求，不能 live）：\*\*/);
+  assert.match(OWN_DOC, /\| 没有 \| `search-perplexity\.test\.mjs` \|[^\n]*只有 mock，可洛进程没有连过真实接口[^\n]*只在测试模式生效的入口/);
   for (const f of ['scripts/perplexity-probe.sh', 'scripts/perplexity-probe.ps1', 'src/tools/perplexity-probe.mjs', 'tests/e2e-own/search-perplexity.test.mjs']) assert.ok(existsSync(join(ROOT, f)), `${f} exists, as the docs say`);
 
   // The notice: one paragraph per search provider, and the Sonar wording stays.
   const notice = read('persona/group-notice.zh.md');
   assert.match(notice, /- \*\*检索词发给谁（搜索接口是 `openrouter-sonar` 时）：\*\* 检索词经 OpenRouter 发给 Perplexity（模型 `perplexity\/sonar-pro`）/);
-  assert.match(notice, /- \*\*检索词发给谁（搜索接口是 `perplexity-search` 时）：\*\* 检索词直接发给 Perplexity 的搜索接口，不经过 OpenRouter，Perplexity 那边不调用模型[^\n]*这个接口还没有发过真实请求/);
+  assert.match(notice, /- \*\*检索词发给谁（搜索接口是 `perplexity-search` 时）：\*\* 检索词直接发给 Perplexity 的搜索接口，不经过 OpenRouter，Perplexity 那边不调用模型[^\n]*可洛还没有用这个接口发过真实请求/);
   assert.match(notice, /按在用的搜索接口留一段/);
 
   // DECISIONS: the cap row is decided in the user's own words, and the status line is there.
   const section = sectionOf(DECISIONS_TEXT(), '## 用户定的（2026-12-03，直连 Anthropic 和 Perplexity）', '## 待定（决策点 D）');
   const capRow = section.split('\n').find((l) => l.startsWith('| Search API 的硬上限 |'));
-  for (const item of ['**定了：关闭了自动充值的预付余额', '“预付余额现在是20，自动充值关了，最低充值金是$10。”', '余额 $20，自动充值关闭，最低充值 $10', '这是用户的陈述，程序读不到余额', '`clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload`', '付费探测的金额还没有问用户']) {
+  for (const item of ['**定了：关闭了自动充值的预付余额', '“预付余额现在是20，自动充值关了，最低充值金是$10。”', '余额 $20，自动充值关闭，最低充值 $10', '这是用户的陈述，程序读不到余额', '`clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload`', '打开了自动充值，这个声明就不成立了', '付费探测由用户以上限 $0.05 跑过一次（2026-12-03），之后控制台余额是 $19.99']) {
     assert.ok(capRow.includes(item), `the cap row has ${item}`);
   }
-  assert.match(section, /\| 实现状态（2026-12-03，搜索直连） \| \*\*只离线实现，live 拒绝，探测没有跑。\*\*/);
+  assert.equal(capRow.includes('充值或打开自动充值之后要重新声明'), false, 'auto-reload is not a state a declaration can cover');
+  assert.match(section, /\| 实现状态（2026-12-03，搜索直连） \| \*\*只离线实现，live 拒绝，探测跑过一次。\*\*[^\n]*机器人没有用它向 `api\.perplexity\.ai` 发过请求，也没有在 QQ 上跑过/);
+  assert.match(section, /\| 开发时定的，用户还没有确认（搜索直连） \|[^\n]*\*\*这一点待用户决定\*\*/, 'the source-line question is recorded as open');
+  // The probe result: one sample, in the platform facts, with the balance the user read and what it cannot confirm.
+  const facts = sectionOf(DECISIONS_TEXT(), '## 平台实测得到的事实', '## 根据实测对计划的修正');
+  assert.match(facts, /\| Perplexity Search API 付费探测（2026-12-03，用户的测试机，一次样本） \|[^\n]*3 次都是 HTTP 200，各 3 条结果[^\n]*只有 `id` 和 `results` 两个键[^\n]*\$19\.99[^\n]*不能确认就是这个数[^\n]*\*\*没有观察到的：\*\*[^\n]*没有在 QQ 上跑过/);
   assert.match(section, /\| 开发时定的，用户还没有确认（搜索直连） \|[^\n]*`clo search disable` 没有改/);
   const undecided = ['| Search API 的硬上限 | **没有定。**', '现在还没有代码读它', '这要改代码，还没有改', '下面是用户的决定，都还没有实现或实测'];
   assert.throws(() => assertGone(`${section}\n| Search API 的硬上限 | **没有定。** |`, undecided, 'planted'), /still says/, 'positive control: the old row is caught');
   assertGone(section, undecided, 'DECISIONS');
 
   // Nothing says it ran, went live or was verified. Positive control: a planted claim is caught.
-  const ran = ['在真实 Perplexity 上跑过', 'Perplexity 探测已运行', 'Perplexity 的付费探测跑通', '`perplexity-search` 已上线', '`perplexity-search` 可以 live', 'ran against real Perplexity', 'the Perplexity probe ran', '`perplexity-search` is live'];
-  assert.throws(() => assertGone(`${README}\nPerplexity 的付费探测跑通过一次。`, ran, 'README with a planted claim'), /still says/);
+  // The probe ran once; the bot's provider did not. Claims about the bot's provider stay forbidden, and so does a probe
+  // "not run" now that it has.
+  const ran = ['在真实 Perplexity 上跑过', '`perplexity-search` 已上线', '`perplexity-search` 可以 live', '`perplexity-search` 在 QQ 上跑过', 'ran against real Perplexity', '`perplexity-search` is live', '**built and not run**', '付费探测（写好了，没有跑过）', '探测还没有跑过', '没有向 `api.perplexity.ai` 发过任何请求'];
+  assert.throws(() => assertGone(`${README}\n\`perplexity-search\` 已上线。`, ran, 'README with a planted claim'), /still says/);
   for (const name of [...PUBLIC_DOCS, 'CLAUDE.md', 'persona/group-notice.zh.md', '.env.example']) assertGone(read(name), ran, name);
 });
 

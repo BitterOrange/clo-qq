@@ -789,8 +789,12 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   // limit or the account's credits: search pauses until a read of its Key shows room. On a provider whose Key cannot be
   // read no read could lift that, so a 402 pauses as credits and a 401 or 403 as key_rejected, both until the owner
   // clears them, with no trial: every try is counted as billed.
-  function noteSearchError({ httpStatus = null, limitSource = null } = {}) {
-    const search = runtime === 'own' ? searchOfEffective(getEffective()) : null;
+  // provider: the search provider the call went to (the adapter's). The error is sorted by it, not by the file as it is
+  // when the answer comes back: `clo search disable` may land while a request is in flight, and a Perplexity 402 must
+  // still pause as credits, which the owner can clear. Without it, the provider the file names now.
+  function noteSearchError({ httpStatus = null, limitSource = null, provider = null } = {}) {
+    const search = runtime !== 'own' ? null
+      : (typeof provider === 'string' && searchCapsOf(provider) ? { provider } : searchOfEffective(getEffective()));
     if (search && !searchKeyReadable(search)) {
       if (httpStatus === 402) {
         pauseSearch('credits');
@@ -824,11 +828,15 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
 
   // The owner says the cause is dealt with: cost_above_hold (after a look at the price lock), fail, and the two a
   // provider whose Key cannot be read pauses under (credits, key_rejected). The others end with a read of the search
-  // Key. The cap pause is not here: only a new `clo ack search-cap` lifts it.
+  // Key. The cap pause is not here: only a new `clo ack search-cap` lifts it. While the provider in use has a Key that
+  // cannot be read, no read can ever lift the pauses a read ends (key_limit, residual, key_read_failed), so the owner
+  // may clear those there too.
   function clearSearchPause(by = 'cli') {
     return store.tx(() => {
       const reason = store.getControl(SEARCH_PAUSE_KEY);
-      if (!SEARCH_OWNER_CLEARS.includes(reason)) return { cleared: false, reason };
+      const inUse = runtime === 'own' ? searchOfEffective(getEffective()) : null;
+      const noRead = inUse !== null && !searchKeyReadable(inUse) && SEARCH_LIFTED_BY_READ.has(reason);
+      if (!SEARCH_OWNER_CLEARS.includes(reason) && !noRead) return { cleared: false, reason };
       liftSearch(reason);
       q('DELETE FROM counters WHERE key=?').run(SEARCH_STREAK_KEY);
       log('search_pause_cleared', { reason, by: String(by).slice(0, 32) });

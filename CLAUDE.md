@@ -117,12 +117,12 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
 |---|---|
 | `CLO_QQ_APP_ID`、`CLO_QQ_APP_SECRET` | QQ 机器人凭据 |
 | `CLO_CHAT_API_KEY` | 对话 Key，给这个项目单独建一个，并设每日限额。启动时映射成宿主要的 `OPENROUTER_API_KEY`。dry-run 不需要 |
-| `CLO_SEARCH_API_KEY` | 搜索 Key，只在 own 运行时打开搜索时要，对话接口是 Anthropic 时也要。单独建一个 OpenRouter Key，不能和对话 Key、探测 Key 相同，否则搜索费用无法核算；设每日限额，这个限额就是搜索的硬上限。启动时只在搜索打开时交给可洛进程，名字换成 `CLO_SEARCH_KEY`。Gateway 永远拿不到它。dry-run 不需要 |
+| `CLO_SEARCH_API_KEY` | 搜索 Key，只在 own 运行时、搜索接口是 `openrouter-sonar` 时要，对话接口是 Anthropic 时也要。单独建一个 OpenRouter Key，不能和对话 Key、探测 Key 等别的 Key 相同，否则搜索费用无法核算；设每日限额，这个限额就是搜索的硬上限。启动时只在这个搜索接口打开时交给可洛进程，名字换成 `CLO_SEARCH_KEY`，另带 `CLO_SEARCH_KEY_PROVIDER` 标记；搜索接口是 `perplexity-search` 时不交。Gateway 永远拿不到它。dry-run 不需要 |
 | `CLO_TEST_API_KEY` | 探测 Key，只给 own 运行时的付费探测用（`q5-probe.ps1 -Runtime own`），openclaw 模式仍读 `CLO_CHAT_API_KEY`。单独建一个，每日限额不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给 Gateway 或机器人进程 |
 | `CLO_ANTHROPIC_API_KEY` | Anthropic 的对话 Key，只在 own 运行时、在用的接口是 Anthropic 时要。放在专用的非默认工作区里（见第 8.2 节）。启动时只交给可洛进程，名字换成 `CLO_PROVIDER_API_KEY`；那时 `OPENROUTER_API_KEY` 不给。Gateway 永远拿不到它。dry-run 不需要 |
 | `CLO_TEST_ANTHROPIC_API_KEY` | Anthropic 的探测 Key，只给 `q5-anthropic.ps1` 用。放在另一个专用的探测工作区里，月度上限或预付费额度不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给任何进程 |
-| `CLO_SEARCH_PERPLEXITY_API_KEY` | Perplexity 的搜索 Key，只在 own 运行时、搜索接口是 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口只做了离线实现，付费探测没有跑，不能 live。不能和别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`）。启动时只在这个搜索接口打开时交给可洛进程，名字换成 `CLO_SEARCH_KEY`；那时 `CLO_SEARCH_API_KEY` 不给，反过来也一样。Gateway 永远拿不到它 |
-| `CLO_TEST_PERPLEXITY_API_KEY` | Perplexity 的探测 Key，只给 `perplexity-probe` 用，探测还没有跑过。同一个 Perplexity 项目下的 Key 共用一份预付余额，单独的 Key 隔不开花费。机器人不用它，`clo start` 也不把它交给任何进程 |
+| `CLO_SEARCH_PERPLEXITY_API_KEY` | Perplexity 的搜索 Key，只在 own 运行时、搜索接口是 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口只做了离线实现，机器人没有用它发过真实请求，不能 live；探测工具跑过一次（2026-12-03，一次样本）。不能和别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`）。启动时只在这个搜索接口打开时交给可洛进程，名字换成 `CLO_SEARCH_KEY`；那时 `CLO_SEARCH_API_KEY` 不给，反过来也一样。Gateway 永远拿不到它 |
+| `CLO_TEST_PERPLEXITY_API_KEY` | Perplexity 的探测 Key，只给 `perplexity-probe` 用，探测跑过一次（2026-12-03，一次样本，见 `DECISIONS.md`）。同一个 Perplexity 项目下的 Key 共用一份预付余额，单独的 Key 隔不开花费。机器人不用它，`clo start` 也不把它交给任何进程 |
 
 **模型接口只有两种：OpenRouter 和 Anthropic。** openclaw 运行时只能用 OpenRouter。own 运行时可以用 `clo provider use` 换成直连 Anthropic，这条路只在离线测试里验证过，可洛本身还没有接过真实 Anthropic；付费探测跑通过一次（2026-12-03，一次样本，见 `DECISIONS.md`）。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
 
@@ -220,9 +220,9 @@ gate 在自写通道里，模型调用之前运行，不依赖通知型 hook，�
 
 用户定的（2026-11-17），见 `DECISIONS.md` 的“用户定的（2026-11-17，搜索）”，实现合同是 `docs/search-contract.md`。搜索只在 own 运行时；openclaw 运行时这一版没有搜索，`searchProvider` 不是 `none` 时配置校验和 `doctor` 拒绝。
 
-- **只有一条路径：** own 运行时的 gate 在主模型调用之前，经项目自己的发送循环直接请求 `https://openrouter.ai/api/v1` 上的 `perplexity/sonar-pro`，用单独的搜索 Key（`CLO_SEARCH_API_KEY`）。不经过 `web_search` 工具，也不用 `@openclaw/perplexity-plugin`；主模型的请求里仍然没有工具。Sonar 的文字只作为不可信资料放进主回合，最终回复由 Claude 写，整段照常过出口。
+- **同一时间只有一条路径（默认 `openrouter-sonar`）：** own 运行时的 gate 在主模型调用之前，经项目自己的发送循环直接请求 `https://openrouter.ai/api/v1` 上的 `perplexity/sonar-pro`，用单独的搜索 Key（`CLO_SEARCH_API_KEY`）。不经过 `web_search` 工具，也不用 `@openclaw/perplexity-plugin`；主模型的请求里仍然没有工具。Sonar 的文字只作为不可信资料放进主回合，最终回复由 Claude 写，整段照常过出口。
 - **对话接口是 Anthropic 时也这样搜：** 对话直连 Anthropic，搜索仍经 OpenRouter 到 Perplexity，告知要分别写清。搜索 Key 自己的每日限额是搜索的硬上限，和 Anthropic 的工作区月度上限无关。
-- **第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，不能 live）：** 用户定的（2026-12-03）。gate 经同一个发送循环直接请求 `POST https://api.perplexity.ai/search`，请求体只有 `query` 和 `max_results`，用单独的 Key（`CLO_SEARCH_PERPLEXITY_API_KEY`），不经过 OpenRouter，也不用 SDK。Perplexity 那边不调用模型，不返回答案，只返回网页结果；每条结果的标题和摘录作为不可信资料放进主回合，代替 Sonar 的文字，来源行照旧由程序加。每次请求按手抄的固定价（$0.005）在本地计数。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`，第 8.2 节）；程序从不向它发 `/key` 请求。这个接口的“规则已记录”标记是 false，所以它打开时 `clo mode live` 拒绝（`search_rules`），要等付费探测跑过、用户决定之后再改。`openrouter-sonar` 留着作回退，行为不变。换搜索接口只能用 `clo search enable --provider <接口> --confirm`，算一次模型变更。探测工具 `scripts/perplexity-probe.sh` 写好了，没有跑过。
+- **第二个搜索接口 `perplexity-search`（只离线实现，机器人没有用它发过真实请求，不能 live）：** 用户定的（2026-12-03）。gate 经同一个发送循环直接请求 `POST https://api.perplexity.ai/search`，请求体只有 `query` 和 `max_results`，用单独的 Key（`CLO_SEARCH_PERPLEXITY_API_KEY`），不经过 OpenRouter，也不用 SDK。Perplexity 那边不调用模型，不返回答案，只返回网页结果；每条结果的标题和摘录作为不可信资料放进主回合，代替 Sonar 的文字，来源行照旧由程序加。每次请求按手抄的固定价（$0.005）在本地计数。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`，第 8.2 节）；程序从不向它发 `/key` 请求。这个接口的“规则已记录”标记是 false，所以它打开时 `clo mode live` 拒绝（`search_rules`），等用户决定之后再改。`openrouter-sonar` 留着作回退，行为不变。换搜索接口只能用 `clo search enable --provider <接口> --confirm`，算一次模型变更。探测工具 `scripts/perplexity-probe.sh` 跑过一次（2026-12-03，一次样本，每次 `max_results` 3）：3 次都是 HTTP 200，各 3 条结果，响应只有 `id` 和 `results`，没有用量或费用字段；控制台余额从 $20.00 变成 $19.99，和每次 $0.005 相符，但只显示两位小数，核实不了。机器人自己的请求（`max_results` 5）没有发过，没有在 QQ 上跑过。结果不一定和问题有关（无意义的词也返回了 3 条），所以几乎不会走到“无来源”；回答说没查到相关的时，来源行照样会加，这一点还没定（`DECISIONS.md`）。
 - **启用分两层：** 全局开关算一次模型变更，要求和 `clo provider use` 一样：清除 D3 和每个群的“已告知”，启用 QQ 时要 `--qq-platform-notified`。再加每群开关 `qq.groups[id].search`，默认关，先只在测试群开。
 - **什么时候判断要不要搜：** 真实 @ 和回复可洛，在搜索打开的群里多买一次判定模型调用，只问要不要搜和搜索词；搜索额度用完或搜索暂停时不买。这次判定不决定回不回：失败、超时、格式错都当作不搜，照常回答。点名用它原有的那次判定顺带返回。插话这一版不搜，危险路线不搜。
 - **来源由程序加：** 搜索成功时，程序在回复后面追加一行“来源：…”，只用接口实际返回的来源，QQ 里只写名称（`qq.urlMode:names`）。没有合格来源时，Sonar 的文字不交给主模型。
@@ -387,7 +387,7 @@ Key 限额低于本地预算不算错误，只是每天实际花费先碰到它�
 | Q4 | Dry-run，采集 ID，分类真实样例 | 已做，每种消息只测了一条 |
 | Q5 | 付费探测：真实模型 + mock QQ | 跑过一次，小样本 |
 | Q6 | 测试群，只有真实 @ | 退出标准达到，范围窄 |
-| Q7 | 逐项开功能：点名、插话，然后搜索、私聊和记忆、提醒 | 测试群打开了点名和插话；own 运行时上搜索（`openrouter-sonar`）在测试群试过一次（2026-12-03）；第二个搜索接口 `perplexity-search` 只离线实现，没有跑过；其他没做 |
+| Q7 | 逐项开功能：点名、插话，然后搜索、私聊和记忆、提醒 | 测试群打开了点名和插话；own 运行时上搜索（`openrouter-sonar`）在测试群试过一次（2026-12-03）；第二个搜索接口 `perplexity-search` 只离线实现，机器人没有用它跑过，探测工具跑过一次（2026-12-03）；其他没做 |
 | Q8 | 真实群：先完成告知，群主设置，一次允许的插话 | **未做** |
 | Q9 | 验收：杀进程、停机、睡眠、断网 10 分钟、长回复 | **未做** |
 | Q10 | 观察一周，按实测调整预算 | **未做** |

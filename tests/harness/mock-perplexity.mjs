@@ -1,9 +1,12 @@
 // Loopback stand-in for Perplexity's Search API. Records every request. Replies are scripted per test.
 //
 // Shapes come from the Search API reference (POST /search: { id, results: [{ title, url, snippet, date?,
-// last_updated? }] }; errors as { error: { message, type, code } }). No request of this project has reached the real
-// API, so everything here is the documentation's shape, UNVERIFIED: the paid probe must confirm it before anyone relies
-// on it. The 402 (out of credits) comes from the FAQ only; what an empty balance really answers is not known.
+// last_updated? }] }; errors as { error: { message, type, code } }). The probe ran once (2026-12-03, one sample, three
+// requests with max_results 3, run with src/tools/perplexity-probe.mjs): every answer was HTTP 200 with the keys id and
+// results only (no usage, cost or time field), 3 results each, every result with title, url, snippet and last_updated,
+// date on 5 of 9. The default result here has both dates; tests that need the common case leave date out. The bot's own
+// request (max_results 5) has never reached the real API. The error shapes are UNVERIFIED: none was seen; the 402 (out
+// of credits) comes from the FAQ only, and what an empty balance really answers is not known.
 //
 // This mock has one route and is stricter than the real API on purpose. Anything but POST /search is a violation the
 // test must see (`violations`): the project never reads a Key, a balance, usage or a model list from Perplexity. A

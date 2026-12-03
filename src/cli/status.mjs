@@ -152,12 +152,11 @@ export function formatStatus(s) {
     const price = sr.on && !sr.priceLocked ? '；价格还没锁定（clo search lock），不会搜索' : '';
     if (sr.on && sr.attested) {
       const cap = sr.capUsd === null ? '硬上限还没有声明（clo ack search-cap）' : `硬上限：你声明的预付余额 $${sr.capUsd}（声明时的数，不是现在的余额）`;
-      lines.push(`搜索：打开（${sr.provider}，${sr.groupsOn} 个群）；今日 ${count}，搜索花费（本地计数） ${us(d.spendToday.search ?? 0)}${b ? `（当天总花费到 $${b.searchUsd} 停）` : ''}；搜索暂停：${d.searchPaused ?? (sr.capPaused ? SEARCH_CAP_PAUSE : '否')}${price}；${cap}。这个接口没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，没法对账，出错时最多可能把余额花完`);
-      if (sr.capPaused) {
-        const why = sr.capPaused === 'search_rules'
-          ? '这个搜索接口进入 live 的项目规则还没有记录（付费探测没有跑，用户还没有决定）'
-          : '声明的硬上限和进程用的搜索 Key 对不上，或声明不完整';
-        lines.push(`搜索硬上限未核实：${sr.provider} 的搜索已暂停（${sr.capPaused}），回答照常，只是不搜索。${why}。只有在 dry-run、进程停止时重新 clo ack search-cap ${sr.provider} 才解除。`);
+      lines.push(`搜索：打开（${sr.provider}，${sr.groupsOn} 个群）；今日 ${count}，搜索花费（本地计数） ${us(d.spendToday.search ?? 0)}${b ? `（当天总花费到 $${b.searchUsd} 停）` : ''}；搜索暂停：${d.searchPaused ?? (sr.capPaused ? SEARCH_CAP_PAUSE : '否')}${price}；${cap}。这个接口没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，按手抄的锁定价计，没法对账，出错时最多可能把余额花完`);
+      if (sr.capPaused === 'search_rules') {
+        lines.push(`搜索在 live 下暂停：${sr.provider} 的搜索已暂停（${sr.capPaused}），回答照常，只是不搜索。这个搜索接口进入 live 的项目规则还没有记录（用户还没有决定）；声明本身没有问题，重新声明也不会让它在 live 里搜索。要 live 里搜索，换回 openrouter-sonar。`);
+      } else if (sr.capPaused) {
+        lines.push(`搜索硬上限未核实：${sr.provider} 的搜索已暂停（${sr.capPaused}），回答照常，只是不搜索。声明的硬上限和进程用的搜索 Key 对不上，或声明不完整。只有在 dry-run、进程停止时重新 clo ack search-cap ${sr.provider} 才解除。`);
       }
     } else {
       const key = sr.on ? `；搜索 Key 日限额（配置）$${sr.keyDailyLimitUsd}，只有它能拒绝请求` : '';

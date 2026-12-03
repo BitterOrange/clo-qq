@@ -6,7 +6,8 @@
 // What leaves it: the kept results' titles and snippets as one text cut to a limit, one source name per kept result,
 // the HTTP status and two short error scalars. Provider error text never leaves, URLs never leave (a source is named by
 // its host's main label, as on the Sonar adapter), and the response id never leaves.
-// Built from the documentation only: no response of the real API has been read by this code.
+// Built from the documentation; the one probe run (2026-12-03, max_results 3, one sample) saw the same shape: id and
+// results only, every result with title, url, snippet and last_updated, date on some. The bot's own request has not run.
 import { hostLabel, textOf } from './searchAdapter.js';
 import { SEARCH_CEILINGS, SEARCH_DEFAULT_BASE, SEARCH_DEFAULTS, SEARCH_MAX_RESULTS, SEARCH_PERPLEXITY } from './searchRegistry.js';
 
@@ -15,6 +16,7 @@ export const PERPLEXITY_BASE = SEARCH_DEFAULT_BASE[SEARCH_PERPLEXITY];
 export const PERPLEXITY_CREDITS = 'perplexity_credits';
 const TITLE_MAX_CHARS = 120;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const SEPARATOR = '\n\n';
 const ERROR_TYPE = /^[a-z_]{1,40}$/;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -42,6 +44,30 @@ const oneLine = (v) => {
   return t === null ? null : t.replace(/ {2,}/g, ' ');
 };
 
+// The one date written for a result, labelled with what it is: the publication date when it is a plain day, else the
+// date the page was last updated, else none. The two mean different things (an old article on a page updated last week
+// is not news), so the label always says which. In the one probe (2026-12-03) date was on 5 of 9 results and
+// last_updated on all 9, so the second label is common.
+function dayOf(r) {
+  if (typeof r.date === 'string' && DAY.test(r.date)) return `发布 ${r.date}`;
+  if (typeof r.last_updated === 'string' && DAY.test(r.last_updated)) return `更新 ${r.last_updated}`;
+  return null;
+}
+
+// How many code points each part may keep, out of room: the shortest parts keep all they have and what they leave goes
+// to the longer ones, each of which gets an equal share of what is left (water-filling). Keeps the result order.
+function sharesOf(lengths, room) {
+  const order = lengths.map((len, i) => [len, i]).sort((a, b) => a[0] - b[0]);
+  const shares = new Array(lengths.length).fill(0);
+  let left = room;
+  order.forEach(([len, i], k) => {
+    const give = Math.min(len, Math.floor(left / (order.length - k)));
+    shares[i] = give;
+    left -= give;
+  });
+  return shares;
+}
+
 // The results kept, in their order: among the first SEARCH_MAX_RESULTS entries, those with a string title, url and
 // snippet, a usable host label and a snippet that is not empty once cleaned. A second result from a host already kept
 // is dropped whole, so the text and the source names stay one to one.
@@ -55,8 +81,7 @@ function keptOf(results) {
     const snippet = textOf(r.snippet, SEARCH_CEILINGS.resultMaxChars);
     if (snippet === null) continue;
     seen.add(name);
-    const day = [r.date, r.last_updated].find((d) => d !== undefined && d !== null);
-    kept.push({ name, title: oneLine(r.title), day: typeof day === 'string' && DAY.test(day) ? day : null, snippet });
+    kept.push({ name, title: oneLine(r.title), day: dayOf(r), snippet });
   }
   return kept;
 }
@@ -72,11 +97,13 @@ function classifyWith(limit) {
     if (!isObj(body) || !Array.isArray(body.results)) return { ...out, kind: 'error', reason: 'bad_body' };
     const kept = keptOf(body.results);
     if (kept.length === 0) return { ...out, kind: 'no_source', reason: 'no_source' };
-    // Each result gets an equal share of the limit, its title and date inside it, so one long page cannot crowd the
-    // others out of the material.
-    const share = Math.floor(limit / kept.length);
-    const parts = kept.map((k) => cut(`${k.title ?? ''}${k.day ? `（${k.day}）` : ''}\n${k.snippet}`.trim(), share));
-    return { ...out, kind: 'ok', reason: null, text: cut(parts.join('\n\n'), limit), sources: kept.map((k) => ({ name: k.name })) };
+    // Each result gets a share of the limit, its title and date inside it, so one long page cannot crowd the others out
+    // of the material. The separators come off the limit first; a short result keeps all of it and leaves the rest to
+    // the longer ones.
+    const whole = kept.map((k) => [...`${k.title ?? ''}${k.day ? `（${k.day}）` : ''}\n${k.snippet}`.trim()]);
+    const shares = sharesOf(whole.map((c) => c.length), Math.max(0, limit - SEPARATOR.length * (kept.length - 1)));
+    const parts = whole.map((c, i) => c.slice(0, shares[i]).join(''));
+    return { ...out, kind: 'ok', reason: null, text: cut(parts.join(SEPARATOR), limit), sources: kept.map((k) => ({ name: k.name })) };
   };
 }
 

@@ -52,7 +52,7 @@ test('a real @: one POST /search with the clean query and the result count alone
   assert.equal(sent.raw, '{"query":"F1 比赛 结果","max_results":5}', 'the query and the count, byte for byte');
   for (const id of [e.conversationId, e.senderId, e.messageId, 'U1', '谁赢了']) assert.equal(sent.raw.includes(id), false, id);
   const turn = turnOf(h);
-  assert.deepEqual(turn.search, { status: 'ok', items: [{ status: 'ok', query: 'F1 比赛 结果', text: 'Mock 标题（2026-11-30）\nmock 页面摘录：示例事实。\n\n第二条（2026-12-01）\n另一段摘录。' }] });
+  assert.deepEqual(turn.search, { status: 'ok', items: [{ status: 'ok', query: 'F1 比赛 结果', text: 'Mock 标题（发布 2026-11-30）\nmock 页面摘录：示例事实。\n\n第二条（更新 2026-12-01）\n另一段摘录。' }] });
   assert.deepEqual(turn.searchSources, ['mocknews', 'example'], 'names only, never a URL');
   assert.equal(JSON.stringify(turn).includes('https://'), false);
   assert.equal(JSON.stringify(turn).includes(PERPLEXITY_ID_MARKER), false, 'the response id goes nowhere');

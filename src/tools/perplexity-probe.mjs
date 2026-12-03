@@ -19,6 +19,9 @@
 //   host name, no response id, no provider error text. The Key never reaches the file or the console.
 // - config.json is neither read nor changed. The bot and the Gateway are not started.
 //
+// Run once (2026-12-03, one sample, by the user, with --max-usd 0.05), from the version that asked for 3 results: all
+// three requests HTTP 200, see DECISIONS.md. Another run needs the user's agreement on the amount first.
+//
 // Run through scripts/perplexity-probe.sh or scripts\perplexity-probe.ps1, which use the private Node.
 import { dirname, join, resolve } from 'node:path';
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -29,6 +32,7 @@ import { parseEnvFile } from '../cli/lifecycle.mjs';
 import { IS_WINDOWS, isEntryPath } from '../cli/platform.mjs';
 import { mkdirPrivate, privateAppender } from '../clo-plugin/lib/core/private-fs.js';
 import { resolvePaths } from '../clo-plugin/lib/core/config.js';
+import { SEARCH_MAX_RESULTS } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { createSpendTracker, watchStopSignals } from './q5-probe.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -54,11 +58,12 @@ export const RESULT_FILE = 'perplexity-probe-results.jsonl';
 const RESULT_FIELDS = Object.freeze(['title', 'url', 'snippet', 'date', 'last_updated']);
 
 // Every text this tool can send. Harmless: one Chinese news-style query, one English one, and one that should find
-// little.
+// little. The result count is the bot's own (SEARCH_MAX_RESULTS, 5), so a run sees the body the bot sends. The one
+// run so far (2026-12-03) was of the earlier version, which asked for 3.
 export const CALLS = Object.freeze([
-  Object.freeze({ id: 'zh_news', body: Object.freeze({ query: '最近一届夏季奥运会的举办城市', max_results: 3 }) }),
-  Object.freeze({ id: 'en', body: Object.freeze({ query: 'latest stable Python release version', max_results: 3 }) }),
-  Object.freeze({ id: 'few_results', body: Object.freeze({ query: 'qzxv7kjw9 plmtr4yq vbnh82zzk', max_results: 3 }) }),
+  Object.freeze({ id: 'zh_news', body: Object.freeze({ query: '最近一届夏季奥运会的举办城市', max_results: SEARCH_MAX_RESULTS }) }),
+  Object.freeze({ id: 'en', body: Object.freeze({ query: 'latest stable Python release version', max_results: SEARCH_MAX_RESULTS }) }),
+  Object.freeze({ id: 'few_results', body: Object.freeze({ query: 'qzxv7kjw9 plmtr4yq vbnh82zzk', max_results: SEARCH_MAX_RESULTS }) }),
 ]);
 
 const round6 = (micros) => Number((micros / 1e6).toFixed(6));

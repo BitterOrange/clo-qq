@@ -9,7 +9,7 @@ import { createLedger, SEARCH_LAST_READ } from '../clo-plugin/lib/core/ledger.js
 import { anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromCatalog, lockSearchFromPriceBook, resolveSelector, searchLockUsable, validateModels } from '../clo-plugin/lib/core/models.js';
 import { searchHoldMicros } from '../clo-plugin/lib/core/providers/cost.js';
 import {
-  SEARCH_CAP_PAUSE, SEARCH_CAPS, SEARCH_CHILD_KEY, SEARCH_DEFAULTS, SEARCH_ENABLED_CONTROL, SEARCH_HOLD_INPUT_TOKENS, SEARCH_KEY_CONTROL, SEARCH_KEY_ENVS,
+  SEARCH_CAP_CODES, SEARCH_CAP_PAUSE, SEARCH_CAPS, SEARCH_CHILD_KEY, SEARCH_DEFAULTS, SEARCH_ENABLED_CONTROL, SEARCH_HOLD_INPUT_TOKENS, SEARCH_KEY_CONTROL, SEARCH_KEY_ENVS,
   SEARCH_LAST_PROVIDER, SEARCH_LOCK_ID, SEARCH_OFF, SEARCH_PAUSE_KEY, SEARCH_PERPLEXITY, SEARCH_PROBE_KEY_ENV, SEARCH_RUNTIMES, SEARCH_SONAR,
   searchCapAckProblems, searchCapAckRefusal, searchCapControlKey, searchCapPauseKey, searchCapsOf, searchDayCounter, searchLastProviderOf,
   searchOnInConfig, searchProviderOf, searchRulesRecorded,
@@ -154,7 +154,7 @@ const LIVE_HINTS = {
 const searchLiveHints = (provider) => {
   const name = SEARCH_KEY_ENVS[provider];
   return {
-    search_rules: `搜索接口 ${provider} 只做了离线实现：付费探测没有跑，用户还没有决定它能不能进入 live（见 DECISIONS.md），它打开时不能 live。要 live，先 clo search disable，或换回 ${SEARCH_SONAR}（clo search enable --provider ${SEARCH_SONAR} --confirm）`,
+    search_rules: `搜索接口 ${provider} 只做了离线实现：可洛进程没有用它发过真实请求（探测跑过一次，一次样本），用户还没有决定它能不能进入 live（见 DECISIONS.md），它打开时不能 live。要 live，先 clo search disable，或换回 ${SEARCH_SONAR}（clo search enable --provider ${SEARCH_SONAR} --confirm）`,
     search_hard_cap: `这个搜索接口没有按 Key 的限额，也读不到用量，要有你本人对硬上限的声明（clo ack search-cap ${provider} --usd <余额> --prepaid-no-reload）：关闭了自动充值的预付余额，金额至少够一次搜索的预留，而且声明绑定的就是 .env 里现在这个 ${name}。换过 Key 要先停进程，再重新声明`,
     search_lock: `搜索的单次价格没有锁定（clo search lock --provider ${provider} --confirm-price）`,
     search_key: `.env 里没有 ${name}，或它和 .env 里别的 Key（对话的、另一个搜索接口的、探测用的）是同一个。搜索要单独一个 Key`,
@@ -615,6 +615,16 @@ function cmdTargets(ctx, { positional, flags }) {
 const ACCEPT_HINT = '想按预留额结清，用 clo budget accept-unsettled。';
 
 // The hard-cap pause sits beside paid_paused, and neither budget command lifts it.
+// The per-provider cap pause, said by its value. search_hard_cap: the declaration does not match the Key or is incomplete,
+// and only a new `clo ack search-cap` lifts it. search_rules: the declaration is fine, but the project has not recorded
+// the rules for this provider in live; a new declaration removes the record, and the next live start sets it again.
+function searchCapPauseText(provider, code) {
+  if (code === SEARCH_CAP_CODES.rules) {
+    return `${provider} 的搜索在 live 下暂停（${code}），回答照常。这个搜索接口进入 live 的项目规则还没有记录（用户还没有决定），live 下不搜索；声明本身没有问题，重新声明也不会让它在 live 里搜索。要 live 里搜索，换回 openrouter-sonar。`;
+  }
+  return `搜索的硬上限声明没有通过核对（${code}），搜索已暂停，回答照常。只有在 dry-run、进程停止时重新 clo ack search-cap ${provider} 才解除。`;
+}
+
 function hardCapNote(snap) {
   return snap.hardCapPaused ? `另外，${snap.provider} 接口的硬上限未核实（${snap.hardCapPaused}），付费工作仍暂停；只有重新 clo ack hard-cap 才解除。` : '';
 }
@@ -660,7 +670,7 @@ function cmdBudget(ctx, { positional }) {
           const cap = searchCapAckProblems(sr.hardCap).length === 0 ? `你声明的预付余额 $${sr.hardCap.usd}（声明时的数，不是现在的余额）` : '还没有声明（clo ack search-cap）';
           const counted = typeof price === 'number' ? `每次按手抄的锁定价 $${price} 计，Perplexity 改价的话会少算，直到重新核对价格表` : '价格还没锁定，不会搜索';
           ctx.out(`硬上限：${cap}。Perplexity 没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，没法对账；${counted}；出错时最多可能把余额花完。`);
-          if (capPaused) ctx.out(`搜索的硬上限声明没有通过核对（${capPaused}），搜索已暂停，回答照常。只有重新 clo ack search-cap ${sr.provider} 才解除。`);
+          if (capPaused) ctx.out(searchCapPauseText(sr.provider, capPaused));
         } else {
           ctx.out(`搜索：今日 ${count}${sr ? `/${sr.perDay}` : ''} 次，花费 ${usd(searchSpent)}${b ? ` / 全部到 $${b.searchUsd} 停` : ''}。搜索暂停：${searchPaused ?? '否'}`);
           const lastRead = searchLastRead(store);
@@ -677,7 +687,7 @@ function cmdBudget(ctx, { positional }) {
       const attested = searchAttested(sr?.provider);
       const capPaused = attested ? store.getControl(searchCapPauseKey(sr.provider)) : null;
       // Not a search_paused reason, and nothing here lifts it.
-      const capNote = capPaused ? `搜索的硬上限声明没有通过核对（${capPaused}），搜索仍暂停；只有重新 clo ack search-cap ${sr.provider} 才解除。` : '';
+      const capNote = capPaused ? searchCapPauseText(sr.provider, capPaused) : '';
       const { cleared, reason } = ledger.clearSearchPause('cli');
       if (reason === null) {
         ctx.out(capNote || '现在没有搜索暂停。');
@@ -691,7 +701,7 @@ function cmdBudget(ctx, { positional }) {
       }
       const why = {
         cost_above_hold: '先核对搜索模型的锁定价格（clo search lock），预留比实际少的话还会再暂停。',
-        credits: '充值之后解除才有用：余额还是空的话，下一次搜索会再暂停，而且那次请求按已收费计。充值或打开自动充值后要重新 clo ack search-cap。',
+        credits: '充值之后解除才有用：余额还是空的话，下一次搜索会再暂停，而且那次请求按已收费计。充值后要按新的余额重新 clo ack search-cap。打开了自动充值，这个声明就不成立了，余额不再是上限：关掉自动充值再声明，否则不要用这个搜索接口。',
         key_rejected: '先确认 .env 里的搜索 Key 没有被删除或停用；余额用完也可能表现为 401（没有核实过）。换了 Key 要先停进程，再重新 clo ack search-cap。',
       }[reason] ?? '下一次搜索失败会重新计数。';
       ctx.out(`已解除搜索暂停 ${reason}。${why}${capNote}`);
@@ -985,7 +995,7 @@ const SEARCH_RECIPIENTS = { [SEARCH_SONAR]: 'OpenRouter 和 Perplexity', [SEARCH
 const searchLabel = (provider) => (searchCapsOf(provider)?.billing === 'per_request' ? `${provider}，Perplexity Search API，对方不调用模型` : `${provider}，模型 ${searchModelName(provider)}`);
 const SEARCH_RULES_NOTE = {
   [SEARCH_SONAR]: '搜索进入 live 的项目规则在这个版本里没有记录，搜索打开时 clo mode live 会拒绝。',
-  [SEARCH_PERPLEXITY]: '这个搜索接口只做了离线实现：付费探测没有跑，用户还没有决定它能不能进入 live。它打开时 clo mode live 会拒绝（search_rules）。',
+  [SEARCH_PERPLEXITY]: '这个搜索接口只做了离线实现：可洛进程没有用它发过真实请求（探测跑过一次，一次样本），用户还没有决定它能不能进入 live。它打开时 clo mode live 会拒绝（search_rules）。',
 };
 
 // The cap lines of a provider on an attested cap: the declaration, and which Key it is bound to.
@@ -1026,7 +1036,7 @@ function searchShow(ctx, cfg, flags) {
   const key = secrets[keyName];
   const shared = sharedSecretNames(secrets, keyName);
   if (provider === SEARCH_SONAR) {
-    ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? '已填，但和对话 Key 或探测 Key 是同一个，不能用' : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}，Gateway 拿不到。`);
+    ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? `已填，但和 ${shared.join('、')} 是同一个，不能用` : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}，Gateway 拿不到。`);
     const limit = cfg.budget?.searchKeyDailyLimitUsd;
     ctx.out(`搜索 Key 日限额：${limit === undefined ? '还没写（budget.searchKeyDailyLimitUsd）。金额由你定：先在 OpenRouter 上给这个 Key 设每日限额，再把同一个数写进 config.json' : `$${limit}，要和 OpenRouter 上的一样。这是搜索唯一的硬上限`}。`);
   } else {
@@ -1124,6 +1134,8 @@ function enableSearch(ctx, cfg, flags) {
 // in clo.db is cleared here: the next `clo search enable` of another provider does that.
 function disableSearch(ctx, cfg) {
   const was = runningSearchRecord(ctx);
+  // The provider being turned off: the file's, else the record's. What the owner tells the platform depends on it.
+  const off = searchOnInConfig(cfg) ? searchProviderOf(cfg) : was;
   if (!searchOnInConfig(cfg) && was === SEARCH_OFF) {
     ctx.out('搜索已经关着。');
     return 0;
@@ -1139,7 +1151,9 @@ function disableSearch(ctx, cfg) {
   recordSearchChange(ctx, { state: 'off', model: searchModelName(Object.hasOwn(SEARCH_CAPS, was) ? was : SEARCH_SONAR) });
   ctx.log('cli_search', { state: 'off' });
   ctx.out('已关掉搜索。运行中的进程下一条消息起不再搜索；各群的搜索开关保留，不起作用。');
-  ctx.out('报给平台的模型信息和群里的告知，按需要由你本人更新（少了搜索模型和一个接收方）。');
+  ctx.out(searchCapsOf(off)?.billing === 'per_request'
+    ? '报给平台的模型信息和群里的告知，按需要由你本人更新（少了一个接收方：Perplexity 的搜索接口，对方不调用模型）。'
+    : '报给平台的模型信息和群里的告知，按需要由你本人更新（少了搜索模型和一个接收方）。');
   return 0;
 }
 
@@ -1342,7 +1356,7 @@ function ackSearchCap(ctx, cfg, positional, flags) {
   withStore(ctx, (store) => createLedger({ store, getEffective: () => readEffective(ctx), fetch: ctx.fetch, getKey: () => null, log: ctx.log, now: ctx.now, runtime: 'own' }).attestSearchCap(provider, key, 'cli'));
   ctx.log('cli_ack_search_cap', { kind: provider });
   ctx.out(`已记录 ${provider} 的搜索硬上限声明：预付余额 $${ack.usd}，自动充值已关闭。声明绑定 .env 里现在这个 ${keyName}；换了 Key 就不再搜索（回答照常），要停下进程重新声明。`);
-  ctx.out('这只是你本人的声明（声明当天的余额，不是读数），程序读不到余额也核实不了。余额是整个 Perplexity 项目共用的，同一项目下的其他 Key（包括探测 Key）也会花它。出错时最多可能把余额花完；充值或打开自动充值后要重新声明。');
+  ctx.out('这只是你本人的声明（声明当天的余额，不是读数），程序读不到余额也核实不了。余额是整个 Perplexity 项目共用的，同一项目下的其他 Key（包括探测 Key）也会花它。出错时最多可能把余额花完。充值后要按新的余额重新声明。打开了自动充值，这个声明就不成立了，余额不再是上限：关掉自动充值再声明，否则不要用这个搜索接口。');
   return 0;
 }
 

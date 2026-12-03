@@ -250,6 +250,51 @@ test('402 pauses search as credits and 401 or 403 as key_rejected: at once, no t
   s.store.close();
 });
 
+test('an error is sorted by the provider the call went to: search turned off while a Perplexity request is in flight still pauses as credits or key_rejected', async () => {
+  for (const [status, reason] of [[402, 'credits'], [401, 'key_rejected'], [403, 'key_rejected']]) {
+    // Positive control in the same run: the same answer with search still on.
+    const on = setup();
+    on.answer = () => new Response(JSON.stringify({ error: { type: 'x', code: status } }), { status });
+    assert.equal((await on.search('E1')).status, 'failed');
+    assert.equal(searchPause(on.store), reason, `${status} with search on`);
+    on.store.close();
+    // `clo search disable` lands while the request is in flight: the file has no search block when the answer arrives.
+    const h = setup();
+    h.answer = () => {
+      delete h.eff.search;
+      return new Response(JSON.stringify({ error: { type: 'x', code: status } }), { status });
+    };
+    assert.equal((await h.search('E1')).status, 'failed');
+    assert.equal(h.calls.filter((c) => c.method === 'POST').length, 1, 'the request was sent');
+    assert.equal(searchPause(h.store), reason, `${status} with search turned off mid-flight: not key_limit, not the streak`);
+    // Search back on, the same provider: the owner can clear it, and search claims again.
+    h.eff.search = pxBlock();
+    assert.deepEqual(h.ledger.clearSearchPause('test'), { cleared: true, reason });
+    assert.equal(h.ledger.claimSearch({ eventKey: 'E2' }).ok, true);
+    h.store.close();
+  }
+  // Backstop: a pause only a Key read lifts, left on a provider whose Key cannot be read, is the owner's to clear there;
+  // on Sonar it is not (control).
+  for (const reason of ['key_limit', 'residual', 'key_read_failed']) {
+    const h = setup();
+    h.store.setControl(SEARCH_PAUSE_KEY, reason, 'ledger');
+    await h.ledger.searchTick();
+    assert.equal(searchPause(h.store), reason, 'no read lifts it here');
+    assert.deepEqual(h.ledger.clearSearchPause('test'), { cleared: true, reason });
+    assert.equal(searchPause(h.store), null);
+    h.store.close();
+    const s = setup({ search: sonarBlock(), key: FAKE_SEARCH_KEY });
+    s.store.setControl(SEARCH_PAUSE_KEY, reason, 'ledger');
+    assert.deepEqual(s.ledger.clearSearchPause('test'), { cleared: false, reason }, `${reason} on Sonar: a read lifts it`);
+    s.store.close();
+  }
+  // An explicit provider wins over the file in the other direction too: a Sonar 402 with the file on Perplexity.
+  const x = setup();
+  x.ledger.noteSearchError({ httpStatus: 402, provider: SONAR });
+  assert.equal(searchPause(x.store), 'key_limit');
+  x.store.close();
+});
+
 test('a Key the cap is not bound to searches nothing: refused before any count or hold, paused under the cap pause, and chat goes on', () => {
   const h = setup();
   assert.equal(h.ledger.claimSearch({ eventKey: 'E1' }).ok, true, 'control: the attested Key claims');

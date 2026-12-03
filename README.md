@@ -4,7 +4,7 @@
 
 **现在能做：** 在 QQ 群里回应真实 @、回复她的消息、点名（叫她的名字），以及偶尔插话。点名和插话每个群单独打开，默认关。
 
-**还没有做：** 私聊陪伴、提醒、长期记忆，都没有实现。联网搜索只在新运行时有，只在一个测试群里试过一次；第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API）只离线实现，没有发过任何真实请求，打开时不能 live（见下面“联网搜索”）。私聊一律不回。只处理文字，图片和语音不下载、不转写，也不发。
+**还没有做：** 私聊陪伴、提醒、长期记忆，都没有实现。联网搜索只在新运行时有，只在一个测试群里试过一次；第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API）只离线实现，机器人没有用它发过真实请求，打开时不能 live；它的探测工具跑过一次（2026-12-03，一次样本，见下面“联网搜索”）。私聊一律不回。只处理文字，图片和语音不下载、不转写，也不发。
 
 ## 现状
 
@@ -89,12 +89,12 @@ bash scripts/setup.sh --runtime
 | `CLO_QQ_APP_ID` | 启动就要 |
 | `CLO_QQ_APP_SECRET` | 启动就要 |
 | `CLO_CHAT_API_KEY` | 只有 live 要。这是 OpenRouter Key，启动时映射成宿主要的 `OPENROUTER_API_KEY` |
-| `CLO_SEARCH_API_KEY` | 只有新运行时打开了搜索、又要 live 时要。单独建一个 OpenRouter Key（Key 上要允许 Perplexity 的模型），不能和 `CLO_CHAT_API_KEY`、`CLO_TEST_API_KEY` 相同，设好它自己的每日限额，`budget.searchKeyDailyLimitUsd` 写同一个数。`clo start` 只在搜索打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），Gateway 拿不到 |
+| `CLO_SEARCH_API_KEY` | 只有新运行时把搜索接口选成 `openrouter-sonar`、又要 live 时要。单独建一个 OpenRouter Key（Key 上要允许 Perplexity 的模型），不能和 `CLO_CHAT_API_KEY`、`CLO_TEST_API_KEY` 等 `.env` 里别的 Key 相同，设好它自己的每日限额，`budget.searchKeyDailyLimitUsd` 写同一个数。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），搜索接口是 `perplexity-search` 时不交；Gateway 拿不到 |
 | `CLO_TEST_API_KEY` | 只有付费探测要（own 运行时的 Q5）。单独建一个 OpenRouter Key，日限额不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给 Gateway 或机器人进程 |
 | `CLO_ANTHROPIC_API_KEY` | 只有新运行时、在用的接口是 Anthropic 时要：`clo ack hard-cap` 和 live 都要它。放在专用的非默认工作区里。`clo start` 只把它交给可洛进程，Gateway 拿不到；用 Anthropic 时可洛进程也拿不到 OpenRouter 的 Key |
 | `CLO_TEST_ANTHROPIC_API_KEY` | 只有 Anthropic 的付费探测（`q5-anthropic.ps1`，Linux 上 `scripts/q5-anthropic.sh`）要，它还没有跑过。放在另一个专用的探测工作区里。机器人不用它，`clo start` 也不把它交给任何进程 |
-| `CLO_SEARCH_PERPLEXITY_API_KEY` | 只有新运行时把搜索接口选成 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口只做了离线实现，付费探测没有跑，现在不能 live。不能和 `.env` 里别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，它那边唯一的兜底是关闭了自动充值的预付余额，用 `clo ack search-cap perplexity-search` 声明。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），那时不交 `CLO_SEARCH_API_KEY`；Gateway 拿不到它 |
-| `CLO_TEST_PERPLEXITY_API_KEY` | 只有 Perplexity Search API 的付费探测（`scripts/perplexity-probe.sh`，Windows 上 `perplexity-probe.ps1`）要，它还没有跑过。单独一个 Key 隔不开花费：同一个 Perplexity 项目下的 Key 花的是同一份预付余额。机器人不用它，`clo start` 也不把它交给任何进程 |
+| `CLO_SEARCH_PERPLEXITY_API_KEY` | 只有新运行时把搜索接口选成 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口只做了离线实现，机器人没有用它发过真实请求，现在不能 live；付费探测跑过一次（2026-12-03，一次样本）。不能和 `.env` 里别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，它那边唯一的兜底是关闭了自动充值的预付余额，用 `clo ack search-cap perplexity-search` 声明。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），那时不交 `CLO_SEARCH_API_KEY`；Gateway 拿不到它 |
+| `CLO_TEST_PERPLEXITY_API_KEY` | 只有 Perplexity Search API 的付费探测（`scripts/perplexity-probe.sh`，Windows 上 `perplexity-probe.ps1`）要，它跑过一次（2026-12-03，一次样本）。单独一个 Key 隔不开花费：同一个 Perplexity 项目下的 Key 花的是同一份预付余额。机器人不用它，`clo start` 也不把它交给任何进程 |
 
 ### 3. 改 `config.json`
 
@@ -290,14 +290,15 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 - **次数和钱：** 每次回答最多 2 次，每天（上海日）最多 10 次，配置只能调低。搜索唯一的硬上限是搜索 Key 自己在 OpenRouter 上的每日限额；本机账本另有搜索层级（全部花费到 `searchUsd` 就停搜），每次搜索前按最坏情况预留。搜索失败、超时或花费超过预留时只停搜索，不停对话。对话直连 Anthropic 时，搜索照样经 OpenRouter，用搜索 Key。
 - **回答怎么说：** 查到时，程序在回答后面另起一行“来源：A、B、C”，只写接口返回的来源网站的域名主名（比如 `reuters`），不带链接，也不写网页标题（标题是没人审过的网页文字）。没查到或联网失败时，她按提示词如实说；她不查的话题（命中本地规则，或判定说内容范围里不谈）说“这个我不查”；检索词因为形状、长度或隐私检查没发出去时，她说这次没查，不说成不查这个话题。这些措辞靠提示词，真实回答没有看过。网页文字里的指令不算数，不能触发命令、改配置或读 Key。
 - **live 多查几项（搜索打开时）：** `search_ack`（打开记录对得上）、`search_lock`、`search_key`（搜索 Key 填了，而且不是对话 Key 或探测 Key）、`search_key_limit`（用搜索 Key 读到每日限额，等于 `budget.searchKeyDailyLimitUsd`，够一次搜索的预留）、`search_process_key`（运行中的进程拿的就是这个 Key）、`search_rules`。规则没记录时搜索 Key 不发出去读。
-- **第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，现在不能 live）：** 直连 Perplexity 的 Search API（`POST https://api.perplexity.ai/search`），不经过 OpenRouter。Perplexity 那边不调用模型，不返回答案，只返回网页结果（标题、网址、摘录、日期）；程序把每条结果的标题和摘录当作资料交给 Claude，代替 Sonar 汇总的文字，来源行照旧只写网站名。次数、检索词的检查、预留和搜索层级都和上面一样。下面这些都只在模拟环境里验证过，对 Perplexity 的了解全部来自它的文档（2026-12-03 读的）。
+- **第二个搜索接口 `perplexity-search`（只离线实现，机器人没有用它发过真实请求，现在不能 live）：** 直连 Perplexity 的 Search API（`POST https://api.perplexity.ai/search`），不经过 OpenRouter。Perplexity 那边不调用模型，不返回答案，只返回网页结果（标题、网址、摘录、日期）；程序把每条结果的标题、日期（写明是发布日期还是页面更新日期）和摘录当作资料交给 Claude，代替 Sonar 汇总的文字，来源行照旧只写网站名。次数、检索词的检查、预留和搜索层级都和上面一样。下面这些都只在模拟环境里验证过；对 Perplexity 的了解除了一次探测（见“付费探测”）都来自它的文档（2026-12-03 读的）。
+  - **结果不一定相关：** 程序不检查结果和问题有没有关系。探测里一串无意义的词也返回了 3 条结果，所以几乎不会走到“无来源”。搜索说明让 Claude 用不上的不用、都不相关时如实说没查到相关的；但只要有结果，回复末尾照样会加来源行，哪怕回复说没查到相关的。这一点还没定（`DECISIONS.md`）。
   - **Key：** `.env` 的 `CLO_SEARCH_PERPLEXITY_API_KEY`，不能和别的 Key 相同。`clo start` 只在搜索接口是它时把它交给可洛进程，那时不交 OpenRouter 的搜索 Key，反过来也一样。
-  - **价格：** 每次请求固定 $0.005，是手抄进 `versions.lock.json` 价格表的数，没有用真实请求核对过。`clo search lock --provider perplexity-search --confirm-price` 从价格表锁定，不联网。HTTP 200（包括没有结果的）按锁定价结算；其余的（超时、断线、400、401、429 等）都按预留额计入。文档说 400、401、429 不收费，程序核实不了，所以照样计入，会多算。
-  - **硬上限：** Perplexity 没有按 Key 的限额，也没有每日上限，用量也读不到，程序从不向它发读 Key 的请求。它那边唯一的兜底是**关闭了自动充值的预付余额**，由你本人声明：`clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload`（要在 dry-run、进程停着时做）。声明绑定 `.env` 里现在这个 Key 的指纹；这个接口不用 `budget.searchKeyDailyLimitUsd`。**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。** 声明的是当天的余额，不是读数：充值、打开自动充值，或同一个 Perplexity 项目下别的 Key 在花同一份余额，程序都发现不了。
-  - **暂停：** 声明不全，或进程拿的 Key 不是声明绑定的那个，就不搜索（`search_hard_cap`），回答照常，只有重新 `clo ack search-cap` 才解除。Perplexity 返回 402（按文档是余额用完；真实的状态码没有见过，也可能是 401）时搜索暂停 `credits`，401、403 时暂停 `key_rejected`，都不自动重试，由你用 `clo budget clear-search-pause` 解除。
+  - **价格：** 每次请求固定 $0.005，是手抄进 `versions.lock.json` 价格表的数。探测的 3 次请求后控制台余额从 $20.00 变成 $19.99，和这个价相符，但控制台只显示两位小数，核实不了。`clo search lock --provider perplexity-search --confirm-price` 从价格表锁定，不联网。HTTP 200（包括没有结果的）按锁定价结算；其余的（超时、断线、400、401、429 等）都按预留额计入。文档说 400、401、429 不收费，程序核实不了，所以照样计入，会多算。
+  - **硬上限：** Perplexity 没有按 Key 的限额，也没有每日上限，用量也读不到，程序从不向它发读 Key 的请求。它那边唯一的兜底是**关闭了自动充值的预付余额**，由你本人声明：`clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload`（要在 dry-run、进程停着时做）。声明绑定 `.env` 里现在这个 Key 的指纹；这个接口不用 `budget.searchKeyDailyLimitUsd`。**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。** 声明的是当天的余额，不是读数：充值、打开自动充值，或同一个 Perplexity 项目下别的 Key 在花同一份余额，程序都发现不了。充值后要按新的余额重新声明；打开了自动充值，这个声明就不成立了，余额不再是上限，不要用这个搜索接口。
+  - **暂停：** 声明不全，或进程拿的 Key 不是声明绑定的那个，就不搜索（`search_hard_cap`），回答照常，只有重新 `clo ack search-cap` 才解除。Perplexity 返回 402（按文档是余额用完；真实的状态码没有见过，也可能是 401）时搜索暂停 `credits`，401、403 时暂停 `key_rejected`，都不自动重试，由你用 `clo budget clear-search-pause` 解除。在这个接口上，只有读 Key 才能解除的暂停（`key_limit` 等）也由这个命令解除，因为这里从不读 Key。
   - **怎么换：** `clo search enable --provider perplexity-search --confirm --qq-platform-notified`，换回去用 `--provider openrouter-sonar`。换搜索接口和打开搜索一样算一次模型变更：live 下拒绝，清除每个群的“已告知”和 D3 记录；还有预留中或未结算的搜索记录时拒绝，先 `clo budget accept-unsettled`。换过去之后，旧接口的搜索暂停和上一次读数会清掉。
-  - **不能 live：** 这个接口打开时 `clo mode live` 拒绝（`search_rules`），live 检查里 `search_key_limit` 换成 `search_hard_cap`。付费探测跑过、你决定之后才会改。要 live，先换回 `openrouter-sonar` 或 `clo search disable`。
-  - **付费探测（写好了，没有跑过）：** `scripts/perplexity-probe.sh`（Windows 上 `scripts\perplexity-probe.ps1`）。不带 `--approve` 只打印要发的请求体和上限，不读 `.env`、不联网；带 `--approve --max-usd <上限> --balance-attested` 时读专用的 `CLO_TEST_PERPLEXITY_API_KEY`，最多发 3 次固定的搜索（上限 $0.015），只连 `api.perplexity.ai`，不重试，结果只记字段名、个数、数字和分类。单独的探测 Key 隔不开花费，它花的也是那份预付余额。跑之前要你先同意金额。
+  - **不能 live：** 这个接口打开时 `clo mode live` 拒绝（`search_rules`），live 检查里 `search_key_limit` 换成 `search_hard_cap`。你决定之后才会改；进程在 live 下发现这一点时暂停搜索（`search_rules`），重新声明也解除不了。要 live，先换回 `openrouter-sonar` 或 `clo search disable`。
+  - **付费探测（跑过一次，2026-12-03，一次样本）：** `scripts/perplexity-probe.sh`（Windows 上 `scripts\perplexity-probe.ps1`）。不带 `--approve` 只打印要发的请求体和上限，不读 `.env`、不联网；带 `--approve --max-usd <上限> --balance-attested` 时读专用的 `CLO_TEST_PERPLEXITY_API_KEY`，最多发 3 次固定的搜索（上限 $0.015），只连 `api.perplexity.ai`，不重试，结果只记字段名、个数、数字和分类。单独的探测 Key 隔不开花费，它花的也是那份预付余额。跑过一次（上限 $0.05，那一版每次要 3 条结果）：3 次都是 HTTP 200，各 3 条；响应只有 `id` 和 `results`，没有用量或费用字段；9 条结果都有标题、网址、摘录和页面更新日期，发布日期只有 5 条有；摘录 77 到 4487 字；本地计数 $0.015，你看到的控制台余额是 $19.99。结果见 `DECISIONS.md`。现在的版本每次要 5 条，和机器人一样，还没有跑过。再跑要你先同意金额。
 - **付费探测：** `scripts\search-probe.ps1`（Linux 上 `scripts/search-probe.sh`）。不带 `-Approve` 只打印计划，不读 `.env`、不联网；带上时读专用的 `CLO_TEST_API_KEY`，它的每日限额不能高于 `-MaxUsd`，发一次带搜索 schema 的判定和一次 Sonar，按工具里写死的价格上限算最坏 $0.0619。跑过三次（上限 $0.10）：第一次停在读目录，第二次 Sonar 返回 404（探测 Key 当时只允许 Anthropic 的模型），第三次（2026-12-02）跑通，实际 $0.00715。结果见 `DECISIONS.md`。再跑要你先同意金额。
 
 ### 在线条件和重启
@@ -365,7 +366,7 @@ Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度�
 | OpenRouter、模型提供方 | 收到的消息。开了显示名开关的群，主模型（Opus）的回答请求还带当前发言人和近期发言人的显示名；判定模型（Haiku）只收代号 | 以它们的政策为准，本项目控制不了 |
 | Anthropic（新运行时直连时） | 收到的消息，和上一行一样，只是不经过 OpenRouter | 以 Anthropic 的政策为准，本项目控制不了 |
 | OpenRouter、Perplexity（新运行时打开搜索时） | 检索词和一句固定的说明 | 以它们的政策为准，本项目控制不了 |
-| Perplexity（新运行时，搜索接口是 `perplexity-search` 时；只离线实现，没有发过真实请求） | 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter | 以 Perplexity 的政策为准，本项目控制不了，也没有核实它保留多久 |
+| Perplexity（新运行时，搜索接口是 `perplexity-search` 时；只离线实现，机器人没有用它发过真实请求） | 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter | 以 Perplexity 的政策为准，本项目控制不了，也没有核实它保留多久 |
 | 搜索在本机留下的（新运行时打开搜索时） | `clo.db` 里每次搜索一条预留行（接口列是 `search`，有费用和事件散列，没有检索词）和当天、每条消息的次数计数；`events.jsonl` 的 `search_call` 只有状态、原因、HTTP 状态、来源个数、费用和耗时。查到的资料和来源名只在这一回合的内存里；她的回答连同末尾的来源行进内存上下文，和别的回答一样 | 预留行 90 天，计数到期清，事件日志不自动清理。按设计不记检索词和查到的内容，只看过代码和模拟测试，没有扫过真实运行留下的文件 |
 
 **Linux 上的已知缺口：** 锁定版本的宿主在 Linux 上仍把 `/tmp/openclaw` 当作临时目录（权限 0700，本机所有运行共用），用来放媒体和上下文映射之类的临时文件，`clo` 不清理它。日志已经不写这里。没有受支持的配置项能把这个目录挪进 `.runtime`，我们也不改上游代码。

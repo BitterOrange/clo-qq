@@ -1,22 +1,27 @@
 // The second search provider, perplexity-search, end to end on the own runtime (docs/search-contract.md, "Second
 // provider"): the real bot process, mock QQ, the mock chat provider and a mock of Perplexity's Search API, behind a net
 // guard that lets the bot reach those mocks only.
-// This build does not let that provider search in live: its rules are not recorded (no paid probe has run, the user has
-// not decided), and nothing in a real process can say otherwise. So what a whole process can show is the refusal: on a
-// live effective file the mock gets no request at all, the @ is still answered, and the pause is recorded. The send
-// path itself is tested in-process with an injected record (tests/unit/gate-search-perplexity.test.mjs). A Sonar stack
-// in the same file is the positive control: the same question does search there.
+// This build does not let that provider search in live: its rules are not recorded (the user has not decided), and
+// clo start's own entry cannot say otherwise. So with that entry a whole process shows the refusal: on a live effective
+// file the mock gets no request at all, the @ is still answered, and the pause is recorded. A test-only entry
+// (tests/fixtures/bot-entry-search-rules.mjs, through CLO_TEST_BOT_ENTRY, honoured in test mode only) runs the same bot
+// with the record injected as true: that is the positive control in a real process, the exact body on the wire, the
+// material in the turn, the source line through the exit and the settlement. A Sonar stack is a second control.
 // Mock data only: nothing here says how the real Search API behaves.
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 import { fullAt, nextId } from '../fixtures/qq-events.mjs';
 import { GROUP_A, MEMBER, MEMBER2 } from '../harness/gateway.mjs';
 import { decisionText } from '../harness/mock-openrouter.mjs';
-import { FAKE_MODEL_KEY, FAKE_PERPLEXITY_KEY, FAKE_SEARCH_KEY, netAttempts, startOwnStack } from '../harness/own.mjs';
+import { result } from '../harness/mock-perplexity.mjs';
+import { FAKE_ANTHROPIC_KEY, FAKE_MODEL_KEY, FAKE_PERPLEXITY_KEY, FAKE_SEARCH_KEY, netAttempts, startOwnStack } from '../harness/own.mjs';
 
 const PX = 'perplexity-search';
 const CAP_PAUSE = `search_cap_paused:${PX}`;
 const QUERY = 'F1 比赛 结果';
+const RULES_ENTRY = fileURLToPath(new URL('../fixtures/bot-entry-search-rules.mjs', import.meta.url));
+const SNIPPET = 'mock 页面摘录：示例事实。';
 
 const stacks = [];
 after(async () => {
@@ -102,6 +107,54 @@ test('live on perplexity-search: the bot holds only that Key, sends the mock not
   assert.equal(searches.length, 1, 'the same question searches on Sonar');
   assert.equal(searches[0].headers.authorization, `Bearer ${FAKE_SEARCH_KEY}`);
   assert.equal(c.postBodies().at(-1).content, '可洛的回复。\n来源：example');
+  assert.equal(userTextOf(c.agentRequests().at(-1)).includes('"search"'), true, 'positive control: material is visible to this check when a search ran');
+});
+
+test('the rules record injected as true (test entry): the real bot sends one exact POST /search, hands the excerpts to the turn, adds the source line and settles at the price', { timeout: 300000 }, async () => {
+  const s = await stackOf('pplx-send', { search: PX, entry: RULES_ENTRY });
+  // The common real shape (probe, 2026-12-03, one sample): no publication date, a last-updated date.
+  s.search.setScript(() => ({ results: [result({ title: 'Mock 标题', url: 'https://www.mocknews.com/a', snippet: SNIPPET, date: undefined, last_updated: '2026-12-01' })] }));
+  const r = await ask(s, '可洛，今天 F1 比赛谁赢了？', { posts: 1 });
+  assert.equal(r.row.state, 'completed');
+  const reqs = s.search.searchRequests();
+  assert.equal(reqs.length, 1, 'the Search API mock got the one request');
+  assert.equal(reqs[0].raw, JSON.stringify({ query: QUERY, max_results: 5 }), 'the body on the wire, byte for byte');
+  assert.equal(reqs[0].headers.authorization, `Bearer ${FAKE_PERPLEXITY_KEY}`);
+  assert.deepEqual(s.search.rejected(), []);
+  assert.deepEqual(s.search.violations, [], 'no Key read, no other route');
+  assert.equal(s.model.searchRequests().length, 0, 'nothing went to the chat provider as a search');
+  const text = userTextOf(s.agentRequests().at(-1));
+  assert.equal(text.includes('"search"'), true, 'the material reaches the turn');
+  assert.equal(text.includes(SNIPPET), true);
+  assert.equal(text.includes('Mock 标题（更新 2026-12-01）'), true, 'the update date, labelled as one');
+  assert.equal(text.includes('https://'), false, 'no URL in the turn');
+  assert.equal(s.postBodies().at(-1).content, '可洛的回复。\n来源：mocknews', 'the source line through the exit, a name only');
+  const rows = s.allReservations().filter((x) => x.provider === 'search');
+  assert.deepEqual(rows.map((x) => [x.status, x.held_micros, x.actual_micros, x.source, x.model]), [['settled', 5000, 5000, 'computed', 'perplexity-search-api']]);
+  assert.equal(s.control(CAP_PAUSE), null, 'no cap pause: the declaration is bound and the rules are (here) recorded');
+  assert.equal(s.control('search_paused'), null);
+  assert.equal(s.logs().includes(FAKE_PERPLEXITY_KEY), false);
+  assert.deepEqual(netAttempts(s), []);
+});
+
+test('chat on Anthropic with perplexity-search: the bot holds the Anthropic Key and the Perplexity Key only; the refusal is the same', { timeout: 300000 }, async () => {
+  const s = await stackOf('pplx-anthropic', { provider: 'anthropic', search: PX });
+  assert.equal(s.env.CLO_PROVIDER_API_KEY, FAKE_ANTHROPIC_KEY);
+  assert.equal(s.env.CLO_SEARCH_KEY, FAKE_PERPLEXITY_KEY);
+  assert.equal(s.env.CLO_SEARCH_KEY_PROVIDER, PX);
+  assert.equal('OPENROUTER_API_KEY' in s.env, false, 'no OpenRouter chat Key');
+  for (const v of [FAKE_SEARCH_KEY, FAKE_MODEL_KEY]) assert.equal(Object.values(s.env).includes(v), false, 'no OpenRouter Key of any kind');
+  const a = await ask(s, '可洛，今天 F1 比赛谁赢了？', { posts: 1 });
+  assert.equal(a.row.state, 'completed', 'the @ is answered over Anthropic');
+  const chat = s.agentRequests();
+  assert.equal(chat.length, 1);
+  assert.equal(chat[0].headers['x-api-key'], FAKE_ANTHROPIC_KEY);
+  assert.equal(userTextOf(chat[0]).includes('"search"'), false);
+  assert.equal(s.control(CAP_PAUSE), 'search_rules');
+  assert.equal(s.search.requests.length, 0);
+  assert.deepEqual(s.search.violations, []);
+  assert.equal(s.control('paid_paused'), null);
+  assert.deepEqual(netAttempts(s), []);
 });
 
 test('a Key that is not the attested one, or no declaration at all: no search, the @ is answered, the cap pause says search_hard_cap', { timeout: 300000 }, async () => {

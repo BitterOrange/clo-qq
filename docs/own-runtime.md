@@ -94,12 +94,12 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 - **打开和关闭：** `clo search lock --confirm-price`，`clo search enable --confirm`（启用 QQ 时加 `--qq-platform-notified`），每群 `clo group set <群> --search on`；关用 `clo search disable`。打开算一次模型变更，清除每个群的“已告知”和 D3 记录；打开一个群的开关清除这个群的“已告知”。手改 `searchProvider` 被 `clo apply`、`clo start` 和 `clo mode live` 拒绝。
 - **进程拿到哪个 Key：** 搜索打开时，可洛进程多拿一个搜索 Key（`.env` 里是 `CLO_SEARCH_API_KEY`，进程里叫 `CLO_SEARCH_KEY`），不算模型 Key；Gateway 永远拿不到。进程每次启动在 `clo.db` 记下它的加盐散列，`clo mode live` 拿来和 `.env` 比。
 - **钱：** 硬上限是搜索 Key 自己的每日限额，金额由部署者定，写进 `budget.searchKeyDailyLimitUsd`；本机账本另有搜索层级和次数。对话直连 Anthropic 时搜索照样经 OpenRouter。
-- **第二个搜索接口 `perplexity-search`（只离线实现，没有发过真实请求，不能 live）：** 用户 2026-12-03 定的（`DECISIONS.md` 的“用户定的（2026-12-03，直连 Anthropic 和 Perplexity）”），合同在 search-contract.md 第 11 节。
+- **第二个搜索接口 `perplexity-search`（只离线实现，可洛进程没有用它发过真实请求，不能 live）：** 用户 2026-12-03 定的（`DECISIONS.md` 的“用户定的（2026-12-03，直连 Anthropic 和 Perplexity）”），合同在 search-contract.md 第 11 节。
   - **请求：** 用项目自己的发送循环直接 `POST https://api.perplexity.ai/search`，请求体只有 `query` 和 `max_results`，不经过 OpenRouter，不用 SDK。Perplexity 那边不调用模型，只返回网页结果；每条结果的标题和摘录作为不可信资料交给 Claude，来源行照旧只写网站名。
   - **进程拿到哪个 Key：** 搜索接口是它时，可洛进程拿到的搜索 Key 是 `.env` 里的 `CLO_SEARCH_PERPLEXITY_API_KEY`（进程里仍叫 `CLO_SEARCH_KEY`，另带一个写明接口的标记），拿不到 OpenRouter 的搜索 Key；反过来也一样。Gateway 两个都拿不到。
   - **钱：** 每次请求按手抄的固定价 $0.005 在本地计数（`clo search lock --provider perplexity-search`，从价格表锁定）。Perplexity 没有按 Key 的限额，也读不到用量，程序从不向它发读 Key 的请求，所以不对账。硬上限是部署者声明的、关闭了自动充值的预付余额（`clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload`），绑定 Key 的指纹，可洛进程每次启动和用 Key 之前都核对；对不上就不搜索，回答照常，只有重新声明才解除。出错时最多可能把余额花完。
   - **换接口：** `clo search enable --provider <接口> --confirm`（启用 QQ 时加 `--qq-platform-notified`），算一次模型变更；还有没结清的搜索记录时拒绝。`openrouter-sonar` 留着作回退，行为不变。
-  - **不能 live：** 这个接口打开时 `clo mode live` 拒绝（`search_rules`）。付费探测 `scripts/perplexity-probe.sh` 写好了，没有跑过。响应的真实形状、摘录有多长、余额用完时返回什么，都没有见过。
+  - **不能 live：** 这个接口打开时 `clo mode live` 拒绝（`search_rules`）。付费探测 `scripts/perplexity-probe.sh` 跑过一次（2026-12-03，一次样本，每次要 3 条结果）：响应只有 `id` 和 `results`，没有用量或费用字段，摘录 77 到 4487 字，无意义的词也返回了 3 条（见 `DECISIONS.md`）。机器人自己的请求（每次 5 条）、余额用完时返回什么，都没有见过。
 
 ## 内存
 
@@ -198,7 +198,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 | 没有 | `smoke.test.mjs` | 新增：一次 @、一次请求、结算、停机、不监听 |
 | 没有 | `search-stack.test.mjs` | 新增：搜索打开时（两种对话接口）可洛进程照常启动和回复，用搜索 Key 在搜索地址读 Key；判定说不搜时不搜。openclaw 运行时没有搜索 |
 | 没有 | `search.test.mjs` | 新增：真实 @ 的搜索（成功带来源名、没有网址；未准入的群不搜；超时和没有来源如实说；本地拒绝什么都不发；判定失败照常回答；网页文字不能触发任何动作；对话在 Anthropic、搜索在 OpenRouter）。都是 mock，不说明真实 Sonar 的行为 |
-| 没有 | `search-perplexity.test.mjs` | 新增：第二个搜索接口 `perplexity-search`（只有 mock，真实接口没有跑过）。这一版它在 live 里不搜索：可洛进程只拿到这一个搜索 Key，mock 收不到任何请求，@ 照常回答，暂停记在这个接口的硬上限下面；Key 和声明对不上、或没有声明时也一样。同一个问题在 Sonar 上会搜索，作对照 |
+| 没有 | `search-perplexity.test.mjs` | 新增：第二个搜索接口 `perplexity-search`（只有 mock，可洛进程没有连过真实接口）。这一版它在 live 里不搜索：可洛进程只拿到这一个搜索 Key，mock 收不到任何请求，@ 照常回答，暂停记在这个接口的硬上限下面；Key 和声明对不上、或没有声明时也一样。同一个问题在 Sonar 上会搜索，作对照；对话接口是 Anthropic 时也一样。另有一个只在测试模式生效的入口把“规则已记录”注入成 true，作真实进程里的正向对照：mock 收到一次请求体逐字节正确的 `POST /search`，摘录进了主回合，来源行经出口发出，记录按 $0.005 结算 |
 
 只在宿主上有意义、移植时去掉的检查：宿主提示文字、宿主文件日志、宿主看门狗、`openclaw.json`、通道和插件重载、插件加载。单元测试里 `host-notices`、`host-output-filter`、`render-validate` 和 `render` 的 `openclaw.json` 部分只守 openclaw 路线，切换之前继续跑。
 

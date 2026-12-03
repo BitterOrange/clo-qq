@@ -171,14 +171,14 @@ export function createSearchStep({ client, ledger, policy, getEffective, log = (
   function noteHealth(r) {
     if (r.kind === 'aborted') return;
     if (r.kind === 'not_sent') {
-      if (r.reason !== 'unavailable') ledger.noteSearchError({ httpStatus: null, limitSource: null });
+      if (r.reason !== 'unavailable') ledger.noteSearchError({ httpStatus: null, limitSource: null, provider: adapter.provider ?? null });
       return;
     }
     if (r.kind === 'ok' || r.kind === 'no_source' || (r.kind === 'refusal' && r.reason !== 'moderation')) {
       ledger.noteSearchOk();
       return;
     }
-    ledger.noteSearchError({ httpStatus: r.status ?? null, limitSource: r.info?.limitSource ?? null });
+    ledger.noteSearchError({ httpStatus: r.status ?? null, limitSource: r.info?.limitSource ?? null, provider: adapter.provider ?? null });
   }
 
   async function oneCall({ eventKey, groupKey, query, search, signal, rawIds, held }) {

@@ -60,7 +60,7 @@ test('success: titles and snippets as one text, one host-label name per kept res
   ] });
   assert.equal(r.kind, 'ok');
   assert.equal(r.reason, null);
-  assert.equal(r.text, 'Python 3.15 新特性（2026-10-09）\n这是第一段正文。\n第二行。\n\n下载页（2026-11-18）\n第二个结果的正文。');
+  assert.equal(r.text, 'Python 3.15 新特性（发布 2026-10-09）\n这是第一段正文。\n第二行。\n\n下载页（更新 2026-11-18）\n第二个结果的正文。');
   assert.deepEqual(r.sources, [{ name: 'python' }, { name: 'example' }]);
   assert.deepEqual([r.message, r.usage, r.finishReason, r.info, r.status], [null, null, null, null, 200], 'no model, no usage, nothing raw');
   assert.equal('parts' in r, false);
@@ -89,10 +89,19 @@ test('which results are kept: the first five, with a title, a URL with a usable 
   }
   assert.equal(classify({ id: 'x', results: [result()] }).kind, 'ok', 'control: a usable result');
   assert.equal(classify({ id: 'x', results: [] }).kind, 'no_source', 'an empty list is a handled answer with nothing usable');
-  // A date that is not a plain day is left out; the result is still kept.
+  // The date is labelled with what it is: a publication date, or else the date the page was last updated. The two are
+  // never written the same way, so an old article on a recently updated page does not read as news.
+  const both = classify({ id: 'x', results: [result({ date: '2026-11-30', last_updated: '2026-12-01' })] });
+  assert.equal(both.text, '示例标题（发布 2026-11-30）\n示例正文。', 'the publication date wins');
+  const onlyUpdated = classify({ id: 'x', results: [result({ title: '旧闻：2019 年某事件', date: undefined, last_updated: '2026-12-01' })] });
+  assert.equal(onlyUpdated.text, '旧闻：2019 年某事件（更新 2026-12-01）\n示例正文。', 'last_updated is labelled as an update, not as a publication');
+  assert.equal(onlyUpdated.text.includes('（2026-12-01）'), false, 'never the bare form');
+  assert.equal(classify({ id: 'x', results: [result({ date: null })] }).text, '示例标题（更新 2026-12-01）\n示例正文。', 'null date: the update date, labelled');
+  // A date that is not a plain day is not written as one; the update date stands in, labelled. Neither: no date.
   const odd = classify({ id: 'x', results: [result({ date: '<b>2026</b>', last_updated: '2026-12-01' })] });
-  assert.equal(odd.text, '示例标题\n示例正文。', 'date wins over last_updated, and a date in another shape is not written');
-  assert.equal(classify({ id: 'x', results: [result({ date: null })] }).text, '示例标题（2026-12-01）\n示例正文。', 'control: last_updated when there is no date');
+  assert.equal(odd.text, '示例标题（更新 2026-12-01）\n示例正文。');
+  const none = classify({ id: 'x', results: [result({ date: '<b>2026</b>', last_updated: 'yesterday' })] });
+  assert.equal(none.text, '示例标题\n示例正文。', 'nothing in another shape is written');
 });
 
 test('the cuts: each kept result gets an equal share of resultMaxChars, the whole stays inside it, control characters go', () => {
@@ -102,11 +111,28 @@ test('the cuts: each kept result gets an equal share of resultMaxChars, the whol
   const r = classify({ id: 'x', results: [long('甲', 'one'), long('乙', 'two')] }, small);
   const parts = r.text.split('\n\n');
   assert.equal(parts.length, 2);
-  assert.equal([...parts[0]].length, 50, 'the share is floor(100 / 2), title inside it');
+  assert.equal([...parts[0]].length, 49, 'the separator comes off the limit first, then floor(98 / 2), title inside it');
+  assert.equal([...parts[1]].length, 49, 'the last result is not cut by the separator');
   assert.ok(parts[0].startsWith('标题甲\n甲'));
   assert.ok(parts[1].startsWith('标题乙\n乙'), 'the second result is not crowded out by the first');
   assert.ok([...r.text].length <= 100, 'the whole is cut to the limit');
   assert.deepEqual(r.sources, [{ name: 'one' }, { name: 'two' }]);
+  // A short result keeps all of it; what it leaves goes to the longer ones. Lengths like the probe's (2026-12-03, one
+  // sample: Chinese snippets of 1121 to 4487 characters), five results as the bot asks for, the default limit.
+  const real = classify({ id: 'x', results: [
+    long('甲', 'one'), result({ title: '短', url: 'https://www.short.com/x', snippet: '只有一句。', date: undefined, last_updated: undefined }),
+    ...[['乙', 'two', 4487], ['丙', 'three', 1121], ['丁', 'four', 2076]].map(([c, host, n]) => result({ title: `标题${c}`, url: `https://www.${host}.com/x`, snippet: c.repeat(n), date: undefined, last_updated: undefined })),
+  ] });
+  const rp = real.text.split('\n\n');
+  assert.equal(rp.length, 5);
+  assert.equal(rp[1], '短\n只有一句。', 'the short one is whole');
+  const room = SEARCH_DEFAULTS.resultMaxChars - 2 * 4;
+  assert.equal(rp.reduce((a, p) => a + [...p].length, 0), room, 'the room is used in full');
+  assert.equal([...real.text].length, SEARCH_DEFAULTS.resultMaxChars);
+  const longShare = Math.floor((room - [...rp[1]].length) / 4);
+  for (const i of [0, 2, 3, 4]) assert.ok([...rp[i]].length >= longShare, `long result ${i} got at least ${longShare}, more than an even ${room / 5 | 0}`);
+  assert.ok(longShare > Math.floor(SEARCH_DEFAULTS.resultMaxChars / 5), 'control: water-filling gives the long ones more than the equal share');
+  assert.deepEqual(real.sources.map((x) => x.name), ['one', 'short', 'two', 'three', 'four'], 'order kept');
   // Astral characters are counted as one each, never split.
   const astral = classify({ id: 'x', results: [result({ title: 't', snippet: '😀'.repeat(300), date: undefined, last_updated: undefined })] }, small);
   assert.equal([...astral.text].length, 100);
