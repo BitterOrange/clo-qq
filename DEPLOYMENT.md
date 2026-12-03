@@ -331,7 +331,7 @@
 
 **这只是一次运行。** 回答内容没有记录，人设和回答质量没有观察。没有观察到的：own 下的判定调用、真实 QQ、拒答、1 小时缓存、中止的请求怎么计费。这次运行没有 gate、出口和账本，只有回合程序和 OpenRouter 客户端，所以它不算 own 在 QQ 上的验收。
 
-**Anthropic 版本（`scripts\q5-anthropic.ps1`）：没有跑过。** 代码在 `src/tools/q5-anthropic.mjs`，和上面的工具分开，只有离线测试。金额要你另外确认，运行前还要有探测工作区的上限。
+**Anthropic 版本（`scripts\q5-anthropic.ps1`）：没有跑过。** Linux 上是 `scripts/q5-anthropic.sh`，参数写成 `--approve --max-usd 0.10 --hard-cap-attested`。 代码在 `src/tools/q5-anthropic.mjs`，和上面的工具分开，只有离线测试。金额要你另外确认，运行前还要有探测工作区的上限。
 
 ```powershell
 .\scripts\q5-anthropic.ps1                                          # 只看计划，不发请求，不读 .env

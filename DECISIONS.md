@@ -454,6 +454,21 @@
 | 各个 Key 允许的模型 | 用户的三个 OpenRouter Key 原来都只允许 Anthropic 的模型，Sonar 因此返回 404。用户改成：对话 Key 仍只允许 Anthropic；搜索 Key 只允许 Perplexity；探测 Key 两家都允许。这是在 OpenRouter 上设的，程序读不到，也不检查 |
 | 之后的工作 | 用户让开发代理自己做测试和其余功能的实现，到需要用户决定的地方再问。打开搜索算一次模型变更：重新告知各群、重新 `clo ack d3`、向平台报告（`--qq-platform-notified`）仍然只能由用户本人做 |
 
+## 用户定的（2026-12-03，直连 Anthropic 和 Perplexity）
+
+用户有了 Anthropic 的 API Key，也注册了 Perplexity API Platform，要把 own 运行时的对话改成直连 Anthropic，搜索改成直连 Perplexity。下面是用户的决定，都还没有实现或实测，状态以代码和后面的实测记录为准。
+
+| 事项 | 决定 |
+|---|---|
+| 搜索走哪条路 | **Perplexity 的 Search API（`POST https://api.perplexity.ai/search`），直连。** 它不调用模型、不生成答案，只返回网页结果（标题、网址、摘录、日期），答案由 Claude 读摘录后写。这替换 2026-11-17 搜索决定里“只经 OpenRouter 请求 `perplexity/sonar-pro`”这一条；OpenRouter 的搜索路径保留作回退。依据是 2026-12-03 读到的 Perplexity 文档：Sonar chat completions 在 2026-09-27 结束支持，请求被改写成 Agent API 请求；Agent API 自己选模型，费用数字是估算；Search API 每次成功请求固定 $0.005。这些只读过文档，没有发过请求 |
+| Search API 的硬上限 | **没有定。** 文档里没有按 Key 的限额和每日上限，只有预付余额加关闭自动充值。用户要先看 Perplexity API Platform 再定；定之前不写搜索直连的代码以外的东西，不做付费探测 |
+| Anthropic 工作区 | 用户说：能建非默认工作区，月度上限设了 $90，自动充值关闭，Key 已放进 `.env`。$90 高于文档示例的约 $20，出错的一天最多可能花到它 |
+| 美国区价格 | **可以接受。** 响应明确写着走美国区（价格 ×1.1）时按正常价格处理，不再暂停付费。读不到这一项、或是别的值，仍然暂停。这要改代码，还没有改 |
+| Anthropic 付费探测 | **同意第 1 次，上限 $0.10。** `--hard-cap-attested` 表示的是用户对探测 Key 所在工作区的声明，运行前要用户确认 |
+| 一次切完还是分两次 | **一次切完。** 对话换 Anthropic 和搜索换 Perplexity 在同一个窗口里做，只重新告知一次。所以真正的切换要等搜索直连做好 |
+| 所在地 | 用户确认：本人、测试机和群成员都在 Anthropic 和 Perplexity 支持的地区内。项目不核验 |
+| Linux 上的探测脚本 | 加了 `scripts/q5-anthropic.sh`，因为真实测试在 Ubuntu 上做（见“Ubuntu 上做真实 QQ 测试”） |
+
 ## 待定（决策点 D）
 
 | 编号 | 问题 | 依据 |

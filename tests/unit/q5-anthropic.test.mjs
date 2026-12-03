@@ -546,6 +546,15 @@ test('the wrapper text is ASCII with LF and uses the private Node', () => {
   assert.ok(src.includes('_env.ps1') && src.includes('$NodeExe'));
 });
 
+test('the bash wrapper is ASCII with LF, clears proxies through _env and runs the tool on the private Node', () => {
+  const bytes = readFileSync(join(ROOT, 'scripts', 'q5-anthropic.sh'));
+  assert.ok(bytes.length > 0 && bytes.every((b) => b < 128), 'ASCII');
+  assert.ok(!bytes.includes(13), 'LF only');
+  const src = bytes.toString();
+  assert.match(src, /_env\.sh/);
+  assert.match(src, /exec "\$CLO_NODE" [^\n]*src\/tools\/q5-anthropic\.mjs" "\$@"/);
+});
+
 test('the wrapper is ASCII with LF, uses the private Node, and carries output and exit codes', { skip: WINDOWS_ONLY }, () => {
   const bytes = readFileSync(join(ROOT, 'scripts', 'q5-anthropic.ps1'));
   assert.ok(bytes.every((b) => b < 128), 'ASCII');
