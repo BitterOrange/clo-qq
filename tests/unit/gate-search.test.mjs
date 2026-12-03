@@ -227,10 +227,13 @@ test('money and pauses: the day count, the search tier, a search pause and a glo
   for (let i = 0; i < 9; i += 1) h.store.bumpCounter(day, T0 + 86400000 * 2, 10);
   await h.sendAndFlush(h.at({ text: '可洛，新闻？' }));
   assert.equal(h.searchCalls.length, 1, 'control: the tenth search goes');
+  const lastNote = () => h.logs.filter((l) => l.event === 'search_decision').at(-1);
+  assert.equal(lastNote().state, 'search', 'control: a bought decision is logged with its answer');
   const calls = h.decideCalls.length;
   const full = await h.sendAndFlush(h.at({ text: '可洛，新闻？' }));
   assert.equal(h.state(full), 'completed:sent');
   assert.equal(h.decideCalls.length, calls, 'the eleventh buys no decision');
+  assert.deepEqual([lastNote().state, lastNote().reason], ['not_asked', 'day_cap'], 'and the log says why');
   assert.equal(h.searchCalls.length, 1);
   h.store.q('DELETE FROM counters WHERE key=?').run(day);
 
@@ -238,12 +241,14 @@ test('money and pauses: the day count, the search tier, a search pause and a glo
   const paused = await h.sendAndFlush(h.at({ text: '可洛，新闻？' }));
   assert.equal(h.state(paused), 'completed:sent');
   assert.equal(h.decideCalls.length, calls, 'search paused: no decision');
+  assert.deepEqual([lastNote().state, lastNote().reason], ['not_asked', 'search_paused']);
   h.store.delControl(SEARCH_PAUSE_KEY);
 
   h.eff.current.budget.searchUsd = 0.001;
   const poor = await h.sendAndFlush(h.at({ text: '可洛，新闻？' }));
   assert.equal(h.state(poor), 'completed:sent');
   assert.equal(h.decideCalls.length, calls, 'the search tier cannot hold a call: no decision');
+  assert.deepEqual([lastNote().state, lastNote().reason], ['not_asked', 'budget']);
   h.eff.current.budget.searchUsd = 2.1;
 
   await h.sendAndFlush(h.at({ text: '可洛，新闻？' }));

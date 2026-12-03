@@ -669,25 +669,29 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   // asks this first, so no decision is bought for a search that would be refused. The claim itself decides.
   // extraMicros: holds the caller will take before the search is claimed (the decision and the reply), so the total is
   // read as the claim will find it.
-  function searchRoom({ extraMicros = 0, at = now() } = {}) {
-    if (!Number.isInteger(extraMicros) || extraMicros < 0) return false;
+  // Why a search could not be claimed now, or null when it could: search_off, paid_paused, search_paused, day_cap,
+  // budget, error. Read-only; the claim itself checks again.
+  function searchRoomReason({ extraMicros = 0, at = now() } = {}) {
+    if (!Number.isInteger(extraMicros) || extraMicros < 0) return 'error';
     try {
       const eff = getEffective();
       const search = runtime === 'own' ? searchOfEffective(eff) : null;
-      if (!search || !search.price) return false;
-      if (store.getControl('paid_paused') !== null) return false;
+      if (!search || !search.price) return 'search_off';
+      if (store.getControl('paid_paused') !== null) return 'paid_paused';
       const reason = store.getControl(SEARCH_PAUSE_KEY);
       if (reason !== null) {
-        if (reason !== 'fail') return false;
+        if (reason !== 'fail') return 'search_paused';
         const wait = eff?.budget?.searchRetryMs ?? SEARCH_RETRY_MS;
-        if (at - store.controlUpdatedAt(SEARCH_PAUSE_KEY) < wait) return false;
+        if (at - store.controlUpdatedAt(SEARCH_PAUSE_KEY) < wait) return 'search_paused';
       }
-      if (store.peekCounter(searchDayCounter(shanghaiDay(at))) >= search.perDay) return false;
-      return spent(at).effectiveMicros + extraMicros + holdMicros('search') <= usdToMicros(eff.budget.searchUsd);
+      if (store.peekCounter(searchDayCounter(shanghaiDay(at))) >= search.perDay) return 'day_cap';
+      return spent(at).effectiveMicros + extraMicros + holdMicros('search') <= usdToMicros(eff.budget.searchUsd) ? null : 'budget';
     } catch {
-      return false;
+      return 'error';
     }
   }
+
+  const searchRoom = (opts) => searchRoomReason(opts) === null;
 
   // Settles one search row. Usage unknown leaves it unsettled, counted at its hold. A figure above the hold settles at
   // the figure and pauses search: the hold was wrong, and only the owner lifts that.
@@ -1032,6 +1036,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     // Search (own runtime only).
     claimSearch,
     searchRoom,
+    searchRoomReason,
     settleSearch,
     releaseSearch: release,
     noteSearchError,

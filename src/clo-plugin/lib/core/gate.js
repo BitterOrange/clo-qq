@@ -877,7 +877,12 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     } catch {
       return false;
     }
-    return ledger.searchRoom?.({ extraMicros }) === true;
+    const reason = ledger.searchRoomReason?.({ extraMicros });
+    if (reason === null) return true;
+    // Says why no search was asked about (the daily count used up, a pause, the tier), so the log does not leave it
+    // to be inferred from a missing line.
+    if (typeof reason === 'string') log('search_decision', { eventKey: rec.eventKey, groupKey: rec.groupKey, reason, state: 'not_asked' });
+    return false;
   }
 
   // A real @ or a reply to her buys one decision that only asks whether to search (decision D1). Not while the group
