@@ -155,6 +155,7 @@ function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}
   if (code === 'key_valid' && facts.providerRulesRecorded === false) return '没有检查：这个接口进入 live 的项目规则还没有记录，记录之前不把 Key 发给接口';
   if (code === 'key_valid' && facts.keyProblems?.length) return `${LIVE_HINTS.key_valid}（${facts.keyProblems.join('、')}）`;
   if (code === 'search_key_limit' && facts.searchKeyRead === 'skipped') return '没有检查：搜索进入 live 的项目规则还没有记录、D3 没有记录，或搜索 Key 本身不合格。这些解决之前不把搜索 Key 发给 OpenRouter';
+  if (code === 'search_key_limit') return facts.searchKeyLimitHint ?? LIVE_HINTS[code];
   return LIVE_HINTS[code] ?? '';
 }
 
@@ -201,9 +202,36 @@ async function gatherSearchFacts(ctx, cfg, store, facts, secrets, searchRules) {
   try {
     facts.searchKey = await ledger.readSearchKey();
     facts.searchKeyRead = 'ok';
-  } catch {
+  } catch (err) {
     facts.searchKeyRead = 'failed';
+    // The ledger's own short text, never the provider's: an HTTP status, a missing usage figure, or anything else.
+    const m = /^search key read failed: (HTTP \d{3}|no daily usage figure)$/.exec(String(err?.message ?? ''));
+    facts.searchKeyReadProblem = m ? m[1] : 'network';
   }
+  facts.searchKeyLimitHint = searchKeyLimitHint(cfg, facts);
+}
+
+// Which part of search_key_limit failed, in the order the check reads them. The amounts are the Key's limit and the
+// config's; neither is a secret. Null when nothing specific can be said.
+function searchKeyLimitHint(cfg, facts) {
+  if (facts.searchKeyRead === 'failed') {
+    const why = facts.searchKeyReadProblem;
+    if (why === 'no daily usage figure') return '读到了搜索 Key 的信息，但里面没有当日用量（usage_daily），没法对账';
+    if (/^HTTP \d{3}$/.test(why ?? '')) return `读搜索 Key 的信息失败：${why}。401 多半是 Key 填错或已删除`;
+    return '读搜索 Key 的信息失败：没连上 OpenRouter 或超时。过一会儿再试';
+  }
+  const sk = facts.searchKey;
+  if (facts.searchKeyRead !== 'ok' || !sk) return null;
+  const usd = (micros) => `$${(micros / 1e6).toFixed(2)}`;
+  const want = cfg.budget?.searchKeyDailyLimitUsd;
+  if (typeof sk.limitMicros !== 'number') return '搜索 Key 在 OpenRouter 上没有设限额。给它设每日限额，和 config.json 的 budget.searchKeyDailyLimitUsd 一样';
+  if (sk.limitReset !== 'daily') {
+    const reset = typeof sk.limitReset === 'string' && /^[a-z]{1,12}$/.test(sk.limitReset) ? sk.limitReset : '没有';
+    return `搜索 Key 的限额（${usd(sk.limitMicros)}）不是每天重置的（读到的重置方式：${reset}）。在 OpenRouter 上把它改成每天重置`;
+  }
+  if (typeof want === 'number' && Math.round(want * 1e6) !== sk.limitMicros) return `搜索 Key 在 OpenRouter 上的每日限额是 ${usd(sk.limitMicros)}，config.json 的 budget.searchKeyDailyLimitUsd 是 $${want}。两边要一样，改其中一边`;
+  if (typeof facts.searchHoldMicros === 'number' && sk.limitMicros < facts.searchHoldMicros) return `搜索 Key 的每日限额（${usd(sk.limitMicros)}）不够一次搜索的预留`;
+  return null;
 }
 
 export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesRecorded, searchRules = searchRulesRecorded } = {}) {

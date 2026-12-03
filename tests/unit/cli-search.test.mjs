@@ -417,6 +417,21 @@ test('gatherLiveFacts with the search rules recorded reads the search Key at the
   const read = p.calls.filter((c) => c.auth === `Bearer ${SEARCH_KEY}`);
   assert.equal(read.length, 1);
   assert.ok(read[0].url.endsWith('/key'));
+  assert.equal(facts.searchKeyLimitHint, null, 'control: a matching daily limit has nothing to say');
+  // A failed search_key_limit says which part failed: the amount, the reset, no limit, or the read itself.
+  const hintFor = async (key) => {
+    const pk = fakeProvider({ catalog: [...CATALOG(), sonarRow()], key });
+    const f = await gatherLiveFacts(makeContext({ env: testEnv(r), fetch: pk.fetch, stdout: { write: () => {} }, stderr: { write: () => {} } }), cfgOf(r), { searchRules: () => true });
+    return f.searchKeyLimitHint;
+  };
+  assert.match(await hintFor({ usage: 0, usage_daily: 0, limit: 1, limit_remaining: 1, limit_reset: 'daily' }), /每日限额是 \$1\.00，config\.json 的 budget\.searchKeyDailyLimitUsd 是 \$0\.5/);
+  assert.match(await hintFor({ usage: 0, usage_daily: 0, limit: 0.5, limit_remaining: 0.5, limit_reset: 'monthly' }), /不是每天重置的（读到的重置方式：monthly）/);
+  assert.match(await hintFor({ usage: 0, usage_daily: 0, limit: 0.5, limit_remaining: 0.5, limit_reset: null }), /读到的重置方式：没有/);
+  assert.match(await hintFor({ usage: 0, usage_daily: 0, limit: null, limit_remaining: null, limit_reset: null }), /没有设限额/);
+  assert.match(await hintFor({ usage: 0, limit: 0.5, limit_remaining: 0.5, limit_reset: 'daily' }), /没有当日用量（usage_daily）/);
+  const down = await gatherLiveFacts(makeContext({ env: testEnv(r), fetch: async () => { throw new Error(`boom ${SEARCH_KEY}`); }, stdout: { write: () => {} }, stderr: { write: () => {} } }), cfgOf(r), { searchRules: () => true });
+  assert.match(down.searchKeyLimitHint, /没连上 OpenRouter 或超时/);
+  assert.ok(!down.searchKeyLimitHint.includes(SEARCH_KEY), 'the Key is never in the hint');
   // With the rules unrecorded (what a build before the probe had), no read at all.
   const p2 = fakeProvider();
   const quiet = await gatherLiveFacts(makeContext({ env: testEnv(r), fetch: p2.fetch, stdout: { write: () => {} }, stderr: { write: () => {} } }), cfgOf(r), { searchRules: () => false });
