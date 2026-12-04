@@ -126,7 +126,7 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
 | `CLO_SEARCH_PERPLEXITY_API_KEY` | Perplexity 的搜索 Key，只在 own 运行时、搜索接口是 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口只做了离线实现，机器人没有用它发过真实请求，不能 live；探测工具跑过一次（2026-12-03，一次样本）。不能和别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`）。启动时只在这个搜索接口打开时交给可洛进程，名字换成 `CLO_SEARCH_KEY`；那时 `CLO_SEARCH_API_KEY` 不给，反过来也一样。Gateway 永远拿不到它 |
 | `CLO_TEST_PERPLEXITY_API_KEY` | Perplexity 的探测 Key，只给 `perplexity-probe` 用，探测跑过一次（2026-12-03，一次样本，见 `DECISIONS.md`）。同一个 Perplexity 项目下的 Key 共用一份预付余额，单独的 Key 隔不开花费。机器人不用它，`clo start` 也不把它交给任何进程 |
 
-**模型接口只有两种：OpenRouter 和 Anthropic。** openclaw 运行时只能用 OpenRouter。own 运行时可以用 `clo provider use` 换成直连 Anthropic，这条路只在离线测试里验证过，可洛本身还没有接过真实 Anthropic；付费探测跑通过一次（2026-12-03，一次样本，见 `DECISIONS.md`）；它的第 2 套计划（`--plan 2`，正式大小的系统提示词和一次搜索判定）只离线做好，没有运行。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
+**模型接口只有两种：OpenRouter 和 Anthropic。** openclaw 运行时只能用 OpenRouter。own 运行时可以用 `clo provider use` 换成直连 Anthropic，这条路只在离线测试里验证过，可洛本身还没有接过真实 Anthropic；付费探测跑通过一次（2026-12-03，一次样本，见 `DECISIONS.md`）；它的第 2 套计划（`--plan 2`，正式大小的系统提示词和一次搜索判定）也跑通过一次（2026-12-04，一次样本，探测工具直接发请求），带搜索资料的回合没有量过。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
 
 **机器人账号**由用户用单独的 QQ 号在 q.qq.com 创建和管理，个人认证、手机确认、群主开关都由用户和群主本人做，不要自动操作。换号不保证隔离风险。启动后 `clo status` 显示脱敏的 AppID 和 READY 用户名，用户核对后 `clo ack identity`。
 

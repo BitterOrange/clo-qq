@@ -124,7 +124,7 @@ bash scripts/setup.sh --runtime
 | `CLO_SEARCH_API_KEY` | 只有新运行时把搜索接口选成 `openrouter-sonar`、又要 live 时要。单独建一个 OpenRouter Key（Key 上要允许 Perplexity 的模型），不能和 `CLO_CHAT_API_KEY`、`CLO_TEST_API_KEY` 等 `.env` 里别的 Key 相同，设好它自己的每日限额，`budget.searchKeyDailyLimitUsd` 写同一个数。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），搜索接口是 `perplexity-search` 时不交；Gateway 拿不到 |
 | `CLO_TEST_API_KEY` | 只有付费探测要（own 运行时的 Q5）。单独建一个 OpenRouter Key，日限额不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给 Gateway 或机器人进程 |
 | `CLO_ANTHROPIC_API_KEY` | 只有新运行时、在用的接口是 Anthropic 时要：`clo ack hard-cap` 和 live 都要它。放在专用的非默认工作区里。`clo start` 只把它交给可洛进程，Gateway 拿不到；用 Anthropic 时可洛进程也拿不到 OpenRouter 的 Key |
-| `CLO_TEST_ANTHROPIC_API_KEY` | 只有 Anthropic 的付费探测（`q5-anthropic.ps1`，Linux 上 `scripts/q5-anthropic.sh`）要。第 1 套计划跑通过一次（2026-12-03），第 2 套（`--plan 2`）只离线做好，没有运行，见 `DEPLOYMENT.md`。放在另一个专用的探测工作区里。机器人不用它，`clo start` 也不把它交给任何进程 |
+| `CLO_TEST_ANTHROPIC_API_KEY` | 只有 Anthropic 的付费探测（`q5-anthropic.ps1`，Linux 上 `scripts/q5-anthropic.sh`）要。第 1 套计划跑通过一次（2026-12-03），第 2 套（`--plan 2`）跑通过一次（2026-12-04，一次样本），见 `DEPLOYMENT.md`。放在另一个专用的探测工作区里。机器人不用它，`clo start` 也不把它交给任何进程 |
 | `CLO_SEARCH_PERPLEXITY_API_KEY` | 只有新运行时把搜索接口选成 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口只做了离线实现，机器人没有用它发过真实请求，现在不能 live；付费探测跑过一次（2026-12-03，一次样本）。不能和 `.env` 里别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，它那边唯一的兜底是关闭了自动充值的预付余额，用 `clo ack search-cap perplexity-search` 声明。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），那时不交 `CLO_SEARCH_API_KEY`；Gateway 拿不到它 |
 | `CLO_TEST_PERPLEXITY_API_KEY` | 只有 Perplexity Search API 的付费探测（`scripts/perplexity-probe.sh`，Windows 上 `perplexity-probe.ps1`）要，它跑过一次（2026-12-03，一次样本）。单独一个 Key 隔不开花费：同一个 Perplexity 项目下的 Key 花的是同一份预付余额。机器人不用它，`clo start` 也不把它交给任何进程 |
 
@@ -271,7 +271,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 
 ### 模型接口（只在新运行时）
 
-`runtime: "own"` 时，模型调用可以走 OpenRouter 或 Anthropic，同一时间只用一个。没有 `providers` 配置就是 OpenRouter，和以前一样。不会自动切换，也不会在失败后换另一个接口。openclaw 运行时只能用 OpenRouter，`clo provider use` 会拒绝换。**直连 Anthropic 只在离线测试里跑过，真实 Anthropic 上一次都没有跑过。**
+`runtime: "own"` 时，模型调用可以走 OpenRouter 或 Anthropic，同一时间只用一个。没有 `providers` 配置就是 OpenRouter，和以前一样。不会自动切换，也不会在失败后换另一个接口。openclaw 运行时只能用 OpenRouter，`clo provider use` 会拒绝换。**可洛本身还没有接过真实 Anthropic，直连这条路只在离线测试里跑过；真实 Anthropic 只有付费探测工具连过（第 1 套计划 2026-12-03、第 2 套计划 2026-12-04，各一次样本）。**
 
 换到 Anthropic：
 

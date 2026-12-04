@@ -155,7 +155,7 @@ No `thinking` key: Opus 5.5 thinking is adaptive and cannot be disabled. `effort
   thinking: { type: 'disabled' },
   output_config: { effort: 'low', format: { type: 'json_schema', schema: schema.schema } } }
 ```
-`schema.schema` is the same object as today's `RESPONSE_FORMAT.json_schema.schema`. **Unverified:** that Haiku 5.5 accepts this combination (thinking disabled, effort low, a format).
+`schema.schema` is the same object as today's `RESPONSE_FORMAT.json_schema.schema`. Haiku 5.5 was seen accepting this combination (thinking disabled, effort low, a format) once in probe plan 1 (2026-12-03), and once with the search-decision schema in plan 2 (2026-12-04); one sample each, see section 14.
 
 **Response, `classify` on a 2xx**
 - `message.content`: the `text` blocks of `content`, joined in order. A `content` that is not an array gives `error/no_choice`. Blocks of type `thinking` and `redacted_thinking` are dropped.
@@ -561,12 +561,12 @@ It needs, together:
 
 ## 14. Unverified facts (confirm with the paid probe, K7)
 
-Seen once in the probe run of 2026-12-03 (three calls, all HTTP 200): Haiku 5.5 accepted thinking disabled with effort low and a format, and its JSON was valid; `usage.inference_geo` (`global`) and `usage.speed` (`standard`) were present, with `service_tier`; `cache_creation_input_tokens`, `cache_read_input_tokens` and `cache_creation` were present; `body.model` matched the requested id; the model check returned the capability leaves the probe reads (`effort`, `structured_outputs`, `thinking_disabled`). Opus 5.5 at effort low spent 38 and 98 thinking tokens with `max_tokens` 1000. The list below is as it was before the run; the items above are one sample, and the rest are untouched.
+Seen once in the probe run of 2026-12-03 (three calls, all HTTP 200): Haiku 5.5 accepted thinking disabled with effort low and a format, and its JSON was valid; `usage.inference_geo` (`global`) and `usage.speed` (`standard`) were present, with `service_tier`; `cache_creation_input_tokens`, `cache_read_input_tokens` and `cache_creation` were present; `body.model` matched the requested id; the model check returned the capability leaves the probe reads (`effort`, `structured_outputs`, `thinking_disabled`). Opus 5.5 at effort low spent 38 and 98 thinking tokens with `max_tokens` 1000. The list below is as it was before the run, with notes in parentheses added after plan 2; the items above are one sample, and the rest are untouched.
 
-Probe plan 2 (`--plan 2`, built and tested offline, not run; cap $0.30) is meant for two of the items below: whether Opus 5.5 at effort low stays within `max_tokens` 3000 on the production system prompt (cold and warm, with cache write and read), and whether Haiku 5.5 accepts the search-decision format and returns a parsable answer. It sends no turn with search notes or material and no recent lines in the decision, so it says nothing about those.
+Probe plan 2 (`--plan 2`, cap $0.30) ran once on 2026-12-04 (one sample, bound printed $0.269517, counted locally $0.031379, not yet compared with the Console). All three calls were HTTP 200 with `stop_reason` `end_turn` and the requested model ids. Haiku 5.5 accepted the search-decision format (`json_schema` with `search_query_1` and `search_query_2`, thinking disabled, effort low): the answer parsed, said to search and gave one query; 1644 input and 63 output tokens, with no recent lines, so not a production-sized decision. Opus 5.5 at effort low on the production system prompt stayed within `max_tokens` 3000 cold and warm: output 119 (thinking 49) and 279 (thinking 116); cache write 4359 (5-minute) then cache read 4359. Geo was `global` and speed `standard` each time. It sent no turn with search notes or material and no recent lines in the decision, so it says nothing about those.
 
-- That Haiku 5.5 accepts `thinking: {type: 'disabled'}` with `output_config.effort: 'low'` and `output_config.format`.
-- Whether Opus 5.5 at effort low leaves text within `max_tokens` 3000, given that thinking counts toward it.
+- That Haiku 5.5 accepts `thinking: {type: 'disabled'}` with `output_config.effort: 'low'` and `output_config.format`. (Seen in plan 1, and with the search-decision format in plan 2; one sample each.)
+- Whether Opus 5.5 at effort low leaves text within `max_tokens` 3000, given that thinking counts toward it. (Seen within it twice in plan 2, one sample.)
 - The usage field names `inference_geo` and `speed`, and the workspace default geo. The value `us` has never been seen: the accepted-US path is offline tests only.
 - Whether `cache_read_input_tokens` and `cache_creation_input_tokens` are ever absent or `null`, and that the `cache_creation` leaves sum to `cache_creation_input_tokens`.
 - That `body.model` echoes the bare id.

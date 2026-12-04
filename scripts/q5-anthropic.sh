@@ -4,7 +4,7 @@
 #   q5-anthropic.sh                                               shows the texts, the requests and the static bound. No request, .env not read.
 #   q5-anthropic.sh --approve --max-usd 0.10 --hard-cap-attested  spends money, after the user has agreed to that cap.
 #   q5-anthropic.sh --plan 2                                      plan 2: the production system prompt and a search decision. No request.
-#   q5-anthropic.sh --plan 2 --approve --max-usd 0.30 --hard-cap-attested  plan 2, capped at $0.30. Built offline, not run.
+#   q5-anthropic.sh --plan 2 --approve --max-usd 0.30 --hard-cap-attested  plan 2, capped at $0.30. Ran once (2026-12-04, one sample); another run needs the user's agreement on the amount.
 # Anthropic enforces no per-key daily limit. --hard-cap-attested says that CLO_TEST_ANTHROPIC_API_KEY belongs to a
 # dedicated probe workspace whose spend limit or prepaid balance (auto-reload off) is the stop on the provider side.
 # Results go to captures/q5-anthropic.jsonl (plan 2: captures/q5-anthropic-plan2.jsonl) as numbers and classifications only. It never changes config.json.

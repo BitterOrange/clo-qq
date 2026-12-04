@@ -6,7 +6,7 @@
 
 **下面阶段表里的真实记录来自 Windows 上的 OpenClaw 路线**（配置项 `runtime` 的默认值 `openclaw`）。项目自己的运行时（`runtime: "own"`）已经写好，还不是默认；2026-11-17 在用户的 Ubuntu 机器上，它在测试群里走过 Q3、Q4、Q6、Q7，每种情况只看了一两条消息。它在真实 OpenRouter 上跑过两次付费探测（Q5 探测工具，两个回合，不接 QQ）。见下面“自己的运行时”和 [docs/own-runtime.md](docs/own-runtime.md)。
 
-**模型接口：** 新运行时上可以用 `clo provider use` 从 OpenRouter 换成直连 Anthropic。这条路只有离线测试（mock QQ、mock Anthropic），**可洛本身还没有接过真实 Anthropic**。Anthropic 的付费探测第 1 套计划跑通过一次（2026-12-03，一次样本，工具直接发请求，不接 QQ），第 2 套计划（`--plan 2`）只离线做好，没有运行。决定见 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-11-07，Provider）”，用法见 README 的“模型接口”。
+**模型接口：** 新运行时上可以用 `clo provider use` 从 OpenRouter 换成直连 Anthropic。这条路只有离线测试（mock QQ、mock Anthropic），**可洛本身还没有接过真实 Anthropic**。Anthropic 的付费探测第 1 套计划跑通过一次（2026-12-03，一次样本，工具直接发请求，不接 QQ），第 2 套计划（`--plan 2`）跑通过一次（2026-12-04，一次样本，同样是工具直接发请求）。决定见 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-11-07，Provider）”，用法见 README 的“模型接口”。
 
 第一次提交之前的代码改动没有 git 记录。本文只写结论，这里不声称有完整清单。
 
@@ -360,11 +360,11 @@ Linux 上是 `scripts/q5-anthropic.sh`，参数写成 `--approve --max-usd 0.10 
 - **兜底：** Anthropic 没有按 Key 的每日限额。能拦住请求的只有探测工作区的月度花费上限或预付费余额，所以要 `-HardCapAttested`：你声明 `CLO_TEST_ANTHROPIC_API_KEY` 在一个专用的探测工作区里，它的上限或余额不高于你愿意损失的数。程序读不到这个上限。
 - **之后：** 工具不对账。跑完要你自己在 Anthropic 控制台的用量页上对照工具记下的数。结果写到 `captures/q5-anthropic.jsonl`，只有数字和分类，没有提示词、回答、服务方的错误文字和请求编号。
 
-**Anthropic 版本的第 2 套计划（`--plan 2`）：只离线做好，没有运行。** 第 1 套计划量不到的东西由它来量，默认仍是第 1 套，第 1 套的请求体没有变。和第 1 套同样的保护：不带 `--approve` 只打印计划，不读 `.env`、不联网；发之前每个请求体和计划逐字节比对；什么都不重试；只用 `CLO_TEST_ANTHROPIC_API_KEY`；要 `--hard-cap-attested`；结果写到 `captures/q5-anthropic-plan2.jsonl`，只有数字和分类。
+**Anthropic 版本的第 2 套计划（`--plan 2`）：跑通过一次（2026-12-04，用户的测试机，一次样本）。** 第 1 套计划量不到的东西由它来量，默认仍是第 1 套，第 1 套的请求体没有变。和第 1 套同样的保护：不带 `--approve` 只打印计划，不读 `.env`、不联网；发之前每个请求体和计划逐字节比对；什么都不重试；只用 `CLO_TEST_ANTHROPIC_API_KEY`；要 `--hard-cap-attested`；结果写到 `captures/q5-anthropic-plan2.jsonl`，只有数字和分类。
 
 ```bash
 scripts/q5-anthropic.sh --plan 2                                                # 只看计划，不发请求，不读 .env
-scripts/q5-anthropic.sh --plan 2 --approve --max-usd 0.30 --hard-cap-attested    # 没有运行。金额要你另外确认
+scripts/q5-anthropic.sh --plan 2 --approve --max-usd 0.30 --hard-cap-attested    # 2026-12-04 跑过一次。再跑金额要你另外确认
 ```
 
 Windows 上是 `.\scripts\q5-anthropic.ps1 -Plan 2 -Approve -MaxUsd 0.30 -HardCapAttested`。
@@ -372,6 +372,18 @@ Windows 上是 `.\scripts\q5-anthropic.ps1 -Plan 2 -Approve -MaxUsd 0.30 -HardCa
 - **发什么，按这个顺序：** ① 一次 Haiku 搜索判定（`search_decision`），请求体由判定代码自己生成，带搜索格式（`need_search` 和检索词）和搜索提示词，记格式是否被接受（HTTP 200 就算接受，回答是拒答也一样；400 `invalid_request_error` 算不接受；没有回答或别的错误记为不知道）、回答能不能解析、要不要搜、回来几个检索词，检索词本身不记。这一次是 400 `invalid_request_error` 时记下来，照样发后面两个回合（不算重试）；别的错误都停。② ③ 两次 Opus 回合（`turn_cold`、`turn_warm`，先冷后热），系统文字是 `clo apply` 生成的正式提示词（内容范围、AGENTS、SOUL、IDENTITY），`max_tokens` 是正式的 `claudeModel.maxTokens`（3000），记缓存写入和读取、思考、`stop_reason`、有没有到 `max_tokens`（到了只记下，不停）。
 - **它量不到的：** 带搜索说明或搜索资料的回合（own 运行时里搜索说明只在带搜索资料的回合上作为第二个系统块出现，这两个回合都不带）；正式运行时搜索判定的输入大小（它发的近期消息是空的，正式运行最多发 15 条）。第三个“带搜索资料的回合”没有做：多一个 Opus 回合，界限会到约 $0.40，超过 $0.30。另外，经 OpenRouter 的一次样本里带搜索说明和不带的回合没有共用缓存；这只是一次 OpenRouter 样本，直连 Anthropic 是不是这样不知道。
 - **花多少：** 按价格表算的静态界限是 $0.2695（两个回合各约 $0.134，判定约 $0.0012，都乘了美国区的 1.1 倍），这一套自己的上限是 $0.30，界限超过 $0.30 时计划不成立，工具拒绝，什么都不发、不读 `.env`。余量只有约 $0.03：人设文字再长约 2.7 KB 就会超过。`--max-usd` 要不低于界限。和第 1 套一样，兜底是探测工作区的月度上限或预付余额，程序读不到。
+
+2026-12-04 的那一次（一次样本），用户同意后用 `--max-usd 0.30` 跑，打印的界限 $0.269517：
+
+| 项目 | 结果 |
+|---|---|
+| 运行 | 2 次型号检查通过，然后 3 次 `POST /v1/messages`，都是 HTTP 200，`stop_reason` 都是 `end_turn`，返回的型号和请求一致；没有重试 |
+| 搜索判定（Haiku） | 格式被接受，回答能解析，判定要搜，回来 1 个检索词（检索词没有记）。输入 1644，输出 63，没有思考；本地算 $0.000196。近期消息是空的，正式运行最多带 15 条，所以这不是正式运行的费用 |
+| 冷回合（Opus，正式提示词） | 缓存写入 4359（5 分钟），输入 68，输出 119，其中思考 49；没有到 `max_tokens` 3000；6.2 秒；本地算 $0.024447 |
+| 热回合（Opus） | 缓存读 4359，输入 71，输出 279，其中思考 116；没有到 `max_tokens`；4.1 秒；本地算 $0.006736 |
+| 用量字段 | 三次都是 `global`、`standard`，没有见过 `us` |
+| 合计 | 本地按 token 算 $0.031379，界限 $0.269517。没有和控制台对照过，要用户自己看 |
+| 没有看到的 | 带搜索说明或搜索资料的回合；正式大小的搜索判定输入；出错的返回形状。可洛本身没有接过真实 Anthropic，测试机上的对话接口仍是 OpenRouter |
 
 **Perplexity Search API 版本（`scripts/perplexity-probe.sh`，Windows 上 `scripts\perplexity-probe.ps1`）：跑过一次（2026-12-03，一次样本）。** 代码在 `src/tools/perplexity-probe.mjs`。用户在测试机上以 `--max-usd 0.05` 跑了那时的版本（每次要 3 条结果）：3 次 `POST /search` 都是 HTTP 200，各 3 条结果；响应只有 `id` 和 `results`，没有用量或费用字段；本地计数 $0.015，之后控制台余额显示 $19.99（之前 $20.00，只有两位小数，核实不了确切数）。详细数字在 `DECISIONS.md` 的“平台实测得到的事实”。现在的版本每次要 5 条，和机器人一样，还没有跑过。再跑金额要你另外确认。
 
@@ -397,7 +409,7 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 | 离线 e2e（`tests/e2e-own/`） | 整合和修复之后，28 个文件以并发 4 跑全量，239 项全过。没有串行跑过全量 |
 | 没有 PID 记录的 bot | 比如启动时控制台被杀，bot 还在跑但没有记录。它的租约还新鲜、进程还在时，插件拒绝连接，`clo start` 拒绝启动，`clo stop` 请它自己退出。从启动到写 PID 记录之间约 1.5 秒的窗口还在。只离线测过 |
 | 内存 | 只在 mock 上量过一次，见上面“内存” |
-| 模型接口 | OpenRouter（默认）或直连 Anthropic，用 `clo provider use` 换，换一次算一次模型变更。直连 Anthropic 只离线测过，真实 Anthropic 上没有跑过。离线 e2e 里 `provider-anthropic.test.mjs` 总是走 mock Anthropic，其余和接口有关的文件设 `CLO_TEST_PROVIDER=anthropic` 时也走它 |
+| 模型接口 | OpenRouter（默认）或直连 Anthropic，用 `clo provider use` 换，换一次算一次模型变更。直连 Anthropic 只离线测过，可洛本身还没有接过真实 Anthropic；真实 Anthropic 只有付费探测工具连过（2026-12-03、2026-12-04，各一次样本）。离线 e2e 里 `provider-anthropic.test.mjs` 总是走 mock Anthropic，其余和接口有关的文件设 `CLO_TEST_PROVIDER=anthropic` 时也走它 |
 | 会话库、`clawhub.ai`、按成员删除 | **缺口都没有关闭**。按代码 own 下没有会话库，也不访问 `clawhub.ai`，离线测试里也没看到，但真实运行没有确认；以前的会话库切换后照样留着；按成员删除仍做不到 |
 | 付费探测 | 按 2026-11-06 的新计划：两个回合，第 2 回合放得下才发，最坏 $0.094144，最多 2 次模型调用，读 `CLO_TEST_API_KEY`，`scripts\q5-probe.ps1 -Runtime own`。在真实 OpenRouter 上跑过两次：2026-11-07 合计 $0.0338，2026-11-17 在 Ubuntu 上合计 $0.0316，两回合都完成。见上面“付费探测工具”里的 own 版本 |
 | 联网搜索 | 只在 own 上有。`clo search enable` 打开（算一次模型变更），每群 `clo group set <群> --search on`。只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常），真实群没有跑过，其余只离线测过。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本），实际 $0.00715；探测工具 `scripts\search-probe.ps1` 按工具里的价格上限最坏 $0.0619。搜索打开时 `clo mode live` 照常逐项检查。见 README 的“联网搜索” |

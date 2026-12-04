@@ -1275,7 +1275,8 @@ test('the server version is described as offline only, with the user steps, and 
   const decided = sectionOf(DECISIONS, '## 用户定的（2026-12-03，服务器版）', '## 开发时定的，用户还没有确认（2026-12-03，服务器版）');
   for (const item of ['Debian 12', '`systemctl --user`', 'enable-linger', '`>=24.22.1 <25`', '只支持 own 运行时', '用户自己装', '先把要删的清单给用户看', '先给当前版本打标签']) assert.ok(decided.includes(item), `the decision has ${item}`);
   const chosen = sectionOf(DECISIONS, '## 开发时定的，用户还没有确认（2026-12-03，服务器版）', '## 待定（决策点 D）');
-  assert.ok(chosen.includes('没有在真实服务器上跑过') && chosen.includes('**只离线做好，没有运行。**'), 'status of the server version and of probe plan 2');
+  assert.ok(chosen.includes('没有在真实服务器上跑过') && chosen.includes('**跑过一次（2026-12-04，一次样本）**'), 'status of the server version and of probe plan 2');
+  assert.ok(!chosen.includes('**只离线做好，没有运行。**'), 'probe plan 2 is no longer described as not run');
   // The no-restart codes in the contract are the unit's.
   assert.deepEqual([...NO_RESTART_EXITS], [2, 3, 4, 78, 79]);
   const golden = read('tests/fixtures/server/clo-qq.service');
@@ -1292,18 +1293,35 @@ test('the server version is described as offline only, with the user steps, and 
   assertGone(read('CLAUDE.md'), ran.slice(1), 'CLAUDE.md');
 });
 
-test('probe plan 2 is described as built and not run, with the bound its plan prints', () => {
+test('probe plan 2 is described as run once, one sample, with the bound its plan prints and what it did not measure', () => {
+  const DECISIONS = DECISIONS_TEXT();
   const p2 = buildAnthropicPlan2(ROOT);
   assert.deepEqual(p2.calls.map((c) => c.id), ['search_decision', 'turn_cold', 'turn_warm']);
   assert.ok(p2.totalWorstMicros <= PLAN2_CAP_MICROS && p2.totalWorstMicros > 100000, 'positive control: above plan 1 cap, under its own');
   const bound = `$${(p2.totalWorstMicros / 1e6).toFixed(4)}`;
-  const part = sectionOf(DEPLOYMENT, '**Anthropic 版本的第 2 套计划（`--plan 2`）：只离线做好，没有运行。**', '**Perplexity Search API 版本');
+  const part = sectionOf(DEPLOYMENT, '**Anthropic 版本的第 2 套计划（`--plan 2`）：跑通过一次（2026-12-04，用户的测试机，一次样本）。**', '**Perplexity Search API 版本');
   assert.ok(part.length > 0, 'positive control: DEPLOYMENT has the plan 2 part');
-  for (const item of [bound, '$0.30', '`search_decision`', '`turn_cold`', '`turn_warm`', '带搜索说明或搜索资料的回合', '近期消息是空的', '约 $0.40', '一次 OpenRouter 样本', 'captures/q5-anthropic-plan2.jsonl']) {
+  for (const item of [bound, '$0.30', '`search_decision`', '`turn_cold`', '`turn_warm`', '带搜索说明或搜索资料的回合', '近期消息是空的', '约 $0.40', '一次 OpenRouter 样本', 'captures/q5-anthropic-plan2.jsonl', '$0.269517', '$0.031379', '没有和控制台对照过', '缓存写入 4359', '缓存读 4359', '没有到 `max_tokens` 3000', '可洛本身没有接过真实 Anthropic']) {
     assert.ok(part.includes(item), `the plan 2 part has ${item}`);
   }
-  for (const [name, text] of [['README', README], ['own-runtime', read('docs/own-runtime.md')], ['CLAUDE', read('CLAUDE.md')]]) assert.match(text, /第 2 套[^\n]*只离线做好，没有运行/, name);
-  assert.match(read('docs/provider-contract.md'), /Probe plan 2 \(`--plan 2`, built and tested offline, not run; cap \$0\.30\)/);
+  // The measured facts row in DECISIONS, marked one sample.
+  const row = DECISIONS.split('\n').find((l) => l.startsWith('| Anthropic 付费探测第 2 套计划（2026-12-04，用户的测试机，一次样本） |')) ?? '';
+  assert.ok(row.length > 0, 'positive control: DECISIONS has the plan 2 row');
+  for (const item of ['$0.269517', '$0.031379', '$0.000196', '$0.024447', '$0.006736', '控制台，显示约 $0.02，比本地少约 $0.01，原因没查清', '带搜索说明或搜索资料的回合', '没有见过 `us` 地区', '可洛本身仍然没有接过真实 Anthropic']) assert.ok(row.includes(item), `the plan 2 row has ${item}`);
+  const facts = sectionOf(DECISIONS, '## 平台实测得到的事实', '\n## ');
+  assert.ok(facts.includes(row), 'the plan 2 row sits in the measured facts');
+  // Every status line says it ran once; none still says not run. Positive control: the old phrase would be caught.
+  for (const [name, text] of [['README', README], ['own-runtime', read('docs/own-runtime.md')], ['CLAUDE', read('CLAUDE.md')]]) {
+    assert.match(text, /第 2 套[^\n]*跑通过一次（2026-12-04，一次样本/, name);
+    assert.doesNotMatch(text, /第 2 套[^\n]*只离线做好，没有运行/, name);
+  }
+  assert.match('第 2 套计划只离线做好，没有运行。', /第 2 套[^\n]*只离线做好，没有运行/, 'positive control: the old phrase would be caught');
+  assert.match(read('CLAUDE.md'), /可洛本身还没有接过真实 Anthropic/, 'the bot itself still has not talked to Anthropic');
+  const contract = read('docs/provider-contract.md');
+  assert.match(contract, /Probe plan 2 \(`--plan 2`, cap \$0\.30\) ran once on 2026-12-04 \(one sample/);
+  assert.ok(!contract.includes('built and tested offline, not run; cap $0.30'), 'the contract no longer says plan 2 has not run');
+  assert.ok(contract.includes('says nothing about those'), 'positive control: the unmeasured part stays');
+  assert.ok(!DEPLOYMENT.includes('# 没有运行。金额要你另外确认'), 'the plan 2 command comment no longer says not run');
 });
 
 test('own-runtime.md lists as unconfirmed only what probe plan 1 did not see', () => {
