@@ -13,6 +13,14 @@ import {
   buildPlan, createProbeFetch, DECISION_ID, DECISION_MAX_TOKENS, FIXED, main, parseCli, presendRefusal, PRIMARY_ID, PROBE_CAP_MICROS, PROBE_KEY_NAME,
   PROBE_MAX_TOKENS, printPlan, resolveEndpoint, RESULT_FILE, runProbe, sanitizeResult, TEST_BASE_ENV,
 } from '../../src/tools/q5-anthropic.mjs';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { buildEffective, DECISION_RETENTION_DEFAULTS } from '../../src/clo-plugin/lib/core/config.js';
+import { POLICY_V1_SHA256 } from '../../src/clo-plugin/lib/core/contentPolicy.js';
+import { buildDecisionBody, readSearchPrompt, shapeCurrentText } from '../../src/clo-plugin/lib/core/decision.js';
+import { renderWorkspace } from '../../src/clo-plugin/lib/core/render.js';
+import { buildPlan2, DECISION_RETENTION, FIXED2, isPlan2, PLAN2_CALL_IDS, PLAN2_CAP_MICROS } from '../../src/tools/q5-anthropic.mjs';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
 import { FAKE_ANTHROPIC_KEY, FAKE_ANTHROPIC_PROBE_KEY, FAKE_OPENROUTER_KEY } from '../harness/fake-keys.mjs';
 import { WINDOWS_ONLY } from '../harness/platform.mjs';
@@ -577,4 +585,306 @@ test('the wrapper is ASCII with LF, uses the private Node, and carries output an
   const noKey = ps(['-Approve', '-MaxUsd', '0.10', '-HardCapAttested'], root);
   assert.equal(noKey.status, 2, 'control: with every flag it reaches the Key, which this root has not');
   assert.match(noKey.stderr, /is empty in \.env/);
+});
+
+// --- plan 2: the production system prompt and a search decision, built by the bot's own code ---
+
+const plan2 = buildPlan2(ROOT);
+const EXAMPLE = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
+const decisionEff2 = { models: { decision: { id: DECISION_ID, effort: EXAMPLE.decisionModel.effort, maxTokens: EXAMPLE.decisionModel.maxTokens } }, retention: DECISION_RETENTION_DEFAULTS };
+const productionSystem = () => renderWorkspace(ROOT, { contentPolicy: { policyFile: join(ROOT, 'persona', 'CONTENT-POLICY.md'), sha256: POLICY_V1_SHA256, version: EXAMPLE.contentPolicy.version } }).systemPrompt;
+// The model wrote these; they must never reach the results or the console.
+const QUERY_CANARY = 'QUERY-CANARY-上海周末天气';
+const SEARCH_TEXT = JSON.stringify({ action: 'reply', skip_class: 'none', crisis: false, need_search: true, search_query_1: QUERY_CANARY, search_query_2: `${QUERY_CANARY}-2` });
+const decisionUsage = { input_tokens: 900, output_tokens: 40, inference_geo: 'global', speed: 'standard' };
+// Plan 2 posts the decision first, then the cold turn, then the warm one.
+function plan2Answer(body, n, { decisionText = SEARCH_TEXT, stop = 'end_turn' } = {}) {
+  if (body.model === DECISION_ID) return json(200, message(body, { text: decisionText, usage: decisionUsage }));
+  return json(200, message(body, { usage: turnUsage(n === 3), stop }));
+}
+const run2 = (opts = {}, apiOver = {}) => run({ opts: { plan: plan2, maxUsd: 0.3, ...opts } }, { onPost: plan2Answer, ...apiOver });
+const posted = (r) => r.api.posts().map((s) => JSON.parse(s.body).model);
+
+test('plan 2: the search decision first, then two Opus turns on the production system prompt, at production max_tokens', () => {
+  assert.equal(plan2.plan, 2);
+  assert.deepEqual(plan2.calls.map((c) => [c.id, c.role]), [['search_decision', 'decision'], ['turn_cold', 'primary'], ['turn_warm', 'primary']]);
+  assert.ok(isPlan2(plan2));
+  const [decision, cold, warm] = plan2.calls.map((c) => c.body);
+  const system = productionSystem();
+  for (const b of [cold, warm]) {
+    assert.equal(b.system[0].text, system, 'the system prompt clo apply writes for the bot');
+    assert.equal(b.system.length, 1, 'no search notes block');
+    assert.equal(b.max_tokens, EXAMPLE.claudeModel.maxTokens);
+    assert.deepEqual(b.output_config, { effort: 'low' });
+    assert.equal(b.thinking, undefined);
+  }
+  assert.ok(plan2.texts.system.length > plan.texts.system.length, 'control: plan 1 sends the content policy only');
+  assert.equal(plan2.systemSha256, createHash('sha256').update(system, 'utf8').digest('hex'));
+  // The body the decider would build, search on, through the same adapter.
+  const prompt = readSearchPrompt(join(ROOT, 'persona', 'decision-prompt.zh.md'));
+  assert.equal(plan2.texts.decisionPrompt, prompt);
+  assert.deepEqual(decision, buildDecisionBody(anthropicAdapter, decisionEff2, prompt, plan2.decision.input, { search: true }));
+  assert.equal(decision.max_tokens, EXAMPLE.decisionModel.maxTokens);
+  assert.deepEqual(decision.thinking, { type: 'disabled' });
+  for (const f of ['search_query_1', 'search_query_2']) {
+    assert.ok(decision.output_config.format.schema.required.includes(f), f);
+    assert.ok(!plan.calls[2].body.output_config.format.schema.required.includes(f), `control: plan 1 has no ${f}`);
+  }
+  const input = JSON.parse(decision.messages[0].content);
+  assert.deepEqual(input, { trigger: 'addressed', lines: [], current: { sender: 'U1', text: shapeCurrentText(decisionEff2, FIXED2.searchDecisionText) } });
+  assert.equal(input.current.text, FIXED2.searchDecisionText);
+  assert.deepEqual(plan2.files.map((f) => f.name), ['CONTENT-POLICY.md', 'AGENTS.md', 'SOUL.md', 'IDENTITY.md', 'decision-prompt.zh.md', 'decision-search-addendum.zh.md']);
+  for (const b of [decision, cold, warm]) {
+    for (const k of ['stream', 'fallbacks', 'tools', 'tool_choice', 'speed', 'inference_geo', 'metadata', 'temperature']) assert.equal(b[k], undefined, k);
+  }
+});
+
+test('plan 2: the bound is computed, sits between the two caps, and an option cannot lift $0.30', () => {
+  let sum = 0;
+  for (const c of plan2.calls) {
+    const p = plan2.prices[c.role];
+    const preGeo = c.inputTokens * Math.max(p.inputPerM, p.cacheWritePerM) + c.maxTokens * p.outputPerM;
+    assert.equal(c.inputTokens, Buffer.byteLength(JSON.stringify(c.body)) + c.overhead, c.id);
+    assert.equal(c.boundMicros, ceilMicros(preGeo * GEO_US_MULTIPLIER), c.id);
+    sum += c.boundMicros;
+  }
+  assert.equal(plan2.totalWorstMicros, sum);
+  assert.equal(PLAN2_CAP_MICROS, 300000);
+  assert.ok(plan2.totalWorstMicros <= PLAN2_CAP_MICROS, `bound ${plan2.totalWorstMicros}`);
+  assert.ok(plan2.totalWorstMicros > PROBE_CAP_MICROS, 'plan 2 does not fit plan 1\'s cap');
+  assert.throws(() => buildPlan2(ROOT, { maxTokens: 4000 }), (e) => /above the agreed/.test(e.message) && e.totalWorstMicros > PLAN2_CAP_MICROS);
+  assert.throws(() => buildPlan2(ROOT, { maxTokens: 4000, capMicros: 10e6 }), /above the agreed \$0\.300000/, 'a larger cap option is ignored');
+  assert.doesNotThrow(() => buildPlan2(ROOT, { capMicros: 10e6 }), 'control: the default builds');
+  assert.equal(buildPlan2(ROOT, { capMicros: 10e6 }).capMicros, PLAN2_CAP_MICROS);
+});
+
+test('plan 2: config.example efforts the pre-send check would refuse make the plan refuse to exist', () => {
+  for (const over of [{ claudeModel: { ...EXAMPLE.claudeModel, effort: 'medium' } }, { decisionModel: { ...EXAMPLE.decisionModel, effort: 'low' } }]) {
+    assert.throws(() => buildPlan2(ROOT, { example: { ...EXAMPLE, ...over } }), /effort/);
+  }
+  assert.doesNotThrow(() => buildPlan2(ROOT, { example: EXAMPLE }), 'control: the file as it is');
+});
+
+test('plan 2 reads its retention from the bot: the same numbers as plan 1 and buildEffective', () => {
+  assert.deepEqual({ ...DECISION_RETENTION_DEFAULTS }, { ...DECISION_RETENTION });
+  assert.ok(Object.isFrozen(DECISION_RETENTION_DEFAULTS));
+  const sample = JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'render', 'config.sample.json'), 'utf8'));
+  const { retention } = buildEffective(sample, { paths: { repoRoot: ROOT, db: 'db', eventLog: 'log', systemPromptFile: 'sp' }, modelsLock: null });
+  for (const [k, v] of Object.entries(DECISION_RETENTION_DEFAULTS)) assert.equal(retention[k], v, k);
+});
+
+test('plan 2 printed: the arithmetic, the $0.30 cap, what it leaves out, the files and the system prompt', () => {
+  const lines = [];
+  printPlan(plan2, (t) => lines.push(t));
+  const out = lines.join('\n');
+  for (const c of plan2.calls) assert.ok(out.includes(`x 1.1 = $${(c.boundMicros / 1e6).toFixed(6)}`), c.id);
+  assert.ok(out.includes(`(${plan2.totalWorstMicros} micro-USD)`));
+  assert.match(out, /cap for plan 2 is \$0\.300000/);
+  assert.match(out, /Not measured: a turn with search notes or search material/);
+  assert.match(out, /about \$0\.40/);
+  assert.match(out, /one OpenRouter sample/);
+  assert.match(out, /sends no recent lines/);
+  assert.ok(out.includes(plan2.systemSha256) && out.includes(`${plan2.systemBytes} bytes`));
+  for (const f of plan2.files) assert.ok(out.includes(`persona/${f.name}: ${f.bytes} bytes, sha256 ${f.sha256}`), f.name);
+  assert.ok(out.includes('(as sent)'));
+  assert.ok(out.includes(plan2.texts.system.trim().split('\n').at(-1)), 'the system prompt is printed');
+  assert.ok(out.includes(FIXED2.searchDecisionText) && out.includes(FIXED.turns[0]));
+  assert.match(out, /q5-anthropic-plan2\.jsonl/);
+  const plain = [];
+  printPlan(plan, (t) => plain.push(t));
+  assert.ok(!plain.join('\n').includes('plan 2'), 'control: plan 1 prints as it did');
+});
+
+test('plan 2 run: model reads, then search_decision, turn_cold, turn_warm; numbers only, no query text', async () => {
+  const r = await run2();
+  assert.equal(r.stopReason, null, r.out);
+  assert.deepEqual(r.requested, ['GET:/v1/models/claude-opus-5-5', 'GET:/v1/models/claude-haiku-5-5', 'POST:/v1/messages', 'POST:/v1/messages', 'POST:/v1/messages']);
+  assert.deepEqual(posted(r), [DECISION_ID, PRIMARY_ID, PRIMARY_ID]);
+  assert.deepEqual(r.calls.map((c) => c.id), [...PLAN2_CALL_IDS]);
+  const [decision, cold, warm] = r.calls;
+  assert.equal(decision.decisionValid, true);
+  assert.equal(decision.formatAccepted, true);
+  assert.equal(decision.searchNeed, true);
+  assert.equal(decision.queryCount, 2);
+  assert.equal(cold.cacheWriteTokens, 1500);
+  assert.equal(warm.cacheHit, true);
+  for (const c of r.calls) assert.equal(c.maxTokensHit, false, c.id);
+  assert.equal(cold.maxTokens, EXAMPLE.claudeModel.maxTokens);
+  const start = r.records.find((x) => x.kind === 'run_start');
+  assert.equal(start.plan, 2);
+  assert.equal(start.systemSha256, plan2.systemSha256);
+  assert.ok(r.records.find((x) => x.kind === 'summary').completed);
+  for (const s of [QUERY_CANARY, SEARCH_TEXT]) {
+    assert.ok(!r.text.includes(s), 'results hold the query');
+    assert.ok(!r.out.includes(s), 'output holds the query');
+  }
+  assert.ok(r.api.posts().some((s) => s.body.includes(FIXED2.searchDecisionText)), 'positive control: the fixed text went');
+  noLeak(r);
+});
+
+test('plan 2 run: a plan-1-shaped answer is invalid, and a max_tokens stop is a finding, not a stop', async () => {
+  const flat = await run2({}, { onPost: (body, n) => plan2Answer(body, n, { decisionText: DECISION_TEXT }) });
+  assert.equal(flat.stopReason, null, flat.out);
+  assert.equal(flat.calls[0].decisionValid, false);
+  assert.equal(flat.calls[0].formatAccepted, true);
+  assert.equal(flat.calls[0].searchNeed, null);
+  const cut = await run2({}, { onPost: (body, n) => plan2Answer(body, n, { stop: body.model === PRIMARY_ID && n === 2 ? 'max_tokens' : 'end_turn' }) });
+  assert.equal(cut.stopReason, null, cut.out);
+  assert.equal(cut.calls[1].maxTokensHit, true);
+  assert.equal(cut.calls[2].maxTokensHit, false, 'control: the warm turn ended');
+  assert.equal(cut.api.posts().length, 3);
+});
+
+test('plan 2 run: a 400 invalid_request_error on the decision is recorded and the turns go; other errors stop', async () => {
+  const bad = (status, type) => (body, n) => (body.model === DECISION_ID
+    ? json(status, { type: 'error', error: { type, message: LEAK }, request_id: REQUEST_ID })
+    : plan2Answer(body, n));
+  const refused = await run2({}, { onPost: bad(400, 'invalid_request_error') });
+  assert.equal(refused.stopReason, null, refused.out);
+  assert.deepEqual(posted(refused), [DECISION_ID, PRIMARY_ID, PRIMARY_ID], 'the turns still went, the decision once');
+  assert.equal(refused.calls[0].formatAccepted, false);
+  assert.equal(refused.calls[0].state, 'format_refused');
+  assert.equal(refused.calls[0].countedUsd, plan2.calls[0].boundMicros / 1e6, 'counted at its bound');
+  noLeak(refused);
+  for (const [status, type] of [[500, 'api_error'], [401, 'authentication_error']]) {
+    const r = await run2({}, { onPost: bad(status, type) });
+    assert.equal(r.stopReason, `http_${status}`);
+    assert.deepEqual(posted(r), [DECISION_ID], `${status}: no turn sent`);
+    assert.equal(r.calls[0].formatAccepted, null, `${status}: says nothing about the format`);
+  }
+  // HTTP 200 accepted the format even when the answer is a refusal or names another model.
+  for (const [what, over] of [['refusal', { stop: 'refusal' }], ['model mismatch', { model: 'claude-other-model' }]]) {
+    const r = await run2({}, { onPost: (body, n) => (body.model === DECISION_ID
+      ? json(200, message(body, { text: SEARCH_TEXT, usage: decisionUsage, ...over }))
+      : plan2Answer(body, n)) });
+    assert.equal(r.calls[0].httpStatus, 200, what);
+    assert.equal(r.calls[0].formatAccepted, true, what);
+    assert.equal(r.calls[0].decisionValid, false, `${what}: the answer is not used`);
+    noLeak(r);
+  }
+  // A spend limit also says invalid_request_error, and is not a format finding.
+  const limit = await run2({}, { onPost: (body, n) => (body.model === DECISION_ID
+    ? json(400, { type: 'error', error: { type: 'invalid_request_error', message: 'You have reached your specified workspace API usage limits.' } })
+    : plan2Answer(body, n)) });
+  assert.equal(limit.calls[0].limitSource, 'anthropic_spend_limit');
+  assert.equal(limit.stopReason, 'anthropic_spend_limit');
+  assert.deepEqual(posted(limit), [DECISION_ID]);
+});
+
+test('plan 2 run: a stop on turn_cold leaves the decision result in the file', async () => {
+  const r = await run2({}, { onPost: (body, n) => (body.model === PRIMARY_ID ? json(500, { type: 'error', error: { type: 'api_error', message: LEAK } }) : plan2Answer(body, n)) });
+  assert.equal(r.stopReason, 'http_500');
+  assert.deepEqual(r.calls.map((c) => c.id), ['search_decision', 'turn_cold']);
+  assert.equal(r.calls[0].decisionValid, true);
+  assert.equal(r.calls[0].queryCount, 2);
+});
+
+test('plan 2 pre-send: the non-search schema and a policy-only system are refused; the planned bodies pass', () => {
+  const [decision, cold] = plan2.calls;
+  for (const c of plan2.calls) assert.equal(presendRefusal(c.body, { call: c, plan: plan2, expected: c.body }), null, `control: ${c.id}`);
+  const flat = buildDecisionBody(anthropicAdapter, decisionEff2, plan2.texts.decisionPrompt, plan2.decision.input);
+  assert.equal(presendRefusal(flat, { call: decision, plan: plan2, expected: decision.body }), 'presend_output_config');
+  const policyOnly = { ...cold.body, system: [{ ...cold.body.system[0], text: readFileSync(join(ROOT, 'persona', 'CONTENT-POLICY.md'), 'utf8') }] };
+  assert.equal(presendRefusal(policyOnly, { call: cold, plan: plan2, expected: cold.body }), 'presend_system_changed');
+});
+
+test('plan 2 pre-send: a tampered turn or decision is refused before it leaves', async () => {
+  const turn = await run2({ factories: { adapter: withTurn((b) => ({ ...b, max_tokens: 4000 })) } });
+  assert.equal(turn.stopReason, 'presend_max_tokens');
+  assert.deepEqual(posted(turn), [DECISION_ID], 'control: the decision went');
+  const dec = await run2({ factories: { adapter: withDecision((b) => ({ ...b, thinking: { type: 'adaptive' } })) } });
+  assert.equal(dec.stopReason, 'presend_thinking');
+  assert.equal(dec.api.posts().length, 0);
+});
+
+test('runProbe holds a plan to its shape\'s cap, not its label', async () => {
+  const api = fakeApi();
+  const at = (p, maxUsd) => runProbe({ plan: p, baseUrl: BASE, key: FAKE_ANTHROPIC_PROBE_KEY, maxUsd, resultPath: join(tempDir('cap2'), 'r.jsonl'), say: () => {}, fetchImpl: api.fetch });
+  await assert.rejects(at(plan2, 0.1), /above --max-usd/);
+  // A plan-1 body labelled plan 2, with a bound above $0.10: still plan 1's cap.
+  const loose = buildPlan(ROOT, { maxTokens: 1200, capMicros: 1e6 });
+  assert.equal(isPlan2({ ...loose, plan: 2 }), false);
+  await assert.rejects(at({ ...loose, plan: 2 }, 0.3), /above the agreed cap/);
+  await assert.rejects(at({ ...plan2, capMicros: 400000 }, 0.3), /cap is above the agreed cap/);
+  await assert.rejects(at({ ...plan2, decision: { ...plan2.decision, search: false } }, 0.3), /above the agreed cap/);
+  assert.equal(api.seen.length, 0, 'nothing was requested');
+  const ok = await run2();
+  assert.equal(ok.stopReason, null, 'control: plan 2 runs at $0.30');
+});
+
+// Counts reads of root/.env while fn runs. The tool imports readFileSync by name; syncBuiltinESMExports carries the
+// stand-in to that binding and back.
+async function envReads(root, fn) {
+  const real = fs.readFileSync;
+  const target = join(root, '.env');
+  let reads = 0;
+  fs.readFileSync = (path, ...rest) => {
+    if (String(path) === target) reads += 1;
+    return real(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    return { result: await fn(), reads };
+  } finally {
+    fs.readFileSync = real;
+    syncBuiltinESMExports();
+  }
+}
+
+test('the command line: --plan 1|2, default 1, and plan 2 prints its bound without reading .env', async () => {
+  assert.equal(parseCli([]).plan, undefined, 'the default is plan 1');
+  assert.deepEqual(parseCli(['--plan', '2', ...APPROVED]), { approve: true, maxUsd: 0.1, hardCapAttested: true, plan: 2 });
+  assert.equal(parseCli(['--plan', '1']).plan, 1);
+  assert.ok(parseCli(['--plan', '3']).error);
+  assert.ok(parseCli(['--plan']).error);
+  assert.ok(parseCli(['--plan', '2.0']).error);
+  const root = cliRoot('plan2', `${PROBE_KEY_NAME}=\n`);
+  const api = fakeApi();
+  const shown = await envReads(root, () => cli(['--plan', '2'], { root, fetchImpl: api.fetch }));
+  assert.equal(shown.result.code, 0, shown.result.err);
+  assert.equal(shown.reads, 0, '.env was not read');
+  assert.ok(shown.result.out.includes(`(${plan2.totalWorstMicros} micro-USD)`));
+  assert.match(shown.result.out, /--plan 2 --approve/);
+  const plain = await cli([], { root, fetchImpl: api.fetch });
+  assert.equal(plain.code, 0);
+  assert.ok(!plain.out.includes('plan 2'), 'control: the default is plan 1');
+  assert.equal(api.seen.length, 0);
+  // Control: with every flag it goes on to read .env, which has no Key here.
+  const approved = await envReads(root, () => cli(['--plan', '2', '--approve', '--max-usd', '0.30', '--hard-cap-attested'], { root, fetchImpl: api.fetch }));
+  assert.equal(approved.reads, 1, 'positive control: the counter sees a read');
+  assert.match(approved.result.err, /is empty in \.env/);
+  assert.equal(api.seen.length, 0);
+});
+
+test('the command line: a plan 2 bound over $0.30 is refused with the bound, no stack, .env unread', async () => {
+  const root = cliRoot('plan2-over', `${PROBE_KEY_NAME}=${FAKE_ANTHROPIC_PROBE_KEY}\n`);
+  const out = [];
+  const err = [];
+  const io = { env: { CLO_TEST_ROOT: root, [TEST_BASE_ENV]: BASE }, stdout: { write: (t) => out.push(t) }, stderr: { write: (t) => err.push(t) }, fetchImpl: fakeApi().fetch };
+  let bound = null;
+  try {
+    buildPlan2(ROOT, { maxTokens: 4000 });
+  } catch (e) {
+    bound = e.totalWorstMicros;
+  }
+  const { result: code, reads } = await envReads(root, () => main(['--plan', '2', '--approve', '--max-usd', '1', '--hard-cap-attested'], { ...io, factories: { planOptions: { maxTokens: 4000 } } }));
+  assert.equal(code, 2);
+  assert.equal(reads, 0, '.env was not read');
+  const text = err.join('');
+  assert.ok(text.includes(`Refused: the static bound $${(bound / 1e6).toFixed(6)} is above the $0.30 cap for plan 2. Nothing was sent and .env was not read.`), text);
+  assert.ok(!/\n\s+at /.test(text), 'no stack');
+  assert.equal(out.join(''), '', 'no plan printed');
+  assert.ok(!text.includes(FAKE_ANTHROPIC_PROBE_KEY));
+  const fine = await main(['--plan', '2'], { ...io, factories: { planOptions: {} } });
+  assert.equal(fine, 0, 'control: the default options build and print');
+  assert.ok(out.join('').includes(`(${plan2.totalWorstMicros} micro-USD)`));
+});
+
+test('the PowerShell wrapper passes -Plan through, limited to 1 or 2; the bash one passes every argument', () => {
+  const src = readFileSync(join(ROOT, 'scripts', 'q5-anthropic.ps1'), 'utf8');
+  assert.match(src, /\[ValidateSet\('1', '2'\)\]\[string\]\$Plan/);
+  assert.match(src, /if \(\$Plan\) \{ \$probeArgs \+= @\('--plan', \$Plan\) \}/);
+  const sh = readFileSync(join(ROOT, 'scripts', 'q5-anthropic.sh'), 'utf8');
+  assert.match(sh, /--plan 2 --approve --max-usd 0\.30 --hard-cap-attested/);
+  assert.match(sh, /"\$@"$/m);
 });

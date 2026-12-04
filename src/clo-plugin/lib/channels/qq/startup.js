@@ -1,7 +1,7 @@
 // What starting, running and stopping the QQ account means, whichever runtime drives it: the fatal-close latch,
 // recovery, the status controls clo status reads, the reconnect cap and the stop order. Nothing here imports a host.
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { utcDay } from '../../core/ids.js';
+import { takeRestartSlot } from './restartCap.js';
 import { createDownWatch, runConnection } from './connection.js';
 import { CONSUMER_LEASE_KEY, HEARTBEAT_MS, LEASE_STALE_MS, leasePid, pidAlive } from './lease.js';
 
@@ -9,8 +9,9 @@ export { CONSUMER_LEASE_KEY, HEARTBEAT_MS, LEASE_REFRESH_MS, LEASE_STALE_MS, liv
 
 export const JANITOR_MS = 3600000;
 export const DOWN_CHECK_MS = 60000;
-// Well below the 1000 a day session_start_limit the plan records. The SDK's own reconnects also count.
-export const LIVENESS_RESTARTS_PER_DAY = 100;
+// Well below the 1000 a day session_start_limit the plan records. The SDK's own reconnects also count. The counter lives
+// in restartCap.js, which `clo run` shares for process starts.
+export { LIVENESS_RESTARTS_PER_DAY, takeRestartSlot } from './restartCap.js';
 
 /** The runtime effective.json names. Every reader uses this default. */
 export const runtimeOf = (eff) => eff?.runtime ?? 'openclaw';
@@ -202,10 +203,6 @@ export function startControls({ store, ledger, getEffective, log, now = Date.now
   };
 }
 
-export function takeRestartSlot(store, now = Date.now) {
-  const at = now();
-  return store.bumpCounter(`conn_restart:${utcDay(at)}`, at + 2 * 86400000, LIVENESS_RESTARTS_PER_DAY).ok;
-}
 
 /**
  * Runs the connection until abort or failure. Resolves to { outcome: 'ended' }, { outcome: 'fatal', closeCode }

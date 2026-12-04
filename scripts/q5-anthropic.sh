@@ -3,9 +3,11 @@
 # then warm) and one Haiku decision, in this process, against api.anthropic.com only.
 #   q5-anthropic.sh                                               shows the texts, the requests and the static bound. No request, .env not read.
 #   q5-anthropic.sh --approve --max-usd 0.10 --hard-cap-attested  spends money, after the user has agreed to that cap.
+#   q5-anthropic.sh --plan 2                                      plan 2: the production system prompt and a search decision. No request.
+#   q5-anthropic.sh --plan 2 --approve --max-usd 0.30 --hard-cap-attested  plan 2, capped at $0.30. Built offline, not run.
 # Anthropic enforces no per-key daily limit. --hard-cap-attested says that CLO_TEST_ANTHROPIC_API_KEY belongs to a
 # dedicated probe workspace whose spend limit or prepaid balance (auto-reload off) is the stop on the provider side.
-# Results go to captures/q5-anthropic.jsonl as numbers and classifications only. It never changes config.json.
+# Results go to captures/q5-anthropic.jsonl (plan 2: captures/q5-anthropic-plan2.jsonl) as numbers and classifications only. It never changes config.json.
 set -euo pipefail
 case "${BASH_SOURCE[0]}" in */*) clo_here="${BASH_SOURCE[0]%/*}" ;; *) clo_here=. ;; esac
 [ -f "$clo_here/_env.sh" ] || { echo "No _env.sh next to ${BASH_SOURCE[0]}. Link the project folder, not the script file." >&2; exit 2; }

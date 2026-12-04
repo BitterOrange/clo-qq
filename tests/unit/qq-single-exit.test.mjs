@@ -230,7 +230,7 @@ test('the real plugin has no violation', () => {
 test('the scan reads the own runtime and the tools too', () => {
   const names = (tree) => jsFiles(TREES[tree]).map((f) => relative(TREES[tree], f).replaceAll('\\', '/'));
   for (const expected of ['main.mjs', 'services.mjs']) assert.ok(names('bot').includes(expected), expected);
-  for (const expected of ['q5-probe.mjs', 'q5-net-guard.mjs', 'qq-listener.mjs', 'qq-send-probe.mjs', 'qq-shape.mjs']) assert.ok(names('tools').includes(expected), expected);
+  for (const expected of ['q5-probe.mjs', 'q5-net-guard.mjs', 'qq-listener.mjs', 'qq-send-probe.mjs', 'qq-shape.mjs', 'release-server.mjs']) assert.ok(names('tools').includes(expected), expected);
 });
 
 test('the real own runtime and tools have no violation', () => {

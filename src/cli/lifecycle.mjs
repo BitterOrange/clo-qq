@@ -10,7 +10,10 @@ import { CHILD_KEY, DEFAULT_BASE, KEY_ENV } from '../clo-plugin/lib/core/provide
 import { SEARCH_CHILD_KEY, SEARCH_KEY_ENVS, SEARCH_KEY_TAG, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ensurePrivateDirs, openAppendPrivate, tryNarrowMode } from '../clo-plugin/lib/core/private-fs.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { CliError, isLoopback, isTestMode } from './common.mjs';
+import { releaseLeaseOfPid } from '../clo-plugin/lib/channels/qq/lease.js';
+import { CliError, isLoopback, isTestMode, SERVER_OWN_ONLY, withStore } from './common.mjs';
+import { isServerLayout, layoutOf } from './layout.mjs';
+import { stopHint } from './service.mjs';
 import { endRecordedTree, endSpawnedChild, IS_WINDOWS, linuxChildEnv, lookupProcessLinux, privateNodePath, snapshotLeft } from './platform.mjs';
 
 // .env name -> the name the Gateway child gets. The host's openrouter provider and the plugin read OPENROUTER_API_KEY,
@@ -41,7 +44,18 @@ const START_LOOKUP_TRIES = 3;
 const START_LOCK_TRIES = 5;
 const START_LOCK_RETRY_MS = 100;
 
+// A refusal that can clear on its own (a busy lock, a port, a lookup). clo run exits 75 for it, which systemd may
+// restart; every other refusal is definitive.
+export function transientError(message) {
+  const e = new CliError(message);
+  e.transient = true;
+  return e;
+}
+
 export const privateNode = (paths) => privateNodePath(paths.repoRoot);
+// The Node every child runs on: the private one in the dev layout, and in the server layout the system Node this
+// console runs on, which the launcher and main() have already held to the engines range.
+export const runtimeNode = (paths, env = process.env) => (layoutOf(paths.repoRoot, env) === 'server' ? process.execPath : privateNode(paths));
 export const openclawEntry = (paths) => join(paths.repoRoot, '.runtime', 'pkg', 'node_modules', 'openclaw', 'openclaw.mjs');
 const systemExe = (env, ...rest) => join(env.SystemRoot ?? process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...rest);
 
@@ -115,7 +129,7 @@ export function gatewayEnv(paths, parentEnv, { secrets = {}, token = null } = {}
   const system32 = systemExe(parentEnv);
   const base = {
     ...keep,
-    PATH: `${dirname(privateNode(paths))};${system32}`,
+    PATH: `${dirname(runtimeNode(paths, parentEnv))};${system32}`,
     HOME: paths.home,
     USERPROFILE: paths.home,
     APPDATA: join(paths.runtime, 'appdata', 'Roaming'),
@@ -139,7 +153,7 @@ export function gatewayEnv(paths, parentEnv, { secrets = {}, token = null } = {}
   };
   // Off Windows the Windows-named keys above mean nothing to the child. PATH and the temp folder are set the way
   // that platform reads them.
-  if (!IS_WINDOWS) Object.assign(base, linuxChildEnv(paths, privateNode(paths)));
+  if (!IS_WINDOWS) Object.assign(base, linuxChildEnv(paths, runtimeNode(paths, parentEnv)));
   if (token) base.OPENCLAW_GATEWAY_TOKEN = token;
   for (const [fileName, childName] of Object.entries(CHILD_ENV_NAMES)) {
     if (secrets[fileName]) base[childName] = secrets[fileName];
@@ -406,7 +420,7 @@ export function assertRuntimeSwitchAllowed(ctx, runtime) {
   const { state } = inspectGateway(ctx.paths, ctx.env);
   if (state === 'gone' || state === 'mismatch' || state === 'none') return;
   const was = recordRuntime(record);
-  throw new CliError(`${RUNTIME_LABEL[was]}（${was} 运行时，进程 ${record.pid}）${state === 'running' ? '还在运行' : '可能还在运行'}，不能在它运行时把运行时换成 ${runtime}。先 clo stop，再 clo apply 或 clo start。`);
+  throw new CliError(`${RUNTIME_LABEL[was]}（${was} 运行时，进程 ${record.pid}）${state === 'running' ? '还在运行' : '可能还在运行'}，不能在它运行时把运行时换成 ${runtime}。先 ${stopHint(ctx, record)}，再 clo apply 或 clo start。`);
 }
 
 export async function startGateway(ctx, cfg, { secrets, lookup = processInfo }) {
@@ -419,11 +433,12 @@ export async function startGateway(ctx, cfg, { secrets, lookup = processInfo }) 
 
 // The own runtime listens on no port. The Gateway's port is still checked: something on it is most likely a Gateway
 // this project did not record, which would be a second consumer of the same AppID.
-export async function startOwn(ctx, cfg, { secrets, lookup = processInfo }) {
+export async function startOwn(ctx, cfg, { secrets, lookup = processInfo, foreground = false, supervisor = null }) {
   const { paths, env } = ctx;
   const port = cfg.gatewayPort ?? DEFAULT_PORT;
   if (!(await portFree(port))) {
-    throw new CliError(`端口 ${port} 有程序在监听，可能是没有记录的 OpenClaw Gateway。同一个 AppID 只能有一个消费者，没有启动。没有动占用它的进程；确认它不是 Gateway 后，改 gatewayPort 或先结束它。`);
+    // Transient for clo run: the port may come free, and nothing has connected yet.
+    throw transientError(`端口 ${port} 有程序在监听，可能是没有记录的 OpenClaw Gateway。同一个 AppID 只能有一个消费者，没有启动。没有动占用它的进程；确认它不是 Gateway 后，改 gatewayPort 或先结束它。`);
   }
   const args = ownArgs(paths, env);
   const bad = forbiddenOwnArgs(args);
@@ -431,16 +446,20 @@ export async function startOwn(ctx, cfg, { secrets, lookup = processInfo }) {
   if (!existsSync(ownEntry(paths, env))) throw new CliError('没有 src/bot/main.mjs，不能用 own 运行时启动。');
   const kind = activeKindOf(cfg);
   if (!kind) throw new CliError('config.json 没有指定能用的模型接口，没有启动。');
-  return spawnRecorded(ctx, { runtime: 'own', args, childEnv: ownEnv(paths, env, { secrets, kind, search: searchProviderOf(cfg) }), port: null, lookup });
+  return spawnRecorded(ctx, { runtime: 'own', args, childEnv: ownEnv(paths, env, { secrets, kind, search: searchProviderOf(cfg) }), port: null, lookup, foreground, supervisor });
 }
 
 export function startRuntime(ctx, cfg, opts) {
-  return (cfg.runtime ?? 'openclaw') === 'own' ? startOwn(ctx, cfg, opts) : startGateway(ctx, cfg, opts);
+  if ((cfg.runtime ?? 'openclaw') === 'own') return startOwn(ctx, cfg, opts);
+  // Config validation refuses it first; this is the second guard, at the spawn.
+  if (isServerLayout(ctx)) throw new CliError(SERVER_OWN_ONLY);
+  return startGateway(ctx, cfg, opts);
 }
 
-async function spawnRecorded(ctx, { runtime, args, childEnv, port, lookup }) {
+// Spawns the runtime with its log as stdout and stderr. Its own process group (detached), so a terminal's Ctrl-C reaches
+// only the console, which forwards one stop. exited settles with { code, signal } when the child is gone.
+function spawnChild(ctx, { args, childEnv }) {
   const { paths, env } = ctx;
-  const label = RUNTIME_LABEL[runtime];
   const dirs = [paths.logsDir, dirname(paths.pidFile), paths.gatewayCwd, join(paths.runtime, 'temp'), join(paths.runtime, 'appdata', 'Roaming'), join(paths.runtime, 'appdata', 'Local')];
   if (IS_WINDOWS) {
     for (const d of dirs) {
@@ -454,7 +473,7 @@ async function spawnRecorded(ctx, { runtime, args, childEnv, port, lookup }) {
   const logFd = IS_WINDOWS ? openSync(paths.gatewayLog, 'a') : openAppendPrivate(paths.gatewayLog);
   let child;
   try {
-    child = spawn(privateNode(paths), args, {
+    child = spawn(runtimeNode(paths, env), args, {
       cwd: paths.gatewayCwd,
       env: childEnv,
       detached: true,
@@ -464,14 +483,26 @@ async function spawnRecorded(ctx, { runtime, args, childEnv, port, lookup }) {
   } finally {
     closeSync(logFd);
   }
-  let exited = null;
-  let spawnError = null;
-  child.on('exit', (code) => { exited = { code }; });
-  child.on('error', (e) => { spawnError = e; });
-  await new Promise((r) => { setTimeout(r, EARLY_EXIT_WATCH_MS); });
-  if (spawnError) throw new CliError(`${label} 启动失败：${spawnError.code ?? '未知错误'}`);
-  if (exited) throw new CliError(`${label} 启动后立刻退出，退出码 ${exited.code}。详情见日志：${paths.gatewayLog}`);
+  const state = { exit: null, spawnError: null };
+  const exited = new Promise((res) => {
+    child.on('exit', (code, signal) => {
+      state.exit = { code, signal };
+      res(state.exit);
+    });
+    // A spawn that failed emits no exit.
+    child.on('error', (e) => {
+      state.spawnError = e;
+      if (child.pid === undefined) res({ code: null, signal: null, error: e.code ?? 'UNKNOWN' });
+    });
+  });
+  return { child, state, exited };
+}
 
+// The PID record ties the PID to this process by start time and command line. supervisor says who started it:
+// 'systemd' (clo run under the unit), 'foreground' (clo run by hand) or absent (clo start).
+function recordChild(ctx, { child, runtime, port, lookup, supervisor = null }) {
+  const { paths, env } = ctx;
+  const label = RUNTIME_LABEL[runtime];
   // The child we spawned is the process itself: for the Gateway, the env above keeps the host from relaunching.
   // With no PID record, nothing could stop it later. This is the child we just spawned, by its handle.
   // Unref too, or a child that survived the kill would hold this command open until it exits.
@@ -479,7 +510,7 @@ async function spawnRecorded(ctx, { runtime, args, childEnv, port, lookup }) {
     // Off Windows child.kill() sends a signal the bot traps, and it would leave behind whatever the child started.
     if (!IS_WINDOWS) {
       const sent = endSpawnedChild(child, env);
-      child.unref();
+      if (!supervisor) child.unref();
       return sent ? '已结束刚启动的进程。' : `进程 ${child.pid} 可能还在运行，请手动结束。`;
     }
     const ended = child.kill();
@@ -490,17 +521,54 @@ async function spawnRecorded(ctx, { runtime, args, childEnv, port, lookup }) {
   const readable = (i) => Boolean(i?.startTime && i?.commandLine);
   let info = null;
   for (let i = 0; i < START_LOOKUP_TRIES && !readable(info); i += 1) info = lookup(child.pid, env);
-  if (!readable(info)) throw new CliError(`读不到 ${label} 进程信息，无法记录 PID，${endChild()}`);
+  if (!readable(info)) throw transientError(`读不到 ${label} 进程信息，无法记录 PID，${endChild()}`);
+  const record = {
+    pid: child.pid, startTime: info.startTime, commandDigest: digestOf(info.commandLine), port, runtime, startedAt: new Date(ctx.now()).toISOString(),
+    ...(supervisor ? { supervisor, runner: process.pid } : {}),
+  };
   try {
-    writeAtomic(paths.pidFile, `${JSON.stringify({
-      pid: child.pid, startTime: info.startTime, commandDigest: digestOf(info.commandLine), port, runtime, startedAt: new Date(ctx.now()).toISOString(),
-    }, null, 2)}\n`);
+    writeAtomic(paths.pidFile, `${JSON.stringify(record, null, 2)}\n`);
   } catch (e) {
-    throw new CliError(`写不进 PID 文件（${e.code ?? '未知错误'}），${endChild()}`);
+    throw transientError(`写不进 PID 文件（${e.code ?? '未知错误'}），${endChild()}`);
   }
-  child.unref();
   ctx.log('gateway_started', { count: child.pid, kind: runtime });
+  return record;
+}
+
+// clo start: the child is left running on its own. foreground (clo run): the caller waits for it, so it is not unref'd;
+// an exit inside the watch comes back as earlyExit with no record written, and the caller passes its code on.
+async function spawnRecorded(ctx, { runtime, args, childEnv, port, lookup, foreground = false, supervisor = null }) {
+  const { paths } = ctx;
+  const label = RUNTIME_LABEL[runtime];
+  const { child, state, exited } = spawnChild(ctx, { args, childEnv });
+  await Promise.race([exited, new Promise((r) => { setTimeout(r, EARLY_EXIT_WATCH_MS); })]);
+  if (state.spawnError && child.pid === undefined) throw new CliError(`${label} 启动失败：${state.spawnError.code ?? '未知错误'}`);
+  if (state.exit && foreground) return { child, pid: child.pid, earlyExit: state.exit, exited };
+  if (state.spawnError) throw new CliError(`${label} 启动失败：${state.spawnError.code ?? '未知错误'}`);
+  if (state.exit) throw new CliError(`${label} 启动后立刻退出，退出码 ${state.exit.code}。详情见日志：${paths.gatewayLog}`);
+  let record;
+  try {
+    record = recordChild(ctx, { child, runtime, port, lookup, supervisor: foreground ? (supervisor ?? 'foreground') : null });
+  } catch (e) {
+    // The child was ended above; a foreground caller still waits for it to be reaped.
+    if (foreground) await exited;
+    throw e;
+  }
+  if (foreground) return { child, pid: child.pid, record, exited };
+  child.unref();
   return { pid: child.pid, port, runtime };
+}
+
+// A process that is gone no longer holds the account: connected goes false, the heartbeat goes, and a consumer lease
+// naming that PID (a bot killed hard leaves it) is released. A lease naming any other process is left alone.
+export function noteBotDown(ctx, stoppedPid = null) {
+  if (!existsSync(ctx.paths.db)) return;
+  withStore(ctx, (store) => {
+    store.setControl('connected', 'false', 'cli');
+    // A heartbeat only says something while the Gateway runs. A leftover one would read as fresh for a while.
+    store.delControl('heartbeat_at');
+    if (stoppedPid !== null) releaseLeaseOfPid({ store, pid: stoppedPid });
+  });
 }
 
 const sleepSync = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
@@ -538,9 +606,9 @@ export function inspectStartLock(ctx, { lookup = lookupProcess } = {}) {
 }
 
 function startLockBusyError(file, seen) {
-  if (seen.cause === 'running') return new CliError(`另一个 clo start 正在运行（进程 ${seen.record.pid}），等它结束再试。`);
-  if (seen.cause === 'lookup_failed') return new CliError(`查不到持有启动锁的进程 ${seen.record.pid} 的状态，它可能还在运行。启动锁保留，请稍后再试。`);
-  return new CliError(`启动锁读不出内容，可能有另一个 clo start 正在运行。如果确认没有，删除 ${file} 后再试。`);
+  if (seen.cause === 'running') return transientError(`另一个 clo start 正在运行（进程 ${seen.record.pid}），等它结束再试。`);
+  if (seen.cause === 'lookup_failed') return transientError(`查不到持有启动锁的进程 ${seen.record.pid} 的状态，它可能还在运行。启动锁保留，请稍后再试。`);
+  return transientError(`启动锁读不出内容，可能有另一个 clo start 正在运行。如果确认没有，删除 ${file} 后再试。`);
 }
 
 // Two starts can both judge one lock stale. Removal happens under a guard and only if the file still holds the text
@@ -593,7 +661,7 @@ function acquireStartLock(ctx, lookup) {
     closeSync(fd);
     return text;
   }
-  throw new CliError(`拿不到启动锁。如果确认没有 clo start 在运行，删除 ${file} 和 ${file}.reclaim 后再试。`);
+  throw transientError(`拿不到启动锁。如果确认没有 clo start 在运行，删除 ${file} 和 ${file}.reclaim 后再试。`);
 }
 
 // Runs fn while this process alone holds the project's start lock, and returns what fn returns.

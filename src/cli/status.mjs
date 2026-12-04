@@ -33,6 +33,8 @@ export function collectStatus(ctx) {
     // What the next start runs, and what the PID record says is running. They differ until a stop and a start.
     runtime: cfg ? runtimeOf(cfg) : runtimeOf(effective),
     pidRuntime: gateway.record ? recordRuntime(gateway.record) : null,
+    // 'systemd' or 'foreground' for a bot started by clo run, null for clo start.
+    supervisor: gateway.record?.supervisor ?? null,
     qqEnabled: cfg?.qq?.enabled ?? false,
     appIdMasked: cfg?.qq?.appId ? maskId(cfg.qq.appId) : null,
     identityConfirmed: Boolean(cfg?.qq?.appId) && cfg?.acks?.identityConfirmedAppId === cfg?.qq?.appId,
@@ -109,7 +111,8 @@ export function formatStatus(s) {
   lines.push(`D3：${s.d3Recorded ? '已记录' : '未记录，live 会被拒绝'}`);
   const pidText = { none: '没有 PID 文件', gone: '记录的进程已不在', mismatch: 'PID 已被其他进程占用', unknown: '查不到进程状态，可能还在运行', running: `进程 ${s.pid} 在运行` }[s.pidState];
   const label = RUNTIME_LABEL[s.pidRuntime ?? s.runtime] ?? 'Gateway';
-  lines.push(`${label}：${pidText}；心跳新鲜：${yn(s.heartbeatFresh)}；判定存活：${yn(s.alive)}`);
+  const supervised = { systemd: '（由 systemd 管理，用 systemctl --user stop clo-qq 停止）', foreground: '（clo run 在前台运行）' }[s.supervisor] ?? '';
+  lines.push(`${label}：${pidText}${s.pidState === 'running' ? supervised : ''}；心跳新鲜：${yn(s.heartbeatFresh)}；判定存活：${yn(s.alive)}`);
   const p = s.provider;
   // Shown once a providers block exists, or whenever the provider is not the implicit OpenRouter one.
   if (p && !p.implicit) {

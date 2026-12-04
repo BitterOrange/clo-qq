@@ -10,8 +10,9 @@ import { extractPolicySection } from '../clo-plugin/lib/core/render.js';
 import { CHILD_KEY, MODEL_ID_RULES } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_OFF, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
-import { isTestMode, lockMatches, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
+import { isTestMode, launcherOf, lockMatches, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureGatewayEnvClean, ensureOwnEnvClean, forbiddenOwnArgs, gatewayEnvForCheck, hostCliEnv, inspectArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
+import { layoutOf, NODE_ENGINES, nodeInEngines } from './layout.mjs';
 import { IS_WINDOWS, sameBinary } from './platform.mjs';
 
 const FORBIDDEN = ['@tencent-connect/openclaw-qqbot', '@openclaw/qqbot', '@agent-wechat/agent-wechat', '@tencent-weixin/openclaw-weixin'];
@@ -127,10 +128,14 @@ export function runDoctor(ctx, { level = FULL_LEVEL, run = spawnSync, packageRoo
   });
   // The runtime the next start runs. An unreadable config already fails config_valid; the default is then checked.
   const runtime = runtimeOf(cfg);
-  const host = runtime === 'openclaw';
+  // The server layout ships no host: own only, the system Node, no CLAUDE.md, tests or .gitignore. A host runtime there
+  // fails server_runtime, and none of the host checks run (they would need files the release does not have).
+  const server = layoutOf(paths.repoRoot, env) === 'server';
+  const host = runtime === 'openclaw' && !server;
   // The model API provider config.json runs on. Without a readable config it is the implicit OpenRouter entry.
   const provider = cfg ? providerOfConfig(cfg) : providerOfConfig({});
   const kind = provider?.kind ?? null;
+  if (server) attempt('server_runtime', () => runtime === 'own' || '服务器版只支持 own 运行时：config.json 的 "runtime" 要写 "own"');
   // The own runtime has no host config, so nothing below may need openclaw.json, and none of the host checks run.
   if (host) {
     attempt('openclaw_json', () => {
@@ -144,7 +149,7 @@ export function runDoctor(ctx, { level = FULL_LEVEL, run = spawnSync, packageRoo
   const bothCfg = (fn) => (!onDisk ? '没有 openclaw.json，先运行 clo apply' : fn());
 
   attempt('forbidden_plugins', () => {
-    const roots = packageRoots ?? [paths.repoRoot, join(paths.repoRoot, '.runtime', 'pkg')];
+    const roots = packageRoots ?? (server ? [paths.repoRoot] : [paths.repoRoot, join(paths.repoRoot, '.runtime', 'pkg')]);
     const found = FORBIDDEN.filter((n) => roots.some((r) => existsSync(join(r, 'node_modules', ...n.split('/')))));
     for (const dir of [join(paths.stateDir, 'extensions'), join(paths.home, '.openclaw', 'extensions')]) {
       if (existsSync(dir)) found.push(...readdirSync(dir).filter((n) => FORBIDDEN_DIR.test(n)));
@@ -163,7 +168,8 @@ export function runDoctor(ctx, { level = FULL_LEVEL, run = spawnSync, packageRoo
     const pkgRoot = packageRoots?.[1] ?? join(paths.repoRoot, '.runtime', 'pkg');
     const sdkRoot = packageRoots?.[0] ?? paths.repoRoot;
     const bad = [];
-    if (process.versions.node !== lock.node?.version) bad.push('node');
+    // The server runs on the system Node within the engines range, not on the locked private one.
+    if (server ? !nodeInEngines(process.versions.node) : process.versions.node !== lock.node?.version) bad.push('node');
     // The own runtime runs on the locked Node and the SDK only. The host packages are checked while they can run.
     const packages = [['@tencent-connect/qqbot-nodejs', sdkRoot, repoLock], ...(host ? HOST_PACKAGES.map((n) => [n, pkgRoot, runtimeLock]) : [])];
     for (const [name, root, file] of packages) {
@@ -173,7 +179,8 @@ export function runDoctor(ctx, { level = FULL_LEVEL, run = spawnSync, packageRoo
     return bad.length ? `与锁定版本不符：${bad.join('、')}` : true;
   });
 
-  attempt('private_node', () => {
+  if (server) attempt('node_engines', () => nodeInEngines(process.versions.node) || `Node ${process.versions.node} 不在 ${NODE_ENGINES} 之内`);
+  else attempt('private_node', () => {
     // Off Windows paths are case-sensitive and the running binary's path is already resolved, so real paths are compared.
     if (!IS_WINDOWS) return sameBinary(privateNode(paths), process.execPath) || '没有用项目私有 Node 运行';
     const want = resolve(privateNode(paths)).toLowerCase();
@@ -253,7 +260,8 @@ export function runDoctor(ctx, { level = FULL_LEVEL, run = spawnSync, packageRoo
       return s.ok || `system-prompt.md 的策略标记：${s.reason}`;
     });
   }
-  attempt('claude_md_baseline', () => {
+  // Not shipped in a release; the repository checks it.
+  if (!server) attempt('claude_md_baseline', () => {
     const bytes = readFileSync(join(paths.repoRoot, 'CLAUDE.md'));
     const start = bytes.indexOf(Buffer.from('### 7.1 '));
     const end = bytes.indexOf(Buffer.from('### 7.6 '));
@@ -379,15 +387,20 @@ export function runDoctor(ctx, { level = FULL_LEVEL, run = spawnSync, packageRoo
   const inParent = Object.keys(env).filter((k) => PROXY_KEY.test(k));
   const proxyNotes = [];
   if (inParent.length) proxyNotes.push(`当前 shell 设了代理变量（${inParent.join('、')}），Gateway 环境不会继承，但本机其他工具可能走代理`);
-  if (ctx.envProxy) proxyNotes.push(`这个控制台进程启动时带了 ${ctx.envProxy}，它的联网请求会被拒绝，用 scripts/clo.sh 运行`);
+  if (ctx.envProxy) proxyNotes.push(`这个控制台进程启动时带了 ${ctx.envProxy}，它的联网请求会被拒绝，用 ${launcherOf(server)} 运行`);
   const proxyOk = proxyNotes.length === 0;
   add('parent_proxy', proxyOk, proxyNotes.join('；'), 'warn');
   add('cloud_folder', !CLOUD_DIR.test(paths.repoRoot), CLOUD_DIR.test(paths.repoRoot) ? '项目在云同步目录里，SQLite 和 .env 可能被同步或损坏，建议移走' : '', 'warn');
-  attempt('gitignore', () => {
-    const text = readFileSync(join(paths.repoRoot, '.gitignore'), 'utf8').split(/\r?\n/);
-    const missing = GITIGNORED.filter((g) => !text.includes(g));
-    return missing.length ? `.gitignore 缺少：${missing.join('、')}` : true;
-  }, 'warn');
+  if (!server) {
+    attempt('gitignore', () => {
+      const text = readFileSync(join(paths.repoRoot, '.gitignore'), 'utf8').split(/\r?\n/);
+      const missing = GITIGNORED.filter((g) => !text.includes(g));
+      return missing.length ? `.gitignore 缺少：${missing.join('、')}` : true;
+    }, 'warn');
+  } else {
+    // The release's own files as the release tool listed them. versions.lock.json is left out: clo model lock writes it.
+    attempt('release_manifest', () => releaseManifestProblems(paths.repoRoot), 'warn');
+  }
 
   // Off Windows only: Windows has no mode bits, the folder's ACL decides there. Names are relative to the project.
   if (!IS_WINDOWS && level === FULL_LEVEL) {
@@ -429,7 +442,36 @@ export function runDoctor(ctx, { level = FULL_LEVEL, run = spawnSync, packageRoo
   }
 
   const failed = checks.filter((c) => !c.ok && c.severity === 'error');
-  return { ok: failed.length === 0, level, runtime, testMode: isTestMode(env), checks, failed: failed.map((c) => c.id) };
+  return { ok: failed.length === 0, level, runtime, layout: server ? 'server' : 'dev', testMode: isTestMode(env), checks, failed: failed.map((c) => c.id) };
+}
+
+export const MANIFEST_FILE = 'MANIFEST.sha256';
+const MANIFEST_SKIP = new Set(['versions.lock.json']);
+
+// true, or what differs: files the manifest names that are missing or changed. Names are release-relative paths.
+export function releaseManifestProblems(root) {
+  let text;
+  try {
+    text = readFileSync(join(root, MANIFEST_FILE), 'utf8');
+  } catch {
+    return `没有 ${MANIFEST_FILE}，不是完整的发布目录`;
+  }
+  const bad = [];
+  for (const line of text.split('\n')) {
+    const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
+    if (!m || MANIFEST_SKIP.has(m[2])) continue;
+    const file = resolve(root, m[2]);
+    if (!insideDir(root, file, { caseless: false })) {
+      bad.push(m[2]);
+      continue;
+    }
+    try {
+      if (createHash('sha256').update(readFileSync(file)).digest('hex') !== m[1]) bad.push(m[2]);
+    } catch {
+      bad.push(m[2]);
+    }
+  }
+  return bad.length ? `与发布清单不符：${bad.slice(0, 10).join('、')}${bad.length > 10 ? ` 等 ${bad.length} 个` : ''}` : true;
 }
 
 export function formatDoctor(report) {

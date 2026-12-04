@@ -6,7 +6,7 @@
 
 **下面阶段表里的真实记录来自 Windows 上的 OpenClaw 路线**（配置项 `runtime` 的默认值 `openclaw`）。项目自己的运行时（`runtime: "own"`）已经写好，还不是默认；2026-11-17 在用户的 Ubuntu 机器上，它在测试群里走过 Q3、Q4、Q6、Q7，每种情况只看了一两条消息。它在真实 OpenRouter 上跑过两次付费探测（Q5 探测工具，两个回合，不接 QQ）。见下面“自己的运行时”和 [docs/own-runtime.md](docs/own-runtime.md)。
 
-**模型接口：** 新运行时上可以用 `clo provider use` 从 OpenRouter 换成直连 Anthropic。这条路只有离线测试（mock QQ、mock Anthropic），**真实 Anthropic 上一次都没有跑过**，Anthropic 的付费探测也没有跑过。决定见 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-11-07，Provider）”，用法见 README 的“模型接口”。
+**模型接口：** 新运行时上可以用 `clo provider use` 从 OpenRouter 换成直连 Anthropic。这条路只有离线测试（mock QQ、mock Anthropic），**可洛本身还没有接过真实 Anthropic**。Anthropic 的付费探测第 1 套计划跑通过一次（2026-12-03，一次样本，工具直接发请求，不接 QQ），第 2 套计划（`--plan 2`）只离线做好，没有运行。决定见 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-11-07，Provider）”，用法见 README 的“模型接口”。
 
 第一次提交之前的代码改动没有 git 记录。本文只写结论，这里不声称有完整清单。
 
@@ -29,6 +29,7 @@
 | own 上的联网搜索 | **只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常）**，真实群未做。其余是离线测试（mock QQ、mock 模型、mock 搜索）。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本）。搜索打开时 `clo mode live` 不再一律拒绝（用户 2026-12-02 同意），照常逐项检查 |
 | own 上的第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API） | **未做**。只有离线实现和离线测试（mock Perplexity）：可洛进程没有向 `api.perplexity.ai` 发过请求，也没有在 QQ 上跑过；付费探测（`scripts/perplexity-probe.sh`）跑过一次（2026-12-03，一次样本，每次要 3 条结果，3 次都是 HTTP 200），这个接口打开时 `clo mode live` 拒绝（`search_rules`）。硬上限是用户声明的预付余额（用户说的是 $20，自动充值关闭），程序读不到 |
 | own 上直连 Anthropic | **未做**。只有离线测试（mock Anthropic），可洛本身还没有接过真实 Anthropic。Anthropic 的付费探测（`q5-anthropic.ps1`）跑通过一次（2026-12-03），见下面“付费探测工具”的 Anthropic 版本 |
+| 服务器版（Linux 服务器，systemd 用户服务，系统的 Node 24，只有 own） | **未做**。只做了离线测试（临时 HOME，假的 `systemctl`、`loginctl`、`timedatectl`、`node`），没有在真实服务器上跑过，也没有在 Debian 12 上装过服务。见下面“服务器版” |
 
 ## 在哪里验证过
 
@@ -359,6 +360,19 @@ Linux 上是 `scripts/q5-anthropic.sh`，参数写成 `--approve --max-usd 0.10 
 - **兜底：** Anthropic 没有按 Key 的每日限额。能拦住请求的只有探测工作区的月度花费上限或预付费余额，所以要 `-HardCapAttested`：你声明 `CLO_TEST_ANTHROPIC_API_KEY` 在一个专用的探测工作区里，它的上限或余额不高于你愿意损失的数。程序读不到这个上限。
 - **之后：** 工具不对账。跑完要你自己在 Anthropic 控制台的用量页上对照工具记下的数。结果写到 `captures/q5-anthropic.jsonl`，只有数字和分类，没有提示词、回答、服务方的错误文字和请求编号。
 
+**Anthropic 版本的第 2 套计划（`--plan 2`）：只离线做好，没有运行。** 第 1 套计划量不到的东西由它来量，默认仍是第 1 套，第 1 套的请求体没有变。和第 1 套同样的保护：不带 `--approve` 只打印计划，不读 `.env`、不联网；发之前每个请求体和计划逐字节比对；什么都不重试；只用 `CLO_TEST_ANTHROPIC_API_KEY`；要 `--hard-cap-attested`；结果写到 `captures/q5-anthropic-plan2.jsonl`，只有数字和分类。
+
+```bash
+scripts/q5-anthropic.sh --plan 2                                                # 只看计划，不发请求，不读 .env
+scripts/q5-anthropic.sh --plan 2 --approve --max-usd 0.30 --hard-cap-attested    # 没有运行。金额要你另外确认
+```
+
+Windows 上是 `.\scripts\q5-anthropic.ps1 -Plan 2 -Approve -MaxUsd 0.30 -HardCapAttested`。
+
+- **发什么，按这个顺序：** ① 一次 Haiku 搜索判定（`search_decision`），请求体由判定代码自己生成，带搜索格式（`need_search` 和检索词）和搜索提示词，记格式是否被接受（HTTP 200 就算接受，回答是拒答也一样；400 `invalid_request_error` 算不接受；没有回答或别的错误记为不知道）、回答能不能解析、要不要搜、回来几个检索词，检索词本身不记。这一次是 400 `invalid_request_error` 时记下来，照样发后面两个回合（不算重试）；别的错误都停。② ③ 两次 Opus 回合（`turn_cold`、`turn_warm`，先冷后热），系统文字是 `clo apply` 生成的正式提示词（内容范围、AGENTS、SOUL、IDENTITY），`max_tokens` 是正式的 `claudeModel.maxTokens`（3000），记缓存写入和读取、思考、`stop_reason`、有没有到 `max_tokens`（到了只记下，不停）。
+- **它量不到的：** 带搜索说明或搜索资料的回合（own 运行时里搜索说明只在带搜索资料的回合上作为第二个系统块出现，这两个回合都不带）；正式运行时搜索判定的输入大小（它发的近期消息是空的，正式运行最多发 15 条）。第三个“带搜索资料的回合”没有做：多一个 Opus 回合，界限会到约 $0.40，超过 $0.30。另外，经 OpenRouter 的一次样本里带搜索说明和不带的回合没有共用缓存；这只是一次 OpenRouter 样本，直连 Anthropic 是不是这样不知道。
+- **花多少：** 按价格表算的静态界限是 $0.2695（两个回合各约 $0.134，判定约 $0.0012，都乘了美国区的 1.1 倍），这一套自己的上限是 $0.30，界限超过 $0.30 时计划不成立，工具拒绝，什么都不发、不读 `.env`。余量只有约 $0.03：人设文字再长约 2.7 KB 就会超过。`--max-usd` 要不低于界限。和第 1 套一样，兜底是探测工作区的月度上限或预付余额，程序读不到。
+
 **Perplexity Search API 版本（`scripts/perplexity-probe.sh`，Windows 上 `scripts\perplexity-probe.ps1`）：跑过一次（2026-12-03，一次样本）。** 代码在 `src/tools/perplexity-probe.mjs`。用户在测试机上以 `--max-usd 0.05` 跑了那时的版本（每次要 3 条结果）：3 次 `POST /search` 都是 HTTP 200，各 3 条结果；响应只有 `id` 和 `results`，没有用量或费用字段；本地计数 $0.015，之后控制台余额显示 $19.99（之前 $20.00，只有两位小数，核实不了确切数）。详细数字在 `DECISIONS.md` 的“平台实测得到的事实”。现在的版本每次要 5 条，和机器人一样，还没有跑过。再跑金额要你另外确认。
 
 ```bash
@@ -390,12 +404,39 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 | 第二个搜索接口 | `perplexity-search`：直连 Perplexity 的 Search API，用 `clo search enable --provider perplexity-search` 换（算一次模型变更）。**只离线实现，可洛进程没有用它发过真实请求，打开时不能 live；付费探测跑过一次（2026-12-03，一次样本）。** 硬上限靠 `clo ack search-cap` 声明的预付余额，搜索花费只是本地计数，没法对账。`openrouter-sonar` 留着作回退 |
 | `/stop` 同一秒的消息 | own 下跳过，不调模型，不发失败句，不预留（带危险词的除外）。openclaw 下的情况见“还没解决，要部署者决定”里 `/stop` 那一条。切换时要在 README 里改写这一条 |
 
+## 服务器版（只做了离线测试）
+
+**没有在真实服务器上跑过。** 用户定的：Debian 12，systemd 的用户级服务（`systemctl --user`），系统自己的 Node（`>=24.22.1 <25`），只有 own 运行时，服务由用户自己装（`DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”）。开发时选的做法在 `DECISIONS.md` 的“开发时定的，用户还没有确认（2026-12-03，服务器版）”，合同在 [docs/server-layout.md](docs/server-layout.md)（英文）。
+
+步骤（详细说明见 README 的“在 Linux 服务器上运行”）：
+
+1. 你自己装 Node 24。下面都用一个普通用户做，不是 root（`clo install`、`clo uninstall` 以 root 运行会拒绝）；只有 root 时先建一个普通用户，解开、`npm ci`、写 `.env` 和 `config.json` 都用它。
+2. 开发机上 `bash scripts/release-server.sh`（只在 Linux 上，要 GNU tar），把 `dist/` 里的压缩包和 `.sha256` 拷到服务器，`sha256sum -c` 核对后解开。
+3. 发布目录里 `npm ci --omit=dev --ignore-scripts`。
+4. `cp -n .env.example .env && chmod 600 .env` 后填写；`config.json` 同样复制后改。
+5. `bin/clo apply`，`bin/clo doctor`。
+6. 用这个用户直接 SSH 登录，`bin/clo install`（加 `--start` 同时启动）。
+7. 你自己运行一次 `sudo loginctl enable-linger <用户>`。不开时，最后一个登录会话结束服务就停，开机也不启动。
+8. 查看：`systemctl --user status clo-qq`、`journalctl --user -u clo-qq`、`bin/clo status`；可洛进程的日志在 `.runtime/logs/`。
+9. 停止：`systemctl --user stop clo-qq`（systemd 管着时 `bin/clo stop` 拒绝）。4914、4915 之后：`bin/clo ack terminal`，再 `systemctl --user start clo-qq`。停在失败状态时查清原因后 `systemctl --user reset-failed clo-qq` 再启动。单元文件里记着运行 `clo install` 的 Node 的实际路径，Node 换了位置后要先重新运行 `bin/clo install`，再 reset-failed 和启动。
+10. 升级：停服务，解开新版本，从旧目录 `cp -a` 复制 `.runtime/`、`.env`、`config.json`，新目录里 `bin/clo apply`、`bin/clo doctor`、`bin/clo install --move`。卸载：`bin/clo uninstall`。
+
+| 项目 | 状态 |
+|---|---|
+| 打包（`scripts/release-server.sh`） | 只在离线测试里验证过：只带 own 运行时要的文件和 `MANIFEST.sha256`，不带 `tests/`、`docs/`、`runtime-lock/`、`.env`、`.runtime/`、`captures/`、`node_modules/`；两次打包结果相同。Windows 上不支持打包 |
+| `bin/clo` 和 Node 版本 | 离线测试里用假的 `node`：范围外、找不到、读不出版本都退出码 78 |
+| `clo run`、退出码 | 离线测试里用假的可洛进程。退出码表和 `RestartPreventExitStatus` 见 `docs/server-layout.md` |
+| `clo install`、`clo uninstall` | 离线测试里用临时 HOME 和假的 `systemctl`、`loginctl`，从不运行 sudo |
+| systemd 本身的行为 | **没有试过**，来自文档和源码：用户单元不能排在系统的时钟同步和网络之后，所以 `clo run` 启动前自己最多等 120 秒时钟同步；`clo run` 自己死掉时可洛进程会被立刻强杀 |
+| `npm ci --omit=dev --ignore-scripts` | 没有在服务器上跑过 |
+
 ## 测试结果
 
 全部离线，私有 Node，测试不读真实 `.env`。这证明接线，不证明平台行为。
 
 | 记录 | 结果 |
 |---|---|
+| 服务器版和第 2 套探测计划加的测试 | `tests/unit/server-layout.test.mjs`、`server-launcher.test.mjs`、`cli-run.test.mjs`、`service-install.test.mjs`、`release-server.test.mjs`，以及 `q5-anthropic.test.mjs` 里第 2 套计划的测试。都是离线的，假的 `systemctl`、`loginctl`、`timedatectl`、`node` 和 mock fetch，不连任何服务 |
 | 单元和接缝，最近一次记录 | 59 个文件，1257 项，0 失败，0 跳过 |
 | e2e，最近一次记录（26 个文件，4 路并发） | 214 通过，3 失败，都在 `qq-lifecycle` 的 `running account`（插件配置切换、`plugins reload` 超时）。`qq-lifecycle` 单独重跑 17 项全过。原因没有查实，也没有在改动前的代码上对比同样的并发 |
 | e2e 串行全量，有记录的一次 | 23 个文件，194 项，0 失败，约 88 分钟 |

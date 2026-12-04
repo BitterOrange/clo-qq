@@ -163,7 +163,7 @@ for (const text of ORDINARY) {
 }
 
 test('every line of the policy-ok fixture survives the guard unchanged', () => {
-  const lines = readFileSync(join(ROOT, 'tests', 'fixtures', 'policy-ok.zh.txt'), 'utf8').split(/\r?\n/).filter(Boolean);
+  const lines = readFileSync(join(ROOT, 'policy', 'self-test-ok.zh.txt'), 'utf8').split(/\r?\n/).filter(Boolean);
   assert.ok(lines.length > 10);
   for (const line of lines) assert.equal(guardUrls(line, []), line);
 });

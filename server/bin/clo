@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Server launcher: runs src/cli/clo.mjs on the system Node (or CLO_NODE), only inside the engines range >=24.22.1 <25.
+# No set -e: every failure is handled and exits 78, which the systemd unit never restarts (RestartPreventExitStatus).
+# A missing node must not give 127 and a failing node -e must not give 1, since both would be restarted.
+# It installs nothing. The messages are Chinese, written as UTF-8 byte escapes so this file stays ASCII.
+set -uo pipefail
+
+MSG_NO_MARKER='\xE8\xBF\x99\xE9\x87\x8C\xE4\xB8\x8D\xE6\x98\xAF\xE6\x9C\x8D\xE5\x8A\xA1\xE5\x99\xA8\xE7\x89\x88\xE7\x9A\x84\xE5\x8F\x91\xE5\xB8\x83\xE7\x9B\xAE\xE5\xBD\x95\xEF\xBC\x88\xE6\xB2\xA1\xE6\x9C\x89 clo-server.json\xEF\xBC\x89\xE3\x80\x82\xE5\xBC\x80\xE5\x8F\x91\xE7\x9B\xAE\xE5\xBD\x95\xE8\xAF\xB7\xE7\x94\xA8 scripts/clo.sh\xE3\x80\x82'
+MSG_NO_NODE='\xE6\x89\xBE\xE4\xB8\x8D\xE5\x88\xB0 Node\xE3\x80\x82\xE6\x9C\x8D\xE5\x8A\xA1\xE5\x99\xA8\xE7\x89\x88\xE7\x94\xA8\xE7\xB3\xBB\xE7\xBB\x9F\xE7\x9A\x84 Node\xEF\xBC\x8C\xE8\xAF\xB7\xE5\x85\x88\xE8\xA3\x85\xE5\xA5\xBD Node 24\xEF\xBC\x88>=24.22.1 <25\xEF\xBC\x89\xEF\xBC\x8C\xE6\x88\x96\xE7\x94\xA8 CLO_NODE \xE6\x8C\x87\xE6\x98\x8E\xE8\xB7\xAF\xE5\xBE\x84\xE3\x80\x82'
+MSG_NO_VERSION='\xE8\xAF\xBB\xE4\xB8\x8D\xE5\x87\xBA Node \xE7\x9A\x84\xE7\x89\x88\xE6\x9C\xAC\xE3\x80\x82\xE6\x9C\x8D\xE5\x8A\xA1\xE5\x99\xA8\xE7\x89\x88\xE7\x94\xA8\xE7\xB3\xBB\xE7\xBB\x9F\xE7\x9A\x84 Node\xEF\xBC\x8C\xE8\xAF\xB7\xE5\x85\x88\xE8\xA3\x85\xE5\xA5\xBD Node 24\xEF\xBC\x88>=24.22.1 <25\xEF\xBC\x89\xE3\x80\x82'
+MSG_RANGE_HEAD='\xE9\x9C\x80\xE8\xA6\x81 Node 24\xEF\xBC\x88>=24.22.1 <25\xEF\xBC\x89\xEF\xBC\x8C\xE7\x8E\xB0\xE5\x9C\xA8\xE6\x98\xAF '
+MSG_RANGE_TAIL='\xE3\x80\x82\xE6\x9C\x8D\xE5\x8A\xA1\xE5\x99\xA8\xE7\x89\x88\xE7\x94\xA8\xE7\xB3\xBB\xE7\xBB\x9F\xE7\x9A\x84 Node\xEF\xBC\x8C\xE8\xAF\xB7\xE5\x85\x88\xE8\xA3\x85\xE5\xA5\xBD Node 24\xE3\x80\x82'
+say() { printf '%b\n' "$*" >&2; }
+
+here="${BASH_SOURCE[0]%/*}"
+[ "$here" = "${BASH_SOURCE[0]}" ] && here=.
+root="$(CDPATH='' cd -P -- "$here/.." 2>/dev/null && pwd -P)" || { say "$MSG_NO_MARKER"; exit 78; }
+[ -f "$root/clo-server.json" ] || { say "$MSG_NO_MARKER"; exit 78; }
+
+# No proxy and no Node options, as scripts/_env.sh. And no test hook: CLO_TEST_ROOT alone would let CLO_TEST_BOT_ENTRY
+# name any bot entry, and a user manager can inherit variables from environment.d or systemctl --user set-environment.
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy NPM_CONFIG_PROXY NPM_CONFIG_HTTPS_PROXY NODE_USE_ENV_PROXY NODE_OPTIONS
+for v in $(compgen -v); do
+  case "$v" in
+    CLO_TEST_*|CLO_Q5_*|CLO_NET_GUARD_LOG) unset "$v" ;;
+  esac
+done
+
+node="${CLO_NODE:-$(command -v node 2>/dev/null)}"
+if [ -z "$node" ] || [ ! -x "$node" ] || [ -d "$node" ]; then say "$MSG_NO_NODE"; exit 78; fi
+version="$("$node" -e 'process.stdout.write(process.versions.node)' 2>/dev/null)" || { say "$MSG_NO_VERSION"; exit 78; }
+
+# The same rule as nodeInEngines in src/cli/layout.mjs: strict x.y.z, major 24, at least 24.22.1.
+ok=0
+if [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+  major=$((10#${BASH_REMATCH[1]})); minor=$((10#${BASH_REMATCH[2]})); patch=$((10#${BASH_REMATCH[3]}))
+  if [ "$major" -eq 24 ] && { [ "$minor" -gt 22 ] || { [ "$minor" -eq 22 ] && [ "$patch" -ge 1 ]; }; }; then ok=1; fi
+fi
+# Only version characters reach the message, and no external tool is needed for that.
+shown="${version//[^0-9A-Za-z.+-]/}"
+if [ "$ok" -ne 1 ]; then say "$MSG_RANGE_HEAD${shown:0:40}$MSG_RANGE_TAIL"; exit 78; fi
+
+exec "$node" --disable-warning=ExperimentalWarning "$root/src/cli/clo.mjs" "$@"

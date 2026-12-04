@@ -185,6 +185,17 @@ export function buildSearchRequest(eff, prompt, args) {
   return requestOf(openrouterAdapter, eff, prompt, args, SEARCH_SCHEMA);
 }
 
+// The body any adapter builds for a decision, with or without search, for the Anthropic probe: the same code as the
+// decider, not a copy.
+export function buildDecisionBody(adapter, eff, prompt, args, { search = false } = {}) {
+  return requestOf(adapter, eff, prompt, args, search ? SEARCH_SCHEMA : DECISION_SCHEMA);
+}
+
+// The search prompt as the decider reads it: the base prompt, then the addendum beside it.
+export function readSearchPrompt(promptFile, addendumFile = join(dirname(promptFile), SEARCH_ADDENDUM_FILE)) {
+  return searchPrompt(readFileSync(promptFile, 'utf8'), readFileSync(addendumFile, 'utf8'));
+}
+
 const costMicros = (usage) => {
   const cost = usage?.costUsd;
   return typeof cost === 'number' && Number.isFinite(cost) && cost > 0 ? Math.ceil(cost * 1e6) : null;
@@ -211,15 +222,15 @@ export function createDecider({ client = null, fetch = globalThis.fetch, getKey,
   const chat = client ?? createOpenRouterClient({ fetch, getKey, getBaseUrl: () => getEffective()?.openrouter?.baseUrl, log, now });
   const adapter = chat.adapter ?? openrouterAdapter;
   let prompt = null;
-  let addendum = null;
+  let withSearch = null;
   const loadPrompt = (eff) => {
     prompt ??= readFileSync(promptFile ?? eff.paths.decisionPromptFile, 'utf8');
     return prompt;
   };
+  // undefined leaves readSearchPrompt's default: the addendum beside the base prompt.
   const loadSearchPrompt = (eff) => {
-    const base = loadPrompt(eff);
-    addendum ??= readFileSync(searchAddendumFile ?? join(dirname(promptFile ?? eff.paths.decisionPromptFile), SEARCH_ADDENDUM_FILE), 'utf8');
-    return searchPrompt(base, addendum);
+    withSearch ??= readSearchPrompt(promptFile ?? eff.paths.decisionPromptFile, searchAddendumFile ?? undefined);
+    return withSearch;
   };
 
   // search: true asks with the search schema and prompt (own runtime, search on in the group). Left out or false, the

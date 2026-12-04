@@ -472,6 +472,41 @@
 | 实现状态（2026-12-03，搜索直连） | **只离线实现，live 拒绝，探测跑过一次。** 搜索接口 `perplexity-search` 写好了（`docs/search-contract.md` 第 11 节），只在模拟的 Perplexity 上测过，机器人没有用它向 `api.perplexity.ai` 发过请求，也没有在 QQ 上跑过。它的“规则已记录”标记是 false，所以它打开时 `clo mode live` 拒绝（`search_rules`），等用户决定之后再改。探测工具 `scripts/perplexity-probe.sh` 带 `--approve` 跑过一次（2026-12-03，上限 $0.05，一次样本，每次要 3 条结果，结果见“平台实测得到的事实”）；现在的版本每次要 5 条，和机器人一样，还没有跑过。`openrouter-sonar` 留着作回退，请求体、Key、限额检查和对账都没有变。对 Perplexity 的了解除了这一次探测，都来自 2026-12-03 读的文档 |
 | 开发时定的，用户还没有确认（搜索直连） | ① 文档说 400、401、429 不收费，账本照样按 $0.005 计入（程序核实不了账单，现有代码只在确认没发出去时才释放预留），会多算。② `clo search disable` 没有改：live 下照样能关，不清除任何东西；用户说“换搜索接口算一次模型变更”时把关掉也算在内，现在的做法是下一次打开另一个接口时才拒绝和清理。③ 余额用完按文档是 402，真实的状态码没有见过，401、403 另记成 `key_rejected`，都由 owner 解除。④ 摘录是网页原文，命中本地规则时整次搜索按“不查”处理，可能比 Sonar 的汇总更常发生，探测会数。⑤ 声明的余额是声明当天的数，充值之后不会自动更新。⑥ 结果和问题有没有关系，程序不检查；探测里无意义的词也返回了 3 条，所以几乎不会走到“无来源”。只要有结果，回复末尾就加来源行，哪怕回复说没查到相关的，那时来源行列出的网站并没有支持回复。改成“回复用了资料才加来源行”要改行为，**这一点待用户决定**；现在只在搜索说明里让模型用不上的不用、都不相关时如实说。⑦ 资料里的日期写明是“发布”还是“更新”：探测里 9 条结果只有 5 条有发布日期，页面更新日期不能当成发布日期。⑧ 每条结果分到的字数：先扣掉分隔符，短的整条保留，省下的分给长的（摘录常有几千字，限额默认 1500 字）。⑨ 在这个接口上，只有读 Key 才能解除的搜索暂停（`key_limit` 等）由 owner 用 `clo budget clear-search-pause` 解除，因为这里从不读 Key；搜索失败按请求实际发往的接口归类，不按回来时配置里写的接口 |
 
+## 用户定的（2026-12-03，服务器版）
+
+用户要把可洛放到一台 Linux 服务器上长期运行。下面是用户的决定，没有加别的。实现到哪一步见下一节最后一行“状态”：**只做了离线测试，没有在真实服务器上跑过。**
+
+| 事项 | 决定 |
+|---|---|
+| 系统 | Linux 服务器，Debian 12，用 systemd |
+| 服务的形式 | **用户级的 systemd 单元**（`systemctl --user`）。要一次 `sudo loginctl enable-linger <用户>`，由用户自己运行；程序只打印这句话，从不运行 sudo |
+| Node | 服务器用系统自己的 Node，版本在 `package.json` 的 engines 范围 `>=24.22.1 <25` 之内。这只对服务器版放宽 `CLAUDE.md` 第 1 节的“不改全局 Node”：开发目录照旧用 `.runtime/node` 里的私有 Node |
+| 运行时 | 服务器版**只支持 own 运行时**，不带 OpenClaw |
+| 谁装服务 | 用户自己装（`clo install`），程序不替用户装 |
+| 之后的顺序 | ① Perplexity 搜索直连和服务器版；② 在服务器上跑一段时间；③ 之后才去掉 OpenClaw，要先有记录下来的决定，并先把要删的清单给用户看；删之前先给当前版本打标签 |
+
+## 开发时定的，用户还没有确认（2026-12-03，服务器版）
+
+做服务器版时开发代理自己选的做法。用户还没有逐条确认。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
+
+| 事项 | 做法 | 说明 |
+|---|---|---|
+| 单元名 | `clo-qq.service`，文件总在 `~/.config/systemd/user/clo-qq.service`（用户实例按这里找；shell 里的 `XDG_CONFIG_HOME` 指向别处时 `clo install`、`clo uninstall` 拒绝） | 第一行是标记，没有标记的同名文件 `clo install` 不动 |
+| 前台入口 | 新命令 `clo run`：做 `clo start` 做的检查，然后在前台等可洛进程，照样写项目的 PID 文件，`clo status` 照常能用。单元的 `ExecStart` 是 `<目录>/bin/clo run --supervised-by clo-qq.service` | 带这个参数、但进程不在 `clo-qq.service` 的 cgroup 里时拒绝（退出码 78） |
+| 退出码和重启 | `Restart=on-failure`，`RestartSec=30`，10 分钟内最多 5 次（`StartLimitBurst=5`）。不重启的退出码（`RestartPreventExitStatus`）：2（配置）、3（拒绝启动，包括 `lease_lost`）、4（QQ 关闭码 4914、4915）、78（启动前确定的拒绝）、79（当天的启动次数用完）。会重启的：5、70（可洛进程的连接失败和崩溃）、71（`clo run` 自己的意外错误）、72（可洛进程被不是 `clo run` 发的信号杀掉）、75（启动前暂时的拒绝，比如启动锁被占、连接租约还新鲜、查不到进程状态） | 75 和 78 分开，是因为暂时的拒绝过一会儿可能自己消失，确定的拒绝不会。3 故意不重启：`lease_lost` 的进程不能自己回来 |
+| 每天的启动次数 | `clo run` 每次启动可洛进程前，从可洛进程重建连接用的同一个计数（`conn_restart:<UTC 日期>`，每天 100 次）里取一次，用完就告警（`process_start_cap`）、退出码 79。`clo start` 不取 | 这样进程启动加连接重建一起不超过 `CLAUDE.md` 第 8.3 节的“每天重建连接最多 100 次”。可洛进程自己在进程内重试 `bot.start` 时不取这个计数，这一点以前就是这样，没有改 |
+| systemd 管着时的 `clo stop` | 拒绝，打印“由 systemd 用户服务管理，用 systemctl --user stop clo-qq 停止。没有动任何进程。”，退出码 1。不发信号，也不写停止请求 | `clo stop` 的强杀会让 systemd 当成失败去重启；停止请求让进程以 0 退出，systemd 会当成正常结束，下次开机又起来。其他写“先 clo stop”的提示在 systemd 管着时改写成 `systemctl --user stop clo-qq` |
+| 只装一个目录 | 装着的单元固定一个发布目录。别的目录的 `clo start`、`clo run`、`clo install` 在这个单元在运行（或查不到状态）时拒绝。升级的顺序：`systemctl --user stop clo-qq`；解开新版本；从旧目录用 `cp -a` 复制 `.runtime/`、`.env`、`config.json`；`bin/clo apply`、`bin/clo doctor`；在新目录 `bin/clo install --move`。`--move` 在新目录没有 `.runtime/clo/clo.db`、`.env`、`config.json` 时拒绝 | 账本、去重、预算计数和 4914/4915 的锁住状态都在各自目录的 `.runtime/` 里。新目录用空的 `.runtime/` 会把这些都清掉，4914/4915 之后会被重新连上。没装单元时手动在发布目录里 `clo start` 不受这个保护，和开发目录一样 |
+| 时钟 | 用户级单元不能排在系统的 `time-sync.target` 之后（systemd 文档，没有在 Debian 12 上试过），所以 `clo run` 启动前自己等：`timedatectl show --property=NTPSynchronized --value`，每 5 秒查一次，最多等 120 秒；读不到就不等，等满 120 秒仍没同步就告警（日志 `clock_unsynced`）然后照常启动 | 没装 systemd-timesyncd 也没装 chrony 时它一直是 `no`，每次启动都等满 120 秒。用 chrony 时要它维护内核的同步标志才会读到 `yes`，没有核对过 |
+| 网络 | 不排在网络之后，也不等网络 | 没有网络时可洛进程不退出，在进程内按 5、15、30、60 秒退避一直重试，失败 10 次后告警 `connection_failing`。systemd 的重启只管崩溃 |
+| 路径 | 发布目录和 Node 的路径只能有字母、数字和 `. _ / @ + -`，不能有空格、`%`、`$`、`\` | systemd 会展开 `%` 并按空格拆分。不符合时 `clo install` 拒绝 |
+| 日志 | 可洛进程自己的输出照旧写 `.runtime/logs/gateway.log`（0600），不进 journald。journald 只收 `clo run` 的中文状态行 | 离线测试里检查过：在 `config.json` 和 `.env` 里放了假的 ID 和 Key，几种失败路径下 `clo run` 的输出里都没有出现 |
+| `clo run` 死掉时 | `KillMode=mixed`：systemd 只给 `clo run` 发 SIGTERM，`clo run` 转给可洛进程一次。`clo run` 自己崩溃或被内存不足杀掉时，按 systemd 源码的读法，可洛进程会被立刻 SIGKILL，没有优雅停止，可能正在回合中间 | 下次启动时按现有的恢复逻辑处理（未结算的预留、付费暂停、`uncertain` 的发送）。只读过源码，没有试过 |
+| 自检文本挪了位置 | `clo mode live` 的内容策略自检原来读 `tests/fixtures/policy-ok.zh.txt`，服务器版不带 `tests/`，所以挪到 `policy/self-test-ok.zh.txt`，内容没有变 | |
+| 打包 | `scripts/release-server.sh` 只在 Linux 上打包（要 GNU tar），Windows 上不支持。只打包 git 跟踪的文件；`persona/`、`policy/` 里有没跟踪的文件时拒绝，免得把填过的告知或本地改动发出去 | 发布目录里有 `MANIFEST.sha256`（每个文件的 sha256），另有压缩包和它的 `.sha256` |
+| 付费探测第 2 套计划 | `src/tools/q5-anthropic.mjs --plan 2`（包装脚本 `-Plan 2`、`--plan 2`），默认仍是第 1 套，第 1 套的请求体没有变。按顺序发三次：一次 Haiku 搜索判定（用判定代码自己的搜索格式和搜索提示词，看格式是否被接受、回答能不能解析；`lines` 是空的，所以说明不了正式运行时搜索判定的输入大小），然后两次 Opus 回合（先冷后热，系统文字是 `clo apply` 生成的正式提示词，`max_tokens` 用正式的 `claudeModel.maxTokens`，记缓存写入和读取、思考、`stop_reason`、有没有到 `max_tokens`）。这两个回合不带搜索说明和搜索资料，所以量的是不搜索的回合。界限按价格表算 $0.2695，自己的上限 $0.30，超过就不成立。第三个“带搜索资料的回合”没有做：多一个 Opus 回合约 $0.134，合计约 $0.40，超过 $0.30；另外，经 OpenRouter 的一次样本里带搜索说明和不带的回合没有共用缓存，这只是一次 OpenRouter 样本，直连 Anthropic 是不是这样不知道 | **只离线做好，没有运行。** 要跑先要用户同意金额 |
+| 状态 | **只做了离线测试，没有在真实服务器上跑过。** 没有在 Debian 12 上装过服务、跑过 `npm ci --omit=dev --ignore-scripts`；上面写到的 systemd 行为（用户单元不能排在系统单元之后、`RestartPreventExitStatus`、`[Unit]` 里的 `StartLimit*`、`KillMode=mixed`、`NoNewPrivileges`、`UMask`）都来自文档或源码，没有试过 | 离线测试用临时 HOME 和假的 `systemctl`、`loginctl`、`timedatectl`、`node` |
+
 ## 待定（决策点 D）
 
 | 编号 | 问题 | 依据 |

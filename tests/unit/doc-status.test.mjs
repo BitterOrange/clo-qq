@@ -6,7 +6,9 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { DOWN_ALERT_AFTER_MS, PROBE_FAILS_TO_SUSPECT } from '../../src/clo-plugin/lib/channels/qq/connection.js';
 import { buildPlan } from '../../src/tools/q5-probe.mjs';
-import { buildPlan as buildAnthropicPlan } from '../../src/tools/q5-anthropic.mjs';
+import { buildPlan as buildAnthropicPlan, buildPlan2 as buildAnthropicPlan2, PLAN2_CAP_MICROS } from '../../src/tools/q5-anthropic.mjs';
+import { NO_RESTART_EXITS } from '../../src/cli/run.mjs';
+import { UNIT_NAME } from '../../src/cli/service.mjs';
 import { KEY_ENV, PROBE_KEY_ENV, providerRulesRecorded } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { makeRoot, ROOT } from './_cli-helper.mjs';
 
@@ -57,15 +59,26 @@ test('the figures the user agrees to are the ones the plan prints', () => {
   // Each example is checked against the plan of the runtime its line names.
   const ownPlan = buildPlan(ROOT, { runtime: 'own' });
   const anthropicPlan = buildAnthropicPlan(ROOT);
+  const anthropicPlan2 = buildAnthropicPlan2(ROOT);
   let examples = 0;
+  let plan2Examples = 0;
   for (const line of DEPLOYMENT.split('\n')) {
-    for (const m of line.matchAll(/-MaxUsd (\d+\.\d+)/g)) {
-      const bound = /q5-anthropic/.test(line) ? anthropicPlan.totalWorstMicros : /-Runtime own\b/.test(line) ? ownPlan.totalWorstMicros : plan.totalWorstMicros;
+    // --max-usd is checked on the Anthropic probe's lines only: the other tools that take it have bounds of their own.
+    for (const m of line.matchAll(/(?:-MaxUsd|--max-usd) (\d+\.\d+)/g)) {
+      if (m[0].startsWith('--') && !/q5-anthropic/.test(line)) continue;
+      const isPlan2 = /(?:--plan|-Plan) 2\b/.test(line);
+      const bound = /q5-anthropic/.test(line) ? (isPlan2 ? anthropicPlan2 : anthropicPlan).totalWorstMicros : /-Runtime own\b/.test(line) ? ownPlan.totalWorstMicros : plan.totalWorstMicros;
       assert.ok(Number(m[1]) * 1e6 >= bound, `the example ${m[0]} would be refused: ${line.slice(0, 80)}`);
+      if (isPlan2) {
+        assert.ok(Number(m[1]) * 1e6 <= PLAN2_CAP_MICROS, `a plan 2 example above its cap: ${line.slice(0, 80)}`);
+        plan2Examples += 1;
+      }
       examples += 1;
     }
   }
   assert.ok(examples >= 4, 'positive control: the examples of both runtimes and of the Anthropic probe were found');
+  assert.ok(plan2Examples >= 2, 'positive control: the plan 2 examples (sh and ps1) were found and held to plan 2');
+  assert.ok(anthropicPlan2.totalWorstMicros > anthropicPlan.totalWorstMicros, 'positive control: plan 2 is the larger bound, so a plan 1 check would not do');
   const turnRow = `$${(plan.turns.reduce((a, t) => a + t.worstMicros, 0) / 1e6).toFixed(4)}`;
   assert.ok(DEPLOYMENT.includes(turnRow), 'the Gateway row of the table, which moved with the probe text');
 });
@@ -153,7 +166,7 @@ test('the temp-root text says what happens when it cannot be deleted', () => {
 });
 
 // The repo is public. These hold what was decided for the public text.
-const PUBLIC_DOCS = ['README.md', 'DEPLOYMENT.md', 'DECISIONS.md', 'docs/group-chat-design.md', 'docs/q0a-guide.zh.md', 'docs/wiring-trial.md', 'docs/own-runtime.md', 'docs/cost-options.md', 'docs/provider-contract.md', 'docs/search-contract.md'];
+const PUBLIC_DOCS = ['README.md', 'DEPLOYMENT.md', 'DECISIONS.md', 'docs/group-chat-design.md', 'docs/q0a-guide.zh.md', 'docs/wiring-trial.md', 'docs/own-runtime.md', 'docs/cost-options.md', 'docs/provider-contract.md', 'docs/search-contract.md', 'docs/server-layout.md'];
 
 test('public docs do not send a reader to files that are not in the repo, or name private things', () => {
   const documentation = /^(?:127\.0\.0\.1|0\.0\.0\.0|192\.0\.2\.\d+|198\.51\.100\.\d+|203\.0\.113\.\d+)$/;
@@ -1226,4 +1239,70 @@ test('the docs say US-only inference is priced at 1.1x without a pause, as cost.
   const stale = ["| | `'us'` | ×1.1, flag `geo_us` |", '响应显示走了美国区或快速模式，或者这两项读不到时', '响应显示走了美国区（价格 1.1 倍）或快速模式', '价格不在预期（美国区、快速模式，或者这两项读不到）'];
   assert.throws(() => assertGone(`${CLAUDE}\n响应显示走了美国区或快速模式，或者这两项读不到时，按更贵的价格结算，告警并暂停付费。`, stale, 'planted'), /still says/, 'positive control: the old wording is caught');
   for (const name of [...PUBLIC_DOCS, 'CLAUDE.md']) assertGone(read(name), stale, name);
+});
+
+// The server version (the user's decisions of 2026-12-03): built and tested offline only. The docs say so, name the
+// steps the user runs, and carry the unit's figures from the code.
+test('the server version is described as offline only, with the user steps, and the exit codes the unit holds', () => {
+  const DECISIONS = DECISIONS_TEXT();
+  const LAYOUT = read('docs/server-layout.md');
+  assert.equal(UNIT_NAME, 'clo-qq.service');
+  const short = UNIT_NAME.replace(/\.service$/, '');
+  const section = sectionOf(README, '#### 在 Linux 服务器上运行（服务器版，只做了离线测试）', '### 2. 填 `.env`');
+  assert.ok(section.length > 0, 'positive control: README has the server section');
+  for (const item of ['没有在真实服务器上跑过', 'npm ci --omit=dev --ignore-scripts', 'sudo loginctl enable-linger', `journalctl --user -u ${short}`, `systemctl --user stop ${short}`, `systemctl --user reset-failed ${short}`, 'bin/clo install --move', 'bin/clo ack terminal', 'bin/clo uninstall', '`.runtime/` 一定要复制']) {
+    assert.ok(section.includes(item), `README server section has ${item}`);
+  }
+  assert.match(README.slice(0, 3000), /\*\*服务器版（只做了离线测试）：\*\*[^\n]*没有在真实服务器上跑过/, 'the status part says it too');
+  const server = sectionOf(DEPLOYMENT, '## 服务器版（只做了离线测试）', '## 测试结果');
+  assert.ok(server.includes('npm ci --omit=dev --ignore-scripts') && server.includes('sudo loginctl enable-linger'));
+  // clo install refuses root, and the unit pins the Node path it ran under: both are in the user steps.
+  for (const [name, text] of [['README', section], ['DEPLOYMENT', server]]) {
+    assert.ok(text.includes('普通用户') && text.includes('不是 root'), `${name}: the steps say to use a non-root user`);
+    assert.match(text, /Node 换了位置[^\n]*重新运行 `bin\/clo install`/, `${name}: a moved Node needs clo install again`);
+  }
+  assert.match(DEPLOYMENT, /\| 服务器版（[^|]*） \| \*\*未做\*\*。只做了离线测试/);
+  // DECISIONS: the user's section, and the developer's choices apart from it.
+  const decided = sectionOf(DECISIONS, '## 用户定的（2026-12-03，服务器版）', '## 开发时定的，用户还没有确认（2026-12-03，服务器版）');
+  for (const item of ['Debian 12', '`systemctl --user`', 'enable-linger', '`>=24.22.1 <25`', '只支持 own 运行时', '用户自己装', '先把要删的清单给用户看', '先给当前版本打标签']) assert.ok(decided.includes(item), `the decision has ${item}`);
+  const chosen = sectionOf(DECISIONS, '## 开发时定的，用户还没有确认（2026-12-03，服务器版）', '## 待定（决策点 D）');
+  assert.ok(chosen.includes('没有在真实服务器上跑过') && chosen.includes('**只离线做好，没有运行。**'), 'status of the server version and of probe plan 2');
+  // The no-restart codes in the contract are the unit's.
+  assert.deepEqual([...NO_RESTART_EXITS], [2, 3, 4, 78, 79]);
+  const golden = read('tests/fixtures/server/clo-qq.service');
+  assert.ok(golden.includes(`RestartPreventExitStatus=${NO_RESTART_EXITS.join(' ')}\n`), 'positive control: the golden unit holds them');
+  assert.ok(LAYOUT.includes(`RestartPreventExitStatus=${NO_RESTART_EXITS.join(' ')}`) && LAYOUT.includes(`No-restart codes: \`${NO_RESTART_EXITS.join(' ')}\``));
+  const noRows = LAYOUT.split('\n').filter((l) => /^\| \d+ \|.*\| \*\*no\*\* \|$/.test(l)).map((l) => Number(l.split('|')[1]));
+  assert.deepEqual(noRows, [...NO_RESTART_EXITS], 'the exit-code table marks exactly those codes as not restarted');
+  assert.ok(chosen.includes(`2（配置）、3（拒绝启动，包括 \`lease_lost\`）、4（QQ 关闭码 4914、4915）、78（启动前确定的拒绝）、79`));
+  // Nothing claims it ran on a server. Positive control: a planted claim is caught.
+  const ran = ['已完成部署', '已在服务器上运行', '在真实服务器上跑通', '服务器版已上线', 'ran on a real server', 'tested on Debian'];
+  assert.throws(() => assertGone(`${LAYOUT}\nIt ran on a real server.`, ran, 'planted'), /still says/);
+  for (const name of PUBLIC_DOCS) assertGone(read(name), ran, name);
+  // CLAUDE.md names the phrase only to forbid it.
+  assertGone(read('CLAUDE.md'), ran.slice(1), 'CLAUDE.md');
+});
+
+test('probe plan 2 is described as built and not run, with the bound its plan prints', () => {
+  const p2 = buildAnthropicPlan2(ROOT);
+  assert.deepEqual(p2.calls.map((c) => c.id), ['search_decision', 'turn_cold', 'turn_warm']);
+  assert.ok(p2.totalWorstMicros <= PLAN2_CAP_MICROS && p2.totalWorstMicros > 100000, 'positive control: above plan 1 cap, under its own');
+  const bound = `$${(p2.totalWorstMicros / 1e6).toFixed(4)}`;
+  const part = sectionOf(DEPLOYMENT, '**Anthropic 版本的第 2 套计划（`--plan 2`）：只离线做好，没有运行。**', '**Perplexity Search API 版本');
+  assert.ok(part.length > 0, 'positive control: DEPLOYMENT has the plan 2 part');
+  for (const item of [bound, '$0.30', '`search_decision`', '`turn_cold`', '`turn_warm`', '带搜索说明或搜索资料的回合', '近期消息是空的', '约 $0.40', '一次 OpenRouter 样本', 'captures/q5-anthropic-plan2.jsonl']) {
+    assert.ok(part.includes(item), `the plan 2 part has ${item}`);
+  }
+  for (const [name, text] of [['README', README], ['own-runtime', read('docs/own-runtime.md')], ['CLAUDE', read('CLAUDE.md')]]) assert.match(text, /第 2 套[^\n]*只离线做好，没有运行/, name);
+  assert.match(read('docs/provider-contract.md'), /Probe plan 2 \(`--plan 2`, built and tested offline, not run; cap \$0\.30\)/);
+});
+
+test('own-runtime.md lists as unconfirmed only what probe plan 1 did not see', () => {
+  const line = read('docs/own-runtime.md').split('\n').find((l) => l.startsWith('- **没有确认的：**')) ?? '';
+  assert.ok(line.length > 0, 'positive control: the line is there');
+  const pending = line.split('付费探测的第 1 套计划')[0];
+  assert.ok(pending.includes('错误的真实形状') && pending.includes('收不收费'), 'positive control: the open items stay listed');
+  assert.ok(pending.includes('`us`'), 'a US-region answer was never seen');
+  for (const seen of ['Haiku 关闭思考', '地区和速度字段']) assert.ok(!pending.includes(seen), `plan 1 saw it, so it is not pending: ${seen}`);
+  assert.match(line, /第 1 套计划跑通过一次（2026-12-03，一次样本）：Haiku 关闭思考加 effort low 被接受，地区和速度字段有返回/);
 });

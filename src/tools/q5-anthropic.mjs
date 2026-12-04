@@ -22,6 +22,15 @@
 // - Results hold numbers and classifications only, in captures/q5-anthropic.jsonl. No prompt, answer, error message,
 //   request id or stop detail is kept. config.json is neither read nor changed.
 //
+// Plan 2 (--plan 2) measures what plan 1 could not, with the same safeguards and a cap of its own ($0.30):
+// - one Haiku search decision (search schema and search prompt, built by the decider's own code), first: whether the
+//   structured format is accepted and the answer parses. It sends no recent lines, so it says nothing about the input
+//   size of a production search decision;
+// - two Opus turns (cold, then warm) on the production system prompt, built by the code clo apply uses, at the
+//   production claudeModel.maxTokens: cache write and read, thinking, stop_reason, and whether max_tokens is hit. That
+//   is a turn without search: the search notes are only ever a second system block of a turn carrying search
+//   material, and no such turn is sent. A third Opus turn with search material would take the bound to about $0.40.
+//
 // Facts this tool rests on that only the paid run can confirm are marked unverified where they are used.
 // Run through scripts\q5-anthropic.ps1, which uses the private Node.
 import { createHash } from 'node:crypto';
@@ -33,14 +42,19 @@ import { isLoopback } from '../cli/common.mjs';
 import { parseEnvFile } from '../cli/lifecycle.mjs';
 import { IS_WINDOWS, isEntryPath } from '../cli/platform.mjs';
 import { mkdirPrivate, narrowMode, privateAppender } from '../clo-plugin/lib/core/private-fs.js';
-import { resolvePaths } from '../clo-plugin/lib/core/config.js';
-import { buildRequest as buildDecisionRequest, parseAnswer } from '../clo-plugin/lib/core/decision.js';
+import { DECISION_RETENTION_DEFAULTS, resolvePaths } from '../clo-plugin/lib/core/config.js';
+import { checkSentinels, POLICY_V1_SHA256 } from '../clo-plugin/lib/core/contentPolicy.js';
+import { estimateTokens } from '../clo-plugin/lib/core/context.js';
+import {
+  buildDecisionBody, buildRequest as buildDecisionRequest, parseAnswer, readSearchPrompt, SEARCH_ADDENDUM_FILE, shapeCurrentText,
+} from '../clo-plugin/lib/core/decision.js';
 import { checkAnthropicModels, priceBookProblems } from '../clo-plugin/lib/core/models.js';
 import { anthropicAdapter } from '../clo-plugin/lib/core/providers/anthropicAdapter.js';
 import { computeMicros, worstCaseMicros } from '../clo-plugin/lib/core/providers/cost.js';
 import { createChatClient } from '../clo-plugin/lib/core/providers/modelChat.js';
 import { ANTHROPIC_VERSION, DEFAULT_BASE, PROBE_KEY_ENV } from '../clo-plugin/lib/core/providers/registry.js';
-import { renderUserMessage } from '../clo-plugin/lib/core/turn.js';
+import { renderWorkspace } from '../clo-plugin/lib/core/render.js';
+import { renderUserMessage, turnBodyFor } from '../clo-plugin/lib/core/turn.js';
 
 const SELF = fileURLToPath(import.meta.url);
 
@@ -80,11 +94,23 @@ export const FIXED = Object.freeze({
 const SYSTEM_FILE = 'CONTENT-POLICY.md';
 const DECISION_PROMPT_FILE = 'decision-prompt.zh.md';
 // The same retention the decision call uses by default.
-const DECISION_RETENTION = Object.freeze({ decisionLines: 15, decisionLineChars: 200, decisionCurrentChars: 800 });
+export const DECISION_RETENTION = Object.freeze({ decisionLines: 15, decisionLineChars: 200, decisionCurrentChars: 800 });
 // A stand-in label, as the gate would give one. No ID reaches the model.
 const MEMBER_LABEL = 'U1';
 // A fixed moment for the printed preview. The run uses the time it sends at; the stamp has a fixed length.
 const PREVIEW_AT = Date.UTC(2026, 0, 1, 4, 0);
+
+// --- plan 2 ---
+// The amount the user was told plan 2 stops at. The plan refuses to exist above it, whatever cap an option names.
+export const PLAN2_CAP_MICROS = 300000;
+export const PLAN2_RESULT_FILE = join('captures', 'q5-anthropic-plan2.jsonl');
+// The search decision goes first: it is cheap, on another model, so it neither splits the two Opus turns' cache nor
+// goes unmeasured when a turn stops the run.
+export const PLAN2_CALL_IDS = Object.freeze(['search_decision', 'turn_cold', 'turn_warm']);
+// The one text plan 2 adds; the turns reuse FIXED.turns. A question that plainly depends on fresh facts.
+export const FIXED2 = Object.freeze({ searchDecisionText: '这周末上海会下雨吗？' });
+// The files the production system prompt and the search prompt are built from, listed in the printed plan.
+const PLAN2_FILES = Object.freeze(['CONTENT-POLICY.md', 'AGENTS.md', 'SOUL.md', 'IDENTITY.md', DECISION_PROMPT_FILE, SEARCH_ADDENDUM_FILE]);
 const CALL_TIMEOUT_MS = 120000;
 const MODEL_CHECK_TIMEOUT_MS = 15000;
 
@@ -117,6 +143,11 @@ function decisionParts(prompt) {
 // The exact body of a call. adapter is the real one for the plan and the pre-send check; tests pass another to show
 // that a body unlike it never leaves.
 export function callBody(plan, call, at, adapter = anthropicAdapter) {
+  // Plan 2 builds through the bot's own code: the decider's request and the turn runner's body.
+  if (plan.plan === 2) {
+    if (call.role === 'decision') return buildDecisionBody(adapter, plan.eff.decision, plan.texts.decisionPrompt, plan.decision.input, { search: true });
+    return turnBodyFor(adapter, plan.eff.primary, plan.texts.system, turnOf(call.text, at));
+  }
   if (call.role === 'decision') {
     return adapter.decisionBody({ model: plan.decisionId, effort: DECISION_EFFORT, maxTokens: call.maxTokens, system: plan.texts.decisionPrompt, user: plan.decision.user, schema: plan.decision.schema });
   }
@@ -179,15 +210,98 @@ export function buildPlan(repoRoot, { maxTokens = PROBE_MAX_TOKENS, capMicros = 
   });
   plan.totalWorstMicros = plan.calls.reduce((a, c) => a + c.boundMicros, 0);
   plan.totalPreGeoMicros = plan.calls.reduce((a, c) => a + c.preGeoMicros, 0);
-  if (plan.totalWorstMicros > capMicros) {
-    throw new Error(`q5-anthropic: the static bound ${usdText(plan.totalWorstMicros)} is above the agreed ${usdText(capMicros)}`);
-  }
+  if (plan.totalWorstMicros > capMicros) throw boundError(plan.totalWorstMicros, capMicros);
+  plan.plan = 1;
   return plan;
 }
+
+// Carries the figures, so the command line can print the bound it refused.
+function boundError(totalWorstMicros, capMicros) {
+  return Object.assign(new Error(`q5-anthropic: the static bound ${usdText(totalWorstMicros)} is above the agreed ${usdText(capMicros)}`), { totalWorstMicros, capMicros });
+}
+
+const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+// Plan 2. The system prompt is the one clo apply writes for the bot, the search prompt the one the decider reads, the
+// numbers those of config.example.json and of buildEffective. options.maxTokens and options.example exist for tests;
+// capMicros can lower the cap, never raise it above PLAN2_CAP_MICROS.
+export function buildPlan2(repoRoot, { maxTokens, capMicros = PLAN2_CAP_MICROS, example: exampleOver } = {}) {
+  const example = exampleOver ?? JSON.parse(readFileSync(join(repoRoot, 'config.example.json'), 'utf8').replace(/^\uFEFF/, ''));
+  // The pre-send check holds a turn to effort low and the decision to thinking disabled; a plan built on other
+  // values would be refused on every call.
+  if (example.claudeModel?.effort !== PRIMARY_EFFORT) throw new Error(`q5-anthropic: config.example.json claudeModel.effort is not ${PRIMARY_EFFORT}`);
+  if (example.decisionModel?.effort !== DECISION_EFFORT) throw new Error(`q5-anthropic: config.example.json decisionModel.effort is not ${DECISION_EFFORT}`);
+  const primaryMax = maxTokens ?? example.claudeModel.maxTokens;
+  const decisionMax = example.decisionModel.maxTokens;
+  const files = PLAN2_FILES.map((name) => {
+    const text = readFileSync(join(repoRoot, 'persona', name), 'utf8');
+    return { name, bytes: utf8Bytes(text), sha256: sha256(text) };
+  });
+  const version = example.contentPolicy.version;
+  const { systemPrompt } = renderWorkspace(repoRoot, { contentPolicy: { policyFile: join(repoRoot, 'persona', 'CONTENT-POLICY.md'), sha256: POLICY_V1_SHA256, version } });
+  const decisionPrompt = readSearchPrompt(join(repoRoot, 'persona', DECISION_PROMPT_FILE));
+  const eff = {
+    primary: { models: { primary: { id: PRIMARY_ID, effort: example.claudeModel.effort, maxTokens: primaryMax } } },
+    decision: { models: { decision: { id: DECISION_ID, effort: example.decisionModel.effort, maxTokens: decisionMax } }, retention: DECISION_RETENTION_DEFAULTS },
+  };
+  const book = readBook(repoRoot);
+  const plan = {
+    plan: 2,
+    primaryId: PRIMARY_ID,
+    decisionId: DECISION_ID,
+    probeMaxTokens: primaryMax,
+    decisionMaxTokens: decisionMax,
+    contextTokens: example.claudeModel.contextTokens,
+    capMicros: Math.min(capMicros, PLAN2_CAP_MICROS),
+    files,
+    systemSha256: sha256(systemPrompt),
+    systemBytes: utf8Bytes(systemPrompt),
+    book: { checkedOn: book.checkedOn, source: book.source },
+    prices: book.prices,
+    texts: { system: systemPrompt, decisionPrompt },
+    eff,
+  };
+  // The gate's input for a search decision on an @: no recent lines here, the current text shaped as the gate does.
+  const input = { trigger: 'addressed', lines: [], current: { sender: MEMBER_LABEL, text: shapeCurrentText(eff.decision, FIXED2.searchDecisionText) } };
+  plan.decision = { search: true, input };
+  const planned = [
+    { id: 'search_decision', role: 'decision', text: null, maxTokens: decisionMax, overhead: DECISION_OVERHEAD_TOKENS },
+    { id: 'turn_cold', role: 'primary', text: FIXED.turns[0], maxTokens: primaryMax, overhead: TURN_OVERHEAD_TOKENS },
+    { id: 'turn_warm', role: 'primary', text: FIXED.turns[1], maxTokens: primaryMax, overhead: TURN_OVERHEAD_TOKENS },
+  ];
+  plan.calls = planned.map((c) => {
+    const body = callBody(plan, c, PREVIEW_AT);
+    if (c.role === 'primary') {
+      // The checks the turn runner makes before it sends: the policy markers on the very system text, and the high
+      // token estimate within the context limit.
+      const check = checkSentinels(anthropicAdapter.systemTextOf(body), version);
+      if (!check.ok) throw new Error(`q5-anthropic: the system prompt fails the policy markers (${check.reason})`);
+      const estimate = estimateTokens(anthropicAdapter.systemTextOf(body)) + estimateTokens(anthropicAdapter.userTextOf(body));
+      if (estimate > plan.contextTokens) throw new Error('q5-anthropic: the turn is above claudeModel.contextTokens');
+    }
+    const inputTokens = inputBoundTokens(body, c.overhead);
+    return { ...c, body, bodyBytes: utf8Bytes(JSON.stringify(body)), inputTokens, ...boundOf(inputTokens, c.maxTokens, plan.prices[c.role]) };
+  });
+  const [decisionBody] = plan.calls.map((c) => c.body);
+  plan.decision.user = decisionBody.messages[0].content;
+  plan.decision.schema = { schema: decisionBody.output_config.format.schema };
+  plan.totalWorstMicros = plan.calls.reduce((a, c) => a + c.boundMicros, 0);
+  plan.totalPreGeoMicros = plan.calls.reduce((a, c) => a + c.preGeoMicros, 0);
+  if (plan.totalWorstMicros > plan.capMicros) throw boundError(plan.totalWorstMicros, plan.capMicros);
+  return plan;
+}
+
+// A plan counts as plan 2 only by its shape, not by its label: anything else is held to plan 1's cap.
+export const isPlan2 = (plan) => plan?.plan === 2 && isDeepStrictEqual(plan.calls?.map((c) => c.id), [...PLAN2_CALL_IDS]) && plan.decision?.search === true;
+export const agreedCapOf = (plan) => (isPlan2(plan) ? PLAN2_CAP_MICROS : PROBE_CAP_MICROS);
 
 const inputRate = (price) => Math.max(price.inputPerM, price.cacheWritePerM);
 
 export function printPlan(plan, say) {
+  if (plan.plan === 2) {
+    printPlan2(plan, say);
+    return;
+  }
   say('Q5 paid probe for the Anthropic API: plan');
   say(`Models: primary ${plan.primaryId} at effort ${PRIMARY_EFFORT} (no thinking field: Opus 5.5 thinking cannot be turned off), decision ${plan.decisionId} with thinking disabled and effort low (config effort ${DECISION_EFFORT}).`);
   say(`Requests: GET /v1/models/${plan.primaryId} and GET /v1/models/${plan.decisionId} first (they generate no tokens; whether they are charged is not documented), then ${plan.calls.length} POST /v1/messages, one per call, in this order: ${plan.calls.map((c) => c.id).join(', ')}. Nothing is retried, not even a connect failure.`);
@@ -218,6 +332,47 @@ export function printPlan(plan, say) {
   }
   say('--- end of files ---');
   say(`Results go to ${RESULT_FILE.replace(/\\/g, '/')}: numbers and classifications only.`);
+}
+
+function printPlan2(plan, say) {
+  const [decision, cold] = plan.calls;
+  say('Q5 paid probe for the Anthropic API: plan 2');
+  say(`Models: primary ${plan.primaryId} at effort ${PRIMARY_EFFORT} and max_tokens ${plan.probeMaxTokens} (production claudeModel.maxTokens; no thinking field: Opus 5.5 thinking cannot be turned off), decision ${plan.decisionId} with thinking disabled and effort low (config effort ${DECISION_EFFORT}), max_tokens ${plan.decisionMaxTokens}.`);
+  say(`Requests: GET /v1/models/${plan.primaryId} and GET /v1/models/${plan.decisionId} first (they generate no tokens; whether they are charged is not documented), then ${plan.calls.length} POST /v1/messages, one per call, in this order: ${plan.calls.map((c) => c.id).join(', ')}. Nothing is retried, not even a connect failure.`);
+  say(`Host: ${DEFAULT_BASE.anthropic} only. Headers: x-api-key, anthropic-version ${ANTHROPIC_VERSION}, content-type. No beta header, no stream, no fallbacks, no tools, no speed, no inference_geo.`);
+  say('');
+  say('What it measures:');
+  say(`  ${decision.id}: one search decision with the search schema and the search prompt, built by the decider's own code. Recorded: whether the format is accepted (yes on HTTP 200 whatever the answer, no on a 400 invalid_request_error, unknown otherwise), whether the answer parses, need_search and how many queries came back. The query text is never kept. It sends no recent lines (production sends up to ${DECISION_RETENTION_DEFAULTS.decisionLines}), so it says whether the format works, not what a production search decision costs. A 400 invalid_request_error here is recorded and the turns still go; that is not a retry. Every other error stops the run.`);
+  say(`  ${plan.calls[1].id}, ${plan.calls[2].id}: two Opus turns on the production system prompt as clo apply builds it, cold then warm. Recorded: cache write and read, thinking, stop_reason, and whether max_tokens is hit (a finding, not a stop).`);
+  say('  Not measured: a turn with search notes or search material. In the own runtime the search notes are a second system block after the cache breakpoint, only on a turn that carries search material; these turns carry none. A third Opus turn with search material would add about as much as one turn here and take the bound to about $0.40, over the $0.30 cap, so it is left out. Folding it into the warm turn could also miss the cache: in one sample over OpenRouter a turn with the notes block and one without shared no cache. That is one OpenRouter sample, not a known fact about the Anthropic API.');
+  say('');
+  say(`Static bound, from the price book in versions.lock.json (checked on ${plan.book.checkedOn}; source: ${plan.book.source}). The book is entered by hand; the bound is only as right as it is.`);
+  say(`Input tokens are bounded by the bytes of the exact request body plus an allowance (${TURN_OVERHEAD_TOKENS} for a turn, ${DECISION_OVERHEAD_TOKENS} for the decision), all priced at the dearer of the input and five-minute cache-write rates. Output is max_tokens at the output rate. Then x1.1, for inference served from the US only, which a workspace default could apply.`);
+  for (const c of plan.calls) {
+    const p = plan.prices[c.role];
+    say(`  ${c.id}: (${c.bodyBytes} body bytes + ${c.overhead}) = ${c.inputTokens} tokens x $${inputRate(p)}/M + ${c.maxTokens} x $${p.outputPerM}/M = ${usdText(c.preGeoMicros)}; x 1.1 = ${usdText(c.boundMicros)}.`);
+  }
+  say(`  Total: ${usdText(plan.totalPreGeoMicros)} before the US-only multiplier, ${usdText(plan.totalWorstMicros)} with it (${plan.totalWorstMicros} micro-USD). The cap for plan 2 is ${usdText(plan.capMicros)}; the plan refuses to exist above it, and --max-usd must be at least the bound.`);
+  say('What the bound rests on: the price book being right, output tokens within max_tokens, input tokens within the bound above, no one-hour cache write and no fast mode (neither is requested). Each is checked after a call, and a breach stops the run before the next one, so the call that breached was already charged.');
+  say('A call that left and came back with no usage, an HTTP error or a lost connection counts at its bound.');
+  say('');
+  say('Anthropic enforces no per-key daily limit. The only stop on the provider side is the spend limit of the workspace this Key belongs to, which is monthly, or its prepaid balance with auto-reload off. The run needs --hard-cap-attested: that CLO_TEST_ANTHROPIC_API_KEY is a Key of a dedicated probe workspace whose spend limit or prepaid balance is no more than you accept to lose. No program reads that limit.');
+  say('Afterwards, compare the counted figures with the usage page of the Console by hand.');
+  say('');
+  say('Exact texts sent:');
+  say(`  ${decision.id}: system = persona/${DECISION_PROMPT_FILE} followed by persona/${SEARCH_ADDENDUM_FILE}. User ${plan.decision.user}`);
+  say(`    format: json_schema ${JSON.stringify(plan.decision.schema.schema)}`);
+  say(`  ${plan.calls[1].id} and ${plan.calls[2].id}: system = the production system prompt (${plan.systemBytes} bytes, sha256 ${plan.systemSha256}), one cache_control at its end, default five-minute lifetime. It is persona/CONTENT-POLICY.md, AGENTS.md, SOUL.md and IDENTITY.md, joined as clo apply joins them. User messages, as the bot frames them; only the time differs in the run:`);
+  for (const c of plan.calls.filter((x) => x.role === 'primary')) say(`    ${c.id}:\n${c.body.messages[0].content}`);
+  say('');
+  say('Files the texts are built from:');
+  for (const f of plan.files) say(`  persona/${f.name}: ${f.bytes} bytes, sha256 ${f.sha256}`);
+  say(`--- the production system prompt (${cold.body.system[0].text === plan.texts.system ? 'as sent' : 'MISMATCH'}) ---`);
+  say(plan.texts.system.trimEnd());
+  say('--- the search decision prompt ---');
+  say(plan.texts.decisionPrompt.trimEnd());
+  say('--- end of texts ---');
+  say(`Results go to ${PLAN2_RESULT_FILE.replace(/\\/g, '/')}: numbers and classifications only.`);
 }
 
 // --- what may leave ---
@@ -367,6 +522,7 @@ const RESULT_KEYS = new Set([
   'contentChars', 'geo', 'speed', 'usageKeys', 'flags', 'notes', 'usageMissing', 'computedUsd', 'countedUsd', 'worstUsd', 'preGeoWorstUsd', 'inputBoundTokens',
   'maxTokens', 'requests', 'refusedRequests', 'durationMs', 'cacheHit', 'decisionValid', 'problems', 'caps', 'maxUsd', 'capUsd', 'totalUsd',
   'missingCount', 'completed', 'primaryModel', 'decisionModel', 'testMode', 'planCalls', 'refusedHosts', 'refusedReasons', 'requested', 'name', 'tokens',
+  'plan', 'maxTokensHit', 'formatAccepted', 'searchNeed', 'queryCount', 'systemSha256',
 ]);
 const SAFE_STRING = /^[A-Za-z0-9_.:/-]{1,64}$/;
 const KEY_SHAPED = /sk-ant-|sk-or-|^sk-/i;
@@ -437,7 +593,7 @@ function costOf(usage, price) {
 
 const MODEL_CHECKS = (plan) => [
   { role: 'primary', id: plan.primaryId, effort: PRIMARY_EFFORT, maxTokens: plan.probeMaxTokens },
-  { role: 'decision', id: plan.decisionId, effort: DECISION_EFFORT, maxTokens: DECISION_MAX_TOKENS },
+  { role: 'decision', id: plan.decisionId, effort: DECISION_EFFORT, maxTokens: plan.decisionMaxTokens ?? DECISION_MAX_TOKENS },
 ];
 // Capability leaves the probe exists to confirm. Their absence is recorded, not a stop.
 const NOTE_ONLY = /^(primary|decision):capability_unknown:/;
@@ -505,7 +661,11 @@ function stopAfter(r, slot, call, { usage, counted, computed }) {
 export async function runProbe({ plan, baseUrl, key, maxUsd, resultPath, say, fetchImpl = globalThis.fetch, testMode = false, signal, now = Date.now, factories = {} }) {
   const capMicros = Math.floor(maxUsd * 1e6);
   if (plan.totalWorstMicros > capMicros) throw new Error(`refused: the bound ${usdText(plan.totalWorstMicros)} is above --max-usd`);
-  if (plan.totalWorstMicros > PROBE_CAP_MICROS) throw new Error(`refused: the bound ${usdText(plan.totalWorstMicros)} is above the agreed cap`);
+  // The agreed cap follows the plan's shape, not its label, and the plan's own cap cannot be above it.
+  const agreed = agreedCapOf(plan);
+  if (plan.totalWorstMicros > agreed) throw new Error(`refused: the bound ${usdText(plan.totalWorstMicros)} is above the agreed cap`);
+  if (!(plan.capMicros <= agreed) || !(plan.totalWorstMicros <= plan.capMicros)) throw new Error('refused: the plan\'s cap is above the agreed cap');
+  const plan2 = isPlan2(plan);
   const adapter = factories.adapter ?? anthropicAdapter;
   const checkModels = factories.checkModels ?? checkAnthropicModels;
   const record = resultWriter(resultPath, [key]);
@@ -514,7 +674,7 @@ export async function runProbe({ plan, baseUrl, key, maxUsd, resultPath, say, fe
   const client = createChatClient({ adapter, fetch: guard.fetch, getKey: () => key, getBaseUrl: () => baseUrl, now });
   const lines = [];
   let stopReason = null;
-  record({ kind: 'run_start', planCalls: plan.calls.length, worstUsd: round6(plan.totalWorstMicros), preGeoWorstUsd: round6(plan.totalPreGeoMicros), maxUsd, capUsd: round6(capMicros), primaryModel: plan.primaryId, decisionModel: plan.decisionId, testMode });
+  record({ kind: 'run_start', plan: plan2 ? 2 : 1, systemSha256: plan.systemSha256 ?? null, planCalls: plan.calls.length, worstUsd: round6(plan.totalWorstMicros), preGeoWorstUsd: round6(plan.totalPreGeoMicros), maxUsd, capUsd: round6(capMicros), primaryModel: plan.primaryId, decisionModel: plan.decisionId, testMode });
 
   stopReason = await modelCheck({ guard, baseUrl, key, plan, record, say, signal, checkModels });
 
@@ -585,13 +745,36 @@ export async function runProbe({ plan, baseUrl, key, maxUsd, resultPath, say, fe
       durationMs: now() - at,
     };
     if (call.id === 'turn_warm') line.cacheHit = sent ? (num(usage?.cacheRead) ?? 0) > 0 : null;
-    if (call.role === 'decision') line.decisionValid = r.kind === 'ok' && typeof content === 'string' ? parseAnswer(content.trim()) !== null : false;
-    const stop = stopAfter(r, slot, call, { usage, counted, computed });
-    line.state = stop ? 'stopped' : 'ok';
+    // A hit is a finding, not a stop: the bound already holds every max_tokens token.
+    line.maxTokensHit = seen.stop === null ? null : seen.stop === 'max_tokens';
+    if (call.role === 'decision') {
+      const search = plan.decision?.search === true;
+      const parsed = r.kind === 'ok' && typeof content === 'string' ? parseAnswer(content.trim(), { search }) : null;
+      line.decisionValid = parsed !== null;
+      // The query text stays here: only how many came back is kept.
+      if (plan2) {
+        // Set below, once a format refusal is known: it rests on the HTTP status, not on how the answer was classified.
+        line.formatAccepted = null;
+        line.searchNeed = parsed?.search?.need ?? null;
+        line.queryCount = parsed?.search ? parsed.search.queries.length : null;
+      }
+    }
+    let stop = stopAfter(r, slot, call, { usage, counted, computed });
+    // Plan 2's one exception: the search format refused with a 400 invalid_request_error is the finding, and the turns
+    // still go. Not a retry: a different call, whose bound the tracker already holds. A spend or credit limit says
+    // invalid_request_error too, and still stops the run.
+    const formatRefused = plan2 && call.role === 'decision' && !slot.refusedReason && r.kind === 'error' && r.reason === 'http'
+      && num(r.status) === 400 && r.info?.error_type === 'invalid_request_error' && !r.info?.limitSource;
+    if (formatRefused) stop = null;
+    // HTTP 200 accepted the format, whatever the answer then was (a refusal or a model mismatch is still a 200); a
+    // format refusal did not; anything else (no answer, a 5xx, a limit) says nothing about it.
+    if (plan2 && call.role === 'decision') line.formatAccepted = num(r.status) === 200 ? true : formatRefused ? false : null;
+    line.state = formatRefused ? 'format_refused' : stop ? 'stopped' : 'ok';
     line.stopReason = stop;
     lines.push(line);
     record(line);
     say(`${call.id}: ${r.kind}${line.httpStatus ? ` (HTTP ${line.httpStatus})` : ''}, stop_reason ${line.stop ?? 'none'}, counted ${usdText(counted)} of its bound ${usdText(call.boundMicros)}${line.usageMissing ? ' (no usage, counted at its bound)' : ''}.`);
+    if (formatRefused) say(`${call.id}: the search format was refused (HTTP 400 invalid_request_error). Recorded; the turns still go.`);
     if (stop) {
       stopReason = stop;
       if (slot.refusedReason) say(`The request was refused before it left: ${stop}. Nothing was sent, so nothing is counted.`);
@@ -616,15 +799,28 @@ export async function runProbe({ plan, baseUrl, key, maxUsd, resultPath, say, fe
 
 // --- command line ---
 
-const USAGE = `Usage: q5-anthropic [--approve --max-usd <dollars> --hard-cap-attested]
+const USAGE = `Usage: q5-anthropic [--plan 1|2] [--approve --max-usd <dollars> --hard-cap-attested]
 Without --approve it prints the plan and exits. No request is made and .env is not read.
+--plan 1 (the default) is the run of 2026-12-03, capped at $0.10. --plan 2 measures the production system prompt and a
+search decision, capped at $0.30.
 It reads CLO_TEST_ANTHROPIC_API_KEY from .env, a Key of a dedicated probe workspace, and no other Key.`;
 
+const PLANS = {
+  1: { build: buildPlan, resultFile: RESULT_FILE, capMicros: PROBE_CAP_MICROS },
+  2: { build: buildPlan2, resultFile: PLAN2_RESULT_FILE, capMicros: PLAN2_CAP_MICROS },
+};
+
 export function parseCli(argv) {
+  // plan is there only when --plan is given; main reads its absence as plan 1, so plan 1's command line is unchanged.
   const out = { approve: false, maxUsd: null, hardCapAttested: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--approve') out.approve = true;
+    else if (a === '--plan') {
+      i += 1;
+      if (argv[i] !== '1' && argv[i] !== '2') return { error: '--plan takes 1 or 2.' };
+      out.plan = Number(argv[i]);
+    }
     else if (a === '--hard-cap-attested') out.hardCapAttested = true;
     else if (a === '--max-usd') {
       i += 1;
@@ -668,11 +864,24 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
     return 2;
   }
   const paths = resolvePaths(env);
-  const plan = buildPlan(paths.repoRoot);
+  const planNo = cli.plan ?? 1;
+  const chosen = PLANS[planNo];
+  let plan;
+  try {
+    // factories.planOptions exists for tests only.
+    plan = chosen.build(paths.repoRoot, factories.planOptions ?? {});
+  } catch (e) {
+    if (typeof e?.totalWorstMicros === 'number') {
+      fail(`Refused: the static bound ${usdText(e.totalWorstMicros)} is above the $${(chosen.capMicros / 1e6).toFixed(2)} cap for plan ${planNo}. Nothing was sent and .env was not read.`);
+    } else {
+      fail(`Refused: plan ${planNo} could not be built: ${e?.message ?? 'unknown error'}. Nothing was sent and .env was not read.`);
+    }
+    return 2;
+  }
   printPlan(plan, say);
   say('');
   if (!cli.approve) {
-    say('Not approved, so no request was made and .env was not read. Run with --approve --max-usd <dollars> --hard-cap-attested after the user has agreed to spend.');
+    say(`Not approved, so no request was made and .env was not read. Run with ${planNo === 2 ? '--plan 2 ' : ''}--approve --max-usd <dollars> --hard-cap-attested after the user has agreed to spend.`);
     return 0;
   }
   if (cli.maxUsd === null) {
@@ -714,8 +923,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
   const stopWatching = watchStopSignals(ac);
   // Off Windows: the captures folder is 0700, also when an earlier run or another tool left it 0755.
   if (!IS_WINDOWS) {
-    mkdirPrivate(dirname(join(paths.root, RESULT_FILE)));
-    narrowMode(dirname(join(paths.root, RESULT_FILE)));
+    mkdirPrivate(dirname(join(paths.root, chosen.resultFile)));
+    narrowMode(dirname(join(paths.root, chosen.resultFile)));
   }
   try {
     const out = await runProbe({
@@ -723,7 +932,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
       baseUrl: endpoint.baseUrl,
       key,
       maxUsd: cli.maxUsd,
-      resultPath: join(paths.root, RESULT_FILE),
+      resultPath: join(paths.root, chosen.resultFile),
       say,
       fetchImpl,
       testMode: endpoint.testMode,

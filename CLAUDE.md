@@ -45,6 +45,8 @@
 
 项目要求 Windows 和 PowerShell。项目用私有 Node（版本和校验值见 `versions.lock.json`），不改全局 Node 和 PATH，不为胶水代码增加 Python 依赖。不需要 Docker 或 WSL。
 
+例外是服务器版：Linux 服务器（Debian 12）上的 systemd 用户服务，用系统自己的 Node（`>=24.22.1 <25`），只有 own 运行时。这是用户定的，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。它只做了离线测试，没有在真实服务器上跑过。
+
 动手前重新确认 OS/CPU 架构、私有 Node、端口占用（默认 18790）、已有进程与配置。不要假定上次看到的状态仍然成立。探测时不打印 `.env` 的值和原始 ID。
 
 遇到明确阻塞时，先保留已完成的代码和离线测试，再说明具体失败点与最小替代方案。
@@ -124,7 +126,7 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
 | `CLO_SEARCH_PERPLEXITY_API_KEY` | Perplexity 的搜索 Key，只在 own 运行时、搜索接口是 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口只做了离线实现，机器人没有用它发过真实请求，不能 live；探测工具跑过一次（2026-12-03，一次样本）。不能和别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`）。启动时只在这个搜索接口打开时交给可洛进程，名字换成 `CLO_SEARCH_KEY`；那时 `CLO_SEARCH_API_KEY` 不给，反过来也一样。Gateway 永远拿不到它 |
 | `CLO_TEST_PERPLEXITY_API_KEY` | Perplexity 的探测 Key，只给 `perplexity-probe` 用，探测跑过一次（2026-12-03，一次样本，见 `DECISIONS.md`）。同一个 Perplexity 项目下的 Key 共用一份预付余额，单独的 Key 隔不开花费。机器人不用它，`clo start` 也不把它交给任何进程 |
 
-**模型接口只有两种：OpenRouter 和 Anthropic。** openclaw 运行时只能用 OpenRouter。own 运行时可以用 `clo provider use` 换成直连 Anthropic，这条路只在离线测试里验证过，可洛本身还没有接过真实 Anthropic；付费探测跑通过一次（2026-12-03，一次样本，见 `DECISIONS.md`）。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
+**模型接口只有两种：OpenRouter 和 Anthropic。** openclaw 运行时只能用 OpenRouter。own 运行时可以用 `clo provider use` 换成直连 Anthropic，这条路只在离线测试里验证过，可洛本身还没有接过真实 Anthropic；付费探测跑通过一次（2026-12-03，一次样本，见 `DECISIONS.md`）；它的第 2 套计划（`--plan 2`，正式大小的系统提示词和一次搜索判定）只离线做好，没有运行。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
 
 **机器人账号**由用户用单独的 QQ 号在 q.qq.com 创建和管理，个人认证、手机确认、群主开关都由用户和群主本人做，不要自动操作。换号不保证隔离风险。启动后 `clo status` 显示脱敏的 AppID 和 READY 用户名，用户核对后 `clo ack identity`。
 
@@ -447,8 +449,11 @@ src/clo-plugin/              # 通道、gate、出口、账本
 src/cli/                     # clo 控制台、doctor、启停
 src/tools/                   # Q0、Q5 探测工具
 scripts/setup.ps1  start.ps1  stop.ps1  status.ps1  doctor.ps1  clo.ps1
+scripts/release-server.sh    # 服务器版的打包（只在 Linux 上）
+server/bin/clo               # 服务器版的启动脚本，发布后是 bin/clo
 tests/                       # 离线测试及回放样例
 docs/group-chat-design.md    # 实现合同
+docs/server-layout.md        # 服务器版的合同
 ```
 
 **仓库按公开处理。** 调研记录、原始计划和部署日志放 git 忽略的 `.private/`，仓库里的文件不能依赖它们才读得懂。提交前做隐私审计：不放密钥、真实 ID、群友消息和本机路径。提交只在用户要求时做。

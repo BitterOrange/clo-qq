@@ -18,10 +18,13 @@ import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCap
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { apply as applyRender, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
-import { assertRuntimeSwitchAllowed, assertTestModeWired, inspectGateway, inspectStartLock, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, sharedSecretNames, startLockFile, startRuntime, stopGateway, withStartLock } from './lifecycle.mjs';
+import { assertRuntimeSwitchAllowed, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, sharedSecretNames, startLockFile, startOwn, startRuntime, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
+import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
+import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
+import { foreignUnitRefusal, installService, ownUnitRefusal, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
 import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind } from './status.mjs';
 import { IS_WINDOWS, isEntryPath } from './platform.mjs';
-import { liveBotLease, releaseLeaseOfPid, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
+import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
 
 const USAGE = `用法：clo <命令>
   apply                              按 config.json 重新生成运行配置
@@ -49,9 +52,12 @@ const USAGE = `用法：clo <命令>
       search-cap perplexity-search --usd <余额> --prepaid-no-reload [--confirm]
   doctor [--config-only] [--json]
   start
-  stop`;
+  stop
+  run [--supervised-by clo-qq.service]   服务器版：在前台运行可洛进程（systemd 用户服务用它）
+  install [--start] [--move]         服务器版：安装 systemd 用户服务 clo-qq（不读 .env）
+  uninstall                          服务器版：用 systemctl --user 停止并删除 clo-qq 服务`;
 
-const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload']);
+const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -189,7 +195,7 @@ export function policyPasses(ctx, cfg) {
   try {
     const { effective } = renderAll(ctx, cfg);
     const policy = loadPolicy(effective.contentPolicy);
-    const text = readFileSync(join(ctx.paths.repoRoot, 'tests', 'fixtures', 'policy-ok.zh.txt'), 'utf8');
+    const text = readFileSync(join(ctx.paths.repoRoot, 'policy', 'self-test-ok.zh.txt'), 'utf8');
     const prompt = readFileSync(effective.contentPolicy.policyFile, 'utf8');
     if (!checkSentinels(prompt, effective.contentPolicy.version).ok) return false;
     return text.split(/\r?\n/).filter(Boolean).every((line) => !policy.check(line).hit);
@@ -1075,9 +1081,9 @@ function enableSearch(ctx, cfg, flags) {
       : `打开搜索算一次模型变更：多了搜索模型 ${model}，检索词会发给 ${SEARCH_RECIPIENTS[provider]}。每个群的“已告知”和 D3 记录都会清除，要重新告知、重新记录后才能 live。确认后加 --confirm。`);
   }
   const what = switching ? '换搜索接口' : '打开搜索';
-  if (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live') throw new CliError(`live 下不能${what}。先 clo mode dry-run，再 clo stop。`);
+  if (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live') throw new CliError(`live 下不能${what}。先 clo mode dry-run，再 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
   const proc = processState(ctx);
-  if (proc.running) throw new CliError(`${proc.why}。进程运行时不能${what}：搜索 Key 只在启动时交给进程。先 clo stop。`);
+  if (proc.running) throw new CliError(`${proc.why}。进程运行时不能${what}：搜索 Key 只在启动时交给进程。先 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
   if (!SEARCH_RUNTIMES.includes(runtimeOf(cfg))) throw new CliError('搜索只在 own 运行时可用，OpenClaw 运行时这一版没有搜索。要用搜索，先把 runtime 改成 own。');
   if (!searchLockUsable(readSearchLock(ctx.paths, provider), SEARCH_LOCK_ID[provider], provider)) {
     throw new CliError(perRequest ? `搜索接口 ${provider} 的价格还没锁定。先 clo search lock --provider ${provider} --confirm-price。` : '搜索模型的价格还没锁定。先 clo search lock --confirm-price。');
@@ -1302,7 +1308,7 @@ function ackHardCap(ctx, cfg, positional, flags) {
   const mode = cfg.mode === 'live' || readEffective(ctx)?.mode === 'live' ? 'live' : cfg.mode;
   const proc = processState(ctx);
   const refusal = hardCapAckRefusal({ provider, ack, mode, processRunning: proc.running });
-  if (refusal === 'process') throw new CliError(`${proc.why}。运行中的进程用的是它启动时的 Key，不一定是 .env 里现在这个，所以这时不能声明。先 clo stop。`);
+  if (refusal === 'process') throw new CliError(`${proc.why}。运行中的进程用的是它启动时的 Key，不一定是 .env 里现在这个，所以这时不能声明。先 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
   if (refusal) throw new CliError(`${HARD_CAP_REFUSALS[refusal](name)}${refusal === 'ack' ? `（${hardCapAckProblems(ack).join('、')}）` : ''}`);
   const key = parseEnvFile(ctx.paths.envFile, [provider.keyEnv])[provider.keyEnv];
   if (!key) throw new CliError(`.env 里没有 ${provider.keyEnv}。声明要绑定到这个 Key，先由你本人填好。`);
@@ -1338,7 +1344,7 @@ function ackSearchCap(ctx, cfg, positional, flags) {
   const mode = cfg.mode === 'live' || readEffective(ctx)?.mode === 'live' ? 'live' : cfg.mode;
   const proc = processState(ctx);
   const refusal = searchCapAckRefusal({ provider, ack, mode, processRunning: proc.running });
-  if (refusal === 'process') throw new CliError(`${proc.why}。运行中的进程用的是它启动时的 Key，不一定是 .env 里现在这个，所以这时不能声明。先 clo stop。`);
+  if (refusal === 'process') throw new CliError(`${proc.why}。运行中的进程用的是它启动时的 Key，不一定是 .env 里现在这个，所以这时不能声明。先 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
   if (refusal) throw new CliError(`${SEARCH_CAP_REFUSALS[refusal](provider)}${refusal === 'ack' ? `（${searchCapAckProblems(ack).join('、')}）` : ''}`);
   const keyName = SEARCH_KEY_ENVS[provider];
   const secrets = parseEnvFile(ctx.paths.envFile, ALL_KEY_ENVS);
@@ -1498,9 +1504,9 @@ function useProvider(ctx, cfg, name, flags) {
   if (!flags['--confirm']) {
     throw new CliError(`换接口算一次模型变更：回复所需的消息改发给 ${RECIPIENTS[kind] ?? kind}。每个群的“已告知”和 D3 记录都会清除，要重新告知、重新记录后才能 live。确认后加 --confirm。`);
   }
-  if (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live') throw new CliError('live 下不能换接口。先 clo mode dry-run，再 clo stop。');
+  if (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live') throw new CliError(`live 下不能换接口。先 clo mode dry-run，再 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
   const proc = processState(ctx);
-  if (proc.running) throw new CliError(`${proc.why}。进程运行时不能换接口，先 clo stop。`);
+  if (proc.running) throw new CliError(`${proc.why}。进程运行时不能换接口，先 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
   if (runtimeOf(cfg) !== 'own' && kind !== 'openrouter') throw new CliError('OpenClaw 运行时只能用 OpenRouter。要用这个接口，先把 runtime 改成 own。');
   if (!lockState(ctx, cfg, name, kind)) {
     throw new CliError(kind === 'openrouter' ? '没有和配置一致的 OpenRouter 模型锁定。先 clo model refresh。' : `${name} 还没有和配置一致的价格锁定。先 clo model lock --provider ${name}。`);
@@ -1569,7 +1575,10 @@ function assertStartAllowed(ctx, cfg, secrets) {
   throw new CliError(`${provider.name}（${provider.kind}）接口进入 live 的项目规则还没有记录（CLAUDE.md §8.2、DECISIONS.md），live 下不启动。先 clo mode dry-run。`);
 }
 
-async function startLocked(ctx) {
+// What clo start and clo run both check before a spawn, with the start lock held. Returns { cfg, secrets }.
+// A refusal that may clear on its own (a lookup that failed, a lease that cannot be read or is still fresh) is a
+// transientError; every other refusal is definitive. clo run turns the two into different exit codes.
+export function prepareStart(ctx) {
   const cfg = readConfig(ctx);
   assertTestModeWired(cfg, ctx.env);
   const runtime = runtimeOf(cfg);
@@ -1578,22 +1587,23 @@ async function startLocked(ctx) {
   if (current.state === 'running') {
     const was = recordRuntime(current.record);
     if (was !== runtime) {
-      throw new CliError(`${RUNTIME_LABEL[was]}（${was} 运行时，进程 ${current.record.pid}）还在运行。同一个 AppID 只能有一个消费者，不启动 ${runtime} 运行时。先 clo stop，再 clo start。`);
+      throw new CliError(`${RUNTIME_LABEL[was]}（${was} 运行时，进程 ${current.record.pid}）还在运行。同一个 AppID 只能有一个消费者，不启动 ${runtime} 运行时。先 ${stopHint(ctx, current.record)}，再 clo start。`);
     }
     throw new CliError(`${RUNTIME_LABEL[was]} 已在运行（进程 ${current.record.pid}）。`);
   }
   if (current.state === 'unknown') {
-    throw new CliError(current.cause === 'cmdline_unreadable'
+    throw transientError(current.cause === 'cmdline_unreadable'
       ? `进程 ${current.record.pid} 可能还在运行。PID 文件保留。${CMDLINE_HINT}`
       : `查不到进程 ${current.record.pid} 的状态，可能还在运行。PID 文件保留，请稍后再试。`);
   }
   if (current.state !== 'none') rmSync(ctx.paths.pidFile, { force: true });
   // Before apply: a runtime switch written now would not stop it, and the other runtime would connect beside it.
+  // Transient for clo run: a hard-killed bot's lease stays fresh for a while, and its PID may since have been reused.
   const untracked = untrackedBot(ctx);
   if (untracked) {
-    throw new CliError(untracked.pid === null
+    throw transientError(untracked.pid === null
       ? 'clo.db 里的连接租约读不出来，可能有可洛进程还连着这个 AppID。不启动，请稍后再试。'
-      : `有一个可洛进程（进程 ${untracked.pid}）还连着这个 AppID，PID 文件里没有它。同一个 AppID 只能有一个消费者，不启动。先运行 clo stop 请它停下，再 clo start。`);
+      : `有一个可洛进程（进程 ${untracked.pid}）还连着这个 AppID，PID 文件里没有它。同一个 AppID 只能有一个消费者，不启动。先运行 ${stopHint(ctx, null)} 请它停下，再 clo start。`);
   }
 
   const secrets = parseEnvFile(ctx.paths.envFile);
@@ -1608,8 +1618,23 @@ async function startLocked(ctx) {
   }
   // A passing report is not printed, and these would otherwise go unseen until mode live or a separate doctor.
   for (const line of shownNotes(report)) ctx.out(line);
+  return { cfg, secrets };
+}
+
+// Server layout only: the installed unit of another directory, or this directory's own unit while it runs, keeps a
+// manual start out. Nothing is asked of systemctl in the dev layout, which has no service.
+export function serviceRefusal(ctx, { own = true } = {}) {
+  if (!isServerLayout(ctx)) return null;
+  const state = unitState(ctx);
+  return foreignUnitRefusal(state, ctx.paths.root) ?? (own ? ownUnitRefusal(state, ctx.paths.root) : null);
+}
+
+async function startLocked(ctx) {
+  const blocked = serviceRefusal(ctx);
+  if (blocked) throw new CliError(blocked.message);
+  const { cfg, secrets } = prepareStart(ctx);
   const { pid, port } = await startRuntime(ctx, cfg, { secrets });
-  if (runtime === 'own') ctx.out(`可洛进程已启动（own 运行时）：进程 ${pid}，不监听端口，模式 ${cfg.mode}。`);
+  if (runtimeOf(cfg) === 'own') ctx.out(`可洛进程已启动（own 运行时）：进程 ${pid}，不监听端口，模式 ${cfg.mode}。`);
   else ctx.out(`Gateway 已启动：进程 ${pid}，端口 ${port}（仅 loopback），模式 ${cfg.mode}。`);
   ctx.out('连上 QQ 要等一会儿，用 clo status 确认“心跳新鲜”和“已连接”。');
   return 0;
@@ -1618,7 +1643,22 @@ async function startLocked(ctx) {
 // The check for a running Gateway is inside the lock: two starts must not both find none.
 const cmdStart = (ctx) => withStartLock(ctx, () => startLocked(ctx));
 
+// Server layout: a bot the service runs is stopped by systemd, never here. A signal from here would read to clo run as
+// a foreign kill (exit 72) and systemd would restart it; a stop request through clo.db would end the bot with 0, which
+// systemd counts as success, so the unit would show stopped and come back at the next boot.
+function systemdOwnsBot(ctx) {
+  if (!isServerLayout(ctx)) return false;
+  const seen = inspectGateway(ctx.paths, ctx.env);
+  if (seen.record?.supervisor === 'systemd' && (seen.state === 'running' || seen.state === 'unknown')) return true;
+  const state = unitState(ctx);
+  return state.installed && unitNamesRoot(state, ctx.paths.root) && !['inactive', 'failed'].includes(state.active);
+}
+
 function cmdStop(ctx) {
+  if (systemdOwnsBot(ctx)) {
+    ctx.out(`由 systemd 用户服务管理，用 ${SYSTEMCTL_STOP} 停止。没有动任何进程。`);
+    return 1;
+  }
   // A start that is under way has a Gateway the PID file may not show yet, and a stop now would miss it.
   const lock = inspectStartLock(ctx);
   if (lock.state === 'held') {
@@ -1643,17 +1683,8 @@ function cmdStop(ctx) {
   }
   // stoppedPid: a process this stop has just seen gone. A bot killed hard leaves its consumer lease behind, and a lease
   // naming that PID goes with it. A lease naming any other process is left alone.
-  const noteDown = (stoppedPid = null) => {
-    if (!existsSync(ctx.paths.db)) return;
-    withStore(ctx, (store) => {
-      store.setControl('connected', 'false', 'cli');
-      // A heartbeat only says something while the Gateway runs. A leftover one would read as fresh for a while.
-      store.delControl('heartbeat_at');
-      if (stoppedPid !== null) releaseLeaseOfPid({ store, pid: stoppedPid });
-    });
-  };
   if (r.stopped) {
-    noteDown(r.pid);
+    noteBotDown(ctx, r.pid);
     ctx.out(`已停止 ${RUNTIME_LABEL[r.runtime]}（进程 ${r.pid}）。`);
     return 0;
   }
@@ -1667,10 +1698,17 @@ function cmdStop(ctx) {
     ctx.out('记录的 PID 现在属于别的进程，没有动它，已删除过期的 PID 文件。');
     return 1;
   }
-  noteDown();
+  noteBotDown(ctx);
   ctx.out(r.reason === 'not_running' ? '记录的进程已不在，已删除 PID 文件。' : '没有 PID 文件，没有东西要停。');
   return 0;
 }
+
+// clo run: the foreground entry the systemd unit runs. It catches everything itself and returns only RUN_EXIT codes.
+const cmdRun = (ctx, args) => runForeground(ctx, args, { prepareStart, serviceRefusal, startOwn });
+
+// clo install / uninstall: the same checks against a running bot as clo start, then systemctl --user only.
+const cmdInstall = (ctx, args) => installService(ctx, args, { inspectGateway, inspectStartLock, untrackedBot, noRestart: NO_RESTART_EXITS });
+const cmdUninstall = (ctx, args) => uninstallService(ctx, args);
 
 const COMMANDS = {
   apply: cmdApply,
@@ -1690,6 +1728,9 @@ const COMMANDS = {
   doctor: cmdDoctor,
   start: cmdStart,
   stop: cmdStop,
+  run: cmdRun,
+  install: cmdInstall,
+  uninstall: cmdUninstall,
 };
 
 // start.ps1 runs this with no console, so the text goes to a file it prints afterwards.
@@ -1708,6 +1749,20 @@ export async function main(rawArgv, rawIo = {}) {
     ctx.out(USAGE);
     return command ? 2 : 0;
   }
+  // The server layout runs on the system Node and on Linux only. The launcher checks the version too; this holds for
+  // src/cli/clo.mjs run directly. 78 is a refusal systemd never restarts.
+  if (isServerLayout(ctx)) {
+    if (!nodeInEngines(process.versions.node)) {
+      ctx.err(nodeGateMessage(process.versions.node));
+      return RUN_EXIT.refusedStart;
+    }
+    if (process.platform !== 'linux') {
+      ctx.err('服务器版只支持 Linux。');
+      return RUN_EXIT.refusedStart;
+    }
+  }
+  // clo run maps every outcome to its own exit codes; the generic mapping below must never see it.
+  if (handler === cmdRun) return cmdRun(ctx, parseArgs(rest));
   try {
     return await handler(ctx, parseArgs(rest));
   } catch (e) {

@@ -84,7 +84,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 - **请求：** 用项目自己的 `fetch` 直连 Messages API，不用 SDK，不流式，不发 fallback、beta 请求头和工具。只有确认没发出去的连接错误在期限内重试一次，和 OpenRouter 一样。服务方的错误文字、请求编号和停止细节不出适配层，不进日志和 QQ。
 - **进程拿到哪个 Key：** 用 Anthropic 时，可洛进程只拿到 `CLO_ANTHROPIC_API_KEY`（进程里的名字是 `CLO_PROVIDER_API_KEY`），拿不到 OpenRouter 的 Key；Gateway 永远拿不到 Anthropic 的 Key。
 - **数据去哪里：** 用 OpenRouter 时，消息经 OpenRouter 到实际的模型服务方；直连 Anthropic 时，消息直接发给 Anthropic。告知草稿“消息发给谁”那一句按在用的接口填。本机这边，`clo.db` 升到第 2 版（预算记录多一列接口类型），升级前的整份旧库留成 `clo.db.v1.bak`，保留多久见 README 的“数据和隐私”。
-- **没有确认的：** Haiku 关闭思考加 effort low 能不能用、错误的真实形状（余额用完、花费上限、403）、响应里的地区和速度字段、出错或中止的请求收不收费，都等付费探测（`scripts\q5-anthropic.ps1`，还没有跑过）。
+- **没有确认的：** 错误的真实形状（余额用完、花费上限、403）、出错或中止的请求收不收费，都等付费探测（`scripts\q5-anthropic.ps1`）；真实响应里也没有见过 `inference_geo` 是 `us`。付费探测的第 1 套计划跑通过一次（2026-12-03，一次样本）：Haiku 关闭思考加 effort low 被接受，地区和速度字段有返回（`global`、`standard`）。第 2 套计划（`--plan 2`，正式大小的系统提示词和一次搜索判定）只离线做好，没有运行。
 
 ## 联网搜索
 

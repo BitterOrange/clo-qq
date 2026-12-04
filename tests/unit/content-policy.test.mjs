@@ -16,10 +16,12 @@ const policy = loadPolicy(REAL);
 const dir = mkdtempSync(join(tmpdir(), 'clo-policy-'));
 after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
-const lines = (file) => readFileSync(join(ROOT, 'tests', 'fixtures', file), 'utf8').split('\n').filter(Boolean);
+// The ok list ships with the policy (clo mode live reads it there); the hit list is a test fixture.
+const FIXTURE_DIR = { 'self-test-ok.zh.txt': join(ROOT, 'policy') };
+const lines = (file) => readFileSync(join(FIXTURE_DIR[file] ?? join(ROOT, 'tests', 'fixtures'), file), 'utf8').split('\n').filter(Boolean);
 
 test('every policy-ok sentence passes: a false positive fails CI', () => {
-  const ok = lines('policy-ok.zh.txt');
+  const ok = lines('self-test-ok.zh.txt');
   assert.ok(ok.length >= 30);
   for (const line of ok) {
     const r = policy.check(line);

@@ -47,7 +47,7 @@ persona/SOUL.md  persona/IDENTITY.md  persona/AGENTS.md  persona/examples.md
 persona/group-notice.zh.md  persona/CONTENT-POLICY.md  persona/policy-lines.zh.json
 persona/decision-prompt.zh.md
 policy/rules.json  policy/crisis-route.json
-tests/fixtures/policy-ok.zh.txt  tests/fixtures/policy-hit.zh.txt
+policy/self-test-ok.zh.txt  tests/fixtures/policy-hit.zh.txt
 tests/fixtures/claude-md-7x.sha256  tests/fixtures/render/
 tests/unit/store.test.mjs  ledger.test.mjs  ledger-reconcile.test.mjs  quota-atomic.test.mjs
 tests/unit/content-policy.test.mjs  policy-render.test.mjs  config.test.mjs  render.test.mjs
@@ -952,7 +952,7 @@ trigger=crisis_route：只判断 crisis，其余一律 skip。
 
 `policy/crisis-route.json`: `{ version, terms:[...], basis, addedBy, addedAt }`. Self-harm, abuse and emergency phrases. Only `isCrisisRoute` reads it.
 
-`policy-ok.zh.txt`: ordinary sentences and crisis replies (abuse, overdose, being scammed, first aid, 110 and 120). Any rule hit fails CI. `policy-hit.zh.txt` is the positive control.
+`policy/self-test-ok.zh.txt` (shipped, since `clo mode live` reads it; formerly `tests/fixtures/policy-ok.zh.txt`): ordinary sentences and crisis replies (abuse, overdose, being scammed, first aid, 110 and 120). Any rule hit fails CI. `policy-hit.zh.txt` is the positive control.
 
 ## 9. Connection
 

@@ -10,3 +10,9 @@ tests/fixtures/render/*.json -text
 # PowerShell scripts are written and tested with LF, and both PowerShell versions read LF. Pinned so a Windows clone
 # with core.autocrlf has the same bytes as the repository.
 *.ps1 text eol=lf
+
+# The server launcher has no .sh suffix and runs under bash on Linux.
+server/bin/clo text eol=lf
+
+# The unit golden is compared byte for byte.
+tests/fixtures/server/clo-qq.service -text

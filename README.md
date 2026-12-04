@@ -16,6 +16,8 @@
 
 **过渡期：两套运行时。** 用户已决定去掉 OpenClaw，之后的实现和测试都优先用项目自己的运行时（配置项 `runtime: "own"`）。配置的默认值仍是 `openclaw`。2026-11-17 在用户的 Ubuntu 机器上，own 运行时在测试群里走过了 Q3、Q4、Q6、Q7，Q5 探测工具又跑了一次（不接 QQ，不算 own 的 Q5 阶段；每种情况只看了一两条消息，见 `DECISIONS.md`）；更早的 Windows 上的真实记录是在 OpenClaw 上得到的。这份 README 写的都是 openclaw 路线，另有说明的除外。怎么切换、怎么回退、改了什么，见 [docs/own-runtime.md](docs/own-runtime.md)。
 
+**服务器版（只做了离线测试）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24，只有 own 运行时）上长期运行。打包、启动入口和装服务的命令已经写好，**没有在真实服务器上跑过**。见下面“在 Linux 服务器上运行”。
+
 **模型接口（只在新运行时）：** 新运行时的模型调用可以走 OpenRouter（默认），也可以用 `clo provider use` 换成直连 Anthropic API。直连 Anthropic 这条路只在离线测试（mock QQ、mock Anthropic）里跑过，**可洛本身还没有接过真实 Anthropic**；Anthropic 的付费探测跑通过一次（2026-12-03，一次样本，见 `DEPLOYMENT.md`）。怎么配、怎么换、钱怎么管，见下面“模型接口”。
 
 **联网搜索（只在新运行时）：** 代码写完了，**只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常），真实群没有跑过**，其余是离线测试（mock QQ、mock 模型、mock 搜索）。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本）。用户 2026-12-02 同意后，搜索打开时 `clo mode live` 不再一律拒绝，照常逐项检查。openclaw 运行时这一版没有搜索。见下面“联网搜索”。
@@ -80,6 +82,36 @@ bash scripts/setup.sh --runtime
 
 **Linux 上验证到哪一步：** 安装脚本和包装脚本先只用离线测试验证过（假的 Node 压缩包、假的 node、mock QQ、mock 模型）。2026-11-17 在用户的 Ubuntu 26.04 上以普通用户真的跑过一次 `setup.sh --runtime`，并在测试群里用两种运行时走过 Q3、Q4，用 own 走过 Q6、Q7（见 `DECISIONS.md`）；真实群验收没有做，Linux 部署也还不算支持。
 
+#### 在 Linux 服务器上运行（服务器版，只做了离线测试）
+
+**服务器版没有在真实服务器上跑过。** 打包、`bin/clo`、`clo run`、`clo install`、`clo uninstall` 都只在离线测试里验证过（临时 HOME，假的 `systemctl`、`loginctl`、`timedatectl` 和 `node`）。用户定的是 Debian 12、systemd 的用户级服务（`systemctl --user`）、系统自己的 Node 24、只有 own 运行时、服务由你自己装，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
+
+服务器版和上面的开发目录不同：不带 OpenClaw，`config.json` 的 `runtime` 只能是 `own`（写别的，`apply`、`doctor`、`start` 都拒绝）；用系统的 Node，不下载私有 Node；命令是发布目录里的 `bin/clo`。
+
+**用一个普通用户。** 服务器版用一个普通用户运行，不是 root（`clo install`、`clo uninstall` 以 root 运行会拒绝）。新服务器上只有 root 时，先建一个普通用户。下面的解开、`npm ci`、写 `.env` 和 `config.json` 都用这个用户做；用 root 做过的话，这些文件属于 root，这个用户读不了。
+
+1. **装 Node 24（你自己做）。** 版本要在 `>=24.22.1 <25` 之内。`bin/clo` 在范围外、找不到 `node` 或读不出版本时都拒绝，退出码 78。不在 PATH 上的 Node 用环境变量 `CLO_NODE` 指明。
+2. **打包和拷贝。** 在开发机（Linux，要 GNU tar；Windows 上不支持打包）的项目目录里运行 `bash scripts/release-server.sh`，得到 `dist/clo-server-<提交>/`、`dist/clo-server-<提交>.tar.gz` 和它的 `.sha256`。只打包 git 跟踪的文件，`persona/`、`policy/` 里有没跟踪的文件时拒绝。把压缩包和 `.sha256` 拷到服务器，`sha256sum -c clo-server-<提交>.tar.gz.sha256` 核对，再 `tar -xzf` 解开。目录路径只能用字母、数字和 `. _ / @ + -`，不能有空格、`%`、`$`、`\`。解开后可以用 `sha256sum -c MANIFEST.sha256` 核对每个文件。
+3. **装 SDK。** 在发布目录里 `npm ci --omit=dev --ignore-scripts`。只装 QQ SDK 和它依赖的 `ws`。Node 版本不对时 npm 只警告，`bin/clo` 会拒绝。
+4. **`.env` 和 `config.json`。** `cp -n .env.example .env && chmod 600 .env`，用编辑器填（不要贴到聊天或命令行里）；`cp -n config.example.json config.json && chmod 600 config.json`，再改（发布里的模板已经写好 `"runtime": "own"`）。
+5. **检查。** `bin/clo apply`，然后 `bin/clo doctor`。
+6. **装服务。** 用这个用户直接 SSH 登录（或 `machinectl shell <用户>@`）；`su -` 和 `sudo -u` 不会带上用户的 systemd 实例，`clo install` 会拒绝。shell 里设了 `XDG_CONFIG_HOME` 而且不是 `~/.config` 时也拒绝，先 `unset XDG_CONFIG_HOME`。然后 `bin/clo install`（只开机启用）或 `bin/clo install --start`（同时启动）。它写 `~/.config/systemd/user/clo-qq.service`，运行 `systemctl --user daemon-reload` 和 `enable`，单元文件里没有密钥，`.env` 由 `clo run` 自己读。重复运行结果一样。有 `clo start` 启动的进程在跑时拒绝，先 `bin/clo stop`。
+7. **开启 linger（你自己运行一次）。** `sudo loginctl enable-linger <用户>`。不开的话，你退出最后一个登录会话（比如 SSH 断开）时，服务会一起停止，开机后也不会自动运行。`clo install` 发现没开时打印这句话，从不运行 sudo。
+8. **查看。** `systemctl --user status clo-qq`、`journalctl --user -u clo-qq`（只有 `clo run` 的状态行）、`bin/clo status`。可洛进程自己的日志在 `.runtime/logs/`。开机时没有网络，可洛进程不退出，一直重试，并报 `connection_failing`，这是预期的。
+9. **停止。** `systemctl --user stop clo-qq`。systemd 管着时 `bin/clo stop` 拒绝，不动任何进程。
+10. **4914、4915 之后。** 服务不会自己重启。处理完平台那边的事，`bin/clo ack terminal`，再 `systemctl --user start clo-qq`。
+11. **服务停在失败状态。** 10 分钟内重启 5 次后，或者 Node 升级到 24.x 之外后（每次启动都退出码 78），服务一直停着。查清原因后 `systemctl --user reset-failed clo-qq`，再 `systemctl --user start clo-qq`。单元文件里记着运行 `clo install` 的那个 Node 的实际路径：Node 换了位置（比如换了安装方式或 nvm 版本）后，每次启动也都退出码 78，只 reset-failed 没有用，要先重新运行 `bin/clo install`，再 `systemctl --user reset-failed clo-qq` 和 `systemctl --user start clo-qq`。
+12. **升级。** `systemctl --user stop clo-qq`；解开新版本；从旧目录用 `cp -a` 复制 `.runtime/`、`.env`、`config.json`；在新目录 `bin/clo apply`、`bin/clo doctor`，再 `bin/clo install --move`（要同时启动加 `--start`）。**`.runtime/` 一定要复制**：账本、去重、当天的预算和 4914/4915 的锁住状态都在各自目录的 `.runtime/` 里，新目录从空的开始会把它们清掉，4914/4915 之后会被重新连上。装着的服务用另一个目录时，新目录的 `clo start`、`clo run`、`clo install` 都拒绝；`--move` 在新目录还没有这三样时拒绝，旧目录里还有可洛进程在跑（比如服务停着时在旧目录 `clo start` 过）或正在启动时也拒绝，先到旧目录 `bin/clo stop`。服务在运行（包括启动前等时钟、失败后等重启）时，同一个目录里手动的 `clo start` 和 `clo run` 也拒绝。
+13. **卸载。** `bin/clo uninstall`：经 `systemctl --user stop` 停止，确认停下后 `disable`、删除单元文件、`daemon-reload`。没停下来就保留单元文件，退出码非 0。不动 `.runtime/` 和别的单元。
+
+**限制，照实说：**
+
+- **没有在真实服务器上跑过。** 上面的 systemd 行为来自 systemd 的文档和源码，没有在 Debian 12（systemd 252）上试过；`npm ci --omit=dev --ignore-scripts` 也没有在服务器上跑过。
+- **不排在时钟同步和网络之后。** 用户级的单元不能排在系统的 `time-sync.target`、`network-online.target` 之后（文档的说法）。所以 `clo run` 启动前自己查 `timedatectl` 的时钟同步状态，最多等 120 秒，到时仍没同步就告警（`clock_unsynced`）照常启动，读不到就不等。服务器上没装 systemd-timesyncd 也没装 chrony 时，每次启动都要等满 120 秒。网络不等，可洛进程自己重试。
+- **`clo run` 自己死掉时，** 可洛进程会被 systemd 立刻强杀，没有优雅停止，可能正在回合中间；下次启动按恢复逻辑处理（未结算的预留、付费暂停、结果不确定的发送不重发）。这是读源码得出的，没有试过。
+- **重启的规则：** 崩溃时 30 秒后重启，10 分钟内最多 5 次。配置错误、拒绝启动、4914/4915、启动前确定的拒绝、当天启动次数用完（和可洛进程的连接重建共用每天 100 次）都不重启。退出码表在 `docs/server-layout.md`。
+- **每个目录一份数据。** 没装服务时，在发布目录里手动 `bin/clo start` 和开发目录一样，不受“只装一个目录”的保护。
+
 ### 2. 填 `.env`
 
 用编辑器在本机填。**不要把这些值贴到聊天里，也不要写进配置或命令行。**
@@ -92,7 +124,7 @@ bash scripts/setup.sh --runtime
 | `CLO_SEARCH_API_KEY` | 只有新运行时把搜索接口选成 `openrouter-sonar`、又要 live 时要。单独建一个 OpenRouter Key（Key 上要允许 Perplexity 的模型），不能和 `CLO_CHAT_API_KEY`、`CLO_TEST_API_KEY` 等 `.env` 里别的 Key 相同，设好它自己的每日限额，`budget.searchKeyDailyLimitUsd` 写同一个数。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），搜索接口是 `perplexity-search` 时不交；Gateway 拿不到 |
 | `CLO_TEST_API_KEY` | 只有付费探测要（own 运行时的 Q5）。单独建一个 OpenRouter Key，日限额不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给 Gateway 或机器人进程 |
 | `CLO_ANTHROPIC_API_KEY` | 只有新运行时、在用的接口是 Anthropic 时要：`clo ack hard-cap` 和 live 都要它。放在专用的非默认工作区里。`clo start` 只把它交给可洛进程，Gateway 拿不到；用 Anthropic 时可洛进程也拿不到 OpenRouter 的 Key |
-| `CLO_TEST_ANTHROPIC_API_KEY` | 只有 Anthropic 的付费探测（`q5-anthropic.ps1`，Linux 上 `scripts/q5-anthropic.sh`）要，它还没有跑过。放在另一个专用的探测工作区里。机器人不用它，`clo start` 也不把它交给任何进程 |
+| `CLO_TEST_ANTHROPIC_API_KEY` | 只有 Anthropic 的付费探测（`q5-anthropic.ps1`，Linux 上 `scripts/q5-anthropic.sh`）要。第 1 套计划跑通过一次（2026-12-03），第 2 套（`--plan 2`）只离线做好，没有运行，见 `DEPLOYMENT.md`。放在另一个专用的探测工作区里。机器人不用它，`clo start` 也不把它交给任何进程 |
 | `CLO_SEARCH_PERPLEXITY_API_KEY` | 只有新运行时把搜索接口选成 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口只做了离线实现，机器人没有用它发过真实请求，现在不能 live；付费探测跑过一次（2026-12-03，一次样本）。不能和 `.env` 里别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，它那边唯一的兜底是关闭了自动充值的预付余额，用 `clo ack search-cap perplexity-search` 声明。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），那时不交 `CLO_SEARCH_API_KEY`；Gateway 拿不到它 |
 | `CLO_TEST_PERPLEXITY_API_KEY` | 只有 Perplexity Search API 的付费探测（`scripts/perplexity-probe.sh`，Windows 上 `perplexity-probe.ps1`）要，它跑过一次（2026-12-03，一次样本）。单独一个 Key 隔不开花费：同一个 Perplexity 项目下的 Key 花的是同一份预付余额。机器人不用它，`clo start` 也不把它交给任何进程 |
 
@@ -490,6 +522,7 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 | [DECISIONS.md](DECISIONS.md) | 决定和理由，平台实测得到的事实 |
 | [docs/group-chat-design.md](docs/group-chat-design.md) | 群聊部分的设计（英文） |
 | [docs/own-runtime.md](docs/own-runtime.md) | 自己的运行时：现状、切换和回退、改了什么、测试对照 |
+| [docs/server-layout.md](docs/server-layout.md) | 服务器版的合同（英文）：发布目录、`bin/clo`、`clo run` 的退出码、systemd 用户单元、装和卸、升级。只做了离线测试 |
 | [docs/provider-contract.md](docs/provider-contract.md) | 模型接口层的合同（英文）：两种接口的请求、结算、暂停，以及还没确认的事实 |
 | [docs/cost-options.md](docs/cost-options.md) | 记下来、还没有实现的省钱办法，和排除的办法 |
 | [docs/q0a-guide.zh.md](docs/q0a-guide.zh.md) | 只监听、不回复的实测指引 |

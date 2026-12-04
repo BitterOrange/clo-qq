@@ -45,8 +45,15 @@ const scanned = () => {
       if (/\.(ps1|sh|mjs|js)$/.test(name)) files.push(join(dir, name));
     }
   }
+  // The server launcher has no suffix.
+  for (const name of readdirSync(join(ROOT, 'server', 'bin'))) files.push(join('server', 'bin', name));
   return files;
 };
+
+// service.mjs is clo install: it must enable a systemd user unit, and it names sudo in the linger hint, because the
+// user decided to run loginctl enable-linger themselves (DECISIONS.md, 用户定的（2026-12-03，服务器版）). It is held to
+// the static checks below instead of these two bans.
+const EXEMPT = { 'src/cli/service.mjs': new Set(['Linux service install', 'root rights']) };
 
 test('every banned pattern matches a planted example (positive controls)', () => {
   for (const [name, re, planted] of BANS) assert.match(planted, re, name);
@@ -54,7 +61,7 @@ test('every banned pattern matches a planted example (positive controls)', () =>
 
 test('the scan covers the scripts and the console', () => {
   const names = scanned().map((f) => f.replace(/\\/g, '/'));
-  for (const f of ['scripts/_env.ps1', 'scripts/start.ps1', 'scripts/stop.ps1', 'scripts/status.ps1', 'scripts/doctor.ps1', 'scripts/clo.ps1', 'scripts/setup.ps1', 'scripts/_env.sh', 'scripts/start.sh', 'scripts/stop.sh', 'scripts/status.sh', 'scripts/doctor.sh', 'scripts/clo.sh', 'scripts/setup.sh', 'src/cli/clo.mjs', 'src/cli/lifecycle.mjs', 'src/cli/doctor.mjs', 'src/cli/status.mjs']) {
+  for (const f of ['server/bin/clo', 'src/cli/service.mjs', 'scripts/release-server.sh', 'scripts/_env.ps1', 'scripts/start.ps1', 'scripts/stop.ps1', 'scripts/status.ps1', 'scripts/doctor.ps1', 'scripts/clo.ps1', 'scripts/setup.ps1', 'scripts/_env.sh', 'scripts/start.sh', 'scripts/stop.sh', 'scripts/status.sh', 'scripts/doctor.sh', 'scripts/clo.sh', 'scripts/setup.sh', 'src/cli/clo.mjs', 'src/cli/lifecycle.mjs', 'src/cli/doctor.mjs', 'src/cli/status.mjs']) {
     assert.ok(names.includes(f), f);
   }
 });
@@ -64,6 +71,7 @@ test('no script or console module uses a banned route', () => {
   for (const file of scanned()) {
     const text = readFileSync(join(ROOT, file), 'utf8');
     for (const [name, re] of BANS) {
+      if (EXEMPT[file.replace(/\\/g, '/')]?.has(name)) continue;
       if (re.test(text)) hits.push(`${file}: ${name}`);
     }
   }
@@ -117,7 +125,7 @@ const SH_WRAPPERS = ['clo', 'start', 'stop', 'status', 'doctor'];
 
 test('every bash script is ASCII with LF line ends, and the run-able ones start with a bash shebang', () => {
   const names = readdirSync(join(ROOT, 'scripts')).filter((n) => n.endsWith('.sh'));
-  assert.deepEqual(names.sort(), ['_env.sh', 'clo.sh', 'doctor.sh', 'perplexity-probe.sh', 'q5-anthropic.sh', 'search-probe.sh', 'setup.sh', 'start.sh', 'status.sh', 'stop.sh'], 'positive control: the scripts are there');
+  assert.deepEqual(names.sort(), ['_env.sh', 'clo.sh', 'doctor.sh', 'perplexity-probe.sh', 'q5-anthropic.sh', 'release-server.sh', 'search-probe.sh', 'setup.sh', 'start.sh', 'status.sh', 'stop.sh'], 'positive control: the scripts are there');
   const crlf = (bytes) => bytes.includes(13);
   assert.ok(crlf(Buffer.from('#!/usr/bin/env bash\r\n')), 'positive control: a CRLF script is caught');
   for (const name of names) {
@@ -178,4 +186,43 @@ test('setup.sh installs the Linux Node it names, checked before extraction, and 
   assert.match(text, /clo_npm "\$CLO_PKG_DIR" ci --no-audit --no-fund/);
   assert.doesNotMatch(text, /clo_npm [^\n]*\binstall\b/, 'never resolves versions anew');
   assert.ok(!/python/i.test(text), 'no Python for glue');
+});
+
+test('clo install spawns only systemctl --user and loginctl show-user, never sets the manager environment, and only names sudo', () => {
+  const text = readFileSync(join(ROOT, 'src', 'cli', 'service.mjs'), 'utf8');
+  const spawned = [...text.matchAll(/\brun\(\s*'([^']+)'\s*,\s*\[([^\]]*)/g)];
+  assert.ok(spawned.length >= 2, 'positive control: the spawns were found');
+  assert.deepEqual([...new Set(spawned.map((m) => m[1]))].sort(), ['loginctl', 'systemctl']);
+  for (const m of spawned) {
+    if (m[1] === 'systemctl') assert.match(m[2], /^'--user',/, 'every systemctl call is --user');
+    if (m[1] === 'loginctl') assert.match(m[2], /^'show-user',/, 'loginctl only reads');
+  }
+  // Built from names, so this file holds no call-shaped text for the spawn-environment scan to read.
+  const starters = ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork'];
+  const otherStart = new RegExp(`(?<![.\\w])(${starters.join('|')})\\(`);
+  assert.match(`${starters[5]}('sudo', [])`, otherStart, 'positive control');
+  assert.doesNotMatch('/x/.exec(text)', otherStart, 'negative control: a regex exec');
+  assert.ok(!otherStart.test(text), 'no other way to start a process');
+  assert.ok(!/import-environment|set-environment/.test(text));
+  // sudo only inside the hint, never as a command.
+  const sudo = text.split('\n').filter((l) => /\bsudo\b/.test(l) && !/^\s*\/\//.test(l));
+  assert.equal(sudo.length, 2, sudo.join('\n'));
+  assert.match(sudo[0], /^const LINGER_HINT = .*`.*sudo loginctl enable-linger \$\{user\}`;$/);
+  assert.match(sudo[1], /^const BUS_HINT = '.*sudo -u 不会带上用户实例。';$/);
+  // .env is never read here: only its existence is checked for --move.
+  const env = text.split('\n').filter((l) => /envFile|\.env\b/.test(l) && !/^\s*\/\//.test(l));
+  assert.ok(env.length >= 1, 'positive control');
+  for (const l of env) assert.ok(!/readFileSync|parseEnvFile|openSync/.test(l), l);
+  assert.ok(!/parseEnvFile/.test(text));
+});
+
+test('release-server.sh is a thin wrapper on the private Node', () => {
+  const lines = readFileSync(join(ROOT, 'scripts', 'release-server.sh'), 'utf8').trim().split('\n');
+  const body = lines.filter((l) => !l.startsWith('#'));
+  assert.equal(body.length, 9, 'thin');
+  assert.equal(body[0], 'set -euo pipefail');
+  assert.match(body[2], /^\[ -f "\$clo_here\/_env\.sh" \] \|\| \{ echo .*>&2; exit 2; \}$/);
+  assert.equal(body[3], '. "$clo_here/_env.sh"');
+  assert.equal(body.at(-1), 'exec "$CLO_NODE" --disable-warning=ExperimentalWarning "$CLO_ROOT/src/tools/release-server.mjs" "$@"');
+  assert.doesNotMatch(body.join('\n'), /(^|[;&|(]\s*|\bexec\s+)node\b/m, 'no system node');
 });

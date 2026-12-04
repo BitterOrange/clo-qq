@@ -13,9 +13,15 @@ captures/
 *.log
 *.qr.png
 
+# The server release marker. Only the release tool writes it; one in the repository would put it in the server layout.
+/clo-server.json
+
 # Local notes and leftover temp files
 .private/
 *.tmp
 
 # Claude Code workflow worktrees and session files
 .claude/
+
+# Server releases built by scripts/release-server.sh.
+dist/

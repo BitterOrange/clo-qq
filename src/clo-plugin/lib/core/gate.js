@@ -21,9 +21,9 @@ export { usageMicros } from './providers/cost.js';
 const HOUR = 3600000;
 const PASSIVE_WINDOW_MS = 285000;
 const INTERJECT_LEASE_MS = 120000;
-const STOP_GRACE_MS = 5000;
+export const STOP_GRACE_MS = 5000;
 // Own runtime: how long an aborted run gets to end before its group's queue moves on without it.
-const ABORT_GRACE_MS = 5000;
+export const ABORT_GRACE_MS = 5000;
 const ABANDONED = Symbol('abandoned');
 const abortReason = (why) => new DOMException(why, 'AbortError');
 const INVALID_STREAK_ALERT = 5;

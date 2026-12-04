@@ -60,12 +60,14 @@ function searchMaterial(search) {
 }
 
 // note: the search notes, for a turn that carries search material only. Left out, the body is what it always was.
-function turnBodyOf(adapter, eff, system, turn, note = null) {
+// Exported so the Anthropic probe sends the body the bot builds, not a copy of it.
+export function turnBodyFor(adapter, eff, system, turn, note = null) {
   const { primary } = eff.models;
   return adapter.turnBody({
     model: primary.id, effort: primary.effort, maxTokens: primary.maxTokens, system, user: renderUserMessage(turn), ...(note ? { systemNote: note } : {}),
   });
 }
+const turnBodyOf = turnBodyFor;
 
 // The OpenRouter request, as the goldens and the Q5 probe build it.
 export function buildTurnRequest(eff, system, turn) {

@@ -49,7 +49,8 @@ function skipsIn(text) {
 // - NOT_WINDOWS in env-proxy.test.mjs: skipped on Windows, where the console keeps its earlier behaviour and never
 //   refuses for Node's env proxy.
 // - LINUX_ONLY: everywhere but Linux. The test reads /proc, or runs a .sh through bash (the Linux install and the
-//   console wrappers, whose start and stop look processes up in /proc).
+//   console wrappers, whose start and stop look processes up in /proc), or is the server layout's clo run and launcher,
+//   which are Linux only, or the server release and clo install, Linux only too.
 // - t.skip(...): at run time, only when the machine cannot show the case (the reason is the text).
 // - OPENROUTER_ONLY, ANTHROPIC_ONLY, PROVIDER: by the provider the run was started for, on every platform.
 // - existsSync(...), seam: only while a file the test needs is not on disk.
@@ -86,6 +87,41 @@ const INVENTORY = [
   ['tests/unit/lifecycle.test.mjs', 'a process whose command line the OS withholds is unknown: the record stays and nothing is signalled', "t.skip('no process here withholds what it is from this user')"],
   ['tests/unit/platform-linux.test.mjs', 'lookup against a /proc built for the test', 'LINUX_ONLY'],
   ['tests/unit/platform-linux.test.mjs', 'live processes: identity, and ending only what was started', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'the bot\'s codes pass through; the PID record goes and the connection reads down afterwards', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'refusals before the spawn: 78 for definitive ones, with no spawn', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'a second clo run of the same directory is refused while the first runs; a kill from outside gives 72', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'transient refusals give 75 with no spawn: lookup failed, start lock held, lease unreadable, live untracked lease', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'the daily start cap: at 100 the run is refused with 79 and an alert; at 99 it starts and takes the last slot', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'the clock wait: synced goes on; unsynced waits until synced; unreadable and a timeout go on with a note', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'supervisor: systemd with the flag inside the unit cgroup; refused with the flag elsewhere; foreground without it', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'another directory\'s service: clo run and clo start refuse while it runs or cannot be asked; the same directory passes', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'clo stop under systemd: refuses for a live systemd record or this directory\'s running unit; a plain record stops', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'nothing secret or identifying reaches clo run\'s output, on success and on every refusal', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'a real prepareStart error passes through the class mapping: ConfigError is definitive', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'SIGTERM while running: exactly one SIGTERM reaches the bot, a second is not forwarded, exit 0 after the bot', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'SIGTERM during the clock wait: exit 0 with no spawn', 'LINUX_ONLY'],
+  ['tests/unit/server-launcher.test.mjs', 'in range: execs the node it found with the console entry and the arguments, unchanged', 'LINUX_ONLY'],
+  ['tests/unit/server-launcher.test.mjs', 'out of range: 78 with the Chinese message, and the console never runs', 'LINUX_ONLY'],
+  ['tests/unit/server-launcher.test.mjs', 'CLO_NODE wins over PATH', 'LINUX_ONLY'],
+  ['tests/unit/server-launcher.test.mjs', 'every failure is 78, never 127 or 1: no marker, no node, a node whose -e fails, a CLO_NODE that is not there', 'LINUX_ONLY'],
+  ['tests/unit/server-launcher.test.mjs', 'the console gets no test hook, proxy or Node option from the caller; PATH and HOME pass', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'the release holds the own runtime, persona, policy and the templates, and not the host, tests or local files', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'the manifest names every file but itself, with the right sha256, in sha256sum -c format', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'config.example.json changes in its one runtime line only', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'modes: files 0644, bin/clo 0755, directories 0755; the tarball lists exactly the directory', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'two builds of one commit give the same tarball; an existing target is refused', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'an untracked or ignored file in persona/ or policy/ stops the build; a clean tree builds', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'a dirty tree is marked; a file outside git is refused', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'a symlink never ships: a committed link, a tracked file turned into a link, and a linked module are refused', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'no shipped file reads a file the release lacks, outside the paths the server layout skips', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'the built console runs in the server layout and refuses openclaw, with and without the marker', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'install writes the unit, reloads and enables it, prints the linger step and never runs sudo', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'a re-run changes nothing; --start adds a start; a changed unit while active gets the restart hint and no restart', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'another unit file is never touched; a clo-qq.service clo install did not write is refused and left as it is', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'install refuses while a bot runs outside systemd, a lease is live or unreadable, or a start is under way', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'one installed root: another directory cannot take over while it runs, and needs --move with the data copied when it is stopped', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'uninstall stops through systemd, then disables, resets and removes the unit; it keeps the unit when the stop fails', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'refused: root, no user bus, the dev layout, a missing launcher, and paths systemd would mangle', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh removes a tarball whose checksum differs and installs nothing; one that matches is installed', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh is repeatable, and --runtime installs the host packages from runtime-lock', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh stops when an installed lockfile entry differs from versions.lock.json', 'LINUX_ONLY'],
@@ -146,10 +182,12 @@ test('every skip in tests/ is in the inventory, with its test and its condition'
   assert.deepEqual(seen, INVENTORY.map(row).sort());
 });
 
-test('the platform skips are the ones counted: seven PowerShell wrapper tests, the /proc tests and nine bash script tests', () => {
+test('the platform skips are the ones counted: seven PowerShell wrapper tests, the /proc tests, nine bash script tests and the server layout tests', () => {
   const count = (when) => INVENTORY.filter((r) => r[2] === when).length;
   assert.equal(count('WINDOWS_ONLY'), 7);
-  assert.equal(count('LINUX_ONLY'), 14);
+  // 14 earlier, plus 13 for clo run (cli-run), 5 for the server launcher (server-launcher), 10 for the release
+  // (release-server: GNU tar, file modes and symlinks) and 7 for clo install (service-install: systemd user units).
+  assert.equal(count('LINUX_ONLY'), 49);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

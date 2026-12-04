@@ -9,6 +9,7 @@ import { createLog } from '../clo-plugin/lib/core/log.js';
 import { ensurePrivateDirs, tryNarrowMode } from '../clo-plugin/lib/core/private-fs.js';
 import { renderOpenclaw, renderWorkspace, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { backupFileOf, openStore } from '../clo-plugin/lib/core/store.js';
+import { layoutOf } from './layout.mjs';
 import { IS_WINDOWS } from './platform.mjs';
 
 export class CliError extends Error {
@@ -60,12 +61,15 @@ export function envProxyAtLaunch(env, execArgv = []) {
 // Read once, when the console loads: what Node saw at startup, not what the environment says later.
 const LAUNCH_ENV_PROXY = envProxyAtLaunch(process.env, process.execArgv);
 
-export function envProxyMessage(reason) {
-  return `这个控制台进程启动时带了 ${reason}，Node 会让它的网络请求走代理，启动后改不掉。拒绝联网。用 scripts/clo.sh 运行，或者先去掉 NODE_USE_ENV_PROXY 和 NODE_OPTIONS 里的 --use-env-proxy 再运行。`;
+// The launcher that clears the env proxy: scripts/clo.sh in the repository, bin/clo in a release (which has no scripts/).
+export const launcherOf = (server) => (server ? 'bin/clo' : 'scripts/clo.sh');
+
+export function envProxyMessage(reason, server = false) {
+  return `这个控制台进程启动时带了 ${reason}，Node 会让它的网络请求走代理，启动后改不掉。拒绝联网。用 ${launcherOf(server)} 运行，或者先去掉 NODE_USE_ENV_PROXY 和 NODE_OPTIONS 里的 --use-env-proxy 再运行。`;
 }
 
 export function assertNoEnvProxy(ctx) {
-  if (ctx.envProxy) throw new CliError(envProxyMessage(ctx.envProxy));
+  if (ctx.envProxy) throw new CliError(envProxyMessage(ctx.envProxy, layoutOf(ctx.paths.repoRoot, ctx.env) === 'server'));
 }
 
 // envProxy: off Windows, why Node's env proxy is on in this process, or null. Windows keeps its earlier behaviour.
@@ -76,7 +80,7 @@ export function makeContext({ env = process.env, fetch = globalThis.fetch, stdou
   const out = (line = '') => stdout.write(`${line}\n`);
   const err = (line = '') => stderr.write(`${line}\n`);
   const guarded = guardedFetch(env, fetch);
-  const send = envProxy ? () => Promise.reject(new CliError(envProxyMessage(envProxy))) : guarded;
+  const send = envProxy ? () => Promise.reject(new CliError(envProxyMessage(envProxy, layoutOf(paths.repoRoot, env) === 'server'))) : guarded;
   return { env, paths, out, err, now, envProxy, fetch: send, log: createLog(paths.eventLog) };
 }
 
@@ -88,7 +92,12 @@ export function readConfig(ctx) {
   return loadBusinessConfig(ctx.paths.configJson);
 }
 
+export const SERVER_OWN_ONLY = '服务器版只支持 own 运行时：config.json 的 "runtime" 要写 "own"。';
+
 export function assertValid(ctx, cfg, env = ctx.env) {
+  // The server layout ships no host (no runtime-lock, no OpenClaw), so the host runtime is refused before anything else.
+  // Every path that writes or uses config.json comes through here: apply, mode, start, writeConfig.
+  if (layoutOf(ctx.paths.repoRoot, ctx.env) === 'server' && runtimeOf(cfg) !== 'own') throw new CliError(SERVER_OWN_ONLY);
   const v = validateBusinessConfig(cfg, { env });
   if (!v.ok) {
     throw new CliError(`配置无效：\n${v.errors.map((e) => `  ${e.path}: ${e.message}`).join('\n')}`);

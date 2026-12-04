@@ -31,6 +31,9 @@ const BUDGET_WAITS = ['decisionRetryMs', 'creditsRetryMs', 'unsettledClearMs', '
 export const RUNTIMES = Object.freeze(['openclaw', 'own']);
 export const DEFAULT_RUNTIME = 'openclaw';
 // Every reader goes through this, so a config or effective file written before the switch means openclaw.
+// The decision input limits buildEffective sets. Exported so the Anthropic probe uses the bot's numbers.
+export const DECISION_RETENTION_DEFAULTS = Object.freeze({ decisionLines: 15, decisionLineChars: 200, decisionCurrentChars: 800 });
+
 export const runtimeOf = (cfgOrEffective) => cfgOrEffective?.runtime ?? DEFAULT_RUNTIME;
 
 const samePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
@@ -516,9 +519,7 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       contextMaxItems: rt.contextMaxItems,
       contextMaxAgeHours: rt.contextMaxAgeHours,
       contextMaxTokens: rt.contextMaxTokens,
-      decisionLines: 15,
-      decisionLineChars: 200,
-      decisionCurrentChars: 800,
+      ...DECISION_RETENTION_DEFAULTS,
     },
     contentPolicy: {
       enabled: cp.enabled,
