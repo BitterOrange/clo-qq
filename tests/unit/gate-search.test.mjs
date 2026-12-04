@@ -66,6 +66,7 @@ test('a real @ with search on: one search-only decision, one call with the clean
   const turn = turnOf(h);
   assert.deepEqual(turn.search, { status: 'ok', items: [{ status: 'ok', query: 'F1 比赛 结果', text: 'mock 检索结果：示例事实。' }] });
   assert.deepEqual(turn.searchSources, ['mocknews']);
+  assert.equal(turn.searchProvider, 'openrouter-sonar', 'Sonar material is marked as Sonar: its source line needs no marker');
   // Money: the decision from the addressed tier at the search decision's hold, the search row, the reply.
   const rows = h.reservations(e);
   assert.deepEqual(rows.map((r) => r.category).sort(), ['decision', 'reply', 'search']);

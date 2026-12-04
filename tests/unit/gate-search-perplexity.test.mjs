@@ -54,6 +54,7 @@ test('a real @: one POST /search with the clean query and the result count alone
   const turn = turnOf(h);
   assert.deepEqual(turn.search, { status: 'ok', items: [{ status: 'ok', query: 'F1 比赛 结果', text: 'Mock 标题（发布 2026-11-30）\nmock 页面摘录：示例事实。\n\n第二条（更新 2026-12-01）\n另一段摘录。' }] });
   assert.deepEqual(turn.searchSources, ['mocknews', 'example'], 'names only, never a URL');
+  assert.equal(turn.searchProvider, 'perplexity-search', 'the provider rides with the material: the source line waits for the marker');
   assert.equal(JSON.stringify(turn).includes('https://'), false);
   assert.equal(JSON.stringify(turn).includes(PERPLEXITY_ID_MARKER), false, 'the response id goes nowhere');
   const s = h.reservations(e).find((r) => r.category === 'search');

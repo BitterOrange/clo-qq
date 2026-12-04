@@ -111,7 +111,8 @@ test('live on perplexity-search: the bot holds only that Key, sends the mock not
 });
 
 test('the rules record injected as true (test entry): the real bot sends one exact POST /search, hands the excerpts to the turn, adds the source line and settles at the price', { timeout: 300000 }, async () => {
-  const s = await stackOf('pplx-send', { search: PX, entry: RULES_ENTRY });
+  // The model says it used the material: it ends the reply with the marker (user's decision 2026-12-03).
+  const s = await stackOf('pplx-send', { search: PX, entry: RULES_ENTRY, script: () => ({ text: '可洛的回复。\n[[CLO_SRC]]' }) });
   // The common real shape (probe, 2026-12-03, one sample): no publication date, a last-updated date.
   s.search.setScript(() => ({ results: [result({ title: 'Mock 标题', url: 'https://www.mocknews.com/a', snippet: SNIPPET, date: undefined, last_updated: '2026-12-01' })] }));
   const r = await ask(s, '可洛，今天 F1 比赛谁赢了？', { posts: 1 });
@@ -129,6 +130,8 @@ test('the rules record injected as true (test entry): the real bot sends one exa
   assert.equal(text.includes('Mock 标题（更新 2026-12-01）'), true, 'the update date, labelled as one');
   assert.equal(text.includes('https://'), false, 'no URL in the turn');
   assert.equal(s.postBodies().at(-1).content, '可洛的回复。\n来源：mocknews', 'the source line through the exit, a name only');
+  const turnBody = JSON.stringify(s.agentRequests().at(-1).body);
+  assert.equal(turnBody.includes('[[CLO_SRC]]'), true, 'the turn was told about the marker');
   const rows = s.allReservations().filter((x) => x.provider === 'search');
   assert.deepEqual(rows.map((x) => [x.status, x.held_micros, x.actual_micros, x.source, x.model]), [['settled', 5000, 5000, 'computed', 'perplexity-search-api']]);
   assert.equal(s.control(CAP_PAUSE), null, 'no cap pause: the declaration is bound and the rules are (here) recorded');
@@ -178,4 +181,52 @@ test('a Key that is not the attested one, or no declaration at all: no search, t
   assert.deepEqual(none.search.violations, []);
   assert.equal(none.allReservations().filter((r) => r.provider === 'search').length, 0);
   assert.deepEqual(netAttempts(none), []);
+});
+
+test('the source marker in a real process (test entry): marked -> the line, never the marker; unmarked -> no line; a failed search with the marker -> stripped, no line; Sonar unchanged', { timeout: 300000 }, async () => {
+  let reply = '';
+  const s = await stackOf('pplx-marker', { search: PX, entry: RULES_ENTRY, script: () => ({ text: reply }) });
+  s.search.setScript(() => ({ results: [result({ title: 'Mock 标题', url: 'https://www.mocknews.com/a', snippet: SNIPPET })] }));
+  const noMarkerIn = () => s.postBodies().every((b) => !/CLO_SRC/iu.test(JSON.stringify(b)));
+
+  reply = '查到了，示例事实。\n  [[CLO_SRC]]  \n';
+  await ask(s, '可洛，今天 F1 比赛谁赢了？', { posts: 1 });
+  assert.equal(s.postBodies().at(-1).content, '查到了，示例事实。\n来源：mocknews', 'marked: the source line, the marker gone');
+  assert.equal(JSON.stringify(s.agentRequests().at(-1).body).includes('[[CLO_SRC]]'), true, 'the ok turn carried the note');
+
+  reply = '这次没查到相关的。';
+  await ask(s, '可洛，再查一下 F1', { member: MEMBER2, posts: 2 });
+  assert.equal(s.postBodies().at(-1).content, '这次没查到相关的。', 'no marker: no source line though the search had results');
+  assert.equal(s.search.searchRequests().length, 2, 'control: the second @ did search');
+
+  // A failed search: the model wrongly writes the marker anyway, and mid-text too.
+  s.search.setScript(() => ({ error500: true }));
+  reply = '联网[[CLO_SRC]]失败了。\n[[CLO_SRC]]';
+  await ask(s, '可洛，F1 最新消息？', { posts: 3 });
+  assert.equal(s.postBodies().at(-1).content, '联网失败了。', 'stripped everywhere, no source line');
+  assert.equal(s.search.searchRequests().length, 3, 'control: the third @ searched and failed');
+  assert.equal(JSON.stringify(s.agentRequests().at(-1).body).includes('[[CLO_SRC]]'), false, 'a failed search gets no marker note');
+
+  assert.equal(noMarkerIn(), true, 'the marker reached the QQ mock in no post');
+  const evlog = JSON.stringify(s.events());
+  for (const text of [s.logs(), evlog]) {
+    assert.equal(/CLO_SRC/iu.test(text), false, 'nor any log');
+    assert.equal(text.includes('查到了'), false, 'the log keeps no reply text');
+  }
+  const marks = s.events().filter((e) => e.event === 'turn_source').map((e) => [e.state, e.reason]);
+  assert.deepEqual(marks, [['used', 'marker'], ['not_used', 'no_marker'], ['not_used', 'marker']], 'only whether the line went on, and whether the marker was there');
+  assert.deepEqual(netAttempts(s), []);
+
+  // Sonar control: no marker, and its source line goes on as before; a stray marker is stripped.
+  const c = await stackOf('pplx-marker-sonar', { search: true, script: () => ({ text: reply }) });
+  c.search.setKey({ limit: 0.5, limit_remaining: 0.5, usage_daily: 0 }, FAKE_SEARCH_KEY);
+  c.search.setSearch(() => ({ text: 'mock 检索结果：示例事实。', searchResults: [{ title: 'Mock News', url: 'https://news.example.com/a' }] }));
+  reply = '可洛的回复。';
+  await ask(c, '可洛，今天 F1 比赛谁赢了？', { posts: 1 });
+  assert.equal(c.postBodies().at(-1).content, '可洛的回复。\n来源：example', 'Sonar: the line with no marker');
+  assert.equal(JSON.stringify(c.agentRequests().at(-1).body).includes('CLO_SRC'), false, 'Sonar is never told');
+  reply = '可洛的回复。\n[[CLO_SRC]]';
+  await ask(c, '可洛，再查一下 F1', { member: MEMBER2, posts: 2 });
+  assert.equal(c.postBodies().at(-1).content, '可洛的回复。\n来源：example', 'a stray marker: stripped, one line as before');
+  assert.equal(c.postBodies().every((b) => !/CLO_SRC/iu.test(JSON.stringify(b))), true);
 });

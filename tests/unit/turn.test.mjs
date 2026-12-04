@@ -1,13 +1,14 @@
 // The own runtime's turn runner. Real client over a stubbed fetch, fake exit and ledger; one seam test through the real
 // gate, ledger and SQLite. No network, no model, no QQ.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { sha256Hex } from '../../src/clo-plugin/lib/core/contentPolicy.js';
 import { createOpenRouterClient } from '../../src/clo-plugin/lib/core/openrouterChat.js';
 import { adapterFor } from '../../src/clo-plugin/lib/core/providers/index.js';
 import { createChatClient } from '../../src/clo-plugin/lib/core/providers/modelChat.js';
 import { renderWorkspace } from '../../src/clo-plugin/lib/core/render.js';
+import { SOURCE_MARKER, SOURCE_MARKER_NOTE } from '../../src/clo-plugin/lib/core/search.js';
 import { buildTurnRequest, createTurnRunner, renderUserMessage } from '../../src/clo-plugin/lib/core/turn.js';
 import { join } from 'node:path';
 import { anthropicEffective, atEvent, fakeExit, GROUP_A, makeEffective, makeHarness, MEMBER, ROOT, seamStack } from '../fixtures/inbound.mjs';
@@ -769,4 +770,80 @@ test('search: the source line follows the reply with material, and nothing else'
   const silent = runner({ respond: async () => json(completion('NO_REPLY')) });
   await silent.dispatchTurn(turnOf({ cls: 'interject', required: false, search: SEARCHED, searchSources: ['A'] }));
   assert.equal(silent.collected.length, 0);
+});
+
+// ---- the source marker (perplexity-search only, user's decision 2026-12-03) ----
+
+const PX_TURN = { search: SEARCHED, searchSources: ['Mock News', 'B'], searchProvider: 'perplexity-search' };
+const SONAR_TURN = { search: SEARCHED, searchSources: ['Mock News', 'B'], searchProvider: 'openrouter-sonar' };
+
+test('source marker note: only on a perplexity-search turn whose material is ok; Sonar and no-search turns send what they did', async () => {
+  const sysOf = async (over) => {
+    const r = runner({ respond: async () => json(completion('答。')) });
+    await r.dispatchTurn(turnOf(over));
+    return r.calls[0].body.messages[0].content;
+  };
+  const px = await sysOf(PX_TURN);
+  assert.deepEqual(px[1], { type: 'text', text: `${NOTE}\n${SOURCE_MARKER_NOTE}` }, 'positive control: the marker note after the search notes');
+  assert.ok(px[1].text.includes(SOURCE_MARKER));
+  const plain = await sysOf({});
+  assert.equal(plain.length, 1, 'no search: one block, as always');
+  assert.equal(plain[0].text, SYSTEM);
+  assert.deepEqual(px[0], plain[0], 'the cached prefix is the same');
+  const sonar = await sysOf(SONAR_TURN);
+  assert.deepEqual(sonar[1], { type: 'text', text: NOTE }, 'Sonar: the search notes only, byte for byte');
+  const unnamed = await sysOf({ search: SEARCHED, searchSources: ['Mock News'] });
+  assert.deepEqual(unnamed[1], { type: 'text', text: NOTE });
+  for (const status of ['failed', 'no_source', 'refused', 'withheld']) {
+    const sys = await sysOf({ ...PX_TURN, search: { status, items: [{ status }] }, searchSources: [] });
+    assert.deepEqual(sys[1], { type: 'text', text: NOTE }, status);
+    assert.equal(JSON.stringify(sys).includes(SOURCE_MARKER), false, status);
+  }
+  assert.equal(SYSTEM.includes(SOURCE_MARKER), false, 'the shared prompt never names it');
+});
+
+test('source marker in the turn: stripped before the exit; the line only when marked on ok perplexity material; Sonar as before', async () => {
+  const collect = async (over, reply) => {
+    const r = runner({ respond: async () => json(completion(reply)) });
+    const out = await r.dispatchTurn(turnOf(over));
+    return { out, text: r.collected[0]?.[1].text ?? null, count: r.collected.length, logs: r.logs };
+  };
+  const used = await collect(PX_TURN, '北京明天晴。\n[[CLO_SRC]]');
+  assert.equal(used.text, '北京明天晴。\n来源：Mock News、B', 'marked: the line, the marker gone');
+  const src = used.logs.filter((l) => l.event === 'turn_source');
+  assert.deepEqual(src, [{ event: 'turn_source', eventKey: 'ek-1', state: 'used', reason: 'marker' }], 'whether, never the text');
+  const unused = await collect(PX_TURN, '这次没查到相关的。');
+  assert.equal(unused.text, '这次没查到相关的。', 'no marker: no line');
+  assert.deepEqual(unused.logs.filter((l) => l.event === 'turn_source').map((l) => [l.state, l.reason]), [['not_used', 'no_marker']]);
+  const failedPx = await collect({ ...PX_TURN, search: { status: 'failed', items: [{ status: 'failed' }] }, searchSources: [] }, '联网失败了。\n[[CLO_SRC]]');
+  assert.equal(failedPx.text, '联网失败了。', 'failed search, marker written anyway: stripped, no line');
+  const mid = await collect(PX_TURN, '第一段[[CLO_SRC]]。\n第二段。');
+  assert.equal(mid.text, '第一段。\n第二段。');
+  // Sonar: its line with no marker (positive control), and a stray marker never stays.
+  const sonar = await collect(SONAR_TURN, '北京明天晴。');
+  assert.equal(sonar.text, '北京明天晴。\n来源：Mock News、B');
+  assert.equal(sonar.logs.some((l) => l.event === 'turn_source'), false, 'Sonar logs what it did');
+  const stray = await collect(SONAR_TURN, '北京明天晴。\n[[ clo_src ]]');
+  assert.equal(stray.text, '北京明天晴。\n来源：Mock News、B');
+  const noSearch = await collect({}, '我在。[[CLO_SRC]]');
+  assert.equal(noSearch.text, '我在。');
+  for (const r of [used, unused, failedPx, mid, sonar, stray, noSearch]) assert.equal(/CLO_SRC/iu.test(r.text), false);
+  // The marker alone is an empty reply: what an empty reply does today (a failed turn, nothing collected).
+  const alone = await collect(PX_TURN, '\n[[CLO_SRC]]\n');
+  assert.equal(alone.count, 0);
+  assert.equal(alone.out.hostError, true);
+  const empty = await collect(PX_TURN, '   ');
+  assert.deepEqual([empty.count, empty.out.hostError], [0, true], 'control: the same as a blank reply');
+  // A silent token with the marker stays silent.
+  const silent = await collect({ ...PX_TURN, cls: 'interject', required: false }, 'NO_REPLY\n[[CLO_SRC]]');
+  assert.deepEqual([silent.count, silent.out.hostError], [0, false]);
+  const sonarSilent = await collect({ ...SONAR_TURN, cls: 'interject', required: false }, 'NO_REPLY');
+  assert.deepEqual([sonarSilent.count, sonarSilent.out.hostError], [0, false], 'Sonar silent stays silent with material');
+});
+
+test('no fixed sentence, failure line or prompt file in the project carries the marker', () => {
+  const files = ['persona', 'policy'].flatMap((d) => readdirSync(join(ROOT, d)).map((f) => `${d}/${f}`));
+  assert.ok(files.includes('persona/policy-lines.zh.json'), 'the fixed sentences are among them');
+  for (const f of files) assert.equal(/CLO_SRC/iu.test(readFileSync(join(ROOT, f), 'utf8')), false, f);
+  assert.equal(/CLO_SRC/iu.test(SOURCE_MARKER_NOTE), true, 'control: the pattern finds it where it is');
 });

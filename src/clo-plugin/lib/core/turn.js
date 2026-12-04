@@ -5,7 +5,8 @@
 import { checkSentinels } from './contentPolicy.js';
 import { estimateTokens } from './context.js';
 import { openrouterAdapter } from './providers/openrouterAdapter.js';
-import { readSearchNote as readNoteFile, withSourceLine } from './search.js';
+import { SEARCH_PERPLEXITY } from './providers/searchRegistry.js';
+import { readSearchNote as readNoteFile, replyForExit, SOURCE_MARKER_NOTE, wantsSourceMarker } from './search.js';
 
 // An optional reply this close to the passive window's end would be paid for and then cut off.
 const MIN_OPTIONAL_TURN_MS = 15000;
@@ -144,6 +145,9 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
       if (!note) {
         log('search_note_missing', { eventKey });
         shown = { ...turn, search: undefined, searchSources: [] };
+      } else if (wantsSourceMarker(turn)) {
+        // perplexity-search material that is ok: the model marks a reply that used it (search.js). Sonar never sees this.
+        note = `${note}\n${SOURCE_MARKER_NOTE}`;
       }
     }
 
@@ -243,13 +247,21 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     providerOk();
     if (r.kind !== 'ok') return failed(usage);
 
-    const text = r.message?.content;
+    const content = r.message?.content;
     // Empty text may be a refusal too.
-    if (typeof text !== 'string' || !text.trim()) return failed(usage);
-    if (SILENT.test(text.trim())) return { started: true, hostError: false, aborted: false, usage };
+    if (typeof content !== 'string' || !content.trim()) return failed(usage);
+    // The source marker comes out first, on every turn and every provider, so it reaches neither the exit nor QQ; what
+    // decides the source line is replyForExit's (search.js). A reply that was the marker alone is an empty reply.
+    const reply = replyForExit(content, shown);
+    if (reply.marker || shown.searchProvider === SEARCH_PERPLEXITY) {
+      // Whether the source line went on, and whether the marker was there: in the log's own keys, never the text.
+      log('turn_source', { eventKey, state: reply.sourceLine ? 'used' : 'not_used', reason: reply.marker ? 'marker' : 'no_marker' });
+    }
+    if (!reply.body.trim()) return failed(usage);
+    if (SILENT.test(reply.body.trim())) return { started: true, hostError: false, aborted: false, usage };
     if (r.finishReason === 'length') log('turn_length', { eventKey, reason: 'length' });
     // With material, the program's source line goes on the end (decision D2), and the exit checks the whole text.
-    getExit().collect(turn.turnId, { text: withSourceLine(text, shown), isError: false }, { kind: 'final' });
+    getExit().collect(turn.turnId, { text: reply.text, isError: false }, { kind: 'final' });
     return { started: true, hostError: false, aborted: false, usage };
   };
 }

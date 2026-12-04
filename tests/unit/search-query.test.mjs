@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  cleanQuery, overallStatus, queryItemStatus, searchRequestOf, SOURCE_LINE_PREFIX, sourceLine, withSourceLine,
+  cleanQuery, overallStatus, queryItemStatus, replyForExit, searchRequestOf, SOURCE_LINE_PREFIX, SOURCE_MARKER, SOURCE_MARKER_NOTE,
+  sourceLine, stripSourceMarker, wantsSourceMarker, withSourceLine,
 } from '../../src/clo-plugin/lib/core/search.js';
 import { loadRealPolicy } from '../fixtures/inbound.mjs';
 
@@ -111,4 +112,80 @@ test('the source line: names the API returned, at most three, only with material
   }
   assert.equal(sourceLine({}), null, 'no search');
   assert.equal(sourceLine({ search: { status: 'ok' }, searchSources: [] }), null);
+});
+
+// ---- the source marker (perplexity-search only, user's decision 2026-12-03) ----
+
+const PX = 'perplexity-search';
+const SONAR = 'openrouter-sonar';
+const pxOk = { search: { status: 'ok' }, searchSources: ['A 报', 'B'], searchProvider: PX };
+const sonarOk = { search: { status: 'ok' }, searchSources: ['A 报', 'B'], searchProvider: SONAR };
+const LINE = `${SOURCE_LINE_PREFIX}A 报、B`;
+const noMarker = (t) => !/CLO_SRC/iu.test(t);
+
+test('the marker: a short bracketed ASCII token, named in the note that only perplexity ok material gets', () => {
+  assert.equal(SOURCE_MARKER, '[[CLO_SRC]]');
+  assert.ok(SOURCE_MARKER_NOTE.includes(SOURCE_MARKER));
+  assert.ok(SOURCE_MARKER_NOTE.includes('由程序删掉'), 'the note says the program removes it');
+  assert.equal(wantsSourceMarker(pxOk), true, 'positive control');
+  for (const status of ['failed', 'refused', 'withheld', 'no_source']) assert.equal(wantsSourceMarker({ ...pxOk, search: { status } }), false, status);
+  assert.equal(wantsSourceMarker(sonarOk), false, 'Sonar is never told');
+  assert.equal(wantsSourceMarker({}), false, 'no search');
+  assert.equal(wantsSourceMarker({ search: { status: 'ok' }, searchSources: ['A'] }), false, 'no provider named: not perplexity');
+});
+
+test('stripSourceMarker: last line, whitespace and case variants, mid-text, every occurrence; no marker leaves the same string', () => {
+  assert.deepEqual(stripSourceMarker('答。'), { text: '答。', marked: false, found: false });
+  assert.deepEqual(stripSourceMarker('答。 \n'), { text: '答。 \n', marked: false, found: false }, 'untouched, trailing space and all');
+  for (const tail of ['\n[[CLO_SRC]]', '\n[[CLO_SRC]]\n', '\n  [[CLO_SRC]]  \n\n', '\n[[ clo_src ]]', '\r\n[[CLO_SRC]]\r\n', '\n\n[[CLO_SRC]]\t']) {
+    const r = stripSourceMarker(`北京明天晴。${tail}`);
+    assert.equal(r.marked, true, JSON.stringify(tail));
+    assert.equal(r.found, true);
+    assert.equal(r.text, '北京明天晴。', JSON.stringify(tail));
+  }
+  const mid = stripSourceMarker('先说[[CLO_SRC]]结论。\n[[CLO_SRC]]\n再补一句。');
+  assert.deepEqual(mid, { text: '先说结论。\n再补一句。', marked: false, found: true }, 'mid-text: stripped everywhere, and not a mark');
+  const both = stripSourceMarker('甲[[CLO_SRC]]乙\n[[CLO_SRC]]');
+  assert.deepEqual(both, { text: '甲乙', marked: true, found: true });
+  const glued = stripSourceMarker('答完了。[[CLO_SRC]]');
+  assert.deepEqual(glued, { text: '答完了。', marked: false, found: true }, 'not on a line of its own: stripped, not a mark');
+  assert.deepEqual(stripSourceMarker('[[CLO_SRC]]'), { text: '', marked: true, found: true }, 'the marker alone is empty');
+  // Repeated calls: the global pattern keeps no state between them.
+  for (let i = 0; i < 3; i += 1) assert.equal(stripSourceMarker('x\n[[CLO_SRC]]').marked, true);
+  assert.equal(stripSourceMarker('[[CLO-SRC]] [CLO_SRC]').found, false, 'other spellings are text, not the marker');
+});
+
+test('replyForExit on perplexity-search: the line only with the marker and ok material; the marker never stays', () => {
+  const used = replyForExit('北京明天晴。\n[[CLO_SRC]]', pxOk);
+  assert.deepEqual(used, { body: '北京明天晴。', text: `北京明天晴。\n${LINE}`, sourceLine: true, marker: true });
+  const unused = replyForExit('这次没查到相关的。', pxOk);
+  assert.deepEqual(unused, { body: '这次没查到相关的。', text: '这次没查到相关的。', sourceLine: false, marker: false }, 'forgotten or not used: no line');
+  const midOnly = replyForExit('先说[[CLO_SRC]]结论。\n最后一句。', pxOk);
+  assert.deepEqual(midOnly, { body: '先说结论。\n最后一句。', text: '先说结论。\n最后一句。', sourceLine: false, marker: true });
+  for (const status of ['failed', 'refused', 'withheld', 'no_source']) {
+    const r = replyForExit('这次没查到。\n[[CLO_SRC]]', { search: { status, items: [{ status }] }, searchSources: ['A'], searchProvider: PX });
+    assert.deepEqual(r, { body: '这次没查到。', text: '这次没查到。', sourceLine: false, marker: true }, status);
+  }
+  const noSearch = replyForExit('我在。\n[[CLO_SRC]]', {});
+  assert.deepEqual(noSearch, { body: '我在。', text: '我在。', sourceLine: false, marker: true }, 'not asked: stripped, no line');
+  const noNames = replyForExit('答。\n[[CLO_SRC]]', { ...pxOk, searchSources: [] });
+  assert.equal(noNames.text, '答。', 'marked but no name to write: no line');
+  for (const r of [used, unused, midOnly, noSearch, noNames]) assert.ok(noMarker(r.text));
+});
+
+test('replyForExit on Sonar: exactly withSourceLine as before; a stray marker is stripped, the line stays as it was', () => {
+  for (const text of ['北京明天晴。', '北京明天晴。\n', '多行\n回答 ']) {
+    const r = replyForExit(text, sonarOk);
+    assert.equal(r.text, withSourceLine(text, sonarOk), 'byte for byte the old path');
+    assert.equal(r.body, text);
+    assert.equal(r.marker, false);
+  }
+  assert.equal(replyForExit('北京明天晴。', sonarOk).text, `北京明天晴。\n${LINE}`, 'positive control: Sonar adds its line with no marker');
+  const stray = replyForExit('北京明天晴。\n[[CLO_SRC]]', sonarOk);
+  assert.deepEqual(stray, { body: '北京明天晴。', text: `北京明天晴。\n${LINE}`, sourceLine: true, marker: true }, 'one line, never two, never the marker');
+  const sonarFailed = replyForExit('没查到。', { search: { status: 'failed' }, searchSources: [], searchProvider: SONAR });
+  assert.equal(sonarFailed.text, '没查到。');
+  // A turn with material but no provider recorded is treated as Sonar was before the marker existed.
+  assert.equal(replyForExit('答。', { search: { status: 'ok' }, searchSources: ['A'] }).text, '答。\n来源：A');
+  assert.ok(noMarker(stray.text));
 });

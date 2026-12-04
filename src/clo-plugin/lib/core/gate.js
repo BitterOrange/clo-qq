@@ -609,6 +609,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     if (!out) return;
     turn.search = { status: out.status, items: out.items };
     turn.searchSources = out.sources;
+    // Which provider gave the material: on perplexity-search the source line waits for the model's marker (search.js).
+    if (typeof out.provider === 'string') turn.searchProvider = out.provider;
   }
 
   // Own runtime only; the host has its own watchdog and ignores the signal. Here the gate's deadline aborts the run, and

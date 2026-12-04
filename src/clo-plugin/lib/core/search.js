@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { findUrls } from './urls.js';
 import { searchMicros, searchRequestMicros } from './providers/cost.js';
 import { searchAdapter as defaultAdapter } from './providers/searchAdapter.js';
-import { SEARCH_CEILINGS, searchOfEffective } from './providers/searchRegistry.js';
+import { SEARCH_CEILINGS, SEARCH_PERPLEXITY, searchOfEffective } from './providers/searchRegistry.js';
 
 // What the primary turn still needs after the search: its own shortest run and the exit's posting time
 // (docs/search-contract.md section 6, step 2). A search that cannot end inside that is not started.
@@ -113,6 +113,58 @@ export function sourceLine(turn) {
 export function withSourceLine(text, turn) {
   const line = sourceLine(turn);
   return line ? `${String(text).trimEnd()}\n${line}` : text;
+}
+
+// perplexity-search only (user's decision, 2026-12-03): the source line goes on only when the answer used the material.
+// The Search API returns results even for a query with no answer, so a turn with material says nothing about whether
+// the reply drew on it. On a turn with material from that provider the model is told to end a reply that relied on it
+// with this marker on a line of its own; the program takes the marker out and adds the line. Sonar is never told.
+export const SOURCE_MARKER = '[[CLO_SRC]]';
+// Every spelling the program strips, anywhere in a reply, on every provider: case and inner spaces do not matter.
+const MARKER_ANY = /\[\[\s*CLO_SRC\s*\]\]/giu;
+const MARKER_LINE = /^\s*\[\[\s*CLO_SRC\s*\]\]\s*$/iu;
+
+// The second note, after the search notes, on a perplexity-search turn whose material is ok. Nowhere else.
+export const SOURCE_MARKER_NOTE = `来源标记（只在这一轮）：这一轮的来源行由你决定加不加。只有回答确实用到了 \`search\` 里的资料时，才在回复最后单独一行写 ${SOURCE_MARKER}，不写别的；资料都不相关、没用上，或者回答只是说没查到相关的，就不写。这个标记由程序删掉，不会给任何人看到，程序见到它才在末尾加来源名称。`;
+
+/**
+ * The marker out of a reply. marked: it stood alone on the last non-empty line. found: it was anywhere. A reply
+ * without it comes back as the same string.
+ * -> { text, marked, found }
+ */
+export function stripSourceMarker(text) {
+  const s = String(text);
+  MARKER_ANY.lastIndex = 0;
+  if (!MARKER_ANY.test(s)) return { text: s, marked: false, found: false };
+  const lines = s.split('\n');
+  let last = lines.length - 1;
+  while (last >= 0 && lines[last].trim() === '') last -= 1;
+  const marked = last >= 0 && MARKER_LINE.test(lines[last]);
+  const kept = lines.filter((l) => !MARKER_LINE.test(l)).map((l) => l.replace(MARKER_ANY, ''));
+  return { text: kept.join('\n').trimEnd(), marked, found: true };
+}
+
+const isPerplexity = (turn) => turn?.searchProvider === SEARCH_PERPLEXITY;
+
+/** Whether the turn sends the marker note: perplexity-search material that is ok. */
+export function wantsSourceMarker(turn) {
+  return isPerplexity(turn) && turn?.search?.status === 'ok';
+}
+
+/**
+ * The reply as it goes to the exit, marker handled. perplexity-search: the source line only when the marker closed the
+ * reply and the material was ok. Every other turn: withSourceLine as before. The marker never stays in the text.
+ * -> { body, text, sourceLine: boolean, marker: boolean }; body is the model's text without the marker (what the empty
+ * and silent checks read), text is body with the source line when there is one.
+ */
+export function replyForExit(text, turn) {
+  const m = stripSourceMarker(text);
+  if (isPerplexity(turn)) {
+    const line = m.marked && wantsSourceMarker(turn) ? sourceLine(turn) : null;
+    return { body: m.text, text: line ? `${m.text.trimEnd()}\n${line}` : m.text, sourceLine: line !== null, marker: m.found };
+  }
+  const line = sourceLine(turn);
+  return { body: m.text, text: withSourceLine(m.text, turn), sourceLine: line !== null, marker: m.found };
 }
 
 const refusedAll = () => ({ status: 'refused', items: [{ status: 'refused' }], sources: [] });
@@ -232,7 +284,7 @@ export function createSearchStep({ client, ledger, policy, getEffective, log = (
     // Local checks first: nothing leaves, nothing is held, nothing is counted.
     if (request.refused === true || prerule === true) {
       log('search_call', { eventKey, status: 'refused', reason: request.refused === true ? 'class' : 'rule' });
-      return refusedAll();
+      return { ...refusedAll(), provider: search.provider };
     }
     const held = (() => {
       try {
@@ -284,7 +336,7 @@ export function createSearchStep({ client, ledger, policy, getEffective, log = (
     // Stopped before anything was decided: the caller ends or goes on without search, and nothing is claimed of it.
     if (items.length === 0 && halted) return null;
     if (items.length === 0) items.push({ status: 'failed' });
-    return { status: overallStatus(items), items, sources };
+    return { status: overallStatus(items), items, sources, provider: search.provider };
   }
 
   return { run };
