@@ -27,7 +27,7 @@
 | 自己的运行时（own）上的 Q3 到 Q7 | 2026-11-17 在用户的 Ubuntu 机器上、测试群里做了 Q3、Q4（dry-run）、Q6（live，只回应真实 @）、Q7（点名、插话），每种情况只看了一两条消息，见 `DECISIONS.md`。own 的 Q5 阶段**未做**：下一行的探测不算 own 的 Q5，Q5 要真实模型加 mock QQ，探测里没有 QQ，也没有 gate、出口和账本 |
 | own 的付费探测（Q5 探测工具，不接 QQ） | 跑过一次（2026-11-07），真实 OpenRouter，两个回合，实际 $0.0338；2026-11-17 在 Ubuntu 上又跑了一次，实际 $0.0316。两次样本，只说明回合程序和 OpenRouter 客户端能跑通，见下面“付费探测工具”的 own 版本 |
 | own 上的联网搜索 | **只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常）**，真实群未做。其余是离线测试（mock QQ、mock 模型、mock 搜索）。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本）。搜索打开时 `clo mode live` 不再一律拒绝（用户 2026-12-02 同意），照常逐项检查 |
-| own 上的第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API） | **未做**。只有离线实现和离线测试（mock Perplexity）：可洛进程没有向 `api.perplexity.ai` 发过请求，也没有在 QQ 上跑过；付费探测（`scripts/perplexity-probe.sh`）跑过一次（2026-12-03，一次样本，每次要 3 条结果，3 次都是 HTTP 200），这个接口打开时 `clo mode live` 拒绝（`search_rules`）。硬上限是用户声明的预付余额（用户说的是 $20，自动充值关闭），程序读不到 |
+| own 上的第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API） | **未做**。只有离线实现和离线测试（mock Perplexity）：可洛进程没有向 `api.perplexity.ai` 发过请求，也没有在 QQ 上跑过；付费探测（`scripts/perplexity-probe.sh`）跑过一次（2026-12-03，一次样本，每次要 3 条结果，3 次都是 HTTP 200）。用户 2026-12-05 定了可以 live：这个接口打开时 `clo mode live` 照常逐项检查，`search_rules` 通过，`search_hard_cap` 等检查不变。硬上限是用户声明的预付余额（用户说的是 $20，自动充值关闭），程序读不到 |
 | own 上直连 Anthropic | **未做**。只有离线测试（mock Anthropic），可洛本身还没有接过真实 Anthropic。Anthropic 的付费探测（`q5-anthropic.ps1`）跑通过一次（2026-12-03），见下面“付费探测工具”的 Anthropic 版本 |
 | 服务器版（Linux 服务器，systemd 用户服务，系统的 Node 24，只有 own） | **未做**。只做了离线测试（临时 HOME，假的 `systemctl`、`loginctl`、`timedatectl`、`node`），没有在真实服务器上跑过，也没有在 Debian 12 上装过服务。见下面“服务器版” |
 
@@ -413,7 +413,7 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 | 会话库、`clawhub.ai`、按成员删除 | **缺口都没有关闭**。按代码 own 下没有会话库，也不访问 `clawhub.ai`，离线测试里也没看到，但真实运行没有确认；以前的会话库切换后照样留着；按成员删除仍做不到 |
 | 付费探测 | 按 2026-11-06 的新计划：两个回合，第 2 回合放得下才发，最坏 $0.094144，最多 2 次模型调用，读 `CLO_TEST_API_KEY`，`scripts\q5-probe.ps1 -Runtime own`。在真实 OpenRouter 上跑过两次：2026-11-07 合计 $0.0338，2026-11-17 在 Ubuntu 上合计 $0.0316，两回合都完成。见上面“付费探测工具”里的 own 版本 |
 | 联网搜索 | 只在 own 上有。`clo search enable` 打开（算一次模型变更），每群 `clo group set <群> --search on`。只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常），真实群没有跑过，其余只离线测过。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本），实际 $0.00715；探测工具 `scripts\search-probe.ps1` 按工具里的价格上限最坏 $0.0619。搜索打开时 `clo mode live` 照常逐项检查。见 README 的“联网搜索” |
-| 第二个搜索接口 | `perplexity-search`：直连 Perplexity 的 Search API，用 `clo search enable --provider perplexity-search` 换（算一次模型变更）。**只离线实现，可洛进程没有用它发过真实请求，打开时不能 live；付费探测跑过一次（2026-12-03，一次样本）。** 硬上限靠 `clo ack search-cap` 声明的预付余额，搜索花费只是本地计数，没法对账。`openrouter-sonar` 留着作回退 |
+| 第二个搜索接口 | `perplexity-search`：直连 Perplexity 的 Search API，用 `clo search enable --provider perplexity-search` 换（算一次模型变更）。**可以 live（用户 2026-12-05 定的），但可洛进程没有用它发过真实请求，没有在 QQ 上跑过；付费探测跑过一次（2026-12-03，一次样本）。** 硬上限靠 `clo ack search-cap` 声明的预付余额，搜索花费只是本地计数，没法对账。`openrouter-sonar` 留着作回退 |
 | `/stop` 同一秒的消息 | own 下跳过，不调模型，不发失败句，不预留（带危险词的除外）。openclaw 下的情况见“还没解决，要部署者决定”里 `/stop` 那一条。切换时要在 README 里改写这一条 |
 
 ## 服务器版（只做了离线测试）

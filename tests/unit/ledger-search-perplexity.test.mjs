@@ -336,8 +336,6 @@ test('the start check runs again at every claim: no attestation, no Key, a weake
     ['another kind of cap', { search: pxBlock({ hardCap: { ...ACK, kind: 'workspace_monthly' } }) }, 'search_hard_cap'],
     ['no ack in the file', { search: pxBlock({ hardCap: null }) }, 'search_hard_cap'],
     ['the rules not recorded', { rules: () => false }, 'search_rules'],
-    // The registry's own record, with nothing injected: perplexity-search is not allowed live in this build.
-    ['this build\'s own rules', { rules: null }, 'search_rules'],
   ];
   for (const [label, opts, code] of cases) {
     const h = setup(opts);
@@ -350,6 +348,16 @@ test('the start check runs again at every claim: no attestation, no Key, a weake
   const ok = setup();
   assert.equal(ok.ledger.claimSearch({ eventKey: 'E1' }).ok, true, 'control: attested, bound, rules injected as recorded');
   ok.store.close();
+  // The registry's own record, with nothing injected: perplexity-search is allowed live since 2026-12-05, so a cap in
+  // order claims; the same with no attestation still refuses on the cap.
+  const own = setup({ rules: null });
+  assert.equal(own.ledger.claimSearch({ eventKey: 'E1' }).ok, true, 'this build\'s own rules: attested and bound, it claims');
+  assert.equal(capPause(own.store), null);
+  own.store.close();
+  const ownNoCap = setup({ rules: null, attest: false });
+  assert.deepEqual(ownNoCap.ledger.claimSearch({ eventKey: 'E1' }), { ok: false, reason: SEARCH_CAP_PAUSE }, 'this build\'s own rules: no attestation still refuses');
+  assert.equal(capPause(ownNoCap.store), 'search_hard_cap');
+  ownNoCap.store.close();
   // Dry-run sends nothing, so nothing is checked or paused there.
   const dry = setup({ attest: false, rules: null, mode: 'dry-run' });
   assert.equal(dry.ledger.claimSearch({ eventKey: 'E1' }).ok, true);

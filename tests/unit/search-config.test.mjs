@@ -597,19 +597,28 @@ test('the effective reader takes a perplexity-search block, and refuses one whos
 // and the cap bound to that Key. One hold is one request at the locked price.
 const pxFacts = () => ({ searchAckMatches: true, searchLocked: true, searchHoldMicros: 5000, searchKeyOk: true, searchProcessKeyMatches: true, searchCapKeyMatches: true });
 
-test('live on perplexity-search: refused by search_rules in this build; with the rules injected, search_hard_cap stands in for search_key_limit', () => {
-  assert.equal(SEARCH_RULES_RECORDED[PX], false, 'offline only: no probe has run and the user has not decided');
+test('live on perplexity-search: allowed by this build\'s rules since 2026-12-05; search_hard_cap stands in for search_key_limit; search_rules still refuses a provider whose rules are not recorded', () => {
+  assert.equal(SEARCH_RULES_RECORDED[PX], true, 'recorded on 2026-12-05, after the probe of 2026-12-03 and the user\'s decision');
   const on = liveReady(pxOn());
   const facts = (over = {}) => ({ ...goodFacts(), ...pxFacts(), ...over });
-  // This build: everything else in order, and live is still refused.
-  assert.deepEqual(livePreconditions(on, facts()).failed, ['search_rules']);
-  assert.deepEqual(liveConfigProblems(on), ['search_rules'], 'and a hand edit to it while live is refused too');
+  // This build, nothing injected: everything in order, live passes.
+  assert.deepEqual(livePreconditions(on, facts()).failed, [], 'this build: everything in order passes');
+  assert.deepEqual(liveConfigProblems(on), [], 'and a hand edit to it while live is not refused on the rules');
   assert.deepEqual(liveConfigProblems(liveReady(searchOn())), [], 'control: Sonar');
-  // Both show when both fail.
-  assert.deepEqual(livePreconditions(on, facts({ searchCapKeyMatches: false })).failed, ['search_hard_cap', 'search_rules']);
+  // The cap still guards it in this build: a declaration bound to another Key, or none, refuses.
+  assert.deepEqual(livePreconditions(on, facts({ searchCapKeyMatches: false })).failed, ['search_hard_cap'], 'this build: bound to another Key');
+  const undeclared = liveReady(pxOn());
+  delete undeclared.acks.searchCap;
+  assert.deepEqual(livePreconditions(undeclared, facts()).failed, ['search_hard_cap'], 'this build: no declaration');
+  // The search_rules gate stays, for a provider whose rules are not recorded: injected as not recorded for this one,
+  // live is refused even with everything else in order, and both show when both fail.
+  const notRecorded = { searchRules: (p) => p !== PX };
+  assert.deepEqual(livePreconditions(on, facts(), notRecorded).failed, ['search_rules']);
+  assert.deepEqual(livePreconditions(on, facts({ searchCapKeyMatches: false }), notRecorded).failed, ['search_hard_cap', 'search_rules']);
+  // The rules are asked about the provider in the file: Sonar passes under the same injection (positive control).
+  assert.deepEqual(livePreconditions(liveReady(searchOn()), { ...goodFacts(), ...searchFacts() }, notRecorded).failed, []);
   const rules = { searchRules: (p) => p === PX };
   assert.deepEqual(livePreconditions(on, facts(), rules).failed, [], 'control: rules injected as recorded');
-  // The rules are asked about the provider in the file.
   assert.deepEqual(livePreconditions(liveReady(searchOn()), { ...goodFacts(), ...searchFacts() }, rules).failed, ['search_rules']);
   const capCases = [
     ['the Key is not the attested one', {}, { searchCapKeyMatches: false }],

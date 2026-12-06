@@ -160,7 +160,7 @@ const LIVE_HINTS = {
 const searchLiveHints = (provider) => {
   const name = SEARCH_KEY_ENVS[provider];
   return {
-    search_rules: `搜索接口 ${provider} 只做了离线实现：可洛进程没有用它发过真实请求（探测跑过一次，一次样本），用户还没有决定它能不能进入 live（见 DECISIONS.md），它打开时不能 live。要 live，先 clo search disable，或换回 ${SEARCH_SONAR}（clo search enable --provider ${SEARCH_SONAR} --confirm）`,
+    search_rules: `搜索接口 ${provider} 进入 live 的项目规则在这个版本里没有记录（真实探测和用户的决定，见 DECISIONS.md），它打开时不能 live。要 live，先 clo search disable，或换回 ${SEARCH_SONAR}（clo search enable --provider ${SEARCH_SONAR} --confirm）`,
     search_hard_cap: `这个搜索接口没有按 Key 的限额，也读不到用量，要有你本人对硬上限的声明（clo ack search-cap ${provider} --usd <余额> --prepaid-no-reload）：关闭了自动充值的预付余额，金额至少够一次搜索的预留，而且声明绑定的就是 .env 里现在这个 ${name}。换过 Key 要先停进程，再重新声明`,
     search_lock: `搜索的单次价格没有锁定（clo search lock --provider ${provider} --confirm-price）`,
     search_key: `.env 里没有 ${name}，或它和 .env 里别的 Key（对话的、另一个搜索接口的、探测用的）是同一个。搜索要单独一个 Key`,
@@ -622,11 +622,11 @@ const ACCEPT_HINT = '想按预留额结清，用 clo budget accept-unsettled。'
 
 // The hard-cap pause sits beside paid_paused, and neither budget command lifts it.
 // The per-provider cap pause, said by its value. search_hard_cap: the declaration does not match the Key or is incomplete,
-// and only a new `clo ack search-cap` lifts it. search_rules: the declaration is fine, but the project has not recorded
-// the rules for this provider in live; a new declaration removes the record, and the next live start sets it again.
+// and only a new `clo ack search-cap` lifts it. search_rules: the declaration is fine, but this build has not recorded
+// the rules for this provider in live (no provider is in that state now; the code stays for one added later); a new declaration removes the record, and the next live start sets it again.
 function searchCapPauseText(provider, code) {
   if (code === SEARCH_CAP_CODES.rules) {
-    return `${provider} 的搜索在 live 下暂停（${code}），回答照常。这个搜索接口进入 live 的项目规则还没有记录（用户还没有决定），live 下不搜索；声明本身没有问题，重新声明也不会让它在 live 里搜索。要 live 里搜索，换回 openrouter-sonar。`;
+    return `${provider} 的搜索在 live 下暂停（${code}），回答照常。这个搜索接口进入 live 的项目规则在这个版本里没有记录，live 下不搜索；声明本身没有问题，重新声明也不会让它在 live 里搜索。要 live 里搜索，换回 openrouter-sonar。`;
   }
   return `搜索的硬上限声明没有通过核对（${code}），搜索已暂停，回答照常。只有在 dry-run、进程停止时重新 clo ack search-cap ${provider} 才解除。`;
 }
@@ -999,9 +999,11 @@ async function lockSearch(ctx, cfg, flags) {
 const SEARCH_RECIPIENTS = { [SEARCH_SONAR]: 'OpenRouter 和 Perplexity', [SEARCH_PERPLEXITY]: 'Perplexity（直连，不经过 OpenRouter）' };
 // What a search provider is, in a line of output.
 const searchLabel = (provider) => (searchCapsOf(provider)?.billing === 'per_request' ? `${provider}，Perplexity Search API，对方不调用模型` : `${provider}，模型 ${searchModelName(provider)}`);
-const SEARCH_RULES_NOTE = {
-  [SEARCH_SONAR]: '搜索进入 live 的项目规则在这个版本里没有记录，搜索打开时 clo mode live 会拒绝。',
-  [SEARCH_PERPLEXITY]: '这个搜索接口只做了离线实现：可洛进程没有用它发过真实请求（探测跑过一次，一次样本），用户还没有决定它能不能进入 live。它打开时 clo mode live 会拒绝（search_rules）。',
+// Said only for a provider whose rules this build has not recorded. Both providers are recorded now.
+const searchRulesNote = (provider) => `搜索接口 ${provider} 进入 live 的项目规则在这个版本里没有记录，它打开时 clo mode live 会拒绝（search_rules）。`;
+// What is and is not known of a provider that may go live: said beside its other lines, so nobody reads "may go live" as "has run".
+const SEARCH_STATUS_NOTE = {
+  [SEARCH_PERPLEXITY]: '这个搜索接口可以进入 live（用户定的，2026-12-05），clo mode live 照常逐项检查。但可洛进程还没有用它发过真实请求，也没有在 QQ 上跑过；付费探测只跑过一次（2026-12-03，一次样本）。',
 };
 
 // The cap lines of a provider on an attested cap: the declaration, and which Key it is bound to.
@@ -1053,7 +1055,8 @@ function searchShow(ctx, cfg, flags) {
   const groups = Object.values(cfg.qq?.groups ?? {});
   if (groups.length) ctx.out(`各群开关：${groups.map((g) => `${g.label} ${g.search === true ? '开' : '关'}`).join('，')}${on ? '' : '（全局关着，都不起作用）'}`);
   ctx.out(`检索词发给 ${SEARCH_RECIPIENTS[provider]}，对话接口是哪一种都一样。${perRequest ? '对方不调用模型，返回的是网页的标题和摘录；它们作为不可信资料交给主模型。' : ''}`);
-  if (!searchRulesRecorded(provider)) ctx.out(SEARCH_RULES_NOTE[provider]);
+  if (!searchRulesRecorded(provider)) ctx.out(searchRulesNote(provider));
+  else if (SEARCH_STATUS_NOTE[provider]) ctx.out(SEARCH_STATUS_NOTE[provider]);
   return 0;
 }
 
@@ -1131,7 +1134,8 @@ function enableSearch(ctx, cfg, flags) {
   ctx.out(`已清除每个群的“已告知”和 D3 记录：请你本人重新告知各群（告知草稿要写上搜索${perRequest ? '和它的接收方' : ''}），再 clo group notice-done <群>，并重新 clo ack d3 <决定>。`);
   if (next.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
   if (searchAttested(provider)) ctx.out(`这个搜索接口读不到 Key 的用量：进入 live 之前要 clo ack search-cap ${provider} --usd <余额> --prepaid-no-reload。`);
-  if (!searchRulesRecorded(provider)) ctx.out(SEARCH_RULES_NOTE[provider]);
+  if (!searchRulesRecorded(provider)) ctx.out(searchRulesNote(provider));
+  else if (SEARCH_STATUS_NOTE[provider]) ctx.out(SEARCH_STATUS_NOTE[provider]);
   return 0;
 }
 

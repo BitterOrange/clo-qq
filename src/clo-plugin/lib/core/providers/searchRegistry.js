@@ -54,10 +54,13 @@ export const SEARCH_BLOCK_FIELDS = Object.freeze([...SEARCH_BLOCK_LIMITS, 'baseU
 // Whether the project's recorded rules allow live with search on, per provider. openrouter-sonar: true since
 // 2026-12-02: the paid probe ran once against the real Sonar API and the user then allowed live with search on
 // (DECISIONS.md, "用户定的（2026-12-02，搜索）"; docs/search-contract.md section 9 says what that one sample did and did
-// not show). perplexity-search: false. It is built offline only, the bot has sent it no real request, its probe ran
-// once (2026-12-03, one sample), and the user decides. While a provider's value is false, search on it can be turned on in dry-run and offline only, and
-// `clo mode live` refuses; tests exercise the other side through an injected value, never through the environment.
-export const SEARCH_RULES_RECORDED = Object.freeze({ [SEARCH_SONAR]: true, [SEARCH_PERPLEXITY]: false });
+// not show). perplexity-search: true since 2026-12-05: its probe ran once (2026-12-03, one sample) and the user then
+// allowed live with it (DECISIONS.md, "用户定的（2026-12-05，perplexity-search 可以 live）"). The bot itself has still sent
+// it no real request and it has not run on QQ; every other live check for it (search_hard_cap, search_key,
+// search_lock, search_process_key, D3, notices) still applies. A provider added later starts at false: while its
+// value is false, search on it can be turned on in dry-run and offline only, and `clo mode live` refuses
+// (search_rules); tests exercise that side through an injected value, never through the environment.
+export const SEARCH_RULES_RECORDED = Object.freeze({ [SEARCH_SONAR]: true, [SEARCH_PERPLEXITY]: true });
 export const searchRulesRecorded = (provider = SEARCH_SONAR) => Object.hasOwn(SEARCH_RULES_RECORDED, provider) && SEARCH_RULES_RECORDED[provider] === true;
 
 // clo.db controls. The first is written only by `clo search enable` and `clo search disable`: the search provider the

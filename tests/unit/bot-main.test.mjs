@@ -1230,8 +1230,10 @@ async function mockPx() {
 const pxSite = (qq, px, { mode = 'live', search = {}, or = null } = {}) => site(qq, { or, over: { mode, search: perplexitySearchBlock({ baseUrl: px.base, ...search }) } });
 // What clo start hands the bot for it: the Key under its child name, tagged with the provider it is for.
 const pxEnv = (s, over = {}) => envFor(s, { CLO_SEARCH_KEY: FAKE_PERPLEXITY_KEY, [SEARCH_KEY_TAG]: PX, ...over });
-// The rules as they would read once recorded; this build's own say no for this provider.
+// The rules injected: recorded (as this build's own read for this provider since 2026-12-05), and not recorded, as they
+// would read for a provider added later, so the search_rules path stays tested.
 const RULES_OK = { searchRulesRecorded: () => true };
+const RULES_NO = { searchRulesRecorded: () => false };
 const attest = (s, key = FAKE_PERPLEXITY_KEY) => peek(s, (store) => store.setControl(searchCapControlKey(PX), store.key(key), 'cli'));
 const searchOnce = (services, eventKey = 'E1') => services.searchStep.run({ eventKey, request: { refused: false, queries: ['今天的新闻'] }, deadlineAt: Date.now() + 280000 });
 const searchRowsOf = (store) => store.q("SELECT status, held_micros, actual_micros, model FROM reservations WHERE provider='search' ORDER BY created_at, rowid").all().map((r) => ({ ...r }));
@@ -1267,13 +1269,12 @@ test('services on perplexity-search: one POST /search with the query and the cou
   }
 });
 
-test('perplexity-search in live under this build\'s own rules sends nothing and pauses search only; chat is not held up', async () => {
+test('perplexity-search in live with the rules injected as not recorded sends nothing and pauses search only; chat is not held up; this build\'s own rules send', async () => {
   const qq = await mockQq();
   const px = await mockPx();
   const s = pxSite(qq, px);
   attest(s);
-  // No factory: the registry's record, which is false for this provider until a probe and a decision.
-  const services = openBotServices(s.effectivePath, { env: pxEnv(s) });
+  const services = openBotServices(s.effectivePath, { env: pxEnv(s), factories: RULES_NO });
   try {
     const out = await searchOnce(services);
     assert.notEqual(out.status, 'ok');
@@ -1286,10 +1287,11 @@ test('perplexity-search in live under this build\'s own rules sends nothing and 
   } finally {
     services.close();
   }
-  // Control: the same site and Key with the rules injected as recorded sends one.
+  // Control: the same site and Key with no factory, on the registry's own record (true for this provider since
+  // 2026-12-05), sends one.
   const t = pxSite(qq, px);
   attest(t);
-  const ok = openBotServices(t.effectivePath, { env: pxEnv(t), factories: RULES_OK });
+  const ok = openBotServices(t.effectivePath, { env: pxEnv(t) });
   try {
     assert.equal((await searchOnce(ok)).status, 'ok');
     assert.equal(px.requests.length, 1);
@@ -1425,24 +1427,27 @@ test('search start check: a cap not bound to the Key held pauses search at start
   const px = await mockPx();
   // The chat Key reads at a mock, so a paid pause seen here could only come from the search check.
   const or = await mockOr();
-  // In this build's own rules the run pauses as search_rules even with the cap in order; the run still connects.
+  // On this build's own rules (recorded for this provider since 2026-12-05) a cap in order pauses nothing; with the rules
+  // injected as not recorded the run pauses as search_rules even with the cap in order. Either way the run connects.
   const cases = [
     ['bound to another Key', (s) => attest(s, 'pplx-ANOTHER-FAKE-KEY'), {}, 'search_hard_cap'],
     ['no binding', () => {}, {}, 'search_hard_cap'],
     ['no Key handed over', (s) => attest(s), { CLO_SEARCH_KEY: undefined }, 'search_hard_cap'],
-    ['bound, rules not recorded in this build', (s) => attest(s), {}, 'search_rules'],
+    ['bound, rules injected as not recorded', (s) => attest(s), {}, 'search_rules', RULES_NO],
+    ['bound, this build\'s own rules', (s) => attest(s), {}, null],
   ];
-  for (const [i, [label, bind, envOver, want]] of cases.entries()) {
+  for (const [i, [label, bind, envOver, want, factories]] of cases.entries()) {
     const s = pxSite(qq, px, { or });
     bind(s);
-    const { ctl, run } = start(s, { env: pxEnv(s, envOver) });
+    const { ctl, run } = start(s, { env: pxEnv(s, envOver), ...(factories ? { factories } : {}) });
     await until(() => qq.identifies.length === i + 1, `identify (${label}): the run is not refused`);
     peek(s, (store) => {
       assert.equal(store.getControl(searchCapPauseKey(PX)), want, label);
       assert.equal(store.getControl('paid_paused'), null, `${label}: chat is not paused`);
       assert.equal(store.getControl('search_paused'), null, label);
     });
-    assert.ok(events(s).some((e) => e.event === 'start_check' && e.code === want), label);
+    if (want) assert.ok(events(s).some((e) => e.event === 'start_check' && e.code === want), label);
+    else assert.equal(events(s).some((e) => e.event === 'start_check' && e.code), false, `${label}: no start check failure`);
     ctl.abort();
     assert.equal((await ends(run, 'an aborted run')).code, EXIT.ok, label);
   }

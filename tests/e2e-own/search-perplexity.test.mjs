@@ -1,12 +1,13 @@
 // The second search provider, perplexity-search, end to end on the own runtime (docs/search-contract.md, "Second
 // provider"): the real bot process, mock QQ, the mock chat provider and a mock of Perplexity's Search API, behind a net
 // guard that lets the bot reach those mocks only.
-// This build does not let that provider search in live: its rules are not recorded (the user has not decided), and
-// clo start's own entry cannot say otherwise. So with that entry a whole process shows the refusal: on a live effective
-// file the mock gets no request at all, the @ is still answered, and the pause is recorded. A test-only entry
-// (tests/fixtures/bot-entry-search-rules.mjs, through CLO_TEST_BOT_ENTRY, honoured in test mode only) runs the same bot
-// with the record injected as true: that is the positive control in a real process, the exact body on the wire, the
-// material in the turn, the source line through the exit and the settlement. A Sonar stack is a second control.
+// This build lets that provider search in live: its rules are recorded since 2026-12-05 (the user's decision). So clo
+// start's own entry, on a live effective file with the cap declared and bound, sends the exact body on the wire, hands
+// the material to the turn, adds the source line through the exit and settles at the price. The search_rules refusal
+// stays for a provider whose rules are not recorded: a test-only entry (tests/fixtures/bot-entry-search-rules.mjs,
+// through CLO_TEST_BOT_ENTRY, honoured in test mode only) runs the same bot with the record injected as false, and a
+// whole process then shows the refusal: the mock gets no request at all, the @ is still answered, the pause is
+// recorded. A Sonar stack is a further control.
 // Mock data only: nothing here says how the real Search API behaves.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -58,8 +59,8 @@ const userTextOf = (rec) => {
   return Array.isArray(m?.content) ? m.content.map((b) => b.text ?? '').join('') : '';
 };
 
-test('live on perplexity-search: the bot holds only that Key, sends the mock nothing, answers the @ and records the pause; Sonar searches (control)', { timeout: 300000 }, async () => {
-  const s = await stackOf('pplx-live', { search: PX });
+test('live on perplexity-search with the rules injected as not recorded (test entry): the bot holds only that Key, sends the mock nothing, answers the @ and records the pause; Sonar searches (control)', { timeout: 300000 }, async () => {
+  const s = await stackOf('pplx-live', { search: PX, entry: RULES_ENTRY });
   assert.equal(s.search.kind, 'perplexity', 'a mock of the Search API answers search');
   assert.equal(s.eff.mode, 'live');
   assert.deepEqual([s.eff.search.provider, s.eff.search.model, s.eff.search.baseUrl], [PX, null, s.search.base]);
@@ -110,9 +111,10 @@ test('live on perplexity-search: the bot holds only that Key, sends the mock not
   assert.equal(userTextOf(c.agentRequests().at(-1)).includes('"search"'), true, 'positive control: material is visible to this check when a search ran');
 });
 
-test('the rules record injected as true (test entry): the real bot sends one exact POST /search, hands the excerpts to the turn, adds the source line and settles at the price', { timeout: 300000 }, async () => {
+test('live on perplexity-search on clo start\'s own entry (rules recorded since 2026-12-05): the real bot sends one exact POST /search, hands the excerpts to the turn, adds the source line and settles at the price', { timeout: 300000 }, async () => {
   // The model says it used the material: it ends the reply with the marker (user's decision 2026-12-03).
-  const s = await stackOf('pplx-send', { search: PX, entry: RULES_ENTRY, script: () => ({ text: '可洛的回复。\n[[CLO_SRC]]' }) });
+  const s = await stackOf('pplx-send', { search: PX, script: () => ({ text: '可洛的回复。\n[[CLO_SRC]]' }) });
+  assert.equal(s.eff.mode, 'live');
   // The common real shape (probe, 2026-12-03, one sample): no publication date, a last-updated date.
   s.search.setScript(() => ({ results: [result({ title: 'Mock 标题', url: 'https://www.mocknews.com/a', snippet: SNIPPET, date: undefined, last_updated: '2026-12-01' })] }));
   const r = await ask(s, '可洛，今天 F1 比赛谁赢了？', { posts: 1 });
@@ -134,14 +136,15 @@ test('the rules record injected as true (test entry): the real bot sends one exa
   assert.equal(turnBody.includes('[[CLO_SRC]]'), true, 'the turn was told about the marker');
   const rows = s.allReservations().filter((x) => x.provider === 'search');
   assert.deepEqual(rows.map((x) => [x.status, x.held_micros, x.actual_micros, x.source, x.model]), [['settled', 5000, 5000, 'computed', 'perplexity-search-api']]);
-  assert.equal(s.control(CAP_PAUSE), null, 'no cap pause: the declaration is bound and the rules are (here) recorded');
+  assert.equal(s.control(CAP_PAUSE), null, 'no cap pause: the declaration is bound and the rules are recorded');
   assert.equal(s.control('search_paused'), null);
   assert.equal(s.logs().includes(FAKE_PERPLEXITY_KEY), false);
   assert.deepEqual(netAttempts(s), []);
 });
 
-test('chat on Anthropic with perplexity-search: the bot holds the Anthropic Key and the Perplexity Key only; the refusal is the same', { timeout: 300000 }, async () => {
+test('chat on Anthropic with perplexity-search: the bot holds the Anthropic Key and the Perplexity Key only; it searches on its own entry, and refuses the same with the rules injected as not recorded', { timeout: 300000 }, async () => {
   const s = await stackOf('pplx-anthropic', { provider: 'anthropic', search: PX });
+  s.search.setScript(() => ({ results: [result({ title: 'Mock 标题', url: 'https://www.mocknews.com/a', snippet: SNIPPET })] }));
   assert.equal(s.env.CLO_PROVIDER_API_KEY, FAKE_ANTHROPIC_KEY);
   assert.equal(s.env.CLO_SEARCH_KEY, FAKE_PERPLEXITY_KEY);
   assert.equal(s.env.CLO_SEARCH_KEY_PROVIDER, PX);
@@ -152,12 +155,26 @@ test('chat on Anthropic with perplexity-search: the bot holds the Anthropic Key 
   const chat = s.agentRequests();
   assert.equal(chat.length, 1);
   assert.equal(chat[0].headers['x-api-key'], FAKE_ANTHROPIC_KEY);
-  assert.equal(userTextOf(chat[0]).includes('"search"'), false);
-  assert.equal(s.control(CAP_PAUSE), 'search_rules');
-  assert.equal(s.search.requests.length, 0);
+  const reqs = s.search.searchRequests();
+  assert.equal(reqs.length, 1, 'the search went to the Search API mock');
+  assert.equal(reqs[0].headers.authorization, `Bearer ${FAKE_PERPLEXITY_KEY}`);
+  assert.equal(reqs[0].raw, JSON.stringify({ query: QUERY, max_results: 5 }));
+  assert.equal(userTextOf(chat[0]).includes(SNIPPET), true, 'the material reached the Anthropic turn');
+  assert.equal(s.control(CAP_PAUSE), null);
   assert.deepEqual(s.search.violations, []);
   assert.equal(s.control('paid_paused'), null);
   assert.deepEqual(netAttempts(s), []);
+
+  // The same stack shape on the test entry, rules injected as not recorded: nothing sent, the @ still answered.
+  const n = await stackOf('pplx-anthropic-unrecorded', { provider: 'anthropic', search: PX, entry: RULES_ENTRY });
+  const b = await ask(n, '可洛，今天 F1 比赛谁赢了？', { posts: 1 });
+  assert.equal(b.row.state, 'completed');
+  assert.equal(userTextOf(n.agentRequests()[0]).includes('"search"'), false);
+  assert.equal(n.control(CAP_PAUSE), 'search_rules');
+  assert.equal(n.search.requests.length, 0);
+  assert.deepEqual(n.search.violations, []);
+  assert.equal(n.control('paid_paused'), null);
+  assert.deepEqual(netAttempts(n), []);
 });
 
 test('a Key that is not the attested one, or no declaration at all: no search, the @ is answered, the cap pause says search_hard_cap', { timeout: 300000 }, async () => {
@@ -183,9 +200,9 @@ test('a Key that is not the attested one, or no declaration at all: no search, t
   assert.deepEqual(netAttempts(none), []);
 });
 
-test('the source marker in a real process (test entry): marked -> the line, never the marker; unmarked -> no line; a failed search with the marker -> stripped, no line; Sonar unchanged', { timeout: 300000 }, async () => {
+test('the source marker in a real process (clo start\'s own entry): marked -> the line, never the marker; unmarked -> no line; a failed search with the marker -> stripped, no line; Sonar unchanged', { timeout: 300000 }, async () => {
   let reply = '';
-  const s = await stackOf('pplx-marker', { search: PX, entry: RULES_ENTRY, script: () => ({ text: reply }) });
+  const s = await stackOf('pplx-marker', { search: PX, script: () => ({ text: reply }) });
   s.search.setScript(() => ({ results: [result({ title: 'Mock 标题', url: 'https://www.mocknews.com/a', snippet: SNIPPET })] }));
   const noMarkerIn = () => s.postBodies().every((b) => !/CLO_SRC/iu.test(JSON.stringify(b)));
 

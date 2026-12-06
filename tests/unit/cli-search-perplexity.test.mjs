@@ -182,7 +182,8 @@ test('search enable --provider perplexity-search: each refusal writes nothing; t
   assert.equal(effectiveOf(r).budget.searchKeyDailyLimitUsd, undefined);
   assert.match(ok.out, /已打开搜索（perplexity-search，Perplexity Search API，对方不调用模型）。检索词发给 Perplexity（直连，不经过 OpenRouter）/);
   assert.match(ok.out, /clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload/);
-  assert.match(ok.out, /只做了离线实现：可洛进程没有用它发过真实请求（探测跑过一次，一次样本），用户还没有决定.*clo mode live 会拒绝（search_rules）/);
+  assert.match(ok.out, /这个搜索接口可以进入 live（用户定的，2026-12-05），clo mode live 照常逐项检查。但可洛进程还没有用它发过真实请求，也没有在 QQ 上跑过；付费探测只跑过一次（2026-12-03，一次样本）。/);
+  assert.doesNotMatch(ok.out, /clo mode live 会拒绝（search_rules）|只做了离线实现/, 'its rules are recorded in this build');
   assert.match(ok.out, /已清除每个群的“已告知”和 D3 记录/);
   // Enabled again: nothing more happens.
   const again = await clo(r, ENABLE_PX);
@@ -382,15 +383,15 @@ test('ack search-cap: refusals record nothing; the declaration is bound to the K
   assert.match(ok.out, /这只是你本人的声明（声明当天的余额，不是读数），程序读不到余额也核实不了。余额是整个 Perplexity 项目共用的，同一项目下的其他 Key（包括探测 Key）也会花它。出错时最多可能把余额花完。充值后要按新的余额重新声明。打开了自动充值，这个声明就不成立了，余额不再是上限：关掉自动充值再声明，否则不要用这个搜索接口。/);
   assert.doesNotMatch(ok.out, /充值或打开自动充值后要重新/, 'auto-reload is not a state a declaration can cover');
   assert.doesNotMatch(ok.out, /可以搜索|可以 live|已核实/, 'it does not say search is usable or anything was verified');
-  // The declaration does not turn the provider's live refusal off (decision 8).
-  assert.equal(SEARCH_RULES_RECORDED[PX], false);
+  // The rules are recorded in this build (2026-12-05); the declaration is still what search_hard_cap checks.
+  assert.equal(SEARCH_RULES_RECORDED[PX], true);
   // Above 31 days of the local budget it wants --confirm, and then takes it.
   const high = await clo(r, ['ack', 'search-cap', PX, '--usd', '100', '--prepaid-no-reload', '--confirm']);
   assert.equal(high.code, 0, `${high.out}${high.err}`);
   assert.equal(cfgOf(r).acks.searchCap[PX].usd, 100);
 });
 
-test('mode live is refused while searchProvider is perplexity-search, with search_rules and search_hard_cap listed, and the Key goes nowhere', async () => {
+test('mode live on perplexity-search: search_hard_cap refuses without the declaration or with it bound to another Key; with it in place no search check refuses; the Key goes nowhere', async () => {
   const r = await enabledPx('pplx-live');
   // Told and decided again, so those do not stand in the way and the chat Key is read (the control for "no request").
   const told = cfgOf(r);
@@ -400,25 +401,39 @@ test('mode live is refused while searchProvider is perplexity-search, with searc
   const p = fakeProvider();
   const first = await clo(r, ['mode', 'live'], { fetch: p.fetch });
   assert.equal(first.code, 1);
-  assert.match(first.out, /search_rules：搜索接口 perplexity-search 只做了离线实现：可洛进程没有用它发过真实请求（探测跑过一次，一次样本），用户还没有决定/);
+  assert.doesNotMatch(first.out, /search_rules：/, 'its rules are recorded in this build');
   assert.match(first.out, /search_hard_cap：.*clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload/);
   assert.match(first.out, /search_process_key：.*CLO_SEARCH_PERPLEXITY_API_KEY/);
   assert.doesNotMatch(first.out, /search_key_limit：|search_lock：|search_ack：|search_key：/, 'no Key-limit check on this provider; the lock, the record and the Key are fine');
   assert.doesNotMatch(first.out, /d3：|notice：/);
   assert.equal(cfgOf(r).mode, 'dry-run');
-  // With the cap declared and the running process recorded as holding this Key, only the rules still refuse.
+  // With the cap declared and the running process recorded as holding this Key, no search check refuses; live is still
+  // refused here by checks that have nothing to do with search (no process heartbeat in this test root).
   assert.equal((await clo(r, ACK_PX)).code, 0);
   withDb(r, (store) => store.setControl('search_key', store.key(FAKE_PERPLEXITY_KEY), 'start'));
   const second = await clo(r, ['mode', 'live'], { fetch: p.fetch });
   assert.equal(second.code, 1);
-  assert.match(second.out, /search_rules：/);
-  assert.doesNotMatch(second.out, /search_hard_cap：|search_process_key：/, 'positive control: the declaration and the process Key satisfy their checks');
+  assert.match(second.out, /heartbeat：/, 'live is refused on a check outside search');
+  assert.doesNotMatch(second.out, /search_[a-z_]+：/, 'positive control: the declaration and the process Key satisfy their checks, and the rules are recorded');
   assert.equal(cfgOf(r).mode, 'dry-run');
   assert.equal(effectiveOf(r).mode, 'dry-run');
   // A Key that is not the attested one fails search_hard_cap again.
   writeEnv(r, { ...ENV_BASE, CLO_SEARCH_PERPLEXITY_API_KEY: `${FAKE_PERPLEXITY_KEY}-OTHER` });
   const changed = await clo(r, ['mode', 'live'], { fetch: p.fetch });
   assert.match(changed.out, /search_hard_cap：/);
+  assert.doesNotMatch(changed.out, /search_rules：/);
+  // The declaration removed (as a hand edit would): search_hard_cap again.
+  writeEnv(r);
+  const undeclared = cfgOf(r);
+  delete undeclared.acks.searchCap;
+  writeCfg(r, undeclared);
+  const missing = await clo(r, ['mode', 'live'], { fetch: p.fetch });
+  assert.equal(missing.code, 1);
+  assert.match(missing.out, /search_hard_cap：/);
+  assert.equal(cfgOf(r).mode, 'dry-run');
+  assert.equal((await clo(r, ACK_PX)).code, 0);
+  const back = await clo(r, ['mode', 'live'], { fetch: p.fetch });
+  assert.doesNotMatch(back.out, /search_[a-z_]+：/, 'positive control: declared again, no search check refuses');
   // Nothing went out with either search Key, to any path; the chat Key's read did happen.
   assert.ok(p.calls.some((c) => c.url.endsWith('/key') && c.auth === `Bearer ${FAKE_KEY}`), 'positive control: the chat Key was read');
   for (const c of p.calls) {
@@ -426,12 +441,13 @@ test('mode live is refused while searchProvider is perplexity-search, with searc
     assert.ok(!c.url.includes('/search'), c.url);
     assert.ok(!c.url.startsWith(PX_BASE), c.url);
   }
-  assert.ok(!`${first.out}${second.out}${changed.out}`.includes(FAKE_PERPLEXITY_KEY));
-  // A live config hand-edited to this provider is refused by apply too.
+  assert.ok(!`${first.out}${second.out}${changed.out}${missing.out}${back.out}`.includes(FAKE_PERPLEXITY_KEY));
+  // A config hand-edited to live is refused by apply: only clo mode live turns live on, after its checks.
   writeEnv(r);
   writeCfg(r, { ...cfgOf(r), mode: 'live' });
   const hand = await clo(r, ['apply']);
   assert.equal(hand.code, 1);
+  assert.match(hand.err, /live 只能由 clo mode live 开启/);
   assert.equal(effectiveOf(r).mode, 'dry-run');
 
   // Sonar is still allowed: on the same install moved back, search_rules is not among the refusals.
@@ -470,12 +486,13 @@ test('gatherLiveFacts on perplexity-search makes no read with injected rules eit
     assert.ok(calls.some((c) => c.auth === `Bearer ${FAKE_KEY}`), 'positive control: the chat Key read was recorded');
     assert.ok(calls.every((c) => !String(c.auth).includes('pplx-')), 'no request carried the Perplexity Key');
   }
-  // With the rules injected as recorded, the checks themselves pass: what refuses live in this build is the registry.
+  // On this build's own rules (recorded since 2026-12-05) the search checks pass; injected as not recorded, search_rules
+  // refuses, so the gate still bites for a provider whose rules are not recorded.
   const { facts } = await factsWith(() => true);
-  const passed = livePreconditions(cfgOf(r), facts, { searchRules: () => true });
-  assert.ok(!passed.failed.some((c) => c.startsWith('search_')), passed.failed.join(','));
   const real = livePreconditions(cfgOf(r), facts);
-  assert.deepEqual(real.failed.filter((c) => c.startsWith('search_')), ['search_rules']);
+  assert.ok(!real.failed.some((c) => c.startsWith('search_')), real.failed.join(','));
+  const unrecorded = livePreconditions(cfgOf(r), facts, { searchRules: () => false });
+  assert.deepEqual(unrecorded.failed.filter((c) => c.startsWith('search_')), ['search_rules']);
   // Another Key in .env: not the attested one, and not the one the process holds.
   writeEnv(r, { ...ENV_BASE, CLO_SEARCH_PERPLEXITY_API_KEY: `${FAKE_PERPLEXITY_KEY}-OTHER` });
   const other = (await factsWith(() => true)).facts;
@@ -552,12 +569,13 @@ test('budget, status and show say the spend is a local count that cannot be reco
   assert.equal(control(r, searchCapPauseKey(PX)), null, 'positive control: the declaration lifts it');
   assert.doesNotMatch((await clo(r, ['status'])).out, /搜索硬上限未核实/);
 
-  // search_rules: the declaration is fine, the project has not recorded the rules. No text calls it an unverified cap or
-  // says a new declaration lifts it; each says what does (moving back to openrouter-sonar).
+  // search_rules: the declaration is fine, the build has not recorded the rules. This build records them for every
+  // provider, so the pause is planted here as one left by a build that did not (or by a provider added later). No text
+  // calls it an unverified cap or says a new declaration lifts it; each says what does (moving back to openrouter-sonar).
   withDb(r, (store) => store.setControl(searchCapPauseKey(PX), 'search_rules', 'request'));
   budget = await clo(r, ['budget', 'show']);
   assert.match(budget.out, /搜索暂停：search_cap_paused（search_rules）/);
-  assert.match(budget.out, /perplexity-search 的搜索在 live 下暂停（search_rules），回答照常。这个搜索接口进入 live 的项目规则还没有记录（用户还没有决定），live 下不搜索；声明本身没有问题，重新声明也不会让它在 live 里搜索。要 live 里搜索，换回 openrouter-sonar。/);
+  assert.match(budget.out, /perplexity-search 的搜索在 live 下暂停（search_rules），回答照常。这个搜索接口进入 live 的项目规则在这个版本里没有记录，live 下不搜索；声明本身没有问题，重新声明也不会让它在 live 里搜索。要 live 里搜索，换回 openrouter-sonar。/);
   status = await clo(r, ['status']);
   assert.match(status.out, /搜索在 live 下暂停：perplexity-search 的搜索已暂停（search_rules）[^\n]*重新声明也不会让它在 live 里搜索。要 live 里搜索，换回 openrouter-sonar。/);
   const rulesKept = await clo(r, ['budget', 'clear-search-pause']);
@@ -577,7 +595,8 @@ test('budget, status and show say the spend is a local count that cannot be reco
   assert.match(show.out, /硬上限：你声明的预付余额 \$20，自动充值关闭/);
   assert.match(show.out, /硬上限声明绑定的 Key：就是 \.env 里现在这个/);
   assert.match(show.out, /检索词发给 Perplexity（直连，不经过 OpenRouter）/);
-  assert.match(show.out, /只做了离线实现：可洛进程没有用它发过真实请求（探测跑过一次，一次样本），用户还没有决定/);
+  assert.match(show.out, /这个搜索接口可以进入 live（用户定的，2026-12-05）[^\n]*可洛进程还没有用它发过真实请求，也没有在 QQ 上跑过/);
+  assert.doesNotMatch(show.out, /只做了离线实现|会拒绝（search_rules）/);
   assert.doesNotMatch(show.out, /undefined|模型 perplexity|输入 \$|budget\.searchKeyDailyLimitUsd/, 'no token prices, no model, no Key limit');
   assert.ok(!show.out.includes(FAKE_PERPLEXITY_KEY));
   writeEnv(r, { ...ENV_BASE, CLO_SEARCH_PERPLEXITY_API_KEY: `${FAKE_PERPLEXITY_KEY}-OTHER` });

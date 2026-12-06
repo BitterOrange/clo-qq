@@ -470,7 +470,7 @@
 | 所在地 | 用户确认：本人、测试机和群成员都在 Anthropic 和 Perplexity 支持的地区内。项目不核验 |
 | Linux 上的探测脚本 | 加了 `scripts/q5-anthropic.sh`，因为真实测试在 Ubuntu 上做（见“Ubuntu 上做真实 QQ 测试”） |
 | 来源行（`perplexity-search`） | **定了（2026-12-03）。** 用户的话：改成“回答用到了资料才加来源行”，只改 perplexity-search。起因是探测里无意义的词也返回了结果，几乎走不到“无来源”，原来的做法会在说“没查到相关的”的回答后面也加来源行。**做法：** 搜索接口是 `perplexity-search`、这一轮搜索状态是 `ok` 时，搜索说明后面多一段，让模型只在回答确实用到了资料时，在回复最后单独一行写固定标记 `[[CLO_SRC]]`；程序在回复进出口之前删掉标记，见到它才加来源行。没有标记就不加；搜索状态不是 `ok`（失败、拒绝、没发出去、无来源、没搜）时，标记照样删掉，不加来源行。标记在任何回复里、任何位置都会删掉，包括 Sonar 的回复，所以不会发到 QQ；只剩标记的回复按空回复处理，和现在一样。日志只记来源行加没加、有没有标记，不记回复正文。**取舍：** 模型忘了写标记时就没有来源行，宁可少加；回答用了资料却没写标记、或者没用却写了，程序都分不出来。`openrouter-sonar` 不变：模型看不到这段说明，有资料就照旧加来源行。**只离线验证过**（单元测试和用 mock QQ、mock 模型、mock Perplexity 的真实进程测试），真实模型会不会按说明写标记没有看过 |
-| 实现状态（2026-12-03，搜索直连） | **只离线实现，live 拒绝，探测跑过一次。** 搜索接口 `perplexity-search` 写好了（`docs/search-contract.md` 第 11 节），只在模拟的 Perplexity 上测过，机器人没有用它向 `api.perplexity.ai` 发过请求，也没有在 QQ 上跑过。它的“规则已记录”标记是 false，所以它打开时 `clo mode live` 拒绝（`search_rules`），等用户决定之后再改。探测工具 `scripts/perplexity-probe.sh` 带 `--approve` 跑过一次（2026-12-03，上限 $0.05，一次样本，每次要 3 条结果，结果见“平台实测得到的事实”）；现在的版本每次要 5 条，和机器人一样，还没有跑过。`openrouter-sonar` 留着作回退，请求体、Key、限额检查和对账都没有变。对 Perplexity 的了解除了这一次探测，都来自 2026-12-03 读的文档 |
+| 实现状态（2026-12-03，搜索直连） | **只离线实现，探测跑过一次；2026-12-05 起可以 live。** 搜索接口 `perplexity-search` 写好了（`docs/search-contract.md` 第 11 节），只在模拟的 Perplexity 上测过，机器人没有用它向 `api.perplexity.ai` 发过请求，也没有在 QQ 上跑过。它的“规则已记录”标记当时是 false，它打开时 `clo mode live` 拒绝（`search_rules`）；2026-12-05 用户定了可以 live，标记改成 true（见“用户定的（2026-12-05，perplexity-search 可以 live）”）。探测工具 `scripts/perplexity-probe.sh` 带 `--approve` 跑过一次（2026-12-03，上限 $0.05，一次样本，每次要 3 条结果，结果见“平台实测得到的事实”）；现在的版本每次要 5 条，和机器人一样，还没有跑过。`openrouter-sonar` 留着作回退，请求体、Key、限额检查和对账都没有变。对 Perplexity 的了解除了这一次探测，都来自 2026-12-03 读的文档 |
 | 开发时定的，用户还没有确认（搜索直连） | ① 文档说 400、401、429 不收费，账本照样按 $0.005 计入（程序核实不了账单，现有代码只在确认没发出去时才释放预留），会多算。② `clo search disable` 没有改：live 下照样能关，不清除任何东西；用户说“换搜索接口算一次模型变更”时把关掉也算在内，现在的做法是下一次打开另一个接口时才拒绝和清理。③ 余额用完按文档是 402，真实的状态码没有见过，401、403 另记成 `key_rejected`，都由 owner 解除。④ 摘录是网页原文，命中本地规则时整次搜索按“不查”处理，可能比 Sonar 的汇总更常发生，探测会数。⑤ 声明的余额是声明当天的数，充值之后不会自动更新。⑥ 结果和问题有没有关系，程序不检查；探测里无意义的词也返回了 3 条，所以几乎不会走到“无来源”。原来只要有结果就加来源行；这一点用户已经定了，见本节“来源行（`perplexity-search`）”一行。⑦ 资料里的日期写明是“发布”还是“更新”：探测里 9 条结果只有 5 条有发布日期，页面更新日期不能当成发布日期。⑧ 每条结果分到的字数：先扣掉分隔符，短的整条保留，省下的分给长的（摘录常有几千字，限额默认 1500 字）。⑨ 在这个接口上，只有读 Key 才能解除的搜索暂停（`key_limit` 等）由 owner 用 `clo budget clear-search-pause` 解除，因为这里从不读 Key；搜索失败按请求实际发往的接口归类，不按回来时配置里写的接口 |
 
 ## 用户定的（2026-12-03，服务器版）
@@ -507,6 +507,16 @@
 | 打包 | `scripts/release-server.sh` 只在 Linux 上打包（要 GNU tar），Windows 上不支持。只打包 git 跟踪的文件；`persona/`、`policy/` 里有没跟踪的文件时拒绝，免得把填过的告知或本地改动发出去 | 发布目录里有 `MANIFEST.sha256`（每个文件的 sha256），另有压缩包和它的 `.sha256` |
 | 付费探测第 2 套计划 | `src/tools/q5-anthropic.mjs --plan 2`（包装脚本 `-Plan 2`、`--plan 2`），默认仍是第 1 套，第 1 套的请求体没有变。按顺序发三次：一次 Haiku 搜索判定（用判定代码自己的搜索格式和搜索提示词，看格式是否被接受、回答能不能解析；`lines` 是空的，所以说明不了正式运行时搜索判定的输入大小），然后两次 Opus 回合（先冷后热，系统文字是 `clo apply` 生成的正式提示词，`max_tokens` 用正式的 `claudeModel.maxTokens`，记缓存写入和读取、思考、`stop_reason`、有没有到 `max_tokens`）。这两个回合不带搜索说明和搜索资料，所以量的是不搜索的回合。界限按价格表算 $0.2695，自己的上限 $0.30，超过就不成立。第三个“带搜索资料的回合”没有做：多一个 Opus 回合约 $0.134，合计约 $0.40，超过 $0.30；另外，经 OpenRouter 的一次样本里带搜索说明和不带的回合没有共用缓存，这只是一次 OpenRouter 样本，直连 Anthropic 是不是这样不知道 | **跑过一次（2026-12-04，一次样本）**，用户同意金额后在测试机上运行，结果见“平台实测得到的事实”。带搜索说明或搜索资料的回合仍然没有量过 |
 | 状态 | **只做了离线测试，没有在真实服务器上跑过。** 没有在 Debian 12 上装过服务、跑过 `npm ci --omit=dev --ignore-scripts`；上面写到的 systemd 行为（用户单元不能排在系统单元之后、`RestartPreventExitStatus`、`[Unit]` 里的 `StartLimit*`、`KillMode=mixed`、`NoNewPrivileges`、`UMask`）都来自文档或源码，没有试过 | 离线测试用临时 HOME 和假的 `systemctl`、`loginctl`、`timedatectl`、`node` |
+
+## 用户定的（2026-12-05，perplexity-search 可以 live）
+
+| 事项 | 决定 |
+|---|---|
+| 搜索接口是 `perplexity-search` 时能不能 live | **可以。** 用户的原话：“perplexity-search 可以 live”。`SEARCH_RULES_RECORDED['perplexity-search']` 改成 true，`search_rules` 通过。这放宽了 `CLAUDE.md` 第 6 节原来的“它打开时 `clo mode live` 拒绝（`search_rules`），等用户决定之后再改” |
+| 依据有多少 | 用户看到的是：Search API 的付费探测跑过一次（2026-12-03，一次样本，每次要 3 条结果，3 次都是 HTTP 200，见“平台实测得到的事实”）；来源行的规则（只在回答用到资料时加，用户 2026-12-03 定的，只离线验证过）。**没有的：** 机器人自己的请求（每次要 5 条）一次也没有发过，探测工具每次要 5 条的版本也没有跑过；没有经过可洛进程，没有在 QQ 上跑过；余额用完时返回什么没有见过 |
+| 其他 live 检查 | **都不变。** `search_hard_cap`（`clo ack search-cap perplexity-search` 的声明，绑定 `.env` 里这个搜索 Key 的指纹；没有声明、或绑的是别的 Key，就拒绝）、`search_key`、`search_lock`（`clo search lock --provider perplexity-search --confirm-price`）、`search_ack`、`search_runtime`、`search_process_key`，以及 D3 和每个群的告知。可洛进程每次启动和每次用搜索 Key 之前仍然重新核对声明，对不上就只停搜索 |
+| 换到这个接口 | 仍然算一次模型变更：`clo search enable --provider perplexity-search --confirm`，启用 QQ 时要 `--qq-platform-notified`；清除 D3 和每个群的“已告知”。向平台报告、重新告知各群（告知草稿里留“直接发给 Perplexity”那一段）、重新 `clo ack d3` 都只能由用户本人做 |
+| `search_rules` 本身 | 留着。以后加的搜索接口标记从 false 开始，live 照样拒绝；测试用注入的 false 覆盖这条路（单元测试和一个只在测试模式生效的入口 `tests/fixtures/bot-entry-search-rules.mjs`） |
 
 ## 待定（决策点 D）
 

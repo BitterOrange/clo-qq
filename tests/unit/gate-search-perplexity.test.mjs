@@ -19,7 +19,8 @@ const hit = (over = {}) => ({ title: 'Mock 标题', url: 'https://news.mocknews.
 const answerOf = (results) => ({ id: PERPLEXITY_ID_MARKER, results });
 
 // The harness on this provider. attested: the cap bound to the Key the process holds, as `clo ack search-cap` leaves
-// it. rules: injected as recorded; this build's own record says no for this provider.
+// it. rules: injected as recorded by default; null uses this build's own record (recorded for this provider since
+// 2026-12-05); () => false stands for a provider whose rules are not recorded.
 function pxHarness({ decide = async () => needs(['F1 比赛 结果']), effective = perplexityEffective(), answer = () => answerOf([hit()]), attested = true, rules = () => true, key = FAKE_PERPLEXITY_KEY } = {}) {
   const calls = [];
   const ref = { key };
@@ -131,7 +132,7 @@ test('a cap that does not stand (another Key, no declaration, unrecorded rules) 
   const cases = [
     ['a Key the cap is not bound to', { key: 'pplx-ANOTHER-FAKE-KEY', attested: false }, 'search_hard_cap'],
     ['no declaration bound', { attested: false }, 'search_hard_cap'],
-    ['this build\'s own rules', { rules: null }, 'search_rules'],
+    ['the rules injected as not recorded', { rules: () => false }, 'search_rules'],
   ];
   for (const [label, opts, code] of cases) {
     const h = pxHarness({ decide: async () => needs(['新闻']), ...opts });
@@ -152,11 +153,14 @@ test('a cap that does not stand (another Key, no declaration, unrecorded rules) 
     assert.equal(h.searchCalls.length, 0, label);
     await h.close();
   }
-  // Control: bound, declared, rules injected as recorded.
-  const ok = pxHarness({ decide: async () => needs(['新闻']) });
-  await ok.sendAndFlush(ok.at({ text: '可洛，新闻？' }));
-  assert.deepEqual([ok.decideCalls.length, ok.searchCalls.length], [1, 1]);
-  await ok.close();
+  // Control: bound, declared, rules injected as recorded; and the same on this build's own record, nothing injected.
+  for (const opts of [{}, { rules: null }]) {
+    const ok = pxHarness({ decide: async () => needs(['新闻']), ...opts });
+    await ok.sendAndFlush(ok.at({ text: '可洛，新闻？' }));
+    assert.deepEqual([ok.decideCalls.length, ok.searchCalls.length], [1, 1], JSON.stringify(opts));
+    assert.equal(ok.store.getControl(searchCapPauseKey(PX)), null);
+    await ok.close();
+  }
 });
 
 test('a Key changed between the decision and the call: the claim refuses, nothing is sent or held, and the reply still goes', async () => {

@@ -8,7 +8,7 @@
 
 下面“联网搜索”那一条只在这个群打开了搜索时才成立（只有新运行时 `runtime: "own"` 有搜索，`clo search show` 能看到全局和各群的状态）。发之前把 <开/关> 换成这个群的实际状态；关着的话，删掉那一条和“判定时发什么”里讲搜索的那一句。打开全局搜索或这个群的搜索开关时，这个群的“已告知”会被清除，要按这里重新告知。
 
-“联网搜索”那一条里“检索词发给谁”有两段，按在用的搜索接口留一段（`clo search show` 能看到）：`openrouter-sonar` 留“经 OpenRouter”那一段，`perplexity-search` 留“直接发给 Perplexity”那一段，删掉另一段。换了搜索接口，接收方就变了，要重新告知。`perplexity-search` 这个接口只做了离线实现，可洛没有用它发过真实请求（只有探测工具跑过一次），这一版也不能 live，那一段是为之后准备的。
+“联网搜索”那一条里“检索词发给谁”有两段，按在用的搜索接口留一段（`clo search show` 能看到）：`openrouter-sonar` 留“经 OpenRouter”那一段，`perplexity-search` 留“直接发给 Perplexity”那一段，删掉另一段。换了搜索接口，接收方就变了，要重新告知。`perplexity-search` 这个接口 2026-12-05 起可以 live，但可洛还没有用它发过真实请求（只有探测工具跑过一次），也没有在 QQ 上跑过。
 
 切到新运行时（`runtime: "own"`）之后，“会话记录”和 clawhub.ai 这两处不再按这里写的发生，要按 `docs/own-runtime.md` 改写后再告知。
 
