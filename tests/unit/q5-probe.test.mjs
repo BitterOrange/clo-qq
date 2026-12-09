@@ -152,7 +152,8 @@ test('without --approve: exact prompts, call count, model IDs and worst case; no
   assert.ok(r.stdout.includes(PRIMARY_ID));
   assert.ok(r.stdout.includes('anthropic/claude-haiku-5.5'));
   assert.ok(r.stdout.includes(`At most ${plan.maxModelCalls} model calls`));
-  assert.ok(r.stdout.includes(`$${(plan.totalWorstMicros / 1e6).toFixed(4)}`));
+  // The printed figure is rounded up to 4 places, never down below the bound.
+  assert.ok(r.stdout.includes(`$${(Math.ceil(plan.totalWorstMicros / 100) / 1e4).toFixed(4)}`));
   assert.match(r.stdout, /no request was made and \.env was not read/);
   assert.equal(paid(m) + m.other.length, 0, 'no request');
   assert.equal(existsSync(fsLog), false, '.env was touched');
@@ -1512,7 +1513,7 @@ test('own plan: no direct call, two turns of one request, turn 1 bounded from it
   const bytes = Buffer.byteLength(JSON.stringify(body.messages), 'utf8');
   assert.equal(ownPlan.turns[0].messageBytes, bytes);
   assert.equal(T1_BOUND, Math.ceil((bytes + 500) * 5.5 + 1200 * 22));
-  assert.equal(T1_BOUND, 94144, 'the figure the docs carry');
+  assert.equal(T1_BOUND, 95486, 'the figure the docs carry (94144 before the 2026-12-09 change to persona/AGENTS.md)');
   assert.equal(ownPlan.turns[0].worstMicros, T1_BOUND);
   assert.equal(ownPlan.turns[1].boundMicros, null, 'turn 2 has no static bound: it is gated at run time');
   assert.equal(ownPlan.turns[1].gated, true);
@@ -1527,7 +1528,7 @@ test('own plan: no direct call, two turns of one request, turn 1 bounded from it
   for (const k of ['inputPerM', 'outputPerM', 'cacheReadPerM', 'cacheWritePerM']) assert.ok(Math.abs(OWN_FIELD_PRICE_BOUND[k] - lock[k] * 1.1) < 1e-9, k);
   assert.equal(OWN_PRICE_CEILING.inputPerM, Math.max(OWN_FIELD_PRICE_BOUND.inputPerM, OWN_FIELD_PRICE_BOUND.cacheWritePerM));
   // Positive control in the same run: the Gateway plan is unchanged.
-  assert.equal(plan.totalWorstMicros, 1548352);
+  assert.equal(plan.totalWorstMicros, 1550304, 'the Gateway figure the docs carry (1548352 before the 2026-12-09 change to persona/AGENTS.md)');
   assert.equal(plan.calls.length, 5);
   assert.equal(plan.turnCallWorstMicros, 282000);
   assert.equal(plan.turns[0].worstMicros, 2 * 282000);
@@ -1566,14 +1567,14 @@ test('own plan without --approve: the bounds, the gate and the guarantees are pr
   assert.ok(!r.stdout.includes(HOST_ADDED.runtimeContextPrefix), 'nothing the host would add');
   assert.ok(r.stdout.includes('Planned calls: 0 direct, then 2 turns'));
   assert.ok(r.stdout.includes('At most 2 model calls'));
-  assert.ok(r.stdout.includes(`own_turn_1: own turn runner, bound $0.0942 (94144 micro-USD, rounded up) = (${ownPlan.turns[0].messageBytes} bytes of messages + 500) x $5.5/M + 1200 x $22/M`));
+  assert.ok(r.stdout.includes(`own_turn_1: own turn runner, bound $0.0955 (95486 micro-USD, rounded up) = (${ownPlan.turns[0].messageBytes} bytes of messages + 500) x $5.5/M + 1200 x $22/M`));
   // The printed bound is rounded up, so passing it back as --max-usd is enough; the exact threshold is printed too.
-  assert.ok(r.stdout.includes('Worst case before the run: $0.0942 (94144 micro-USD, rounded up), turn 1 only. A --max-usd below 94144 micro-USD is refused.'));
-  assert.ok(!r.stdout.includes('$0.0941'), 'no figure rounded down below the bound');
+  assert.ok(r.stdout.includes('Worst case before the run: $0.0955 (95486 micro-USD, rounded up), turn 1 only. A --max-usd below 95486 micro-USD is refused.'));
+  assert.ok(!r.stdout.includes('$0.0954'), 'no figure rounded down below the bound');
   assert.ok(r.stdout.includes('recorded as skipped_cap and nothing is sent'));
   assert.ok(r.stdout.includes(`its user message is ${ownPlan.turn2BaseUserBytes} bytes plus the answer's bytes`), 'the threshold moves with the answer');
   // Turn 1's bound is conditional: it rests on three things only checked after turn 1 is charged.
-  assert.ok(r.stdout.includes('turn 1 stays within $0.0942 provided its completion tokens are at most max_tokens (1200), its prompt tokens are at most the message bytes plus 500, and the price charged is at or below the ceiling above'));
+  assert.ok(r.stdout.includes('turn 1 stays within $0.0955 provided its completion tokens are at most max_tokens (1200), its prompt tokens are at most the message bytes plus 500, and the price charged is at or below the ceiling above'));
   assert.ok(r.stdout.includes('each is checked after turn 1, so a breach stops the run only after turn 1 was charged'));
   assert.doesNotMatch(r.stdout, /provably|strictly/, 'no unconditional claim for turn 1');
   assert.ok(r.stdout.includes('provided the usage OpenRouter reports is accurate'));
@@ -1597,7 +1598,7 @@ test('own plan without --approve: the bounds, the gate and the guarantees are pr
   assert.ok(gw.stdout.includes(HOST_ADDED.runtimeContextPrefix));
   assert.ok(gw.stdout.includes(FIXED.baselineSystem));
   assert.doesNotMatch(gw.stdout, /runtime own/);
-  assert.ok(gw.stdout.includes('Worst case: $1.5484, at price ceilings'), 'the Gateway figure prints as before');
+  assert.ok(gw.stdout.includes('Worst case: $1.5504, at price ceilings'), 'the Gateway figure prints as before');
 });
 
 test('own run: both turns go through the runner, one request each, with the probe max_tokens, the cache marker and no ID', async () => {
@@ -1948,12 +1949,12 @@ test('the CLI refusal is consistent with the printed own worst case: the printed
   const m = await mock();
   const root = cliRoot('ownedge');
   const fsLog = join(root, 'fs.log');
-  const below = await cli(['--runtime', 'own', '--approve', '--max-usd', '0.0941'], { root, base: m.base, imports: [tracker(root)], extra: { CLO_FS_LOG: fsLog } });
+  const below = await cli(['--runtime', 'own', '--approve', '--max-usd', '0.0954'], { root, base: m.base, imports: [tracker(root)], extra: { CLO_FS_LOG: fsLog } });
   assert.equal(below.status, 2);
-  assert.match(below.stderr, /Refused: the worst case \$0\.0942 is above --max-usd \$0\.0941\. Nothing was sent\./);
+  assert.match(below.stderr, /Refused: the worst case \$0\.0955 is above --max-usd \$0\.0954\. Nothing was sent\./);
   assert.equal(existsSync(fsLog), false, '.env not read');
   // Positive control: the printed figure passes the cap check; with no CLO_TEST_API_KEY in this .env it then stops there.
-  const at = await cli(['--runtime', 'own', '--approve', '--max-usd', '0.0942'], { root, base: m.base });
+  const at = await cli(['--runtime', 'own', '--approve', '--max-usd', '0.0955'], { root, base: m.base });
   assert.equal(at.status, 2);
   assert.doesNotMatch(at.stderr, /above --max-usd/);
   assert.match(at.stderr, /CLO_TEST_API_KEY is empty in \.env/);

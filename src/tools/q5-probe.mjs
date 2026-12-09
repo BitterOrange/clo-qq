@@ -72,7 +72,7 @@ export const OWN_FIELD_PRICE_BOUND = Object.freeze({ inputPerM: 4.4, outputPerM:
 export const OPENROUTER_REASONING_FLOOR_TOKENS = 1024;
 // The own probe's max_tokens. Probe only: production keeps claudeModel.maxTokens. At the ceilings above, the turn-1
 // bound alone passes a $0.10 cap above (100000 - (message bytes + overhead) x 5.5) / 22 tokens:
-// about 1466 with the current persona, and less if it grows.
+// about 1405 with the current persona, and less if it grows.
 export const PROBE_MAX_TOKENS = 1200;
 if (!(PROBE_MAX_TOKENS > OPENROUTER_REASONING_FLOOR_TOKENS)) throw new Error('q5: the probe max_tokens must be above the reasoning floor');
 // Turn 2 of --runtime own is bounded from turn 1's reported prompt, since the system text is byte for byte the same:

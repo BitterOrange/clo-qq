@@ -18,7 +18,8 @@ const read = (name) => readFileSync(join(ROOT, name), 'utf8').replace(/\r\n/g, '
 const README = read('README.md');
 const DEPLOYMENT = read('DEPLOYMENT.md');
 const plan = buildPlan(ROOT);
-const worst = `$${(plan.totalWorstMicros / 1e6).toFixed(4)}`;
+// The figure the tool prints: rounded up to 4 places, so it is never below the bound.
+const worst = `$${(Math.ceil(plan.totalWorstMicros / 100) / 1e4).toFixed(4)}`;
 
 const assertGone = (text, phrases, where) => {
   for (const phrase of phrases) assert.ok(!text.includes(phrase), `${where} still says: ${phrase}`);
@@ -81,6 +82,11 @@ test('the figures the user agrees to are the ones the plan prints', () => {
   assert.ok(anthropicPlan2.totalWorstMicros > anthropicPlan.totalWorstMicros, 'positive control: plan 2 is the larger bound, so a plan 1 check would not do');
   const turnRow = `$${(plan.turns.reduce((a, t) => a + t.worstMicros, 0) / 1e6).toFixed(4)}`;
   assert.ok(DEPLOYMENT.includes(turnRow), 'the Gateway row of the table, which moved with the probe text');
+  const primaryRow = `| 直连主模型：基线、内容范围、完整系统提示词 | 3 | $${(plan.calls.filter((c) => c.id.startsWith('primary_')).reduce((a, c) => a + c.worstMicros, 0) / 1e6).toFixed(4)} |`;
+  assert.ok(DEPLOYMENT.includes(primaryRow), 'the direct primary row, which moves with the system prompt');
+  // The plan as it stood before the 2026-12-09 AGENTS.md change is history; the current figure is not that one.
+  assert.notEqual(plan.totalWorstMicros, 1548352, 'positive control: the plan moved on 2026-12-09');
+  for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT]]) assert.ok(!text.includes('最坏 $1.5484，最多'), `${name} still gives the old worst case as current`);
 });
 
 test('the spend text says what bounds it, and does not lean on the old assumption', () => {
@@ -515,7 +521,7 @@ test('the own probe figures are the ones its plan prints, and its one real run i
   // The exact bound: the 4-place figure would round it down, below what the CLI accepts.
   const ownWorst = `$${(ownPlan.totalWorstMicros / 1e6).toFixed(6)}`;
   const ownPrinted = `$${(Math.ceil(ownPlan.totalWorstMicros / 100) / 1e4).toFixed(4)}`;
-  const ownRoundedDown = `$${(ownPlan.totalWorstMicros / 1e6).toFixed(4)}`;
+  const ownRoundedDown = `$${(Math.floor(ownPlan.totalWorstMicros / 100) / 1e4).toFixed(4)}`;
   assert.ok(Number(ownPrinted.slice(1)) * 1e6 >= ownPlan.totalWorstMicros && Number(ownRoundedDown.slice(1)) * 1e6 < ownPlan.totalWorstMicros, 'positive control: the 4-place figure is below the bound and the printed one is not');
   const [t1, t2] = ownPlan.turns;
   assert.notEqual(ownWorst, worst, 'positive control: the two plans differ');
@@ -590,6 +596,16 @@ test('the own probe figures are the ones its plan prints, and its one real run i
     assertGone(text, ['严格不超过'], name);
   }
   assert.match(DECISIONS_TEXT(), /用量准确，并且第 2 回合的实际单价不高于上限、输出不超过 1200、输入不超过 B2 估的数/, 'DECISIONS states the turn-2 premise');
+  // The plan the 2026-11-07 run used is history: its literal figures stay, marked as from before the 2026-12-09 AGENTS.md change.
+  const OLD_T1 = '(11817 字节的消息 + 500)';
+  assert.notEqual(t1Formula.slice(0, OLD_T1.length), OLD_T1, 'positive control: the current plan is not the historical one');
+  const MOVED = '2026-12-09 改 `persona/AGENTS.md` 的能力一段之前';
+  for (const [name, text] of [['own-runtime', OWN_DOC], ['DEPLOYMENT', DEPLOYMENT], ['DECISIONS', DECISIONS_TEXT()]]) {
+    assert.ok(text.includes('$0.094144'), `${name} keeps the historical worst case`);
+    assert.ok(text.includes(MOVED), `${name} says the old figures are from before the change`);
+  }
+  assert.ok(DEPLOYMENT.includes(OLD_T1) && DECISIONS_TEXT().includes(`${OLD_T1} × $5.5/M + 1200 × $22/M = $0.094144`), 'the historical turn-1 arithmetic stays');
+  assert.ok(DECISIONS_TEXT().includes('工具把它打印成向上取整的 $0.0942，并写出 94144 微美元'), 'the 2026-11-06 record keeps what the tool printed then');
   assertGone(DECISIONS_TEXT(), ['两回合合计不超过 `--max-usd` 的前提是 OpenRouter 报告的用量准确；'], 'DECISIONS');
 });
 
@@ -641,6 +657,8 @@ test('the user decisions of 2026-11-06 on Q5 and cost are recorded, and the unco
   const t1 = ownPlan.turns[0];
   const limit = Math.floor((100000 - (t1.messageBytes + 500) * ownPlan.priceCeiling.inputPerM) / ownPlan.priceCeiling.outputPerM);
   assert.ok(floorRow.includes(`≈ ${limit}`), `the floor row has the limit ${limit}`);
+  assert.notEqual(limit, 1466, 'positive control: the limit moved on 2026-12-09');
+  assert.ok(floorRow.includes('2026-12-09 改 `persona/AGENTS.md` 的能力一段之前是 12317 和约 1466'), 'the floor row keeps the earlier figure as history');
   assertGone(DECISIONS, ['高于约 1300 就放不进'], 'DECISIONS');
   assert.ok(probeSrc.includes(`about ${limit} with the current persona`), 'the code comment carries the same figure');
   // The rejected static plan is priced at the adopted max_tokens, and the unreproducible figures are gone.
@@ -742,7 +760,7 @@ test('DECISIONS records the provider decisions: the user section, the unconfirme
   const dev = sectionOf(DECISIONS, PROVIDER_DEV, OPEN);
   for (const item of ['按你来', '规划 D2', '规划 D3', '规划 D4', '规划 D5', '规划 D7', '规划 D8', '约 $20', '自动充值', '`clo ack hard-cap`', '指纹', '`hard_cap_unverified`',
     '对账：不可用（本地估算）', 'Admin Key', '`clo budget accept-unsettled`', '`clo budget clear-pause`', '不用 Anthropic SDK', '不加新依赖', '`--qq-platform-notified`',
-    '“已告知”', '其他 OpenAI 兼容接口仍然不能用', '`LIVE_RULES_RECORDED`', '可洛本身还没有接过真实 Anthropic', '要用户本人看过']) {
+    '“已告知”', '其他 OpenAI 兼容接口仍然不能用', '`LIVE_RULES_RECORDED`', '可洛本身接过一次真实 Anthropic：** 2026-12-09 在测试群里，一次样本', '要用户本人看过']) {
     assert.ok(user.includes(item), `the user section has ${item}`);
   }
   for (const item of ['规划 D6', '1.10 倍', '规划 D9', '`thinking: disabled`', '规划 D10', '`anthropic_permission`', '规划 D11', '`enforced_spend_limit_reached`', '规划 D12',
@@ -774,7 +792,9 @@ test('CLAUDE.md describes both providers in sections 4, 6 and 8.2, and still exc
   for (const key of [KEY_ENV.openrouter, KEY_ENV.anthropic, PROBE_KEY_ENV.anthropic]) assert.ok(s4.includes(`\`${key}\``), `section 4 lists ${key}`);
   assert.match(s4, /\*\*模型接口只有两种：OpenRouter 和 Anthropic。\*\*/);
   assert.match(s4, /其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用/);
-  assert.match(s4, /可洛本身还没有接过真实 Anthropic/);
+  assert.match(s4, /可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息[^\n]*真实群没有跑过/);
+  assert.doesNotMatch(s4, /可洛本身还没有接过真实 Anthropic/, 'the old status is gone');
+  assert.match('可洛本身还没有接过真实 Anthropic', /可洛本身还没有接过真实 Anthropic/, 'positive control');
   assert.match(s4, /`hard_cap`.*`key_valid`.*`provider_rules`/);
   for (const item of ['**OpenRouter**', '**Anthropic**', '`claude-opus-5-5`', '`claude-haiku-5-5`', '不用 SDK', '`clo model lock --provider anthropic`', '`clo provider use`', '`--qq-platform-notified`', '不流式']) {
     assert.ok(s6.includes(item), `section 6 has ${item}`);
@@ -792,11 +812,18 @@ test('no doc says the Anthropic path ran for real, and each says how to configur
   assert.throws(() => assertGone(`${README}\n直连 Anthropic 在真实 Anthropic 上跑过一次。`, ran, 'README with a planted claim'), /still says/);
   const docs = [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['DECISIONS', DECISIONS_TEXT()], ['own-runtime', OWN_DOC], ['design', DESIGN_DOC], ['contract', CONTRACT_DOC], ['cost-options', read('docs/cost-options.md')]];
   for (const [name, text] of docs) assertGone(text, ran, name);
-  for (const [name, text] of [['README', README], ['own-runtime', OWN_DOC], ['DECISIONS', DECISIONS_TEXT()]]) assert.match(text, /可洛本身还没有接过真实 Anthropic/, name);
-  assert.match(DEPLOYMENT, /\| own 上直连 Anthropic \| \*\*未做\*\*/);
+  // Since 2026-12-09 the bot has run on real Anthropic once, in the test group; every status line says so, one sample, no real group.
+  for (const [name, text] of [['README', README], ['own-runtime', OWN_DOC], ['DECISIONS', DECISIONS_TEXT()], ['DEPLOYMENT', DEPLOYMENT], ['CLAUDE', read('CLAUDE.md')]]) {
+    assert.match(text, /可洛本身[^\n]*测试群里接过一次真实 Anthropic|可洛本身接过一次真实 Anthropic：\*\* 2026-12-09 在测试群里/, name);
+    assert.match(text, /2026-12-09/, name);
+    assert.doesNotMatch(text, /可洛本身还没有接过真实 Anthropic/, `${name} still says the bot never talked to Anthropic`);
+  }
+  assert.match('**可洛本身还没有接过真实 Anthropic**', /可洛本身还没有接过真实 Anthropic/, 'positive control: the old phrase would be caught');
+  assert.match(DEPLOYMENT, /\| own 上直连 Anthropic \| \*\*只在测试群里跑过一次（2026-12-09，一次样本，三条消息[^\n]*\*\*，真实群未做/);
   assert.match(DEPLOYMENT, /\*\*Anthropic 版本（`scripts\\q5-anthropic\.ps1`）：跑通过一次（2026-12-03，Linux，一次样本）。\*\*/);
-  assert.match(DESIGN_DOC, /12\. \*\*Model providers\*\*.*the bot itself has not been connected to real Anthropic/);
-  assert.match(CONTRACT_DOC, /the bot, which has not been connected to the real Anthropic API/);
+  assert.match(DESIGN_DOC, /12\. \*\*Model providers\*\*.*the bot itself used real Anthropic once, in the test group on 2026-12-09 \(one sample/);
+  assert.match(CONTRACT_DOC, /the bot itself ran on the real Anthropic API once, in the test group on 2026-12-09 \(one sample/);
+  for (const [name, text] of [['design', DESIGN_DOC], ['contract', CONTRACT_DOC]]) assert.doesNotMatch(text, /has not been connected to (the )?real Anthropic/, name);
   // README: the steps, in order, with the commands the console has.
   const block = README.slice(README.indexOf('### 模型接口（只在新运行时）'), README.indexOf('### 在线条件和重启'));
   const steps = ['mode dry-run', 'stop.ps1', 'provider add anthropic', 'CLO_ANTHROPIC_API_KEY', 'model lock --provider anthropic', 'provider use anthropic --confirm', 'ack hard-cap anthropic --kind workspace_monthly', 'notice-done', 'ack d3', 'start.ps1', 'mode live'].map((x) => block.indexOf(x));
@@ -1146,11 +1173,11 @@ test('perplexity-search is described as offline only, live allowed since 2026-12
   const s82 = sectionOf(CLAUDE, '### 8.2 预算', '### 8.3 ');
   for (const key of [keyName, probeKey]) assert.ok(CLAUDE.split('\n').some((l) => l.startsWith(`| \`${key}\` |`)), `section 4 lists ${key}`);
   const keyRow = CLAUDE.split('\n').find((l) => l.startsWith(`| \`${keyName}\` |`));
-  for (const item of ['可以 live（用户定的，2026-12-05）', '机器人没有用它发过真实请求', '没有在 QQ 上跑过', '探测工具跑过一次（2026-12-03，一次样本）', '`clo ack search-cap`', 'Gateway 永远拿不到它', '`CLO_SEARCH_API_KEY` 不给']) assert.ok(keyRow.includes(item), `the key row has ${item}`);
+  for (const item of ['可以 live（用户定的，2026-12-05）', '机器人在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过', '探测工具跑过一次（2026-12-03，一次样本）', '`clo ack search-cap`', 'Gateway 永远拿不到它', '`CLO_SEARCH_API_KEY` 不给']) assert.ok(keyRow.includes(item), `the key row has ${item}`);
   const probeRow = CLAUDE.split('\n').find((l) => l.startsWith(`| \`${probeKey}\` |`));
   assert.ok(probeRow.includes('探测跑过一次（2026-12-03，一次样本'), 'the probe Key row says the probe ran once');
-  assert.match(s4, /`openrouter-sonar` 和 `perplexity-search` 都只在 own 运行时，同一时间只用一个；后者可以 live（用户定的，2026-12-05），但机器人还没有用它发过真实请求，没有在 QQ 上跑过/);
-  for (const item of ['**第二个搜索接口 `perplexity-search`（可以 live，但机器人没有用它发过真实请求，没有在 QQ 上跑过）：**', '“规则已记录”标记原来是 false', '用户 2026-12-05 定了可以 live', '`search_rules` 现在通过', '其他 live 检查都不变：`search_hard_cap`', '`clo search lock --provider perplexity-search --confirm-price`', '`POST https://api.perplexity.ai/search`', '只有 `query` 和 `max_results`', `\`${keyName}\``, '不经过 OpenRouter', '不调用模型', '$0.005', '从不向它发 `/key` 请求', '`search_rules`', '`clo search enable --provider <接口> --confirm`', '跑过一次（2026-12-03，一次样本，每次 `max_results` 3）', '机器人自己的请求（`max_results` 5）没有发过，没有在 QQ 上跑过', '核实不了', '来源行只在回答用到了资料时才加（用户定的，2026-12-03，只改 `perplexity-search`）', '`[[CLO_SRC]]`', '没写标记就不加，模型忘了写时宁可少一行来源', '标记在任何回复里都会删掉，不会发到 QQ。Sonar 不变。这一条只离线验证过']) {
+  assert.match(s4, /`openrouter-sonar` 和 `perplexity-search` 都只在 own 运行时，同一时间只用一个；后者可以 live（用户定的，2026-12-05），机器人在测试群里用它跑过一次（2026-12-09，一次样本，三条消息），真实群没有跑过/);
+  for (const item of ['**第二个搜索接口 `perplexity-search`（可以 live，机器人在测试群里跑过一次，2026-12-09，一次样本；真实群没有跑过）：**', '“规则已记录”标记原来是 false', '用户 2026-12-05 定了可以 live', '`search_rules` 现在通过', '其他 live 检查都不变：`search_hard_cap`', '`clo search lock --provider perplexity-search --confirm-price`', '`POST https://api.perplexity.ai/search`', '只有 `query` 和 `max_results`', `\`${keyName}\``, '不经过 OpenRouter', '不调用模型', '$0.005', '从不向它发 `/key` 请求', '`search_rules`', '`clo search enable --provider <接口> --confirm`', '跑过一次（2026-12-03，一次样本，每次 `max_results` 3）', '机器人自己的请求（`max_results` 5）在测试群里发过一次（2026-12-09，一次样本）：HTTP 200，3 条结果', '核实不了', '来源行只在回答用到了资料时才加（用户定的，2026-12-03，只改 `perplexity-search`）', '`[[CLO_SRC]]`', '没写标记就不加，模型忘了写时宁可少一行来源', '标记在任何回复里都会删掉，不会发到 QQ。Sonar 不变。这一条只离线验证过，另外在测试群里见过一次真实模型写标记']) {
     assert.ok(s6.includes(item), `section 6 has ${item}`);
   }
   assert.match(s76, /搜索接口是 `perplexity-search` 时，搜索词直接发给 Perplexity，不经过 OpenRouter/);
@@ -1159,11 +1186,13 @@ test('perplexity-search is described as offline only, live allowed since 2026-12
 
   // The contract: its own section, the status row, and what binds the declaration.
   const CONTRACT = read('docs/search-contract.md');
-  const s11 = CONTRACT.slice(CONTRACT.indexOf('## 11. Second provider: `perplexity-search` (implemented offline only, not run by the bot; live allowed since 2026-12-05)'));
+  const s11 = CONTRACT.slice(CONTRACT.indexOf('## 11. Second provider: `perplexity-search` (built offline, run by the bot once in the test group on 2026-12-09; live allowed since 2026-12-05)'));
   assert.ok(s11.length > 2000, 'positive control: the section was found');
   assert.match(CONTRACT, /`SEARCH_RULES_RECORDED`[^\n]*for `perplexity-search` it is true since 2026-12-05/);
-  assert.match(CONTRACT, /\*\*The bot has sent no request to `api\.perplexity\.ai`\. The probe ran once with `--approve` \(2026-12-03, one sample, three requests with `max_results` 3, section 11\.5\)\. Live is allowed since 2026-12-05 \(the user's decision\); `clo mode live` runs its checks as usual and `search_rules` passes\. It has not run on QQ\*\*/);
-  for (const item of ['body exactly `{ query: <one string>, max_results: 5 }`', `\`${keyName}\``, `\`${probeKey}\``, `\`models.locks.${SEARCH_LOCK_KEYS[PX]}\``, 'No `/key` request', '`clo ack search-cap perplexity-search --usd <balance> --prepaid-no-reload [--confirm]`', 'can be edited by hand; only the fingerprint in `clo.db` binds it', '`search_hard_cap` takes its place', "`search_rules` passes: `SEARCH_RULES_RECORDED['perplexity-search']` is true since 2026-12-05", 'Every other check stays', 'The bot has still sent no real request with this provider and it has not run on QQ', '| Through the bot on QQ | Not run. Live is allowed since 2026-12-05', '**ran once** (2026-12-03, one sample', 'that version has not run', 'The bot has sent no request to Perplexity with this provider and it has not run on QQ', 'the keys `id` and `results` only: no usage, cost or server-time field', '`date` was on 5 of 9', 'cannot confirm it exactly', 'The bot\'s own body `{ query, max_results: 5 }` is accepted | Unverified', '`no_source` is rarely reached', 'So on this provider the source line goes on only when the reply used the material (section 11.7; decided by the user on 2026-12-03)', '### 11.7 The source line on this provider', 'Implemented and tested offline only; whether a real model writes the marker as told has not been seen', 'this fails toward fewer source lines', '`（更新 YYYY-MM-DD）`', 'that an empty balance answers 402', 'This over-counts by $0.005', 'a fault could spend the whole balance', 'it is reported to the user as open']) {
+  assert.match(CONTRACT, /\*\*The bot sent one search request to `api\.perplexity\.ai`, in the test group on 2026-12-09 \(one sample: HTTP 200, 3 results, the source line went on\)\. The probe ran once with `--approve` \(2026-12-03, one sample, three requests with `max_results` 3, section 11\.5\)\. Live is allowed since 2026-12-05 \(the user's decision\); `clo mode live` runs its checks as usual and `search_rules` passes\. It has not run in a real group\*\*/);
+  assert.doesNotMatch(CONTRACT, /has never sent a real request|has sent no request to|has still sent no real request|It has not run on QQ/, 'the old status is gone from the contract');
+  assert.match('The bot has still sent no real request with this provider', /has still sent no real request/, 'positive control');
+  for (const item of ['body exactly `{ query: <one string>, max_results: 5 }`', `\`${keyName}\``, `\`${probeKey}\``, `\`models.locks.${SEARCH_LOCK_KEYS[PX]}\``, 'No `/key` request', '`clo ack search-cap perplexity-search --usd <balance> --prepaid-no-reload [--confirm]`', 'can be edited by hand; only the fingerprint in `clo.db` binds it', '`search_hard_cap` takes its place', "`search_rules` passes: `SEARCH_RULES_RECORDED['perplexity-search']` is true since 2026-12-05", 'Every other check stays', 'The bot has used this provider once, in the test group on 2026-12-09 (one sample), not in a real group', '| Through the bot on QQ | Ran once, in the test group on 2026-12-09 (one sample, live allowed since 2026-12-05). A real group: not run', '**ran once** (2026-12-03, one sample', 'that version has not run', 'The bot has used this provider once, in the test group on 2026-12-09', 'it has not run in a real group', 'the keys `id` and `results` only: no usage, cost or server-time field', '`date` was on 5 of 9', 'cannot confirm it exactly', 'The bot\'s own body `{ query, max_results: 5 }` is accepted | One sample: the bot sent it once (2026-12-09, test group), HTTP 200 with 3 results', '`no_source` is rarely reached', 'So on this provider the source line goes on only when the reply used the material (section 11.7; decided by the user on 2026-12-03)', '### 11.7 The source line on this provider', 'Implemented and tested offline; a real model wrote the marker once and the source line went on (test group, 2026-12-09, one sample). Whether it does so reliably', 'this fails toward fewer source lines', '`（更新 YYYY-MM-DD）`', 'that an empty balance answers 402', 'This over-counts by $0.005', 'a fault could spend the whole balance', 'it is reported to the user as open']) {
     assert.ok(s11.includes(item), `contract section 11 has ${item}`);
   }
   // The golden the contract names exists, so "unchanged" has something behind it.
@@ -1171,17 +1200,21 @@ test('perplexity-search is described as offline only, live allowed since 2026-12
 
   // README, DEPLOYMENT, own-runtime.
   const searchSection = sectionOf(README, '### 联网搜索（只在新运行时）', '### 在线条件和重启');
-  for (const item of ['**第二个搜索接口 `perplexity-search`（可以 live，但机器人没有用它发过真实请求，没有在 QQ 上跑过）：**', '**可以 live（你 2026-12-05 定的）：**', '没有 `clo ack search-cap` 的声明、或声明绑的不是 `.env` 里现在这个 Key，就拒绝', '换到这个接口仍然算一次模型变更', `\`${keyName}\``, 'clo search lock --provider perplexity-search --confirm-price', 'clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload', '**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。**', '`search_key_limit` 换成 `search_hard_cap`', '**付费探测（跑过一次，2026-12-03，一次样本）：**', '你看到的控制台余额是 $19.99', '现在的版本每次要 5 条，和机器人一样，还没有跑过', '**结果不一定相关：**', '**来源行只在回答用到了资料时才加（你 2026-12-03 定的，只改这个接口）：**', '宁可少加', `\`${probeKey}\``, '上限 $0.015', '会多算']) {
+  for (const item of ['**第二个搜索接口 `perplexity-search`（可以 live，机器人在测试群里跑过一次，2026-12-09，一次样本；真实群没有跑过）：**', '**可以 live（你 2026-12-05 定的）：**', '机器人自己的请求（每次 5 条）HTTP 200，回来 3 条结果', '没有 `clo ack search-cap` 的声明、或声明绑的不是 `.env` 里现在这个 Key，就拒绝', '换到这个接口仍然算一次模型变更', `\`${keyName}\``, 'clo search lock --provider perplexity-search --confirm-price', 'clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload', '**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。**', '`search_key_limit` 换成 `search_hard_cap`', '**付费探测（跑过一次，2026-12-03，一次样本）：**', '你看到的控制台余额是 $19.99', '现在的版本每次要 5 条，和机器人一样，还没有跑过', '**结果不一定相关：**', '**来源行只在回答用到了资料时才加（你 2026-12-03 定的，只改这个接口）：**', '宁可少加', `\`${probeKey}\``, '上限 $0.015', '会多算']) {
     assert.ok(searchSection.includes(item), `README search section has ${item}`);
   }
   for (const key of [keyName, probeKey]) assert.ok(README.split('\n').some((l) => l.startsWith(`| \`${key}\` |`)), `README .env table lists ${key}`);
-  assert.match(README, /\| Perplexity（新运行时，搜索接口是 `perplexity-search` 时；机器人没有用它发过真实请求） \| 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter \|[^\n]*没有核实它保留多久 \|/, 'a data-retention row of its own');
+  assert.match(README, /\| Perplexity（新运行时，搜索接口是 `perplexity-search` 时；只在测试群里跑过一次） \| 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter \|[^\n]*没有核实它保留多久 \|/, 'a data-retention row of its own');
   assert.match(README, /\| OpenRouter、Perplexity（新运行时打开搜索时） \| 检索词和一句固定的说明 \|/, 'positive control: the Sonar row stays');
-  assert.match(DEPLOYMENT, /\| own 上的第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API） \| \*\*未做\*\*。[^\n]*可洛进程没有向 `api\.perplexity\.ai` 发过请求，也没有在 QQ 上跑过；付费探测[^\n]*跑过一次（2026-12-03，一次样本[^\n]*用户 2026-12-05 定了可以 live[^\n]*`search_rules` 通过，`search_hard_cap` 等检查不变/);
+  assert.match(DEPLOYMENT, /\| own 上的第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API） \| \*\*只在测试群里跑过一次（2026-12-09，一次样本[^\n]*\*\*，真实群未做[^\n]*付费探测[^\n]*跑过一次（2026-12-03，一次样本[^\n]*用户 2026-12-05 定了可以 live[^\n]*`search_rules` 通过，`search_hard_cap` 等检查不变/);
   assert.match(DEPLOYMENT, /\*\*Perplexity Search API 版本（`scripts\/perplexity-probe\.sh`，Windows 上 `scripts\\perplexity-probe\.ps1`）：跑过一次（2026-12-03，一次样本）。\*\*[^\n]*控制台余额显示 \$19\.99[^\n]*核实不了确切数[^\n]*现在的版本每次要 5 条，和机器人一样，还没有跑过/);
-  assert.match(OWN_DOC, /- \*\*第二个搜索接口 `perplexity-search`（可以 live，但可洛进程没有用它发过真实请求，没有在 QQ 上跑过）：\*\*/);
+  assert.match(OWN_DOC, /- \*\*第二个搜索接口 `perplexity-search`（可以 live，可洛进程在测试群里用它跑过一次，2026-12-09，一次样本；真实群没有跑过）：\*\*/);
+  // No current status line still says the bot never used it. DECISIONS keeps dated history, so it is checked by its rows below.
+  const neverUsed = ['机器人没有用它发过真实请求', '机器人还没有用它发过真实请求', '可洛进程没有用它发过真实请求', '机器人还没有真实用过', '可洛进程没有向 `api.perplexity.ai` 发过请求', 'the bot has not yet sent', 'has never sent a real request'];
+  assert.throws(() => assertGone(`${README}\n但机器人没有用它发过真实请求。`, neverUsed, 'planted'), /still says/, 'positive control: the old status is caught');
+  for (const name of ['CLAUDE.md', 'README.md', 'DEPLOYMENT.md', 'docs/own-runtime.md', 'docs/search-contract.md', '.env.example']) assertGone(read(name), neverUsed, name);
   assert.match(OWN_DOC, /- \*\*可以 live（2026-12-05）：\*\* 这个接口打开时 `clo mode live` 照常逐项检查，`search_rules` 通过/);
-  assert.match(OWN_DOC, /\| 没有 \| `search-perplexity\.test\.mjs` \|[^\n]*只有 mock，可洛进程没有连过真实接口[^\n]*只在测试模式生效的入口把“规则已记录”注入成 false/);
+  assert.match(OWN_DOC, /\| 没有 \| `search-perplexity\.test\.mjs` \|[^\n]*只有 mock，这个测试里可洛进程不连真实接口[^\n]*只在测试模式生效的入口把“规则已记录”注入成 false/);
   for (const f of ['scripts/perplexity-probe.sh', 'scripts/perplexity-probe.ps1', 'src/tools/perplexity-probe.mjs', 'tests/e2e-own/search-perplexity.test.mjs']) assert.ok(existsSync(join(ROOT, f)), `${f} exists, as the docs say`);
 
   // The notice: one paragraph per search provider, and the Sonar wording stays.
@@ -1198,11 +1231,11 @@ test('perplexity-search is described as offline only, live allowed since 2026-12
     assert.ok(capRow.includes(item), `the cap row has ${item}`);
   }
   assert.equal(capRow.includes('充值或打开自动充值之后要重新声明'), false, 'auto-reload is not a state a declaration can cover');
-  assert.match(section, /\| 实现状态（2026-12-03，搜索直连） \| \*\*只离线实现，探测跑过一次；2026-12-05 起可以 live。\*\*[^\n]*机器人没有用它向 `api\.perplexity\.ai` 发过请求，也没有在 QQ 上跑过/);
+  assert.match(section, /\| 实现状态（2026-12-03，搜索直连） \| \*\*只离线实现，探测跑过一次；2026-12-05 起可以 live。\*\*[^\n]*机器人没有用它向 `api\.perplexity\.ai` 发过请求，也没有在 QQ 上跑过；2026-12-09 在测试群里跑过一次（一次样本/);
   // The decision of 2026-12-05, in the user's words, with the evidence the user saw and what is still missing.
   const allowed = sectionOf(DECISIONS_TEXT(), '## 用户定的（2026-12-05，perplexity-search 可以 live）', '## 待定（决策点 D）');
   assert.ok(allowed.length > 0, 'positive control: the 2026-12-05 section exists');
-  for (const item of ['“perplexity-search 可以 live”', "`SEARCH_RULES_RECORDED['perplexity-search']` 改成 true", 'Search API 的付费探测跑过一次（2026-12-03，一次样本', '来源行的规则', '机器人自己的请求（每次要 5 条）一次也没有发过', '没有在 QQ 上跑过', '**都不变。** `search_hard_cap`', '仍然算一次模型变更', '`--qq-platform-notified`', '都只能由用户本人做', '| `search_rules` 本身 | 留着。']) {
+  for (const item of ['“perplexity-search 可以 live”', "`SEARCH_RULES_RECORDED['perplexity-search']` 改成 true", 'Search API 的付费探测跑过一次（2026-12-03，一次样本', '来源行的规则', '**没有的（2026-12-05 当时）：** 机器人自己的请求（每次要 5 条）一次也没有发过', '没有在 QQ 上跑过', '之后机器人在测试群里跑过一次（2026-12-09，一次样本', '**都不变。** `search_hard_cap`', '仍然算一次模型变更', '`--qq-platform-notified`', '都只能由用户本人做', '| `search_rules` 本身 | 留着。']) {
     assert.ok(allowed.includes(item), `the 2026-12-05 decision has ${item}`);
   }
   // The old "live refused" wording for this provider is gone everywhere; a planted copy is caught.
@@ -1223,7 +1256,7 @@ test('perplexity-search is described as offline only, live allowed since 2026-12
   for (const [name, text] of [['DECISIONS', section], ['CLAUDE.md', CLAUDE], ['README', README], ['contract', CONTRACT]]) assertGone(text, openSrc, name);
   // The probe result: one sample, in the platform facts, with the balance the user read and what it cannot confirm.
   const facts = sectionOf(DECISIONS_TEXT(), '## 平台实测得到的事实', '## 根据实测对计划的修正');
-  assert.match(facts, /\| Perplexity Search API 付费探测（2026-12-03，用户的测试机，一次样本） \|[^\n]*3 次都是 HTTP 200，各 3 条结果[^\n]*只有 `id` 和 `results` 两个键[^\n]*\$19\.99[^\n]*不能确认就是这个数[^\n]*\*\*没有观察到的：\*\*[^\n]*没有在 QQ 上跑过/);
+  assert.match(facts, /\| Perplexity Search API 付费探测（2026-12-03，用户的测试机，一次样本） \|[^\n]*3 次都是 HTTP 200，各 3 条结果[^\n]*只有 `id` 和 `results` 两个键[^\n]*\$19\.99[^\n]*不能确认就是这个数[^\n]*\*\*没有观察到的：\*\*[^\n]*当时没有经过可洛进程，也没有在 QQ 上跑过/);
   assert.match(section, /\| 开发时定的，用户还没有确认（搜索直连） \|[^\n]*`clo search disable` 没有改/);
   const undecided = ['| Search API 的硬上限 | **没有定。**', '现在还没有代码读它', '这要改代码，还没有改', '下面是用户的决定，都还没有实现或实测'];
   assert.throws(() => assertGone(`${section}\n| Search API 的硬上限 | **没有定。** |`, undecided, 'planted'), /still says/, 'positive control: the old row is caught');
@@ -1315,13 +1348,16 @@ test('probe plan 2 is described as run once, one sample, with the bound its plan
   const bound = `$${(p2.totalWorstMicros / 1e6).toFixed(4)}`;
   const part = sectionOf(DEPLOYMENT, '**Anthropic 版本的第 2 套计划（`--plan 2`）：跑通过一次（2026-12-04，用户的测试机，一次样本）。**', '**Perplexity Search API 版本');
   assert.ok(part.length > 0, 'positive control: DEPLOYMENT has the plan 2 part');
-  for (const item of [bound, '$0.30', '`search_decision`', '`turn_cold`', '`turn_warm`', '带搜索说明或搜索资料的回合', '近期消息是空的', '约 $0.40', '一次 OpenRouter 样本', 'captures/q5-anthropic-plan2.jsonl', '$0.269517', '$0.031379', '没有和控制台对照过', '缓存写入 4359', '缓存读 4359', '没有到 `max_tokens` 3000', '可洛本身没有接过真实 Anthropic']) {
+  // The run of 2026-12-04 printed $0.269517 (history, pinned below); the plan now prints another figure, said next to it.
+  assert.notEqual(p2.totalWorstMicros, 269517, 'positive control: the plan 2 bound moved on 2026-12-09');
+  assert.ok(part.includes(`打印的界限 $0.269517（这是2026-12-09 改 \`persona/AGENTS.md\` 的能力一段之前的计划；改后打印 $${(p2.totalWorstMicros / 1e6).toFixed(6)}）`), 'the run keeps its bound, with the current one beside it');
+  for (const item of [bound, '$0.30', '`search_decision`', '`turn_cold`', '`turn_warm`', '带搜索说明或搜索资料的回合', '近期消息是空的', '约 $0.40', '一次 OpenRouter 样本', 'captures/q5-anthropic-plan2.jsonl', '$0.269517', '$0.031379', '没有和控制台对照过', '缓存写入 4359', '缓存读 4359', '没有到 `max_tokens` 3000', '当时可洛本身没有接过真实 Anthropic', '2026-12-09 换成了 Anthropic']) {
     assert.ok(part.includes(item), `the plan 2 part has ${item}`);
   }
   // The measured facts row in DECISIONS, marked one sample.
   const row = DECISIONS.split('\n').find((l) => l.startsWith('| Anthropic 付费探测第 2 套计划（2026-12-04，用户的测试机，一次样本） |')) ?? '';
   assert.ok(row.length > 0, 'positive control: DECISIONS has the plan 2 row');
-  for (const item of ['$0.269517', '$0.031379', '$0.000196', '$0.024447', '$0.006736', '控制台，显示约 $0.02，比本地少约 $0.01，原因没查清', '带搜索说明或搜索资料的回合', '没有见过 `us` 地区', '可洛本身仍然没有接过真实 Anthropic']) assert.ok(row.includes(item), `the plan 2 row has ${item}`);
+  for (const item of ['$0.269517', '$0.031379', '$0.000196', '$0.024447', '$0.006736', '控制台，显示约 $0.02，比本地少约 $0.01，原因没查清', '带搜索说明或搜索资料的回合', '没有见过 `us` 地区', '当时可洛本身仍然没有接过真实 Anthropic', '2026-12-09 换成了 Anthropic']) assert.ok(row.includes(item), `the plan 2 row has ${item}`);
   const facts = sectionOf(DECISIONS, '## 平台实测得到的事实', '\n## ');
   assert.ok(facts.includes(row), 'the plan 2 row sits in the measured facts');
   // Every status line says it ran once; none still says not run. Positive control: the old phrase would be caught.
@@ -1330,7 +1366,7 @@ test('probe plan 2 is described as run once, one sample, with the bound its plan
     assert.doesNotMatch(text, /第 2 套[^\n]*只离线做好，没有运行/, name);
   }
   assert.match('第 2 套计划只离线做好，没有运行。', /第 2 套[^\n]*只离线做好，没有运行/, 'positive control: the old phrase would be caught');
-  assert.match(read('CLAUDE.md'), /可洛本身还没有接过真实 Anthropic/, 'the bot itself still has not talked to Anthropic');
+  assert.match(read('CLAUDE.md'), /可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本/, 'the bot itself has talked to Anthropic once, in the test group');
   const contract = read('docs/provider-contract.md');
   assert.match(contract, /Probe plan 2 \(`--plan 2`, cap \$0\.30\) ran once on 2026-12-04 \(one sample/);
   assert.ok(!contract.includes('built and tested offline, not run; cap $0.30'), 'the contract no longer says plan 2 has not run');
@@ -1346,4 +1382,31 @@ test('own-runtime.md lists as unconfirmed only what probe plan 1 did not see', (
   assert.ok(pending.includes('`us`'), 'a US-region answer was never seen');
   for (const seen of ['Haiku 关闭思考', '地区和速度字段']) assert.ok(!pending.includes(seen), `plan 1 saw it, so it is not pending: ${seen}`);
   assert.match(line, /第 1 套计划跑通过一次（2026-12-03，一次样本）：Haiku 关闭思考加 effort low 被接受，地区和速度字段有返回/);
+});
+
+// The first real run of the bot on Anthropic and perplexity-search (2026-12-09, test group, one sample): one row in the
+// measured facts, with what was seen and what was not, and the Q7 row of CLAUDE.md says it ran once, not that it is done.
+test('the 2026-12-09 test-group run on Anthropic and perplexity-search is recorded as one sample, with what it did not show', () => {
+  const DECISIONS = DECISIONS_TEXT();
+  const facts = sectionOf(DECISIONS, '## 平台实测得到的事实', '## 根据实测对计划的修正');
+  const row = facts.split('\n').find((l) => l.startsWith('| own 运行时直连 Anthropic 加 `perplexity-search`，测试群（2026-12-09')) ?? '';
+  assert.ok(row.length > 0, 'positive control: the row is in the measured facts');
+  for (const item of ['各一次样本', '`claude-opus-5-5`', '`claude-haiku-5-5`', '`--qq-platform-notified`', '工作区月度上限 $90', '预付余额 $19.99', '`clo mode live` 全部检查通过',
+    '**3 条消息都完成并发出**', '没有 `uncertain` 的发送，没有未结算行，没有新告警', '输入 86、输出 227、缓存写入 4359', '3 条结果，本地计 $0.005', '输入 2445、输出 437、缓存写入 4360',
+    '`turn_source` 状态 `used`', '输入 701、输出 265、缓存读 4359', '“用户定的（2026-12-09，能力一段）”', '点名层 $0.0092，@ 层 $0.0674，搜索 $0.0050', '还没有和 Anthropic 控制台、Perplexity 余额对照过',
+    '两种回合不共用缓存', '约 $0.022', '**没有观察到的：**', '`inference_geo` 是不是 `us`（没有查）', '来源行在 QQ 里实际什么样（用户没有描述）', '每天 10 次用完', '只离线验证过', '真实群', 'Q8 到 Q10 都没有做']) {
+    assert.ok(row.includes(item), `the 2026-12-09 row has ${item}`);
+  }
+  const ops = facts.split('\n').find((l) => l.startsWith('| 可洛进程被停（测试机')) ?? '';
+  for (const item of ['临时 systemd scope', '重启过两次', '`systemd-run --user --scope --unit=clo-qq-manual bash scripts/clo.sh start`', '经用户同意', '这里没有改代码']) assert.ok(ops.includes(item), `the stop row has ${item}`);
+  // The cache item is open for the user, not silently settled.
+  assert.match(DECISIONS, /另外待定，要用户决定：直连 Anthropic 时搜索回合和不搜的回合不共用缓存[^\n]*还没有问用户/);
+  // CLAUDE.md section 9: Q7 says it ran once in the test group; Q8 to Q10 stay not done; nothing says deployed.
+  const CLAUDE = read('CLAUDE.md');
+  const q7 = CLAUDE.split('\n').find((l) => l.startsWith('| Q7 |')) ?? '';
+  assert.match(q7, /2026-12-09 对话直连 Anthropic 加 `perplexity-search` 在测试群里跑过一次（一次样本，三条消息，都发出）；真实群没有跑过/);
+  for (const q of ['| Q8 |', '| Q9 |', '| Q10 |']) assert.match(CLAUDE.split('\n').find((l) => l.startsWith(q)) ?? '', /\*\*未做\*\*/, q);
+  const deployed = ['已完成部署'];
+  assert.throws(() => assertGone(`${row}已完成部署`, deployed, 'planted'), /still says/, 'positive control');
+  assertGone(row + q7, deployed, 'the run row and Q7');
 });

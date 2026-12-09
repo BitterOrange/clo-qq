@@ -5,7 +5,7 @@
 // requests with max_results 3, run with src/tools/perplexity-probe.mjs): every answer was HTTP 200 with the keys id and
 // results only (no usage, cost or time field), 3 results each, every result with title, url, snippet and last_updated,
 // date on 5 of 9. The default result here has both dates; tests that need the common case leave date out. The bot's own
-// request (max_results 5) has never reached the real API. The error shapes are UNVERIFIED: none was seen; the 402 (out
+// request (max_results 5) reached the real API once (test group, 2026-12-09, one sample): HTTP 200, 3 results. The error shapes are UNVERIFIED: none was seen; the 402 (out
 // of credits) comes from the FAQ only, and what an empty balance really answers is not known.
 //
 // This mock has one route and is stricter than the real API on purpose. Anything but POST /search is a violation the

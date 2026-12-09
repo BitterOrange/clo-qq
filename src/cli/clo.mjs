@@ -1003,7 +1003,7 @@ const searchLabel = (provider) => (searchCapsOf(provider)?.billing === 'per_requ
 const searchRulesNote = (provider) => `搜索接口 ${provider} 进入 live 的项目规则在这个版本里没有记录，它打开时 clo mode live 会拒绝（search_rules）。`;
 // What is and is not known of a provider that may go live: said beside its other lines, so nobody reads "may go live" as "has run".
 const SEARCH_STATUS_NOTE = {
-  [SEARCH_PERPLEXITY]: '这个搜索接口可以进入 live（用户定的，2026-12-05），clo mode live 照常逐项检查。但可洛进程还没有用它发过真实请求，也没有在 QQ 上跑过；付费探测只跑过一次（2026-12-03，一次样本）。',
+  [SEARCH_PERPLEXITY]: '这个搜索接口可以进入 live（用户定的，2026-12-05），clo mode live 照常逐项检查。可洛进程只在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；付费探测只跑过一次（2026-12-03，一次样本）。',
 };
 
 // The cap lines of a provider on an attested cap: the declaration, and which Key it is bound to.

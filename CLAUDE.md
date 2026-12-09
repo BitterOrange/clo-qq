@@ -83,7 +83,7 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
       core：入站检查 → 去重 → 触发判断 → 额度与暂停（都在模型调用之前）
                                    ↓ 派发
       OpenRouter：指定 Claude 模型（人格和最终回复）
-      判定模型（只在需要时）；搜索：gate 直接调搜索接口（own；Sonar，或机器人还没有真实用过的 Perplexity Search API）
+      判定模型（只在需要时）；搜索：gate 直接调搜索接口（own；Sonar，或只在测试群里真实用过一次的 Perplexity Search API）
                                    ↓ deliver 缓冲
       core 策略 → channels/qq/exit：目标校验 → 内容策略 → 限额 → QQ 发送 API
 ```
@@ -107,7 +107,7 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
 | 允许的私聊 | `qq.allowedDmUserIds` | 这一版必须为空 |
 | 模型 | `claudeModel`、`decisionModel` | 见第 6 节 |
 | 模型接口 | `providers`、`activeProvider` | 只在 own 运行时有用。不写就是 OpenRouter。只能用 `clo provider use` 换，见第 6 节 |
-| 搜索 | `searchProvider`、`search`、`qq.groups[id].search` | 默认 `none`。`openrouter-sonar` 和 `perplexity-search` 都只在 own 运行时，同一时间只用一个；后者可以 live（用户定的，2026-12-05），但机器人还没有用它发过真实请求，没有在 QQ 上跑过。只能用 `clo search enable --provider` 换，见第 6 节 |
+| 搜索 | `searchProvider`、`search`、`qq.groups[id].search` | 默认 `none`。`openrouter-sonar` 和 `perplexity-search` 都只在 own 运行时，同一时间只用一个；后者可以 live（用户定的，2026-12-05），机器人在测试群里用它跑过一次（2026-12-09，一次样本，三条消息），真实群没有跑过。只能用 `clo search enable --provider` 换，见第 6 节 |
 | 预算和超时 | `budget`、`timeouts` | 见第 8 节 |
 | 插话 | `interject`、`groups[id].interject`、`names` | 每群默认关 |
 | 免打扰 | `quietHours` | 只影响插话，时区只支持 `Asia/Shanghai` |
@@ -123,10 +123,10 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
 | `CLO_TEST_API_KEY` | 探测 Key，只给 own 运行时的付费探测用（`q5-probe.ps1 -Runtime own`），openclaw 模式仍读 `CLO_CHAT_API_KEY`。单独建一个，每日限额不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给 Gateway 或机器人进程 |
 | `CLO_ANTHROPIC_API_KEY` | Anthropic 的对话 Key，只在 own 运行时、在用的接口是 Anthropic 时要。放在专用的非默认工作区里（见第 8.2 节）。启动时只交给可洛进程，名字换成 `CLO_PROVIDER_API_KEY`；那时 `OPENROUTER_API_KEY` 不给。Gateway 永远拿不到它。dry-run 不需要 |
 | `CLO_TEST_ANTHROPIC_API_KEY` | Anthropic 的探测 Key，只给 `q5-anthropic.ps1` 用。放在另一个专用的探测工作区里，月度上限或预付费额度不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给任何进程 |
-| `CLO_SEARCH_PERPLEXITY_API_KEY` | Perplexity 的搜索 Key，只在 own 运行时、搜索接口是 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口可以 live（用户定的，2026-12-05），但机器人没有用它发过真实请求，没有在 QQ 上跑过；探测工具跑过一次（2026-12-03，一次样本）。不能和别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`）。启动时只在这个搜索接口打开时交给可洛进程，名字换成 `CLO_SEARCH_KEY`；那时 `CLO_SEARCH_API_KEY` 不给，反过来也一样。Gateway 永远拿不到它 |
+| `CLO_SEARCH_PERPLEXITY_API_KEY` | Perplexity 的搜索 Key，只在 own 运行时、搜索接口是 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口可以 live（用户定的，2026-12-05），机器人在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；探测工具跑过一次（2026-12-03，一次样本）。不能和别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`）。启动时只在这个搜索接口打开时交给可洛进程，名字换成 `CLO_SEARCH_KEY`；那时 `CLO_SEARCH_API_KEY` 不给，反过来也一样。Gateway 永远拿不到它 |
 | `CLO_TEST_PERPLEXITY_API_KEY` | Perplexity 的探测 Key，只给 `perplexity-probe` 用，探测跑过一次（2026-12-03，一次样本，见 `DECISIONS.md`）。同一个 Perplexity 项目下的 Key 共用一份预付余额，单独的 Key 隔不开花费。机器人不用它，`clo start` 也不把它交给任何进程 |
 
-**模型接口只有两种：OpenRouter 和 Anthropic。** openclaw 运行时只能用 OpenRouter。own 运行时可以用 `clo provider use` 换成直连 Anthropic，这条路只在离线测试里验证过，可洛本身还没有接过真实 Anthropic；付费探测跑通过一次（2026-12-03，一次样本，见 `DECISIONS.md`）；它的第 2 套计划（`--plan 2`，正式大小的系统提示词和一次搜索判定）也跑通过一次（2026-12-04，一次样本，探测工具直接发请求），带搜索资料的回合没有量过。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
+**模型接口只有两种：OpenRouter 和 Anthropic。** openclaw 运行时只能用 OpenRouter。own 运行时可以用 `clo provider use` 换成直连 Anthropic，这条路先在离线测试里验证过，可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过；付费探测跑通过一次（2026-12-03，一次样本，见 `DECISIONS.md`）；它的第 2 套计划（`--plan 2`，正式大小的系统提示词和一次搜索判定）也跑通过一次（2026-12-04，一次样本，探测工具直接发请求），探测工具没有量过带搜索资料的回合，2026-12-09 测试群里的那一次有一个带搜索资料的回合。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
 
 **机器人账号**由用户用单独的 QQ 号在 q.qq.com 创建和管理，个人认证、手机确认、群主开关都由用户和群主本人做，不要自动操作。换号不保证隔离风险。启动后 `clo status` 显示脱敏的 AppID 和 READY 用户名，用户核对后 `clo ack identity`。
 
@@ -224,7 +224,7 @@ gate 在自写通道里，模型调用之前运行，不依赖通知型 hook，�
 
 - **同一时间只有一条路径（默认 `openrouter-sonar`）：** own 运行时的 gate 在主模型调用之前，经项目自己的发送循环直接请求 `https://openrouter.ai/api/v1` 上的 `perplexity/sonar-pro`，用单独的搜索 Key（`CLO_SEARCH_API_KEY`）。不经过 `web_search` 工具，也不用 `@openclaw/perplexity-plugin`；主模型的请求里仍然没有工具。Sonar 的文字只作为不可信资料放进主回合，最终回复由 Claude 写，整段照常过出口。
 - **对话接口是 Anthropic 时也这样搜：** 对话直连 Anthropic，搜索仍经 OpenRouter 到 Perplexity，告知要分别写清。搜索 Key 自己的每日限额是搜索的硬上限，和 Anthropic 的工作区月度上限无关。
-- **第二个搜索接口 `perplexity-search`（可以 live，但机器人没有用它发过真实请求，没有在 QQ 上跑过）：** 用户定的（2026-12-03）。gate 经同一个发送循环直接请求 `POST https://api.perplexity.ai/search`，请求体只有 `query` 和 `max_results`，用单独的 Key（`CLO_SEARCH_PERPLEXITY_API_KEY`），不经过 OpenRouter，也不用 SDK。Perplexity 那边不调用模型，不返回答案，只返回网页结果；每条结果的标题和摘录作为不可信资料放进主回合，代替 Sonar 的文字，来源行照旧由程序加。每次请求按手抄的固定价（$0.005）在本地计数。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`，第 8.2 节）；程序从不向它发 `/key` 请求。这个接口的“规则已记录”标记原来是 false，它打开时 `clo mode live` 拒绝（`search_rules`）；用户 2026-12-05 定了可以 live（`DECISIONS.md` 的“用户定的（2026-12-05，perplexity-search 可以 live）”），标记改成 true，`search_rules` 现在通过。其他 live 检查都不变：`search_hard_cap`（`clo ack search-cap` 的声明绑定在用 Key 的指纹）、`search_key`、`search_lock`（`clo search lock --provider perplexity-search --confirm-price`）、`search_process_key`、D3 和每个群的告知。`openrouter-sonar` 留着作回退，行为不变。换搜索接口只能用 `clo search enable --provider <接口> --confirm`，算一次模型变更。探测工具 `scripts/perplexity-probe.sh` 跑过一次（2026-12-03，一次样本，每次 `max_results` 3）：3 次都是 HTTP 200，各 3 条结果，响应只有 `id` 和 `results`，没有用量或费用字段；控制台余额从 $20.00 变成 $19.99，和每次 $0.005 相符，但只显示两位小数，核实不了。机器人自己的请求（`max_results` 5）没有发过，没有在 QQ 上跑过。结果不一定和问题有关（无意义的词也返回了 3 条），所以几乎不会走到“无来源”。所以在这个接口上，来源行只在回答用到了资料时才加（用户定的，2026-12-03，只改 `perplexity-search`）：搜索状态是 `ok` 时，搜索说明让模型只在用到资料时在回复最后单独一行写固定标记 `[[CLO_SRC]]`，程序在回复进出口之前删掉标记、见到它才加来源行；没写标记就不加，模型忘了写时宁可少一行来源。标记在任何回复里都会删掉，不会发到 QQ。Sonar 不变。这一条只离线验证过。
+- **第二个搜索接口 `perplexity-search`（可以 live，机器人在测试群里跑过一次，2026-12-09，一次样本；真实群没有跑过）：** 用户定的（2026-12-03）。gate 经同一个发送循环直接请求 `POST https://api.perplexity.ai/search`，请求体只有 `query` 和 `max_results`，用单独的 Key（`CLO_SEARCH_PERPLEXITY_API_KEY`），不经过 OpenRouter，也不用 SDK。Perplexity 那边不调用模型，不返回答案，只返回网页结果；每条结果的标题和摘录作为不可信资料放进主回合，代替 Sonar 的文字，来源行照旧由程序加。每次请求按手抄的固定价（$0.005）在本地计数。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`，第 8.2 节）；程序从不向它发 `/key` 请求。这个接口的“规则已记录”标记原来是 false，它打开时 `clo mode live` 拒绝（`search_rules`）；用户 2026-12-05 定了可以 live（`DECISIONS.md` 的“用户定的（2026-12-05，perplexity-search 可以 live）”），标记改成 true，`search_rules` 现在通过。其他 live 检查都不变：`search_hard_cap`（`clo ack search-cap` 的声明绑定在用 Key 的指纹）、`search_key`、`search_lock`（`clo search lock --provider perplexity-search --confirm-price`）、`search_process_key`、D3 和每个群的告知。`openrouter-sonar` 留着作回退，行为不变。换搜索接口只能用 `clo search enable --provider <接口> --confirm`，算一次模型变更。探测工具 `scripts/perplexity-probe.sh` 跑过一次（2026-12-03，一次样本，每次 `max_results` 3）：3 次都是 HTTP 200，各 3 条结果，响应只有 `id` 和 `results`，没有用量或费用字段；控制台余额从 $20.00 变成 $19.99，和每次 $0.005 相符，但只显示两位小数，核实不了。机器人自己的请求（`max_results` 5）在测试群里发过一次（2026-12-09，一次样本）：HTTP 200，3 条结果，回答用到了资料，加了来源行；来源行在 QQ 里实际什么样没有记录，搜索失败、无来源、余额用完都没有遇到，真实群没有跑过。结果不一定和问题有关（无意义的词也返回了 3 条），所以几乎不会走到“无来源”。所以在这个接口上，来源行只在回答用到了资料时才加（用户定的，2026-12-03，只改 `perplexity-search`）：搜索状态是 `ok` 时，搜索说明让模型只在用到资料时在回复最后单独一行写固定标记 `[[CLO_SRC]]`，程序在回复进出口之前删掉标记、见到它才加来源行；没写标记就不加，模型忘了写时宁可少一行来源。标记在任何回复里都会删掉，不会发到 QQ。Sonar 不变。这一条只离线验证过，另外在测试群里见过一次真实模型写标记、加了来源行（2026-12-09，一次样本）；来源行在 QQ 里实际什么样没有记录。
 - **启用分两层：** 全局开关算一次模型变更，要求和 `clo provider use` 一样：清除 D3 和每个群的“已告知”，启用 QQ 时要 `--qq-platform-notified`。再加每群开关 `qq.groups[id].search`，默认关，先只在测试群开。
 - **什么时候判断要不要搜：** 真实 @ 和回复可洛，在搜索打开的群里多买一次判定模型调用，只问要不要搜和搜索词；搜索额度用完或搜索暂停时不买。这次判定不决定回不回：失败、超时、格式错都当作不搜，照常回答。点名用它原有的那次判定顺带返回。插话这一版不搜，危险路线不搜。
 - **来源由程序加：** 搜索成功时，程序在回复后面追加一行“来源：…”，只用接口实际返回的来源，QQ 里只写名称（`qq.urlMode:names`）。没有合格来源时，Sonar 的文字不交给主模型。
@@ -389,7 +389,7 @@ Key 限额低于本地预算不算错误，只是每天实际花费先碰到它�
 | Q4 | Dry-run，采集 ID，分类真实样例 | 已做，每种消息只测了一条 |
 | Q5 | 付费探测：真实模型 + mock QQ | 跑过一次，小样本 |
 | Q6 | 测试群，只有真实 @ | 退出标准达到，范围窄 |
-| Q7 | 逐项开功能：点名、插话，然后搜索、私聊和记忆、提醒 | 测试群打开了点名和插话；own 运行时上搜索（`openrouter-sonar`）在测试群试过一次（2026-12-03）；第二个搜索接口 `perplexity-search` 用户定了可以 live（2026-12-05），但机器人没有用它跑过，探测工具跑过一次（2026-12-03）；其他没做 |
+| Q7 | 逐项开功能：点名、插话，然后搜索、私聊和记忆、提醒 | 测试群打开了点名和插话；own 运行时上搜索（`openrouter-sonar`）在测试群试过一次（2026-12-03）；第二个搜索接口 `perplexity-search` 用户定了可以 live（2026-12-05），探测工具跑过一次（2026-12-03）；2026-12-09 对话直连 Anthropic 加 `perplexity-search` 在测试群里跑过一次（一次样本，三条消息，都发出）；真实群没有跑过；其他没做 |
 | Q8 | 真实群：先完成告知，群主设置，一次允许的插话 | **未做** |
 | Q9 | 验收：杀进程、停机、睡眠、断网 10 分钟、长回复 | **未做** |
 | Q10 | 观察一周，按实测调整预算 | **未做** |

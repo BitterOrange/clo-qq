@@ -55,8 +55,8 @@ export const SEARCH_BLOCK_FIELDS = Object.freeze([...SEARCH_BLOCK_LIMITS, 'baseU
 // 2026-12-02: the paid probe ran once against the real Sonar API and the user then allowed live with search on
 // (DECISIONS.md, "用户定的（2026-12-02，搜索）"; docs/search-contract.md section 9 says what that one sample did and did
 // not show). perplexity-search: true since 2026-12-05: its probe ran once (2026-12-03, one sample) and the user then
-// allowed live with it (DECISIONS.md, "用户定的（2026-12-05，perplexity-search 可以 live）"). The bot itself has still sent
-// it no real request and it has not run on QQ; every other live check for it (search_hard_cap, search_key,
+// allowed live with it (DECISIONS.md, "用户定的（2026-12-05，perplexity-search 可以 live）"). The bot itself has used it once,
+// in the test group on 2026-12-09 (one sample), not in a real group; every other live check for it (search_hard_cap, search_key,
 // search_lock, search_process_key, D3, notices) still applies. A provider added later starts at false: while its
 // value is false, search on it can be turned on in dry-run and offline only, and `clo mode live` refuses
 // (search_rules); tests exercise that side through an injected value, never through the environment.

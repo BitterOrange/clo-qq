@@ -182,8 +182,12 @@ test('search enable --provider perplexity-search: each refusal writes nothing; t
   assert.equal(effectiveOf(r).budget.searchKeyDailyLimitUsd, undefined);
   assert.match(ok.out, /已打开搜索（perplexity-search，Perplexity Search API，对方不调用模型）。检索词发给 Perplexity（直连，不经过 OpenRouter）/);
   assert.match(ok.out, /clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload/);
-  assert.match(ok.out, /这个搜索接口可以进入 live（用户定的，2026-12-05），clo mode live 照常逐项检查。但可洛进程还没有用它发过真实请求，也没有在 QQ 上跑过；付费探测只跑过一次（2026-12-03，一次样本）。/);
+  assert.match(ok.out, /这个搜索接口可以进入 live（用户定的，2026-12-05），clo mode live 照常逐项检查。可洛进程只在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；付费探测只跑过一次（2026-12-03，一次样本）。/);
   assert.doesNotMatch(ok.out, /clo mode live 会拒绝（search_rules）|只做了离线实现/, 'its rules are recorded in this build');
+  // The old status (never sent a real request) is gone; positive control: the same pattern catches the old text.
+  const neverSent = /还没有用它发过真实请求|没有在 QQ 上跑过/;
+  assert.match('但可洛进程还没有用它发过真实请求，也没有在 QQ 上跑过', neverSent, 'positive control');
+  assert.doesNotMatch(ok.out, neverSent, 'the note no longer says the bot never used it');
   assert.match(ok.out, /已清除每个群的“已告知”和 D3 记录/);
   // Enabled again: nothing more happens.
   const again = await clo(r, ENABLE_PX);
@@ -595,7 +599,8 @@ test('budget, status and show say the spend is a local count that cannot be reco
   assert.match(show.out, /硬上限：你声明的预付余额 \$20，自动充值关闭/);
   assert.match(show.out, /硬上限声明绑定的 Key：就是 \.env 里现在这个/);
   assert.match(show.out, /检索词发给 Perplexity（直连，不经过 OpenRouter）/);
-  assert.match(show.out, /这个搜索接口可以进入 live（用户定的，2026-12-05）[^\n]*可洛进程还没有用它发过真实请求，也没有在 QQ 上跑过/);
+  assert.match(show.out, /这个搜索接口可以进入 live（用户定的，2026-12-05）[^\n]*可洛进程只在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过/);
+  assert.doesNotMatch(show.out, /还没有用它发过真实请求/, 'the old status is gone (the enable test above has the positive control)');
   assert.doesNotMatch(show.out, /只做了离线实现|会拒绝（search_rules）/);
   assert.doesNotMatch(show.out, /undefined|模型 perplexity|输入 \$|budget\.searchKeyDailyLimitUsd/, 'no token prices, no model, no Key limit');
   assert.ok(!show.out.includes(FAKE_PERPLEXITY_KEY));
