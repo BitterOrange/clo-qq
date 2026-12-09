@@ -6,7 +6,7 @@ import { SEARCH_CAP_PAUSE, searchCapAckProblems, searchCapsOf } from '../clo-plu
 import { isQuietHours, shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
 import { maskId, readConfig, readEffective } from './common.mjs';
-import { inspectGateway, recordRuntime, RUNTIME_LABEL } from './lifecycle.mjs';
+import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
 
 const HEARTBEAT_FRESH_MS = 90000;
 
@@ -41,6 +41,8 @@ export function collectStatus(ctx) {
     d3Recorded: typeof cfg?.acks?.d3 === 'string' && cfg.acks.d3.length > 0,
     pid: gateway.record?.pid ?? null,
     pidState: gateway.state,
+    // Only for a process matched to its record: a PID that is gone or reused says nothing about the bot.
+    scopeWarning: gateway.state === 'running' ? scopeWarningOf(ctx, gateway.record.pid, recordRuntime(gateway.record)) : null,
     quietHoursNow: cfg?.quietHours ? isQuietHours(at, cfg.quietHours) : null,
     groups: [],
     db: null,
@@ -113,6 +115,7 @@ export function formatStatus(s) {
   const label = RUNTIME_LABEL[s.pidRuntime ?? s.runtime] ?? 'Gateway';
   const supervised = { systemd: '（由 systemd 管理，用 systemctl --user stop clo-qq 停止）', foreground: '（clo run 在前台运行）' }[s.supervisor] ?? '';
   lines.push(`${label}：${pidText}${s.pidState === 'running' ? supervised : ''}；心跳新鲜：${yn(s.heartbeatFresh)}；判定存活：${yn(s.alive)}`);
+  if (s.scopeWarning) lines.push(s.scopeWarning);
   const p = s.provider;
   // Shown once a providers block exists, or whenever the provider is not the implicit OpenRouter one.
   if (p && !p.implicit) {

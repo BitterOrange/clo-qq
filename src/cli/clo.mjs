@@ -18,7 +18,7 @@ import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCap
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { apply as applyRender, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
-import { assertRuntimeSwitchAllowed, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, sharedSecretNames, startLockFile, startOwn, startRuntime, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
+import { assertRuntimeSwitchAllowed, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, startRuntime, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
 import { foreignUnitRefusal, installService, ownUnitRefusal, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
@@ -1641,6 +1641,9 @@ async function startLocked(ctx) {
   if (runtimeOf(cfg) === 'own') ctx.out(`可洛进程已启动（own 运行时）：进程 ${pid}，不监听端口，模式 ${cfg.mode}。`);
   else ctx.out(`Gateway 已启动：进程 ${pid}，端口 ${port}（仅 loopback），模式 ${cfg.mode}。`);
   ctx.out('连上 QQ 要等一会儿，用 clo status 确认“心跳新鲜”和“已连接”。');
+  // The child's own cgroup, read after the spawn: the unit it will live and die with. A warning only.
+  const scope = scopeWarningOf(ctx, pid, runtimeOf(cfg));
+  if (scope) ctx.out(scope);
   return 0;
 }
 

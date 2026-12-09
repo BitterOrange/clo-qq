@@ -8,12 +8,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { makeContext } from '../../src/cli/common.mjs';
-import { botEntry, ensureGatewayEnvClean, ensureOwnEnvClean, forbiddenOwnArgs, gatewayEnv, GATEWAY_NODE_FLAGS, modelKeyNames, ownArgs, ownEnv, processInfo, readPidRecord, startLockFile } from '../../src/cli/lifecycle.mjs';
+import { botEntry, ensureGatewayEnvClean, ensureOwnEnvClean, forbiddenOwnArgs, gatewayEnv, GATEWAY_NODE_FLAGS, modelKeyNames, ownArgs, ownEnv, processInfo, readPidRecord, scopeWarning, startLockFile } from '../../src/cli/lifecycle.mjs';
 import { CONSUMER_LEASE_KEY, STOP_REQUEST_KEY } from '../../src/clo-plugin/lib/channels/qq/lease.js';
 import { endRecordedTree } from '../../src/cli/platform.mjs';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
 import { FAKE_ANTHROPIC_KEY } from '../harness/fake-keys.mjs';
-import { IS_WINDOWS } from '../harness/platform.mjs';
+import { IS_WINDOWS, LINUX_ONLY } from '../harness/platform.mjs';
 import { clo, configOf, dbOf, effectiveOf, enabledConfig, fakeProvider, FAKE_KEY, FAKE_SECRET, makeRoot, NET_GUARD, NODE, readJson, testEnv, withDb, withProviders, writePriceBook } from './_cli-helper.mjs';
 
 const roots = [];
@@ -296,6 +296,54 @@ test('start, status, second start, stop under own: private Node, allowlisted env
   await until(() => !alive(info.pid), 'the bot to go', 10000);
   assert.equal(existsSync(pidFileOf(s.root)), false);
   assert.equal(alive(other.pid), true, 'another Node process is untouched');
+});
+
+// The unit lifetime warning, end to end: clo start reads the started process's cgroup and prints the warning, and clo
+// status prints it for a recorded process it matched, and for nothing else. Test mode never reads the real cgroup;
+// CLO_TEST_CGROUP_FILE stands for the unit clo start runs in, which the child stays in.
+test('scope warning: start and status print it in a desktop app scope, not in our own scope, and status only for a matched PID', { timeout: 120000, skip: LINUX_ONLY }, async () => {
+  const s = await stack('scope');
+  const dir = join(s.root, 'cgroups');
+  mkdirSync(dir, { recursive: true });
+  const appScope = join(dir, 'app');
+  const ownScope = join(dir, 'own');
+  writeFileSync(appScope, '0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.example.Editor-4242.scope\n');
+  writeFileSync(ownScope, '0::/user.slice/user-1000.slice/user@1000.service/app.slice/clo-qq-manual.scope\n');
+  const expected = scopeWarning(makeContext({ env: testEnv(s.root), stdout: { write() {} }, stderr: { write() {} } }), 'app-scope', 'own');
+  assert.ok(expected.startsWith('注意：可洛进程在桌面应用的临时 scope'), expected);
+  const inApp = (argv) => s.run(argv, { env: { ...s.env, CLO_TEST_CGROUP_FILE: appScope } });
+  const inOwn = (argv) => s.run(argv, { env: { ...s.env, CLO_TEST_CGROUP_FILE: ownScope } });
+
+  const started = await inApp(['start']);
+  assert.equal(started.code, 0, `${started.out}${started.err}`);
+  assert.ok(started.out.split('\n').includes(expected), started.out);
+  await fakeBot(s.root);
+  let report = JSON.parse((await inApp(['status', '--json'])).out);
+  assert.equal(report.pidState, 'running');
+  assert.equal(report.scopeWarning, expected, 'status, for the matched PID');
+  assert.ok((await inApp(['status'])).out.split('\n').includes(expected), 'status text');
+  assert.equal(JSON.parse((await inOwn(['status', '--json'])).out).scopeWarning, null, 'the same running PID in our own scope');
+
+  // A record the PID no longer matches (reused PID): the cgroup is not read, whatever it says.
+  const rec = readJson(pidFileOf(s.root));
+  writeFileSync(pidFileOf(s.root), JSON.stringify({ ...rec, commandDigest: '0'.repeat(64) }));
+  report = JSON.parse((await inApp(['status', '--json'])).out);
+  assert.equal(report.pidState, 'mismatch');
+  assert.equal(report.scopeWarning, null, 'a mismatched PID');
+  assert.ok(!(await inApp(['status'])).out.includes('注意：'), 'no line in the text');
+  writeFileSync(pidFileOf(s.root), JSON.stringify(rec));
+  assert.equal(JSON.parse((await inApp(['status', '--json'])).out).scopeWarning, expected, 'positive control: the record restored');
+
+  assert.equal((await inApp(['stop'])).code, 0);
+  await until(() => !existsSync(pidFileOf(s.root)), 'the record to go', 10000);
+  assert.equal(JSON.parse((await inApp(['status', '--json'])).out).scopeWarning, null, 'no process');
+
+  // Control: a start in our own scope prints no warning, in the same run as the one above that did.
+  const clean = await inOwn(['start']);
+  assert.equal(clean.code, 0, `${clean.out}${clean.err}`);
+  assert.match(clean.out, /可洛进程已启动/);
+  assert.ok(!clean.out.includes('注意：'), clean.out);
+  assert.equal((await inOwn(['stop'])).code, 0);
 });
 
 test('one consumer: a recorded Gateway blocks an own start, and a recorded bot blocks a Gateway start', { timeout: 180000 }, async () => {

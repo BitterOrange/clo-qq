@@ -14,7 +14,7 @@ import { releaseLeaseOfPid } from '../clo-plugin/lib/channels/qq/lease.js';
 import { CliError, isLoopback, isTestMode, SERVER_OWN_ONLY, withStore } from './common.mjs';
 import { isServerLayout, layoutOf } from './layout.mjs';
 import { stopHint } from './service.mjs';
-import { endRecordedTree, endSpawnedChild, IS_WINDOWS, linuxChildEnv, lookupProcessLinux, privateNodePath, snapshotLeft } from './platform.mjs';
+import { cgroupRiskOf, endRecordedTree, endSpawnedChild, IS_WINDOWS, linuxChildEnv, lookupProcessLinux, privateNodePath, snapshotLeft } from './platform.mjs';
 
 // .env name -> the name the Gateway child gets. The host's openrouter provider and the plugin read OPENROUTER_API_KEY,
 // so that is the child's name for the key. CLO_CHAT_API_KEY itself never reaches the child.
@@ -410,6 +410,37 @@ export function requireSecrets(cfg, secrets, { renamed = [] } = {}) {
 export const RUNTIME_LABEL = Object.freeze({ openclaw: 'Gateway', own: '可洛进程' });
 // A record written before the runtime switch was always the Gateway.
 export const recordRuntime = (record) => record?.runtime ?? 'openclaw';
+
+// What the user reads about a unit classifyCgroup flags: its kind and a literal prefix and suffix, which is enough to find
+// it in systemctl --user status. The middle of the name (the app's ID) and the uid in the path above it are not shown.
+const SCOPE_WHAT = Object.freeze({
+  'app-scope': '桌面应用的临时 scope（app-….scope）',
+  'app-service': '桌面应用的服务（app-….service）',
+  session: '登录会话的 scope（session-….scope）',
+});
+
+// A warning for a process in such a unit, or null. kind: classifyCgroup's answer. Never a refusal: the process runs.
+// The remedy is printed for the user to run; nothing here runs systemd-run, loginctl or changes a setting.
+// Both remedies put the bot in the user manager, which without linger stops at the last logout. For an app unit that is
+// no worse than now (it lives in the same manager). For a login session it can be worse: with logind's default
+// KillUserProcesses=no a process left in the session survives logout, so for a session linger comes first.
+export function scopeWarning(ctx, kind, runtime) {
+  const what = SCOPE_WHAT[kind];
+  if (!what) return null;
+  const label = RUNTIME_LABEL[runtime] ?? RUNTIME_LABEL.own;
+  const server = isServerLayout(ctx);
+  const stop = server ? 'bin/clo stop' : 'clo stop';
+  const ways = server
+    ? '用 systemd 用户服务（bin/clo install --start，见 README 的“服务器版”），或者用 systemd-run --user --scope --unit=clo-qq-manual bin/clo start 启动'
+    : '在项目文件夹里用 systemd-run --user --scope --unit=clo-qq-manual bash scripts/clo.sh start 启动；也可以用服务器版的 systemd 用户服务';
+  if (kind === 'session') {
+    return `注意：${label}在${what}里。如果 systemd-logind 设成退出登录时结束会话里的进程（KillUserProcesses=yes），退出这次登录（比如断开 SSH）时${label}会被停掉；这台机器怎么设的，程序没有检查。下面两种办法都把${label}放进你的用户 systemd 实例，它们都要先开 linger（以 root 权限运行 loginctl enable-linger <用户>，要你自己运行，见 README 的“在 Linux 服务器上运行”）：没开 linger 时，退出最后一个登录会话，用户实例连同${label}一起停，在没打开 KillUserProcesses 的机器上反而比留在现在的会话里停得早。开了 linger 之后，先 ${stop}，再${ways}。程序不会替你运行这些命令。`;
+  }
+  return `注意：${label}在${what}里。这个单元归那个应用管，不归可洛：那个应用（或者在它里面打开的终端）关闭或重启时，systemd 会结束整个单元，${label}也会被停掉。要避开，先 ${stop}，再${ways}。这两种办法和现在一样都在你的用户 systemd 实例里，没开 linger 时，退出最后一个登录会话后也会停。程序不会替你运行这些命令。`;
+}
+
+// scopeWarning for a running PID: its own /proc/<pid>/cgroup. null off Linux, and when it cannot be read.
+export const scopeWarningOf = (ctx, pid, runtime) => scopeWarning(ctx, cgroupRiskOf(pid, ctx.env), runtime);
 
 // A running process reads effective.json for each event, so a runtime switch written under it would run one runtime's
 // rules inside the other (the own reply hold is smaller than what a host turn can cost). Only a record that is proved

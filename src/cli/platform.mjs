@@ -259,3 +259,49 @@ export function endSpawnedChild(child, env = process.env, { kill = process.kill,
   killSnapshot(kill, root, snapshot);
   return sent;
 }
+
+// The systemd unit a process lives in, read from its cgroup v2 path, when that unit is one whose end some other program
+// decides. A child of clo start stays in the unit clo start ran in, detached or not, and systemd ends every process in
+// a unit it stops. Answers:
+//   'app-scope', 'app-service': app-*.scope or app-*.service below app.slice of a user manager (user@<uid>.service).
+//     Desktop environments and launchers start each app (and a terminal app with the shells in it) in a unit of this
+//     name; it is stopped when the app quits or restarts, and the bot with it. Seen once on a test machine.
+//   'session': session-*.scope directly below user-<uid>.slice. A login session (SSH, console). logind stops it at
+//     logout only when KillUserProcesses is on, which is not read here.
+//   null: anything else. Our own clo-qq* scope or service, another service, a scope started with systemd-run, the root
+//     of a cgroup namespace (a container), and cgroup v1 or hybrid (more than the one '0::' line), which is not read.
+// The path itself never leaves here: it holds the uid and the app's name.
+export function classifyCgroup(text) {
+  if (typeof text !== 'string') return null;
+  const lines = text.split('\n').filter((l) => l.trim() !== '');
+  if (lines.length !== 1 || !lines[0].startsWith('0::/')) return null;
+  const parts = lines[0].slice(3).trim().split('/').filter(Boolean);
+  const leaf = parts.at(-1);
+  if (!leaf || /^clo-qq[^/]*\.(scope|service)$/.test(leaf)) return null;
+  const manager = parts.findIndex((p) => /^user@\d+\.service$/.test(p));
+  if (manager >= 0 && parts[manager + 1] === 'app.slice' && parts.length > manager + 2) {
+    const app = /^app-.+\.(scope|service)$/.exec(leaf);
+    if (app) return app[1] === 'scope' ? 'app-scope' : 'app-service';
+    return null;
+  }
+  if (parts.length === 3 && parts[0] === 'user.slice' && /^user-\d+\.slice$/.test(parts[1]) && /^session-[^/]+\.scope$/.test(leaf)) return 'session';
+  return null;
+}
+
+// classifyCgroup of a running PID, or null. Linux only: elsewhere there is no cgroup to read. Test mode never reads the
+// real /proc, so a test run from a desktop terminal sees the same as one run anywhere else: it reads a test /proc
+// (CLO_TEST_PROC_ROOT), or else CLO_TEST_CGROUP_FILE, which stands for the unit clo start runs in and so for every
+// process it starts (a child stays in its parent's unit), or nothing.
+export function cgroupRiskOf(pid, env = process.env, { platform = process.platform } = {}) {
+  if (platform !== 'linux' || !validPid(pid)) return null;
+  let file = join(procRootOf(env), String(pid), 'cgroup');
+  if (env?.CLO_TEST_ROOT && !env.CLO_TEST_PROC_ROOT) {
+    if (!env.CLO_TEST_CGROUP_FILE) return null;
+    file = resolve(env.CLO_TEST_CGROUP_FILE);
+  }
+  try {
+    return classifyCgroup(readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}

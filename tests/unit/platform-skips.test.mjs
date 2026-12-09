@@ -85,6 +85,7 @@ const INVENTORY = [
   ['tests/unit/lifecycle.test.mjs', '_env.sh clears proxy variables and moves only project state in test mode', 'LINUX_ONLY'],
   ['tests/unit/lifecycle.test.mjs', 'the bash scripts work from a folder whose path has spaces, called by any path', 'LINUX_ONLY'],
   ['tests/unit/lifecycle.test.mjs', 'a process whose command line the OS withholds is unknown: the record stays and nothing is signalled', "t.skip('no process here withholds what it is from this user')"],
+  ['tests/unit/lifecycle-own.test.mjs', 'scope warning: start and status print it in a desktop app scope, not in our own scope, and status only for a matched PID', 'LINUX_ONLY'],
   ['tests/unit/platform-linux.test.mjs', 'lookup against a /proc built for the test', 'LINUX_ONLY'],
   ['tests/unit/platform-linux.test.mjs', 'live processes: identity, and ending only what was started', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'the bot\'s codes pass through; the PID record goes and the connection reads down afterwards', 'LINUX_ONLY'],
@@ -186,8 +187,9 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   const count = (when) => INVENTORY.filter((r) => r[2] === when).length;
   assert.equal(count('WINDOWS_ONLY'), 7);
   // 14 earlier, plus 13 for clo run (cli-run), 5 for the server launcher (server-launcher), 10 for the release
-  // (release-server: GNU tar, file modes and symlinks) and 7 for clo install (service-install: systemd user units).
-  assert.equal(count('LINUX_ONLY'), 49);
+  // (release-server: GNU tar, file modes and symlinks), 7 for clo install (service-install: systemd user units) and 1
+  // for the unit lifetime warning (lifecycle-own: the cgroup reader is Linux only).
+  assert.equal(count('LINUX_ONLY'), 50);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.
