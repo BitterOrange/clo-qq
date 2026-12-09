@@ -1220,9 +1220,11 @@ test('perplexity-search is described as offline only, live allowed since 2026-12
   // The notice: one paragraph per search provider, and the Sonar wording stays.
   const notice = read('persona/group-notice.zh.md');
   assert.match(notice, /- \*\*检索词发给谁（搜索接口是 `openrouter-sonar` 时）：\*\* 检索词经 OpenRouter 发给 Perplexity（模型 `perplexity\/sonar-pro`）/);
-  assert.match(notice, /- \*\*检索词发给谁（搜索接口是 `perplexity-search` 时）：\*\* 检索词直接发给 Perplexity 的搜索接口，不经过 OpenRouter，Perplexity 那边不调用模型[^\n]*可洛还没有用这个接口发过真实请求/);
+  assert.match(notice, /- \*\*检索词发给谁（搜索接口是 `perplexity-search` 时）：\*\* 检索词直接发给 Perplexity 的搜索接口，不经过 OpenRouter，Perplexity 那边不调用模型[^\n]*这个接口也只在一个测试群里试过一次（2026-12-09）/);
+  assert.doesNotMatch(notice, /还没有用(这个接口|它)发过真实请求/, 'the old never-used wording is gone from the notice');
+  assert.match('可洛还没有用这个接口发过真实请求', /还没有用(这个接口|它)发过真实请求/, 'positive control: the pattern catches the old wording');
   assert.match(notice, /按在用的搜索接口留一段/);
-  assert.match(notice, /`perplexity-search` 这个接口 2026-12-05 起可以 live，但可洛还没有用它发过真实请求（只有探测工具跑过一次），也没有在 QQ 上跑过/);
+  assert.match(notice, /`perplexity-search` 这个接口 2026-12-05 起可以 live，可洛在一个测试群里用它试过一次（2026-12-09，一次样本，三条消息），真实群没有跑过/);
 
   // DECISIONS: the cap row is decided in the user's own words, and the status line is there.
   const section = sectionOf(DECISIONS_TEXT(), '## 用户定的（2026-12-03，直连 Anthropic 和 Perplexity）', '## 待定（决策点 D）');
