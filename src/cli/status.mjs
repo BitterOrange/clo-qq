@@ -1,9 +1,11 @@
 // Status report for the console. No cost or ID leaves this machine through it; IDs are masked here too.
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { providerOfConfig, providerOfEffective, runtimeOf } from '../clo-plugin/lib/core/config.js';
 import { hardCapPauseKey } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CAP_PAUSE, searchCapAckProblems, searchCapsOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { isQuietHours, shanghaiDay } from '../clo-plugin/lib/core/ids.js';
+import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutState, readMovedOutRow } from '../clo-plugin/lib/core/moved.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
 import { maskId, readConfig, readEffective } from './common.mjs';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
@@ -25,6 +27,9 @@ export function collectStatus(ctx) {
   }
   const effective = readEffective(ctx);
   const gateway = inspectGateway(paths, env);
+  // The moved-out lock of clo move export, all three copies, read before the store is opened. Read the way every start
+  // path reads it, so what this says is what start, run, install and mode live will do.
+  const moved = movedOutState({ file: join(paths.root, MOVED_OUT_FILE), readDb: () => readMovedOutRow(paths.db), config: paths.configJson });
   const report = {
     at,
     configError,
@@ -47,6 +52,10 @@ export function collectStatus(ctx) {
     groups: [],
     db: null,
     provider: null,
+    // sources: which copies were seen ('file', 'db', 'config') or failed closed ('*_unreadable', 'path').
+    movedOut: moved.latched ? { bundleId: moved.bundleId, at: moved.at, sources: moved.sources } : null,
+    // { bundleId, at } once clo move import has put a bundle's state here.
+    movedIn: null,
   };
   // The provider config.json names, or, with no readable config, the one the effective file runs on. Only the name, the
   // kind and whether its Key can be read leave here; capabilities come from code by kind.
@@ -59,6 +68,7 @@ export function collectStatus(ctx) {
     try {
       const snap = store.statusSnapshot(at);
       report.db = { ...snap, readyUsername: store.getControl('ready_username'), discoveryUntil: store.getControl('discovery_until'), residualOver: store.getControl('residual_over') };
+      report.movedIn = movedInOf(store.getControl(MOVED_IN_CONTROL));
       // The hard-cap pause of the active kind. It is not a paid_paused reason, so statusSnapshot does not show it.
       if (report.provider?.kind) report.provider.hardCapPaused = store.getControl(hardCapPauseKey(report.provider.kind));
       const owned = cfg?.qq?.owner?.groupMember ?? {};
@@ -99,7 +109,40 @@ export function collectStatus(ctx) {
   return report;
 }
 
+// The moved_in row as import wrote it, or null for anything else.
+function movedInOf(text) {
+  if (!text) return null;
+  try {
+    const v = JSON.parse(text);
+    return /^[0-9a-f]{16}$/.test(v?.bundleId ?? '') && typeof v.at === 'string' ? { bundleId: v.bundleId, at: v.at } : null;
+  } catch {
+    return null;
+  }
+}
+
 const yn = (v) => (v ? '是' : '否');
+
+const MOVED_COPY = { file: MOVED_OUT_FILE, db: 'clo.db', config: 'config.json' };
+const MOVED_SOURCE = {
+  ...MOVED_COPY,
+  file_unreadable: `${MOVED_OUT_FILE}（读不出来）`, db_unreadable: 'clo.db（读不出来）', config_unreadable: 'config.json（读不出来）', path: '（找不到锁文件的位置）',
+};
+
+// The lines of the moved-out lock: whether it holds, what refuses, how to lift it, and whether the three copies agree.
+export function movedOutLines(m) {
+  if (!m) return [];
+  const seen = m.sources.map((x) => MOVED_SOURCE[x] ?? x).join('、');
+  if (!m.bundleId) {
+    return [`迁出：有迁出锁，但锁的内容读不出来（${seen}）。照已锁住处理：clo start、clo run、clo install、clo mode live 都会拒绝。先查清这几个文件的权限和内容，再 clo move show。`];
+  }
+  const lines = [`迁出：这个目录已经迁出（迁移包 ${m.bundleId}，${m.at}）。同一个 AppID 只能有一个消费者，clo start、clo run、clo install、clo mode live 都会拒绝。迁移没成、要回到这里运行：先到服务器上确认那边没有导入这个包，再 clo move cancel ${m.bundleId} --confirm --bundle <包目录>。`];
+  const copies = Object.keys(MOVED_COPY).filter((x) => m.sources.includes(x));
+  if (copies.length < 3 || m.sources.some((x) => x.endsWith('_unreadable'))) {
+    const lastCopy = copies.length === 1 && m.sources.length === 1 ? `只剩 ${MOVED_COPY[copies[0]]} 这一份：它也删了，这个目录就不再锁住。` : '';
+    lines.push(`  三份锁不一致（看到的：${seen}）。任何一份都算锁住。${lastCopy}`);
+  }
+  return lines;
+}
 
 // A residual is today's sum of unattributed rows. Later reads do not remove them, and no command does.
 export const RESIDUAL_EXIT = 'Key 上有本地记录解释不了的花费，先核对 OpenRouter 账单。这笔花费按上海日累计，之后的读数和充值都不会让它减少，通常要到上海时间零点后的第一次 Key 读取才解除，没有命令能提前解除。';
@@ -108,6 +151,8 @@ export const residualBehind = (reason, over) => (reason !== null && reason !== '
 export function formatStatus(s) {
   const lines = [];
   if (s.configError) lines.push('config.json 读不了，下面的配置项不可信。');
+  lines.push(...movedOutLines(s.movedOut));
+  if (s.movedIn) lines.push(`迁入：从迁移包 ${s.movedIn.bundleId} 导入（${s.movedIn.at}）。`);
   lines.push(`模式：${s.mode ?? '无配置'}${s.effectiveMode && s.effectiveMode !== s.mode ? `（生效中：${s.effectiveMode}，运行 clo apply）` : ''}`);
   lines.push(`QQ：${s.qqEnabled ? '启用' : '关闭'}，AppID ${s.appIdMasked ?? '未填'}，身份已确认：${yn(s.identityConfirmed)}${s.db?.readyUsername ? `，READY 用户名：${s.db.readyUsername}` : ''}`);
   lines.push(`D3：${s.d3Recorded ? '已记录' : '未记录，live 会被拒绝'}`);

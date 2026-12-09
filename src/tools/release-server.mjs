@@ -36,6 +36,8 @@ export const NEVER_SHIPPED = Object.freeze([
   /^(CLAUDE|DECISIONS|DEPLOYMENT)\.md$/,
   /^\.env(?!\.example$)(\..*)?$/,
   /^config\.json$/,
+  // The moved-out lock of clo move export: it belongs to the directory that exported, never to a release.
+  /^clo-moved-out\.json$/,
   /\.jsonl$/,
   /\.log$/,
   /(^|\/)\.git(\/|$)/,

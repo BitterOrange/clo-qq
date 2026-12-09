@@ -33,7 +33,7 @@ const walkDirs = (dir) => readdirSync(dir, { withFileTypes: true }).filter((e) =
 
 // A git repository holding this working tree's tracked and untracked (not ignored) files, plus planted files that a
 // release must never take: tracked on purpose, so only the tool's lists keep them out.
-const PLANTED = ['config.json', '.env.local', 'notes.jsonl', 'debug.log', 'dist/old.txt', SERVER_MARKER];
+const PLANTED = ['config.json', '.env.local', 'notes.jsonl', 'debug.log', 'dist/old.txt', 'clo-moved-out.json', SERVER_MARKER];
 function copyRepo(dest) {
   const r = spawnSync('git', ['-C', ROOT, 'ls-files', '-z', '-co', '--exclude-standard'], { env: toolEnv(), encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
@@ -86,6 +86,7 @@ test('the release holds the own runtime, persona, policy and the templates, and 
   assert.ok(!files.includes('config.json'), 'config.json');
   assert.ok(!files.includes('.env.local'), '.env.local');
   assert.ok(!files.includes('.env'), '.env');
+  assert.ok(!files.includes('clo-moved-out.json'), 'the moved-out lock of clo move export');
   assert.ok(!files.some((f) => f.endsWith('.jsonl')), '*.jsonl');
   assert.ok(!files.some((f) => f.endsWith('.log')), '*.log');
   assert.ok(!files.some((f) => f.startsWith('dist/')), 'dist/');
@@ -100,7 +101,7 @@ test('the release holds the own runtime, persona, policy and the templates, and 
   }
   assert.ok(!files.some((f) => f.startsWith('persona/.') || f.startsWith('policy/.')), 'no dotfiles from persona/ and policy/');
   // The final guard matches each kind of file it is there for.
-  for (const f of ['tests/x.mjs', 'runtime-lock/package-lock.json', 'CLAUDE.md', '.env', '.env.local', 'config.json', 'a.jsonl', 'b.log', 'dist/x', 'server/bin/clo']) {
+  for (const f of ['tests/x.mjs', 'runtime-lock/package-lock.json', 'CLAUDE.md', '.env', '.env.local', 'config.json', 'a.jsonl', 'b.log', 'dist/x', 'server/bin/clo', 'clo-moved-out.json']) {
     assert.ok(NEVER_SHIPPED.some((re) => re.test(f)), `guard: ${f}`);
   }
   assert.ok(!NEVER_SHIPPED.some((re) => re.test('.env.example')), 'control: .env.example passes the guard');

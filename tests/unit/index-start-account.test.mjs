@@ -1,7 +1,7 @@
 // startAccount on the real SDK, the real store and the real host policy, against mock-qq. The host itself
 // is replaced by a small ctx. What a locked database does here decides whether a closed account stays closed.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -213,6 +213,53 @@ test('a latch file that exists but cannot be read still refuses', async () => {
   assert.equal(ctx.getStatus().terminalDisconnect, true);
   assert.equal(qq.opened(), 0);
   stopServices();
+});
+
+test('a directory that moved out (clo move export) refuses before connecting, by each copy of the lock; the unlocked control connects', async () => {
+  const { MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutRecord, movedOutText } = await import('../../src/clo-plugin/lib/core/moved.js');
+  const qq = await mock();
+  // A db where resolvePaths puts it, so the root the plugin derives is this site's own directory.
+  const dir = tempDir('clo-moved-');
+  mkdirSync(join(dir, '.runtime', 'clo'), { recursive: true });
+  const db = join(dir, '.runtime', 'clo', 'clo.db');
+  const eventLog = join(dir, 'events.jsonl');
+  const eff = makeEffective({ paths: { db, eventLog, systemPromptFile: join(dir, 'none.md') }, openrouter: { baseUrl: `${qq.base}/none` } });
+  const effectivePath = join(dir, 'effective.json');
+  writeFileSync(effectivePath, JSON.stringify(eff));
+  const s = { dir, db, eff, effectivePath };
+  const id = '0123456789abcdef';
+  const at = new Date().toISOString();
+  const refusals = () => readFileSync(eventLog, 'utf8').split('\n').filter((l) => l.includes('start_refused') && l.includes('moved_out')).length;
+  const refuses = async (what) => {
+    const before = existsSync(eventLog) ? refusals() : 0;
+    const ctx = makeCtx(s, qq);
+    await ends(start(ctx), `${what}: must refuse, not connect`, REFUSES_MS);
+    assert.equal(ctx.getStatus().terminalDisconnect, true, what);
+    assert.equal(ctx.getStatus().lastError, 'this directory has moved out', what);
+    assert.equal(qq.opened(), 0, `${what}: no connection`);
+    assert.equal(refusals(), before + 1, `${what}: start_refused moved_out logged`);
+    stopServices();
+  };
+  // The db row alone.
+  getServices(effectivePath).store.setControl(MOVED_OUT_CONTROL, movedOutText(id, at).trim(), 'test');
+  await refuses('the db row');
+  getServices(effectivePath).store.delControl(MOVED_OUT_CONTROL);
+  stopServices();
+  // The root file alone.
+  writeFileSync(join(dir, MOVED_OUT_FILE), movedOutText(id, at));
+  await refuses('the root file');
+  rmSync(join(dir, MOVED_OUT_FILE));
+  // config.json's field alone.
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ mode: 'dry-run', movedOut: movedOutRecord(id, at) }));
+  await refuses('the config.json field');
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ mode: 'dry-run' }));
+  // Control: no copy, the same site connects.
+  const ctx = makeCtx(s, qq);
+  const running = start(ctx);
+  await until(() => ctx.getStatus().connected === true, 'the unlocked site connects');
+  assert.equal(qq.opened(), 1);
+  ctx.ctl.abort();
+  await ends(running, 'an aborted run');
 });
 
 test('a non-close failure writes connection_failed, stops and reports terminal', async () => {

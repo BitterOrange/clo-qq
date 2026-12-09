@@ -11,6 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GatewayConnection, TokenManager } from '@tencent-connect/qqbot-nodejs/protocol';
 import { IS_WINDOWS, isEntryPath } from '../cli/platform.mjs';
+import { movedOutAtRoot, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { mkdirPrivate, narrowMode, privateAppender, writeFilePrivate } from '../clo-plugin/lib/core/private-fs.js';
 import { parseQqEnv, scrub, summarizeMessage, summarizeRaw } from './qq-shape.mjs';
 
@@ -103,6 +104,13 @@ export async function runListener({ appId, secret, apiBase, tokenBase, capturePa
 }
 
 async function main() {
+  // The listener is an event consumer: a directory that moved out (clo move export) must not connect. Both copies of
+  // the lock count, and a clo.db that exists but cannot be read counts as locked.
+  const moved = movedOutAtRoot(ROOT);
+  if (moved.latched) {
+    console.error(movedOutMessage(moved));
+    process.exit(2);
+  }
   const envPath = join(ROOT, '.env');
   if (!existsSync(envPath)) {
     console.error('No .env file. Copy .env.example to .env and fill in CLO_QQ_APP_ID and CLO_QQ_APP_SECRET locally.');

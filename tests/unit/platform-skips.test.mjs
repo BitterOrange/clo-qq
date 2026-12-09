@@ -50,7 +50,7 @@ function skipsIn(text) {
 //   refuses for Node's env proxy.
 // - LINUX_ONLY: everywhere but Linux. The test reads /proc, or runs a .sh through bash (the Linux install and the
 //   console wrappers, whose start and stop look processes up in /proc), or is the server layout's clo run and launcher,
-//   which are Linux only, or the server release and clo install, Linux only too.
+//   which are Linux only, or the server release, clo install and clo move into a built release, Linux only too.
 // - t.skip(...): at run time, only when the machine cannot show the case (the reason is the text).
 // - OPENROUTER_ONLY, ANTHROPIC_ONLY, PROVIDER: by the provider the run was started for, on every platform.
 // - existsSync(...), seam: only while a file the test needs is not on disk.
@@ -93,6 +93,7 @@ const INVENTORY = [
   ['tests/unit/cli-run.test.mjs', 'a second clo run of the same directory is refused while the first runs; a kill from outside gives 72', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'transient refusals give 75 with no spawn: lookup failed, start lock held, lease unreadable, live untracked lease', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'the daily start cap: at 100 the run is refused with 79 and an alert; at 99 it starts and takes the last slot', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'refusals that waiting cannot change come before the clock wait: a manual run beside the service, a moved-out directory', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'the clock wait: synced goes on; unsynced waits until synced; unreadable and a timeout go on with a note', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'supervisor: systemd with the flag inside the unit cgroup; refused with the flag elsewhere; foreground without it', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'another directory\'s service: clo run and clo start refuse while it runs or cannot be asked; the same directory passes', 'LINUX_ONLY'],
@@ -123,6 +124,7 @@ const INVENTORY = [
   ['tests/unit/service-install.test.mjs', 'one installed root: another directory cannot take over while it runs, and needs --move with the data copied when it is stopped', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'uninstall stops through systemd, then disables, resets and removes the unit; it keeps the unit when the stop fails', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'refused: root, no user bus, the dev layout, a missing launcher, and paths systemd would mangle', 'LINUX_ONLY'],
+  ['tests/unit/move-release-e2e.test.mjs', 'dev checkout -> bundle -> built release: import, apply, doctor and status in the release, the hard-cap binding still matches the same Key', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh removes a tarball whose checksum differs and installs nothing; one that matches is installed', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh is repeatable, and --runtime installs the host packages from runtime-lock', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh stops when an installed lockfile entry differs from versions.lock.json', 'LINUX_ONLY'],
@@ -186,10 +188,11 @@ test('every skip in tests/ is in the inventory, with its test and its condition'
 test('the platform skips are the ones counted: seven PowerShell wrapper tests, the /proc tests, nine bash script tests and the server layout tests', () => {
   const count = (when) => INVENTORY.filter((r) => r[2] === when).length;
   assert.equal(count('WINDOWS_ONLY'), 7);
-  // 14 earlier, plus 13 for clo run (cli-run), 5 for the server launcher (server-launcher), 10 for the release
+  // 14 earlier, plus 14 for clo run (cli-run), 5 for the server launcher (server-launcher), 10 for the release
   // (release-server: GNU tar, file modes and symlinks), 7 for clo install (service-install: systemd user units) and 1
-  // for the unit lifetime warning (lifecycle-own: the cgroup reader is Linux only).
-  assert.equal(count('LINUX_ONLY'), 50);
+  // for the unit lifetime warning (lifecycle-own: the cgroup reader is Linux only), and 1 for clo move into a built
+  // release (move-release-e2e).
+  assert.equal(count('LINUX_ONLY'), 52);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

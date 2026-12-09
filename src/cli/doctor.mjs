@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { DatabaseSync } from 'node:sqlite';
 import { providerOfConfig, runtimeOf } from '../clo-plugin/lib/core/config.js';
 import { checkSentinels, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.js';
+import { movedOutAtRoot, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { extractPolicySection } from '../clo-plugin/lib/core/render.js';
 import { CHILD_KEY, MODEL_ID_RULES } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_OFF, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
@@ -21,7 +22,7 @@ const BAD_INJECTION = new Set(['never', 'continuation-skip']);
 const REQUIRED_HOOKS = ['before_agent_run', 'before_prompt_build', 'before_tool_call'];
 const DEFAULT_BOOTSTRAP_MAX = 20000;
 const DEFAULT_BOOTSTRAP_TOTAL = 60000;
-const CLOUD_DIR = /(^|[\\/])(OneDrive[^\\/]*|Dropbox|Google Drive|GoogleDrive|iCloud ?Drive|iCloudDrive|Box Sync|坚果云|Nutstore|百度网盘同步盘|BaiduSyncdisk|腾讯微云|WeDrive)([\\/]|$)/i;
+export const CLOUD_DIR = /(^|[\\/])(OneDrive[^\\/]*|Dropbox|Google Drive|GoogleDrive|iCloud ?Drive|iCloudDrive|Box Sync|坚果云|Nutstore|百度网盘同步盘|BaiduSyncdisk|腾讯微云|WeDrive)([\\/]|$)/i;
 const GITIGNORED = ['.env', 'config.json', '.runtime/'];
 const PROXY_KEY = /proxy/i;
 // A server or a listening socket in the bot's own files. The bot only connects out.
@@ -380,6 +381,12 @@ export function runDoctor(ctx, { level = FULL_LEVEL, run = spawnSync, packageRoo
     if (!cfg) return '没有配置';
     if (cfg.mode !== 'live') return { ok: true, detail: '当前是 dry-run' };
     return (typeof cfg.acks?.d3 === 'string' && cfg.acks.d3.length > 0) || 'config.json 是 live，但 D3 没有记录';
+  });
+
+  // clo move export locked this directory: nothing here may connect. Both copies are read, without creating clo.db.
+  attempt('moved_out', () => {
+    const moved = movedOutAtRoot(paths.root, paths.db);
+    return moved.latched ? movedOutMessage(moved) : { ok: true, detail: '没有迁出锁' };
   });
 
   // Warnings: they do not stop a start.

@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createGate } from '../clo-plugin/lib/core/gate.js';
 import {
-  accountMismatch, beginRun, checkStartLatch, claimConsumerLease, connectAccount, holdsConsumerLease, pidAlive, releaseConsumerLease,
+  accountMismatch, beginRun, checkMovedOut, checkStartLatch, claimConsumerLease, connectAccount, holdsConsumerLease, pidAlive, releaseConsumerLease,
   renewConsumerLease, runtimeOf, startControls, stopRun, STOP_REQUEST_KEY,
 } from '../clo-plugin/lib/channels/qq/startup.js';
 import { hardCapControlKey, LIVE_CODES, liveStartCheck } from '../clo-plugin/lib/core/providers/registry.js';
@@ -144,6 +144,9 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
   // One consumer per AppID: under the OpenClaw runtime the Gateway is the one that connects.
   if (runtimeOf(eff) !== 'own') return refuse(EXIT.refused, 'runtime');
   if (eff.qq?.enabled !== true) return refuse(EXIT.refused, 'qq_disabled');
+  // This directory handed its clo.db to another release (clo move export): connecting here would be a second consumer.
+  // Before the lease, so a locked directory takes nothing. 3 is never restarted by systemd.
+  if (checkMovedOut({ store, dbPath: eff.paths?.db }).latched) return refuse(EXIT.refused, 'moved_out');
   const account = {
     accountId: ACCOUNT_ID,
     appId: eff.qq.appId ?? '',

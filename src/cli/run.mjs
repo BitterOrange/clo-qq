@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { ConfigError, runtimeOf } from '../clo-plugin/lib/core/config.js';
 import { takeRestartSlot } from '../clo-plugin/lib/channels/qq/restartCap.js';
+import { movedOutAtRoot, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { CliError, isTestMode, withStore } from './common.mjs';
 import { isServerLayout } from './layout.mjs';
 import { noteBotDown, readPidRecord, withStartLock } from './lifecycle.mjs';
@@ -152,6 +153,14 @@ export async function runForeground(ctx, { flags = {} } = {}, deps) {
   }
 }
 
+// { message, transient } or null: the moved-out lock (definitive) and the service guard, as prepareStart and the start
+// lock's own check read them.
+function earlyRefusal(ctx, deps, supervisor) {
+  const moved = movedOutAtRoot(ctx.paths.root, ctx.paths.db);
+  if (moved.latched) return { message: movedOutMessage(moved), transient: false };
+  return deps.serviceRefusal(ctx, { own: supervisor !== 'systemd' }) ?? null;
+}
+
 async function runInner(ctx, flags, deps, run) {
   if (process.platform !== 'linux' || !isServerLayout(ctx)) {
     ctx.err('clo run 只在 Linux 上的服务器版里用。开发目录用 clo start。');
@@ -161,6 +170,13 @@ async function runInner(ctx, flags, deps, run) {
   if (!supervisor) {
     ctx.err(`${SUPERVISED_FLAG} 只给 systemd 用户服务 ${UNIT_NAME} 用，这个进程不在它里面。手动运行请去掉这个参数。`);
     return RUN_EXIT.refusedStart;
+  }
+  // The refusals that waiting cannot change come before the clock wait, so a manual run beside the service, or in a
+  // directory that moved out, says so at once instead of after up to 120 s. Both are checked again under the start lock.
+  const early = earlyRefusal(ctx, deps, supervisor);
+  if (early) {
+    ctx.err(early.message);
+    return early.transient ? RUN_EXIT.transient : RUN_EXIT.refusedStart;
   }
   await waitForClock(ctx, run);
   if (run.stopping) {

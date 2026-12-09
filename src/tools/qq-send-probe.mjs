@@ -12,6 +12,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GatewayConnection, TokenManager } from '@tencent-connect/qqbot-nodejs/protocol';
 import { IS_WINDOWS, isEntryPath } from '../cli/platform.mjs';
+import { movedOutAtRoot, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { mkdirPrivate, narrowMode, privateAppender, writeFilePrivate } from '../clo-plugin/lib/core/private-fs.js';
 import { hashId, parseQqEnv, scrub } from './qq-shape.mjs';
 
@@ -171,6 +172,9 @@ async function main() {
     console.log('Not approved, so nothing was sent. Pass --approve with the same case name after the user has agreed.');
     process.exit(0);
   }
+  // This probe connects as an event consumer too: a directory that moved out (clo move export) must not.
+  const moved = movedOutAtRoot(ROOT);
+  if (moved.latched) { console.error(movedOutMessage(moved)); process.exit(2); }
   const env = parseQqEnv(readFileSync(join(ROOT, '.env'), 'utf8'));
   if (!env.CLO_QQ_APP_ID || !env.CLO_QQ_APP_SECRET) { console.error('QQ credentials are empty in .env.'); process.exit(2); }
   const saltPath = join(ROOT, '.runtime', 'q0-salt');

@@ -1,6 +1,7 @@
 // What starting, running and stopping the QQ account means, whichever runtime drives it: the fatal-close latch,
 // recovery, the status controls clo status reads, the reconnect cap and the stop order. Nothing here imports a host.
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { configFileOf, MOVED_OUT_CONTROL, movedOutFileOf, movedOutState } from '../../core/moved.js';
 import { takeRestartSlot } from './restartCap.js';
 import { createDownWatch, runConnection } from './connection.js';
 import { CONSUMER_LEASE_KEY, HEARTBEAT_MS, LEASE_STALE_MS, leasePid, pidAlive } from './lease.js';
@@ -78,6 +79,19 @@ export function checkStartLatch({ store, dbPath, log }) {
     }
   }
   return latched;
+}
+
+/**
+ * The moved-out lock of `clo move export`, all three copies: the store this process opened, the root file and the
+ * root's config.json. Their paths come from the db path, not from a rendered field, so an older effective.json still
+ * finds them. A row that cannot be read, or no db path at all, counts as the lock. Returns movedOutState's result.
+ */
+export function checkMovedOut({ store, dbPath }) {
+  return movedOutState({
+    file: dbPath ? movedOutFileOf(dbPath) : null,
+    readDb: () => store.getControl(MOVED_OUT_CONTROL),
+    config: dbPath ? configFileOf(dbPath) : null,
+  });
 }
 
 /**

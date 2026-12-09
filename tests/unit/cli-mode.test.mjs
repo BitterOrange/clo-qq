@@ -1,10 +1,11 @@
 // Modes, live preconditions, pause, status, targets, budget, policy. In-process, temp root, fake provider.
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { processInfo } from '../../src/cli/lifecycle.mjs';
 import { gatherLiveFacts } from '../../src/cli/clo.mjs';
+import { UNIT_MARKER, UNIT_NAME } from '../../src/cli/service.mjs';
 import { makeContext, readConfig } from '../../src/cli/common.mjs';
 import { createEffectiveReader, livePreconditions, validateBusinessConfig } from '../../src/clo-plugin/lib/core/config.js';
 import { createLedger } from '../../src/clo-plugin/lib/core/ledger.js';
@@ -19,6 +20,14 @@ const root = (label, cfg) => {
   return r.root;
 };
 after(() => roots.forEach((r) => r.cleanup()));
+// A root with no space in its path: a unit's ExecStart never holds one (clo install refuses it), so only such a root can
+// be named by a unit file.
+const spacelessRoot = (label, cfg) => {
+  const r = makeRoot(label, cfg);
+  roots.push(r);
+  renameSync(join(r.base, 'a b'), join(r.base, 'ab'));
+  return join(r.base, 'ab');
+};
 
 test('config.example.json is valid, dry-run and fully closed', () => {
   const cfg = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
@@ -737,7 +746,7 @@ test('under own, the gateway_key and reconciled hints name the bot process, not 
 });
 
 test('under own, the heartbeat hint names the bot process; openclaw keeps the Gateway words', async () => {
-  const r = root('ownheartbeat');
+  const r = spacelessRoot('ownheartbeat');
   const provider = fakeProvider();
   await readyForLive(r, provider);
   markRunning(r, Date.now() - 91000);
@@ -747,8 +756,21 @@ test('under own, the heartbeat hint names the bot process; openclaw keeps the Ga
   editConfig(r, (c) => { c.runtime = 'own'; });
   const own = await clo(r, ['mode', 'live'], { fetch: provider.fetch, env: ownEntryEnv(r) });
   assert.equal(own.code, 1, `${own.out}${own.err}`);
-  assert.match(own.out, /heartbeat：可洛进程没有在运行，或还没收到过 READY/);
+  assert.match(own.out, /heartbeat：可洛进程没有在运行，或还没收到过 READY（先在 dry-run 下 clo start）/);
   assert.doesNotMatch(own.out.split('\n').find((l) => /heartbeat：/.test(l)), /Gateway/);
+  assert.equal(effectiveOf(r).mode, 'dry-run');
+  // The server layout names its own start command, by whether this directory's unit is installed.
+  const home = join(dirname(r), 'home');
+  mkdirSync(home, { recursive: true });
+  const serverEnv = { ...ownEntryEnv(r), CLO_TEST_LAYOUT: 'server', HOME: home };
+  const heartbeatLine = (out) => out.split('\n').find((l) => /heartbeat：/.test(l)) ?? '';
+  const noUnit = await clo(r, ['mode', 'live'], { fetch: provider.fetch, env: serverEnv });
+  assert.equal(noUnit.code, 1);
+  assert.match(heartbeatLine(noUnit.out), /先在 dry-run 下 bin\/clo install --start 或手动 bin\/clo run）/, noUnit.out);
+  writeOwnUnit(home, r);
+  const unit = await clo(r, ['mode', 'live'], { fetch: provider.fetch, env: serverEnv });
+  assert.equal(unit.code, 1);
+  assert.match(heartbeatLine(unit.out), /先在 dry-run 下 systemctl --user start clo-qq）/, unit.out);
   assert.equal(effectiveOf(r).mode, 'dry-run');
 });
 
@@ -899,6 +921,40 @@ test('ack terminal also clears a close that only reached the file', async () => 
   assert.match(res.out, /4915/);
   assert.equal(existsSync(file), false);
   assert.match((await clo(r, ['ack', 'terminal'])).out, /没有锁存/);
+});
+
+// The server layout names the command that starts the bot there: systemctl when this directory's unit is installed,
+// else clo install --start. The dev layout keeps clo start (positive control).
+const writeOwnUnit = (home, unitRoot) => {
+  mkdirSync(join(home, '.config', 'systemd', 'user'), { recursive: true });
+  writeFileSync(join(home, '.config', 'systemd', 'user', UNIT_NAME), `${UNIT_MARKER} Run clo install again to change it; clo uninstall removes it.\n[Service]\nExecStart=${unitRoot}/bin/clo run --supervised-by ${UNIT_NAME}\n`);
+};
+
+test('ack terminal names the start command of the layout', async () => {
+  const r = spacelessRoot('acktermlayout', enabledConfig());
+  await clo(r, ['apply']);
+  const file = `${dbOf(r)}.terminal_close`;
+  writeFileSync(file, '4914');
+  const dev = await clo(r, ['ack', 'terminal']);
+  assert.match(dev.out, /下次 clo start 会再连接/, 'positive control: the dev layout says clo start');
+  const home = join(dirname(r), 'home');
+  mkdirSync(home, { recursive: true });
+  const server = { env: { CLO_TEST_LAYOUT: 'server', HOME: home } };
+  writeFileSync(file, '4914');
+  const noUnit = await clo(r, ['ack', 'terminal'], server);
+  assert.match(noUnit.out, /已解除关闭码 4914/);
+  assert.match(noUnit.out, /下次 bin\/clo install --start 或手动 bin\/clo run 会再连接/);
+  assert.doesNotMatch(noUnit.out, /clo start 会/);
+  writeOwnUnit(home, join(dirname(r), 'other'));
+  writeFileSync(file, '4914');
+  const other = await clo(r, ['ack', 'terminal'], server);
+  // Plain install is refused while another directory's unit is installed, so the hint names --move.
+  assert.match(other.out, /下次 bin\/clo install --move --start 或手动 bin\/clo run 会再连接/, "another directory's unit is not this one's service");
+  writeOwnUnit(home, r);
+  writeFileSync(file, '4914');
+  const unit = await clo(r, ['ack', 'terminal'], server);
+  assert.match(unit.out, /下次 systemctl --user start clo-qq 会再连接/);
+  assert.doesNotMatch(unit.out, /clo start 会/);
 });
 
 // --- The own runtime ---

@@ -9,7 +9,7 @@ import { createGate } from './lib/core/gate.js';
 import { createDispatcher } from './lib/channels/qq/dispatch.js';
 import { registerHooks } from './lib/channels/qq/hooks.js';
 import { attachUsage, getServices, liveSecrets, stopServices } from './lib/channels/qq/services.js';
-import { accountMismatch, beginRun, checkStartLatch, connectAccount, liveBotLease, runtimeOf, startControls, stopRun } from './lib/channels/qq/startup.js';
+import { accountMismatch, beginRun, checkMovedOut, checkStartLatch, connectAccount, liveBotLease, runtimeOf, startControls, stopRun } from './lib/channels/qq/startup.js';
 import { registerTools } from './lib/channels/qq/tools.js';
 
 const CHANNEL_ID = 'clo-qq';
@@ -114,6 +114,12 @@ export async function startAccount(ctx) {
   if (runtimeOf(getEffective()) !== 'openclaw') {
     log('start_refused', { reason: 'runtime' });
     terminal(ctx, 'another runtime is configured');
+    return;
+  }
+  // This directory handed its clo.db to another release (clo move export): connecting here would be a second consumer.
+  if (checkMovedOut({ store, dbPath: getEffective()?.paths?.db }).latched) {
+    log('start_refused', { reason: 'moved_out' });
+    terminal(ctx, 'this directory has moved out');
     return;
   }
   // A bot clo lost track of (no PID record) may still hold the account under the old runtime: it listens on no port,

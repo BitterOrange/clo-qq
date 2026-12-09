@@ -16,6 +16,9 @@ captures/
 # The server release marker. Only the release tool writes it; one in the repository would put it in the server layout.
 /clo-server.json
 
+# The moved-out lock clo move export leaves in the directory it moved from. It names a bundle of that machine only.
+/clo-moved-out.json
+
 # Local notes and leftover temp files
 .private/
 *.tmp

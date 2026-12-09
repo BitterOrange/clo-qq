@@ -313,10 +313,27 @@ test('one installed root: another directory cannot take over while it runs, and 
   assert.match(oldStarting.err, /启动正在进行/);
   rmSync(lockA);
 
-  // Control: the old directory is idle, so it moves.
+  // Control: the old directory is idle, so it moves. It has no moved-out lock (a copy by hand), which is only noted.
   const moved = await s.cli(['install', '--move'], { root: b });
   assert.equal(moved.code, 0, moved.err);
   assert.equal(readFileSync(s.unitFile, 'utf8'), expectedUnit(b));
+  assert.match(moved.out, /没有迁出锁.*clo move export \/ import/);
+
+  // The next move away from B, after clo move export locked it: the same install, and no such note. The locked
+  // directory itself refuses to install.
+  const c = s.makeRoot('rootC');
+  writeFileSync(join(c, 'linger.txt'), 'yes\n');
+  mkdirSync(join(c, '.runtime', 'clo'), { recursive: true });
+  writeFileSync(dbOf(c), '');
+  writeFileSync(join(c, 'config.json'), '{}\n');
+  writeFileSync(join(b, 'clo-moved-out.json'), JSON.stringify({ format: 1, kind: 'clo-moved-out', bundleId: '0123456789abcdef', exportedAt: '2026-12-01T00:00:00.000Z' }));
+  const lockedOld = await s.cli(['install'], { root: b });
+  assert.notEqual(lockedOld.code, 0);
+  assert.match(lockedOld.err, /已经迁出/);
+  const movedC = await s.cli(['install', '--move'], { root: c });
+  assert.equal(movedC.code, 0, movedC.err);
+  assert.doesNotMatch(movedC.out, /没有迁出锁/);
+  assert.equal(readFileSync(s.unitFile, 'utf8'), expectedUnit(c));
 });
 
 test('uninstall stops through systemd, then disables, resets and removes the unit; it keeps the unit when the stop fails', { skip: LINUX_ONLY }, async () => {

@@ -17,6 +17,7 @@ import { RUN_EXIT, runForeground } from '../../src/cli/run.mjs';
 import { SYSTEMCTL_STOP, UNIT_MARKER, UNIT_NAME } from '../../src/cli/service.mjs';
 import { CONSUMER_LEASE_KEY, LEASE_STALE_MS, STOP_REQUEST_KEY } from '../../src/clo-plugin/lib/channels/qq/lease.js';
 import { restartCounterKey } from '../../src/clo-plugin/lib/channels/qq/restartCap.js';
+import { MOVED_OUT_FILE, movedOutText } from '../../src/clo-plugin/lib/core/moved.js';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
 import { APP_ID, clo, dbOf, enabledConfig, fakeProvider, FAKE_KEY, FAKE_SECRET, GROUP_ID, NET_GUARD, NODE, OWNER_ID, pristineVersionsLock, ROOT, testEnv, withDb, withProviders } from './_cli-helper.mjs';
 
@@ -263,6 +264,52 @@ test('the daily start cap: at 100 the run is refused with 79 and an alert; at 99
   assert.equal(s.spawned(), false);
   assert.ok(withDb(s.root, (store) => store.listAlerts({ unackedOnly: true }).some((a) => a.kind === 'process_start_cap')));
   assert.equal(withDb(s.root, (store) => store.peekCounter(key)), 100, 'a refused run takes nothing');
+});
+
+test('refusals that waiting cannot change come before the clock wait: a manual run beside the service, a moved-out directory', { timeout: 120000, skip: LINUX_ONLY }, async () => {
+  const s = await stack('earlyrefuse', { bot: 'now0' });
+  // timedatectl consumes the first line of a two-line clock.txt, so an untouched file proves it was never asked.
+  const unsynced = 'no\nyes\n';
+  const clockFile = join(s.root, 'clock.txt');
+  const runTimed = async () => {
+    s.reset();
+    writeFileSync(clockFile, unsynced);
+    const t0 = Date.now();
+    const r = await s.run(['run'], { CLO_TEST_CLOCK_WAIT_MS: '5000', CLO_TEST_CLOCK_POLL_MS: '1500' });
+    return { ...r, ms: Date.now() - t0, clock: readFileSync(clockFile, 'utf8') };
+  };
+  // Control: with no unit, the unsynced clock is waited for, then the run goes on.
+  const control = await runTimed();
+  assert.equal(control.code, 0, control.err);
+  assert.match(control.out, /时钟还没有同步/);
+  assert.notEqual(control.clock, unsynced, 'control: timedatectl was asked');
+  // This directory's unit is active: a manual run is refused at once, without asking for the clock.
+  s.writeUnit(s.root, 'active');
+  const beside = await runTimed();
+  assert.equal(beside.code, RUN_EXIT.refusedStart, beside.err);
+  assert.match(beside.err, /由 systemd 用户服务 clo-qq 管理/);
+  assert.doesNotMatch(`${beside.out}${beside.err}`, /时钟/);
+  assert.equal(beside.clock, unsynced, 'the clock was not asked');
+  assert.ok(beside.ms < 1500, `refused before any clock poll (${beside.ms} ms)`);
+  assert.equal(s.spawned(), false);
+  // A unit state that cannot be read: transient, and also before the clock.
+  s.writeUnit(s.root, 'garbage');
+  const unknown = await runTimed();
+  assert.equal(unknown.code, RUN_EXIT.transient, unknown.err);
+  assert.equal(unknown.clock, unsynced);
+  s.dropUnit();
+  rmSync(join(s.root, 'unit-state.txt'), { force: true });
+  // A moved-out directory: 78 at once.
+  writeFileSync(join(s.root, MOVED_OUT_FILE), movedOutText('0123456789abcdef', new Date().toISOString()));
+  const moved = await runTimed();
+  assert.equal(moved.code, RUN_EXIT.refusedStart, moved.err);
+  assert.match(moved.err, /已经迁出（迁移包 0123456789abcdef/);
+  assert.equal(moved.clock, unsynced, 'the clock was not asked');
+  assert.equal(s.spawned(), false);
+  rmSync(join(s.root, MOVED_OUT_FILE));
+  // Control again: with both gone, the run goes on.
+  const after = await runTimed();
+  assert.equal(after.code, 0, after.err);
 });
 
 test('the clock wait: synced goes on; unsynced waits until synced; unreadable and a timeout go on with a note', { timeout: 120000, skip: LINUX_ONLY }, async () => {

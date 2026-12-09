@@ -101,15 +101,50 @@ bash scripts/setup.sh --runtime
 9. **停止。** `systemctl --user stop clo-qq`。systemd 管着时 `bin/clo stop` 拒绝，不动任何进程。
 10. **4914、4915 之后。** 服务不会自己重启。处理完平台那边的事，`bin/clo ack terminal`，再 `systemctl --user start clo-qq`。
 11. **服务停在失败状态。** 10 分钟内重启 5 次后，或者 Node 升级到 24.x 之外后（每次启动都退出码 78），服务一直停着。查清原因后 `systemctl --user reset-failed clo-qq`，再 `systemctl --user start clo-qq`。单元文件里记着运行 `clo install` 的那个 Node 的实际路径：Node 换了位置（比如换了安装方式或 nvm 版本）后，每次启动也都退出码 78，只 reset-failed 没有用，要先重新运行 `bin/clo install`，再 `systemctl --user reset-failed clo-qq` 和 `systemctl --user start clo-qq`。
-12. **升级。** `systemctl --user stop clo-qq`；解开新版本；从旧目录用 `cp -a` 复制 `.runtime/`、`.env`、`config.json`；在新目录 `bin/clo apply`、`bin/clo doctor`，再 `bin/clo install --move`（要同时启动加 `--start`）。**`.runtime/` 一定要复制**：账本、去重、当天的预算和 4914/4915 的锁住状态都在各自目录的 `.runtime/` 里，新目录从空的开始会把它们清掉，4914/4915 之后会被重新连上。装着的服务用另一个目录时，新目录的 `clo start`、`clo run`、`clo install` 都拒绝；`--move` 在新目录还没有这三样时拒绝，旧目录里还有可洛进程在跑（比如服务停着时在旧目录 `clo start` 过）或正在启动时也拒绝，先到旧目录 `bin/clo stop`。服务在运行（包括启动前等时钟、失败后等重启）时，同一个目录里手动的 `clo start` 和 `clo run` 也拒绝。
+12. **升级。** 推荐用 `clo move`（见下面“从开发机搬到服务器”，同一台机器上也一样）：`systemctl --user stop clo-qq`；旧目录里 `bin/clo mode dry-run`、`bin/clo move export --out <包目录>`；解开新版本；新目录里 `bin/clo move import <包目录>`，填 `.env`，`bin/clo doctor`，`bin/clo install --move --start`，之后照下面重新确认身份、D3 和告知再 live。旧的做法仍然可以：`systemctl --user stop clo-qq`；解开新版本；从旧目录用 `cp -a` 复制 `.runtime/`、`.env`、`config.json`；在新目录 `bin/clo apply`、`bin/clo doctor`，再 `bin/clo install --move`（要同时启动加 `--start`），这样旧目录不会被锁住。**`.runtime/` 一定要复制**：账本、去重、当天的预算和 4914/4915 的锁住状态都在各自目录的 `.runtime/` 里，新目录从空的开始会把它们清掉，4914/4915 之后会被重新连上。装着的服务用另一个目录时，新目录的 `clo start`、`clo run`、`clo install` 都拒绝；`--move` 在新目录还没有这三样时拒绝，旧目录里还有可洛进程在跑（比如服务停着时在旧目录 `clo start` 过）或正在启动时也拒绝，先到旧目录 `bin/clo stop`。服务在运行（包括启动前等时钟、失败后等重启）时，同一个目录里手动的 `clo start` 和 `clo run` 也拒绝。
 13. **卸载。** `bin/clo uninstall`：经 `systemctl --user stop` 停止，确认停下后 `disable`、删除单元文件、`daemon-reload`。没停下来就保留单元文件，退出码非 0。不动 `.runtime/` 和别的单元。
+
+##### 从开发机搬到服务器（`clo move`，只做了离线测试和一次容器试验）
+
+开发目录已经跑过（有账本、去重、计数、4914/4915 锁存），换到服务器时用 `clo move` 把这些带过去，旧目录同时锁住，不再连这个 AppID。**同一个 AppID 只能有一个消费者：** 旧目录和服务器不能同时运行，同一个迁移包也不能导入两次。没有在真实的开发机和真实服务器之间做过，见下面的限制。
+
+在旧机器上（开发目录，Windows 用 `.\scripts\clo.ps1`，Linux 用 `bash scripts/clo.sh`，下面写成 `clo`）：
+
+1. `clo mode dry-run`。导出只在 dry-run 下做。
+2. `clo stop`。导出时可洛进程不能在运行，也不能正在启动。
+3. `clo move export --out <包目录>`。`<包目录>` 必须还不存在，也不能在项目目录里面；不要放在云同步或网络共享的文件夹里（程序会提醒）。它先把旧目录锁住，再写迁移包，最后打印迁移包编号（16 位）。
+4. **你自己用 scp 把整个包目录传到服务器**，放在服务器上那个普通用户自己的目录里，例如 `scp -r <包目录> <用户>@<服务器>:clo-bundle`。迁移包里有真实 ID 和账本的盐，只传到你自己的服务器。
+
+在服务器上（新解包的发布目录，按上面第 1–3 步装好 Node、解开发布包；这个目录里还没有 `config.json`、`.env` 和 `.runtime/clo/clo.db`）：
+
+5. `npm ci --omit=dev --ignore-scripts`。
+6. `bin/clo move verify <包目录>`：核对每个文件的校验值，不改任何东西。也可以在包目录里 `sha256sum -c SHA256SUMS`。
+7. `bin/clo move import <包目录>`。它把状态放进这个目录，写 `config.json`（dry-run，own 运行时），在迁移包里和 `~/.local/state/clo-qq/moves/` 记下“已导入”。导出超过 24 小时的包要你确认旧目录之后没有再运行过，再加 `--stale-ok`。
+8. **自己写 `.env`**（`cp -n .env.example .env && chmod 600 .env`，用编辑器填，键名和旧目录相同）。迁移包里没有 `.env`。Key 换了的话，在 dry-run 下重新 `clo ack hard-cap` / `clo ack search-cap`。
+9. `bin/clo apply`，然后 `bin/clo doctor`。
+10. 你本人重新做：确认服务器所在地区，按告知草稿改好后重新告知各群，再 `bin/clo group notice-done <群>`；重新判断协议 §4.2，再 `bin/clo ack d3 "<你的决定>"`。
+11. 装服务并启动：`bin/clo install --start`（这台机器第一次装），或 `bin/clo install --move --start`（换掉同一台机器上的旧目录）。导入后一直是 dry-run，所以这一步只连接、不回复。迁移包里锁存着 4914/4915 时先不要 `--start`：处理完平台那边的事，`bin/clo ack terminal`，再启动。然后照上面第 7 步开 linger。
+12. `bin/clo status`：看到已连接、心跳新鲜、READY 用户名正确，再 `bin/clo ack identity`。
+13. 这些都做完，才 `bin/clo mode live`。它照常逐项检查。
+14. 迁移包用完了：两边各删一份（旧机器上的和服务器上的）。
+
+**带过去的：** 账本和未结算额、去重、每日计数、4914/4915 锁存、暂停、告警、回复引用、Q0 确认、`clo ack hard-cap` 和 `clo ack search-cap` 的声明（绑定 Key 的指纹：`.env` 里还是同一个 Key 才对得上）、模型和搜索价格的锁定记录。发送在路上的、没结算的，在服务器第一次启动时按重启恢复处理：发送记成不确定、不重发，预留记成未结算、不当作没花。
+
+**不带、或者清掉的：** `.env`（你自己重写）、日志、`clo.db.v1.bak`、Q0 探测留下的文件、OpenClaw 状态；每个群的“已告知”、D3 记录和机器人身份确认会被清掉，要你本人在服务器上重新做（上面第 10、12 步）。开发目录用的是 openclaw 运行时的话，导出时改成 own（服务器版只有 own）。
+
+**旧目录一直锁着。** 锁有三份：`clo-moved-out.json`、`clo.db` 里的一行、`config.json` 里的 `movedOut`，任何一份在就锁住：`clo start`、`clo run`、`clo install`、`clo mode live` 都拒绝，`clo status` 会显示“迁出：这个目录已经迁出”。`clo stop`、`clo status`、`clo doctor`、`clo move show` 照常能用。前两份是 git 忽略的文件，`git clean -fdX` 或删掉 `.runtime/` 会把它们一起删掉，只剩 `config.json`；三份都删了，旧目录就不再锁住，同一个 `.env` 又能连这个 AppID。所以旧目录里留下的 `clo.db`、日志、`.env`（Key 还能用）、OpenClaw 状态由你决定怎么处理：要清理就整个目录删掉，至少先删 `.env`；等服务器跑起来以后再删。
+
+**迁移没成、要回到旧目录：** `clo move cancel <编号> --confirm --bundle <包目录>`（同时作废这一份迁移包）；迁移包没写成，或者每一份都已经删掉、哪里都没导入过，才改用 `--bundle-gone`。**旧机器看不到服务器上的导入：** 撤销前你要先到服务器上确认那边没有导入这个包，或者导入的目录已经停掉并删掉，否则就会有两个消费者、两本账。导入做完的迁移包不能再导入；要再搬，就从正在用的那个目录重新导出。
+
+**没有验证的：** 只在离线测试里，以及一次 Debian 12 容器试验（Node 24.24.0，`npm ci`、导出、导入、`apply`、`doctor`、`status`、手动 `clo run` 能用，带 systemd 的容器里 `clo install` 成功，但宿主机是 cgroup v1 混合模式）里做过。没有在真实的开发机和真实服务器之间搬过，没有在真实 Debian 12（cgroup v2）上跑过用户服务和 linger，导入后第一次启动的恢复只离线测试过。
 
 **限制，照实说：**
 
-- **没有在真实服务器上跑过。** 上面的 systemd 行为来自 systemd 的文档和源码，没有在 Debian 12（systemd 252）上试过；`npm ci --omit=dev --ignore-scripts` 也没有在服务器上跑过。
+- **没有在真实服务器上跑过。** 上面的 systemd 行为来自 systemd 的文档和源码，没有在 Debian 12（systemd 252）上试过；`npm ci --omit=dev --ignore-scripts` 也没有在真实服务器上跑过（2026-12-09 在一个 Debian 12 容器里跑过一次）。
 - **不排在时钟同步和网络之后。** 用户级的单元不能排在系统的 `time-sync.target`、`network-online.target` 之后（文档的说法）。所以 `clo run` 启动前自己查 `timedatectl` 的时钟同步状态，最多等 120 秒，到时仍没同步就告警（`clock_unsynced`）照常启动，读不到就不等。服务器上没装 systemd-timesyncd 也没装 chrony 时，每次启动都要等满 120 秒。网络不等，可洛进程自己重试。
 - **`clo run` 自己死掉时，** 可洛进程会被 systemd 立刻强杀，没有优雅停止，可能正在回合中间；下次启动按恢复逻辑处理（未结算的预留、付费暂停、结果不确定的发送不重发）。这是读源码得出的，没有试过。
 - **重启的规则：** 崩溃时 30 秒后重启，10 分钟内最多 5 次。配置错误、拒绝启动、4914/4915、启动前确定的拒绝、当天启动次数用完（和可洛进程的连接重建共用每天 100 次）都不重启。退出码表在 `docs/server-layout.md`。
+- **手动 `bin/clo run` 怎么停。** 在它的终端里按 Ctrl-C（转成一次 SIGTERM，可洛进程优雅停止，退出码 0）。用 `bin/clo stop` 会强杀可洛进程，`clo run` 以 72 退出，下次启动按恢复逻辑处理（容器试验里看到，没有改）。
 - **每个目录一份数据。** 没装服务时，在发布目录里手动 `bin/clo start` 和开发目录一样，不受“只装一个目录”的保护。
 
 ### 2. 填 `.env`

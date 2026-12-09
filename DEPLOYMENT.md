@@ -432,7 +432,8 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 7. 你自己运行一次 `sudo loginctl enable-linger <用户>`。不开时，最后一个登录会话结束服务就停，开机也不启动。
 8. 查看：`systemctl --user status clo-qq`、`journalctl --user -u clo-qq`、`bin/clo status`；可洛进程的日志在 `.runtime/logs/`。
 9. 停止：`systemctl --user stop clo-qq`（systemd 管着时 `bin/clo stop` 拒绝）。4914、4915 之后：`bin/clo ack terminal`，再 `systemctl --user start clo-qq`。停在失败状态时查清原因后 `systemctl --user reset-failed clo-qq` 再启动。单元文件里记着运行 `clo install` 的 Node 的实际路径，Node 换了位置后要先重新运行 `bin/clo install`，再 reset-failed 和启动。
-10. 升级：停服务，解开新版本，从旧目录 `cp -a` 复制 `.runtime/`、`.env`、`config.json`，新目录里 `bin/clo apply`、`bin/clo doctor`、`bin/clo install --move`。卸载：`bin/clo uninstall`。
+10. 升级：推荐用 `clo move`（见第 11 步，同一台机器上也一样）。旧做法仍然可以：停服务，解开新版本，从旧目录 `cp -a` 复制 `.runtime/`、`.env`、`config.json`，新目录里 `bin/clo apply`、`bin/clo doctor`、`bin/clo install --move`，这样旧目录不会被锁住。卸载：`bin/clo uninstall`。
+11. 从开发机搬到服务器（`clo move`，详细见 README 的“从开发机搬到服务器”）：旧目录 `clo mode dry-run`、`clo stop`、`clo move export --out <包目录>`（先锁住旧目录，再写迁移包，不带 `.env`）；你自己用 scp 传到服务器；服务器上新解包的目录里 `npm ci --omit=dev --ignore-scripts`、`bin/clo move verify <包目录>`、`bin/clo move import <包目录>`；自己写 `.env`；`bin/clo apply`、`bin/clo doctor`；重新告知各群、`clo ack d3`；`bin/clo install --start`（同机换目录用 `--move --start`）；`bin/clo status` 看到 READY 后 `bin/clo ack identity`；最后才 `bin/clo mode live`。旧目录一直锁着（`clo status` 显示“迁出”）；迁移没成时 `clo move cancel <编号> --confirm --bundle <包目录>`，撤销前先到服务器上确认那边没有导入，旧机器看不到服务器上的导入。
 
 | 项目 | 状态 |
 |---|---|
@@ -441,7 +442,9 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 | `clo run`、退出码 | 离线测试里用假的可洛进程。退出码表和 `RestartPreventExitStatus` 见 `docs/server-layout.md` |
 | `clo install`、`clo uninstall` | 离线测试里用临时 HOME 和假的 `systemctl`、`loginctl`，从不运行 sudo |
 | systemd 本身的行为 | **没有试过**，来自文档和源码：用户单元不能排在系统的时钟同步和网络之后，所以 `clo run` 启动前自己最多等 120 秒时钟同步；`clo run` 自己死掉时可洛进程会被立刻强杀 |
-| `npm ci --omit=dev --ignore-scripts` | 没有在服务器上跑过 |
+| `npm ci --omit=dev --ignore-scripts` | 没有在真实服务器上跑过。2026-12-09 在一个 Debian 12 容器里（Node 24.24.0）跑过一次，成功 |
+| `clo move`（从开发目录或旧目录搬到新的发布目录） | 离线测试，加一次容器试验（2026-12-09）：Debian 12 容器里导出、导入、`apply`、`doctor`、`status`、手动 `clo run` 能用；带 systemd 的 Debian 容器里 `clo install` 成功，宿主机是 cgroup v1 混合模式。**没有**在真实开发机和真实服务器之间搬过，真实 Debian 12（cgroup v2 统一模式）上的用户服务和 linger 没有试过。保留和清除哪些确认是开发时定的，用户还没有确认（`DECISIONS.md`） |
+| 手动 `clo run` 时用 `bin/clo stop` | 会强杀可洛进程，`clo run` 以 72 退出（容器试验里看到）。手动 `clo run` 在它的终端里按 Ctrl-C 停：转成一次 SIGTERM，优雅停止，退出码 0。见 `docs/server-layout.md` 第 10 节 |
 
 ## 测试结果
 

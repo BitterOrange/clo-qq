@@ -8,6 +8,7 @@ import { userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { CliError, isTestMode } from './common.mjs';
 import { isServerLayout } from './layout.mjs';
+import { movedOutAtRoot } from '../clo-plugin/lib/core/moved.js';
 
 export const UNIT_NAME = 'clo-qq.service';
 // What a user types. systemctl accepts the name without its suffix.
@@ -144,6 +145,18 @@ export function stopCommandFor(record, state = null, root = null) {
   return 'clo stop';
 }
 
+// The command that starts the bot of this directory, for a message: clo start in the dev layout; in the server layout
+// systemctl when this directory's unit is installed; clo install --move --start when the unit names another directory
+// (plain install is refused there); otherwise clo install --start; each with a manual bin/clo run as the other way.
+// Reads the unit file only, never systemctl: a hint must not depend on the user manager answering.
+export function startHint(ctx) {
+  if (!isServerLayout(ctx)) return 'clo start';
+  const unitRoot = unitRootOf(readUnit(ctx.env));
+  if (sameRoot(unitRoot, ctx.paths.root)) return `systemctl --user start ${UNIT_SHORT}`;
+  if (unitRoot) return 'bin/clo install --move --start 或手动 bin/clo run';
+  return 'bin/clo install --start 或手动 bin/clo run';
+}
+
 // The stop command for a message: the record decides, and in the server layout also the installed unit of this directory.
 export function stopHint(ctx, record) {
   return stopCommandFor(record, isServerLayout(ctx) ? unitState(ctx) : null, ctx.paths.root);
@@ -275,10 +288,10 @@ export function installService(ctx, { flags = {} } = {}, deps) {
       throw new CliError(`已经装了 clo-qq 服务，它用的是另一个目录${state.active === 'unknown' ? '，查不到它的状态，可能正在运行' : '，正在运行'}。先 ${SYSTEMCTL_STOP}。`);
     }
     if (!flags['--move']) {
-      throw new CliError('已经装了 clo-qq 服务，它用的是另一个目录。数据（.runtime/、.env、config.json）按目录分开：升级时先从旧目录复制这三样，再在新目录运行 clo install --move。');
+      throw new CliError('已经装了 clo-qq 服务，它用的是另一个目录。数据按目录分开：升级时先在旧目录 clo move export --out <迁移包>，在这里 clo move import <迁移包>，再在这里运行 clo install --move。');
     }
     const missing = [['.runtime/clo/clo.db', ctx.paths.db], ['.env', ctx.paths.envFile], ['config.json', ctx.paths.configJson]].filter(([, p]) => !existsSync(p)).map(([n]) => n);
-    if (missing.length) throw new CliError(`--move 要先从旧目录复制数据，这里还没有：${missing.join('、')}。用 cp -a 复制后再试。`);
+    if (missing.length) throw new CliError(`--move 要先把旧目录的数据搬过来，这里还没有：${missing.join('、')}。用 clo move export / import 搬（.env 由你本人填），再试。`);
     // The old directory may run a bot of its own (clo start there is allowed while the unit is stopped): its PID file
     // and start lock are the ones to check, since the copied files here may predate it.
     const oldPaths = { pidFile: join(state.root, '.runtime', 'pids', 'gateway.json') };
@@ -286,6 +299,10 @@ export function installService(ctx, { flags = {} } = {}, deps) {
     const oldLock = deps.inspectStartLock({ ...ctx, paths: oldPaths }).state;
     if (['running', 'unknown'].includes(old.state) || oldLock === 'held') {
       throw new CliError(`旧目录 ${state.root} 里${oldLock === 'held' && !['running', 'unknown'].includes(old.state) ? '有一个启动正在进行' : old.state === 'unknown' ? `的可洛进程 ${old.record.pid} 查不到状态，可能还在运行` : `的可洛进程 ${old.record.pid} 正在运行`}。同一个 AppID 只能有一个消费者。先 cd ${state.root} && bin/clo stop，再在这里 clo install --move。`);
+    }
+    // The copy-by-hand upgrade is still accepted, but it leaves the old directory able to start again on its own.
+    if (!movedOutAtRoot(state.root).latched) {
+      ctx.out(`旧目录 ${state.root} 没有迁出锁，它在服务停着时仍能 clo start。建议以后用 clo move export / import 升级。`);
     }
   }
 

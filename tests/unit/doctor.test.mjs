@@ -1,7 +1,7 @@
 // Doctor: each check must fail on its own bad state, with the clean state as the control in the same run.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -362,6 +362,22 @@ test('doctor is read only: it creates no database, and writes nothing', async ()
   const report = doctor(r.root);
   assert.equal(existsSync(db), false);
   assert.ok(report.checks.some((c) => c.id === 'db_version' && c.ok));
+});
+
+test('moved_out: either copy of the moved-out lock fails doctor, with the bundle id; none passes (control); doctor creates no database for it', async () => {
+  const root = await prepared('moved');
+  const clean = doctor(root);
+  assert.equal(clean.checks.find((c) => c.id === 'moved_out').ok, true, 'control: no lock');
+  assert.equal(existsSync(join(root, '.runtime', 'clo', 'clo.db')), false);
+  const lock = JSON.stringify({ format: 1, kind: 'clo-moved-out', bundleId: '0123456789abcdef', exportedAt: '2026-12-01T00:00:00.000Z' });
+  writeFileSync(join(root, 'clo-moved-out.json'), lock);
+  const byFile = doctor(root);
+  assert.ok(failedIds(byFile).includes('moved_out'));
+  assert.match(byFile.checks.find((c) => c.id === 'moved_out').detail, /0123456789abcdef/);
+  assert.equal(existsSync(join(root, '.runtime', 'clo', 'clo.db')), false, 'still no database');
+  rmSync(join(root, 'clo-moved-out.json'));
+  withDb(root, (store) => store.setControl('moved_out', lock, 'test'));
+  assert.ok(failedIds(doctor(root)).includes('moved_out'), 'the db row alone');
 });
 
 test('the console doctor command exits non-zero on failure', async () => {

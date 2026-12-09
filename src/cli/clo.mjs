@@ -21,10 +21,12 @@ import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs'
 import { assertRuntimeSwitchAllowed, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, startRuntime, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
-import { foreignUnitRefusal, installService, ownUnitRefusal, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
+import { foreignUnitRefusal, installService, ownUnitRefusal, startHint, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
 import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind } from './status.mjs';
 import { IS_WINDOWS, isEntryPath } from './platform.mjs';
 import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
+import { INSTALL_REFUSED, LIVE_REFUSED, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
+import { assertNotMovedOut, cmdMove } from './move.mjs';
 
 const USAGE = `用法：clo <命令>
   apply                              按 config.json 重新生成运行配置
@@ -55,9 +57,12 @@ const USAGE = `用法：clo <命令>
   stop
   run [--supervised-by clo-qq.service]   服务器版：在前台运行可洛进程（systemd 用户服务用它）
   install [--start] [--move]         服务器版：安装 systemd 用户服务 clo-qq（不读 .env）
-  uninstall                          服务器版：用 systemctl --user 停止并删除 clo-qq 服务`;
+  uninstall                          服务器版：用 systemctl --user 停止并删除 clo-qq 服务
+  move export --out <目录>            把这里的状态导出成迁移包，并锁住这个目录（不带 .env）
+       import <包目录> [--again-from <目录>] [--stale-ok]   服务器版：把迁移包导入刚解包的发布目录
+       cancel <包编号> --confirm (--bundle <包目录> | --bundle-gone) [--stale-ok] | show | verify <包目录>`;
 
-const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move']);
+const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -171,7 +176,8 @@ const searchLiveHints = (provider) => {
 // keyName: the .env name of the active kind's Key. facts: what gatherLiveFacts found, for short codes only.
 // runtime: config.json's. The own runtime has no Gateway, so its Key hints name the bot process instead.
 // searchProvider: config.json's; a provider on an attested cap has its own wording for the search codes.
-function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}, runtime = 'openclaw', searchProvider = SEARCH_OFF) {
+// start: the command that starts the bot here (startHint), for the heartbeat code.
+function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}, runtime = 'openclaw', searchProvider = SEARCH_OFF, start = 'clo start') {
   const own = runtime === 'own';
   if (searchAttested(searchProvider)) {
     const hint = searchLiveHints(searchProvider)[code];
@@ -182,7 +188,7 @@ function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}
     return own ? '这次没有对账：可洛进程用的 Key 和 .env 对不上时不对账，先解决 gateway_key' : '这次没有对账：Gateway 用的 Key 和 .env 对不上时不对账，先解决 gateway_key';
   }
   if (code === 'gateway_key' && (own || keyName !== KEY_ENV.openrouter)) return `运行中的可洛进程还没有记录 .env 里这个 ${keyName}。刚启动的进程要先连接完成，等 clo status 显示已连接再试。如果已经连上，它用的就不是这个 Key：进程的环境在启动时固定，改过 .env 要先 clo stop 再 clo start`;
-  if (code === 'heartbeat' && own) return '可洛进程没有在运行，或还没收到过 READY（先在 dry-run 下 clo start）';
+  if (code === 'heartbeat' && own) return `可洛进程没有在运行，或还没收到过 READY（先在 dry-run 下 ${start}）`;
   // The checker's problems are short codes it made itself, never provider text.
   if (code === 'key_valid' && facts.providerRulesRecorded === false) return '没有检查：这个接口进入 live 的项目规则还没有记录，记录之前不把 Key 发给接口';
   if (code === 'key_valid' && facts.keyProblems?.length) return `${LIVE_HINTS.key_valid}（${facts.keyProblems.join('、')}）`;
@@ -362,6 +368,8 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
 }
 
 async function cmdModeLive(ctx) {
+  // A directory that moved out never goes live again: its state is somewhere else now.
+  assertNotMovedOut(ctx, (state) => movedOutMessage(state, { refused: LIVE_REFUSED }));
   const cfg = readConfig(ctx);
   if (cfg.mode === 'live' && readEffective(ctx)?.mode === 'live') {
     ctx.out('已经是 live。');
@@ -383,7 +391,7 @@ async function cmdModeLive(ctx) {
     ctx.out('拒绝进入 live，以下条件未满足：');
     const keyName = KEY_ENV[activeKindOf(cfg)] ?? KEY_ENV.openrouter;
     const hasKey = Boolean(parseEnvFile(ctx.paths.envFile)[keyName]);
-    for (const code of result.failed) ctx.out(`  ${code}：${liveHint(code, result.failed, hasKey, keyName, facts, runtimeOf(cfg), searchProviderOf(cfg))}`);
+    for (const code of result.failed) ctx.out(`  ${code}：${liveHint(code, result.failed, hasKey, keyName, facts, runtimeOf(cfg), searchProviderOf(cfg), startHint(ctx))}`);
     const hint = hasKey ? '' : renamedKeyHint(renamedEnvNames(ctx.paths.envFile), [keyName]);
     if (hint) ctx.out(hint);
     ctx.log('cli_mode_refused', { count: result.failed.length });
@@ -1254,7 +1262,7 @@ function cmdAck(ctx, { positional, flags }) {
     // A close the store could not take waits in this file, and the next start would read it as a latch.
     rmSync(closeFile(ctx), { force: true });
     if (code) ctx.log('cli_ack_terminal', { closeCode: code });
-    ctx.out(code ? `已解除关闭码 ${code} 的锁存。下次 clo start 会再连接；如果平台仍拒绝，还会锁存。` : '没有锁存的关闭码。');
+    ctx.out(code ? `已解除关闭码 ${code} 的锁存。下次 ${startHint(ctx)} 会再连接；如果平台仍拒绝，还会锁存。` : '没有锁存的关闭码。');
     return 0;
   }
   const cfg = readConfig(ctx);
@@ -1583,6 +1591,9 @@ function assertStartAllowed(ctx, cfg, secrets) {
 // A refusal that may clear on its own (a lookup that failed, a lease that cannot be read or is still fresh) is a
 // transientError; every other refusal is definitive. clo run turns the two into different exit codes.
 export function prepareStart(ctx) {
+  // First: a directory that moved out (clo move export) must not connect, whatever else holds. Definitive, so clo run
+  // exits 78 and systemd does not restart it.
+  assertNotMovedOut(ctx, movedOutMessage);
   const cfg = readConfig(ctx);
   assertTestModeWired(cfg, ctx.env);
   const runtime = runtimeOf(cfg);
@@ -1714,8 +1725,16 @@ function cmdStop(ctx) {
 const cmdRun = (ctx, args) => runForeground(ctx, args, { prepareStart, serviceRefusal, startOwn });
 
 // clo install / uninstall: the same checks against a running bot as clo start, then systemctl --user only.
-const cmdInstall = (ctx, args) => installService(ctx, args, { inspectGateway, inspectStartLock, untrackedBot, noRestart: NO_RESTART_EXITS });
+const cmdInstall = (ctx, args) => {
+  // A unit for a directory that moved out would only fail at every boot.
+  assertNotMovedOut(ctx, (state) => movedOutMessage(state, { refused: INSTALL_REFUSED }));
+  return installService(ctx, args, { inspectGateway, inspectStartLock, untrackedBot, noRestart: NO_RESTART_EXITS });
+};
 const cmdUninstall = (ctx, args) => uninstallService(ctx, args);
+
+// clo move: export works in both layouts, import only in a fresh server release. The checks against a running bot are
+// the ones clo start runs.
+const cmdMoveWith = (ctx, args) => cmdMove(ctx, args, { untrackedBot, systemdOwnsBot, serviceRefusal, apply, movedMessage: movedOutMessage });
 
 const COMMANDS = {
   apply: cmdApply,
@@ -1738,6 +1757,7 @@ const COMMANDS = {
   run: cmdRun,
   install: cmdInstall,
   uninstall: cmdUninstall,
+  move: cmdMoveWith,
 };
 
 // start.ps1 runs this with no console, so the text goes to a file it prints afterwards.
