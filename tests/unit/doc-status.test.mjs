@@ -1402,7 +1402,13 @@ test('the 2026-12-09 test-group run on Anthropic and perplexity-search is record
   const ops = facts.split('\n').find((l) => l.startsWith('| 可洛进程被停（测试机')) ?? '';
   for (const item of ['临时 systemd scope', '重启过两次', '`systemd-run --user --scope --unit=clo-qq-manual bash scripts/clo.sh start`', '经用户同意', '这里没有改代码']) assert.ok(ops.includes(item), `the stop row has ${item}`);
   // The cache item is open for the user, not silently settled.
-  assert.match(DECISIONS, /另外待定，要用户决定：直连 Anthropic 时搜索回合和不搜的回合不共用缓存[^\n]*还没有问用户/);
+  const OPEN_CACHE = /另外待定，要用户决定：直连 Anthropic 时搜索回合和不搜的回合不共用缓存/;
+  assert.doesNotMatch(DECISIONS, OPEN_CACHE, 'the cache item is no longer open');
+  assert.match('另外待定，要用户决定：直连 Anthropic 时搜索回合和不搜的回合不共用缓存', OPEN_CACHE, 'positive control: the pattern catches the open item');
+  const cacheRow = DECISIONS.split('\n').find((l) => l.startsWith('| 直连 Anthropic 上搜索回合和不搜的回合不共用缓存 |')) ?? '';
+  for (const item of ['**照旧接受，不改**', '“缓存差别照旧接受”', '4360，不搜的 4359', '4447 对 4446', '约 $0.022']) assert.ok(cacheRow.includes(item), `the cache row has ${item}`);
+  const capRow = DECISIONS.split('\n').find((l) => l.startsWith('| 核实到哪一步 | 先离线验证：单元测试核对新写法')) ?? '';
+  for (const item of ['2026-12-10 在测试群里看过一次（一次样本', '没有再说“查不了”', '没有明说“这次没查”', '用户看了认为合理', '日志里没有']) assert.ok(capRow.includes(item), `the capability row has ${item}`);
   // CLAUDE.md section 9: Q7 says it ran once in the test group; Q8 to Q10 stay not done; nothing says deployed.
   const CLAUDE = read('CLAUDE.md');
   const q7 = CLAUDE.split('\n').find((l) => l.startsWith('| Q7 |')) ?? '';
