@@ -1,0 +1,176 @@
+# Builds the server release and, for a version tag only, publishes it as a GitHub release. The assets keep the same
+# names in every release (clo-server.tar.gz, clo-server.tar.gz.sha256, clo-server-install.sh), so
+# https://github.com/<owner>/<repo>/releases/latest/download/<name> always gives the latest one.
+#
+# A push of a tag vX.Y.Z (optionally with a -suffix) runs the offline tests of the own runtime on that commit, builds
+# the assets, runs the smoke test, and only then publishes. A push to the working branch, a pull request that touches
+# what goes into a release, and a run by hand do the build and the smoke test and publish nothing, so the pipeline is
+# exercised before any tag exists.
+#
+# What a green run means: the offline tests passed (mock QQ, mock models), and in a debian:12 container the installer
+# verified and unpacked the tarball, npm ci installed the SDK, and bin/clo apply, doctor and status worked in dry-run
+# with no key (tests/smoke/server-release-smoke.sh says exactly what is covered). It does not mean the server version
+# ran on a real server: no systemd user service, no linger, no connection to QQ or to a model. It is not real QQ
+# acceptance, and the release notes say so. The release is not marked as a prerelease, because the latest/download URL
+# skips prereleases.
+#
+# No secret is used but the run's own token, and only the publish job can write (contents: write, to create the
+# release); everything else is read-only. The only action is actions/checkout at a full commit SHA. Nothing from the
+# event (the tag name, the repository name) is written into a script: it reaches the scripts through env and is checked
+# there. The publish job builds the assets again from the same commit and publishes only if they are byte-identical to
+# the ones the smoke test ran on (the build is deterministic), so no artifact passes between jobs.
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+    branches: [claude/elegant-ptolemy-hofhze]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release-server.sh
+      - scripts/setup.sh
+      - scripts/_env.sh
+      - server/**
+      - src/**
+      - persona/**
+      - policy/**
+      - tests/smoke/**
+      - config.example.json
+      - .env.example
+      - package.json
+      - package-lock.json
+      - versions.lock.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# With an explicit shell GitHub runs bash --noprofile --norc -eo pipefail; without one a failure inside a pipe is
+# hidden. Each multi-line script adds set -u, so a variable that was never set stops the step.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build and smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      tarball_sha256: ${{ steps.build.outputs.tarball_sha256 }}
+      installer_sha256: ${{ steps.build.outputs.installer_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The version is the tag, and only a tag gives one. The pattern is the release tool's VERSION_RE; the tag filter
+      # above is a glob and lets more through (v1.2.3.4, va.b.c), which stops here.
+      - name: Read and check the tag
+        id: tag
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          set -u
+          version=''
+          case "$REF" in
+            refs/tags/*)
+              version="${REF#refs/tags/}"
+              if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+                echo '::error::The tag is not a version like v1.2.3 or v1.2.3-rc.1. Nothing is built.'
+                exit 1
+              fi
+              ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install the private Node and the locked packages
+        run: bash scripts/setup.sh --runtime
+      # The gate for a tag: the same files as the own-linux job of tests.yml, unsharded, on this commit. Other runs
+      # skip it; tests.yml runs them for branches and pull requests.
+      - name: Run the offline tests (tag only)
+        if: steps.tag.outputs.version != ''
+        run: |
+          set -u
+          .runtime/node/bin/node tests/run-files.mjs tests/e2e-own tests/seam tests/unit
+          .runtime/node/bin/node tests/run-files.mjs --provider anthropic tests/e2e-own
+      # With a version the tool refuses a tree with uncommitted changes, so a release is always a commit.
+      - name: Build the release assets
+        id: build
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -u
+          if [ -n "$VERSION" ]; then
+            bash scripts/release-server.sh --out "$RUNNER_TEMP/assets" --assets "$REPO" --version "$VERSION"
+          else
+            bash scripts/release-server.sh --out "$RUNNER_TEMP/assets" --assets "$REPO"
+          fi
+          cd "$RUNNER_TEMP/assets"
+          sha256sum -c clo-server.tar.gz.sha256
+          tarball="$(sha256sum < clo-server.tar.gz)"
+          installer="$(sha256sum < clo-server-install.sh)"
+          echo "tarball_sha256=${tarball%% *}" >> "$GITHUB_OUTPUT"
+          echo "installer_sha256=${installer%% *}" >> "$GITHUB_OUTPUT"
+      # debian:12 by tag, with the private Node from the step above mounted in (not Debian's node package). The
+      # installer runs in --file mode, so the download from a release is not exercised here.
+      - name: Smoke test in a Debian 12 container
+        run: bash tests/smoke/server-release-smoke.sh "$RUNNER_TEMP/assets"
+
+  publish:
+    name: publish the GitHub release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the private Node and the SDK
+        run: bash scripts/setup.sh
+      - name: Build the assets again and compare them with the tested ones
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
+          WANT_TARBALL: ${{ needs.build.outputs.tarball_sha256 }}
+          WANT_INSTALLER: ${{ needs.build.outputs.installer_sha256 }}
+        run: |
+          set -u
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo '::error::No valid version came from the build job. Nothing is published.'
+            exit 1
+          fi
+          if ! [[ "$WANT_TARBALL" =~ ^[0-9a-f]{64}$ && "$WANT_INSTALLER" =~ ^[0-9a-f]{64}$ ]]; then
+            echo '::error::No sha256 of the tested assets came from the build job. Nothing is published.'
+            exit 1
+          fi
+          bash scripts/release-server.sh --out "$RUNNER_TEMP/assets" --assets "$REPO" --version "$VERSION"
+          cd "$RUNNER_TEMP/assets"
+          tarball="$(sha256sum < clo-server.tar.gz)"
+          installer="$(sha256sum < clo-server-install.sh)"
+          if [ "${tarball%% *}" != "$WANT_TARBALL" ] || [ "${installer%% *}" != "$WANT_INSTALLER" ]; then
+            echo '::error::The rebuilt assets differ from the ones the smoke test ran on. Nothing is published.'
+            exit 1
+          fi
+      # gh is preinstalled on the runner. An existing release for this tag stops the run: assets are never replaced.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -u
+          cd "$RUNNER_TEMP/assets"
+          if gh release view "$VERSION" --repo "$REPO" > /dev/null 2>&1; then
+            echo '::error::A release for this tag already exists. It is left as it is; delete it by hand first if it must be replaced.'
+            exit 1
+          fi
+          gh release create "$VERSION" --repo "$REPO" --verify-tag --title "clo-server $VERSION" --notes-file release-notes.md clo-server.tar.gz clo-server.tar.gz.sha256 clo-server-install.sh

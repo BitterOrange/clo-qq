@@ -45,7 +45,7 @@
 
 项目要求 Windows 和 PowerShell。项目用私有 Node（版本和校验值见 `versions.lock.json`），不改全局 Node 和 PATH，不为胶水代码增加 Python 依赖。不需要 Docker 或 WSL。
 
-例外是服务器版：Linux 服务器（Debian 12）上的 systemd 用户服务，用系统自己的 Node（`>=24.22.1 <25`），只有 own 运行时。这是用户定的，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。它只做了离线测试，没有在真实服务器上跑过。
+例外是服务器版：Linux 服务器（Debian 12）上的 systemd 用户服务，用系统自己的 Node（`>=24.22.1 <25`），只有 own 运行时。这是用户定的，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。它只做了离线测试，没有在真实服务器上跑过。用户 2026-12-11 说考虑把它发布到 GitHub Release（原话和做了什么见 `DECISIONS.md` 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”），按这句话做了发布流程和安装脚本，推不推第一个版本标签仍由用户决定；两样只做了离线测试，流程没有在 GitHub 上跑过，还没有发布过任何一版。
 
 动手前重新确认 OS/CPU 架构、私有 Node、端口占用（默认 18790）、已有进程与配置。不要假定上次看到的状态仍然成立。探测时不打印 `.env` 的值和原始 ID。
 
@@ -451,7 +451,9 @@ src/tools/                   # Q0、Q5 探测工具
 scripts/setup.ps1  start.ps1  stop.ps1  status.ps1  doctor.ps1  clo.ps1
 scripts/release-server.sh    # 服务器版的打包（只在 Linux 上）
 server/bin/clo               # 服务器版的启动脚本，发布后是 bin/clo
-tests/                       # 离线测试及回放样例
+server/install.sh            # 服务器版的安装和校验脚本，发布里叫 clo-server-install.sh
+.github/workflows/           # tests.yml 跑离线测试；release.yml 在推送版本标签时发布服务器版
+tests/                       # 离线测试及回放样例；tests/smoke/ 是发布前的容器检查
 docs/group-chat-design.md    # 实现合同
 docs/server-layout.md        # 服务器版的合同
 ```

@@ -10,7 +10,7 @@ import { dirname, join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
 import { MANIFEST_FILE } from '../../src/cli/doctor.mjs';
 import { SERVER_MARKER } from '../../src/cli/layout.mjs';
-import { buildRelease, checkPackageLock, importClosure, manifestText, NEVER_SHIPPED, ReleaseError, serverConfigTemplate, specifiersOf } from '../../src/tools/release-server.mjs';
+import { ASSET_INSTALLER, ASSET_NOTES, ASSET_TARBALL, buildRelease, checkPackageLock, GITHUB_REPO_RE, importClosure, main, manifestText, NEVER_SHIPPED, ReleaseError, serverConfigTemplate, specifiersOf, stampInstaller, VERSION_RE } from '../../src/tools/release-server.mjs';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
 import { NODE, ROOT } from './_cli-helper.mjs';
 
@@ -185,6 +185,94 @@ test('a dirty tree is marked; a file outside git is refused', { skip: LINUX_ONLY
   const noGit = join(base, 'nogit');
   mkdirSync(noGit);
   assert.throws(() => buildRelease({ repo: noGit, out: join(base, 'out-nogit'), env: toolEnv() }), /不是 git 仓库/);
+});
+
+test('--version names the directory and the marker, and refuses a dirty tree or a malformed version', { skip: LINUX_ONLY }, () => {
+  const version = 'v1.2.3-rc.1';
+  const out = join(base, 'out-version');
+  const v = buildRelease({ repo, out, version, env: toolEnv() });
+  assert.equal(v.name, `clo-server-${version}`);
+  assert.equal(v.tarball, join(out, `clo-server-${version}.tar.gz`));
+  assert.deepEqual(JSON.parse(readFileSync(join(v.dir, SERVER_MARKER), 'utf8')), { layout: 'server', version, commit: built.commit, dirty: false, engines: '>=24.22.1 <25' });
+  assert.equal(readFileSync(`${v.tarball}.sha256`, 'utf8'), `${sha(readFileSync(v.tarball))}  clo-server-${version}.tar.gz\n`);
+  const listing = spawnSync('tar', ['-tzf', v.tarball], { env: toolEnv(), encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  assert.ok(listing.length > 50 && listing.every((l) => l.startsWith(`clo-server-${version}/`)), 'one top-level directory, named after the version');
+  assert.deepEqual(v.files, built.files, 'the same files as a build with no version');
+  assert.equal(built.version, null, 'control: the first build had no version');
+  assert.equal(built.name, `clo-server-${built.commit.slice(0, 7)}`, 'and keeps the commit name');
+
+  for (const bad of ['', '1.2.3', 'v1.2', 'v1.2.3-', 'v1.2.3_x', 'v1.2.3/..', 'v1.2.3 x', 'V1.2.3', 'v1.2.3-rc/1']) {
+    assert.throws(() => buildRelease({ repo, out: join(base, 'out-badversion'), version: bad, env: toolEnv() }), /--version/, JSON.stringify(bad));
+    assert.equal(VERSION_RE.test(bad), false, bad);
+  }
+  for (const good of ['v0.0.1', 'v1.2.3', 'v10.20.30-rc.1']) assert.ok(VERSION_RE.test(good), good);
+  assert.equal(existsSync(join(base, 'out-badversion')), false, 'nothing was written');
+
+  const dirtyRepo = join(base, 'dirty-version');
+  cpSync(repo, dirtyRepo, { recursive: true });
+  writeFileSync(join(dirtyRepo, 'README.md'), `${readFileSync(join(dirtyRepo, 'README.md'), 'utf8')}\nlocal change\n`);
+  assert.throws(() => buildRelease({ repo: dirtyRepo, out: join(base, 'out-dirty-version'), version: 'v1.2.3', env: toolEnv() }), /未提交的改动/);
+  assert.equal(existsSync(join(base, 'out-dirty-version')), false, 'nothing was written');
+  const lines = [];
+  assert.equal(main(['--repo', dirtyRepo, '--out', join(base, 'out-dirty-version'), '--version', 'v1.2.3'], { out: () => {}, err: (l) => lines.push(l), env: toolEnv() }), 2);
+  assert.match(lines.join('\n'), /^不打包：.*未提交的改动/);
+  assert.equal(main(['--repo', dirtyRepo, '--version'], { out: () => {}, err: () => {}, env: toolEnv() }), 2, 'a flag with no value');
+  // Control: the same dirty tree builds when no version is asked for, marked as before.
+  assert.match(buildRelease({ repo: dirtyRepo, out: join(base, 'out-dirty-version'), env: toolEnv() }).name, /-dirty$/);
+});
+
+test('--assets writes the tarball, its .sha256, the installer and the notes under fixed names', { skip: LINUX_ONLY }, () => {
+  const out = join(base, 'out-assets');
+  const slug = 'example-owner/clo-qq';
+  const a = buildRelease({ repo, out, version: 'v1.2.3', assets: slug, env: toolEnv() });
+  assert.deepEqual(readdirSync(out).sort(), [ASSET_INSTALLER, 'clo-server-v1.2.3', ASSET_TARBALL, `${ASSET_TARBALL}.sha256`, ASSET_NOTES].sort());
+  assert.deepEqual([ASSET_TARBALL, ASSET_INSTALLER], ['clo-server.tar.gz', 'clo-server-install.sh'], 'the names server/install.sh and the workflow use');
+  // The checksum line names the asset, so sha256sum -c works next to it; a changed tarball fails it (control).
+  assert.equal(readFileSync(join(out, `${ASSET_TARBALL}.sha256`), 'utf8'), `${sha(readFileSync(a.tarball))}  ${ASSET_TARBALL}\n`);
+  const check = () => spawnSync('sha256sum', ['-c', `${ASSET_TARBALL}.sha256`], { cwd: out, env: toolEnv(), encoding: 'utf8' });
+  assert.equal(check().status, 0);
+  // The tarball is the one a build with the version alone gives: the asset name changes the file name only.
+  const plain = buildRelease({ repo, out: join(base, 'out-assets-plain'), version: 'v1.2.3', env: toolEnv() });
+  assert.equal(a.sha256, plain.sha256);
+  assert.equal(plain.installer, null);
+  assert.equal(existsSync(join(base, 'out-assets-plain', ASSET_INSTALLER)), false, 'control: no installer without --assets');
+
+  // The installer: the tracked file with its one repository line filled in, and not inside the tarball.
+  const tracked = readFileSync(join(repo, 'server', 'install.sh'), 'utf8');
+  const stamped = readFileSync(a.installer, 'utf8');
+  const changed = stamped.split('\n').filter((l, i) => l !== tracked.split('\n')[i]);
+  assert.deepEqual(changed, [`CLO_REPO_DEFAULT='${slug}'`]);
+  assert.equal(stamped.split('\n').length, tracked.split('\n').length);
+  assert.ok(!a.files.some((f) => /install\.sh$/.test(f)), 'not shipped in the tarball');
+  assert.throws(() => stampInstaller('#!/usr/bin/env bash\n', slug), /出现了 0 次/);
+  assert.throws(() => stampInstaller("CLO_REPO_DEFAULT=''\nCLO_REPO_DEFAULT=''\n", slug), /出现了 2 次/);
+  for (const bad of ['owner', 'a b/c', 'owner/repo/x', '../x', "o/r'; x", '-o/r', 'o/r$(x)', '']) {
+    assert.equal(GITHUB_REPO_RE.test(bad), false, bad);
+    assert.throws(() => buildRelease({ repo, out: join(base, 'out-badslug'), assets: bad, env: toolEnv() }), /owner\/name/, bad);
+  }
+  assert.equal(existsSync(join(base, 'out-badslug')), false);
+
+  // The notes: version, commit, checksum, the install line, and the status.
+  const notes = readFileSync(a.notes, 'utf8');
+  for (const part of ['v1.2.3', a.commit, a.sha256, `curl -fsSLO https://github.com/${slug}/releases/latest/download/${ASSET_INSTALLER} && bash ${ASSET_INSTALLER}`, '服务器版没有在真实服务器上跑过', 'CI 通过不是真实 QQ 验收', '没有 systemd 用户服务', '不说明是谁构建的']) {
+    assert.ok(notes.includes(part), part);
+  }
+  assert.doesNotMatch(notes, /已完成部署|已观察|\|\s*(bash|sh)\b/);
+  assert.match('curl https://x | bash', /\|\s*(bash|sh)\b/, 'positive control: a download piped to a shell would be caught');
+
+  // Without a version: the same fixed names, the commit in the directory name, and no notes.
+  const dev = buildRelease({ repo, out: join(base, 'out-assets-dev'), assets: slug, env: toolEnv() });
+  assert.equal(dev.name, built.name);
+  assert.equal(dev.notes, null);
+  assert.deepEqual(readdirSync(join(base, 'out-assets-dev')).sort(), [ASSET_INSTALLER, built.name, ASSET_TARBALL, `${ASSET_TARBALL}.sha256`].sort());
+  assert.equal(dev.sha256, built.sha256);
+
+  // An existing asset is never replaced.
+  rmSync(a.dir, { recursive: true });
+  assert.throws(() => buildRelease({ repo, out, version: 'v1.2.3', assets: slug, env: toolEnv() }), /已经存在/);
+  assert.equal(check().status, 0, 'the earlier assets are left as they were');
+  writeFileSync(a.tarball, 'changed');
+  assert.notEqual(check().status, 0, 'control: a changed tarball fails sha256sum -c');
 });
 
 test('a symlink never ships: a committed link, a tracked file turned into a link, and a linked module are refused', { skip: LINUX_ONLY }, () => {

@@ -1,5 +1,6 @@
-# Offline tests on every push to master or to the working branch, on every pull request and by hand. Nothing is
-# deployed, released or published: the bot runs on the owner's own machine, so the only output is the verdict. No
+# Offline tests on every push to master or to the working branch, on every pull request and by hand. This workflow
+# deploys, releases and publishes nothing; its only output is the verdict. (The server release is published by
+# release.yml, on a version tag only; nothing is deployed anywhere.) No
 # secret is used: the tests run on mock QQ and mock models, and tests/run-files.mjs gives each test file an environment
 # built from an allowlist. Setup reaches nodejs.org (the private Node, checked against versions.lock.json) and the npm
 # registry (npm ci from the lockfiles); the tests themselves refuse any connection that is not loopback.

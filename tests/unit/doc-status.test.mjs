@@ -9,6 +9,7 @@ import { buildPlan } from '../../src/tools/q5-probe.mjs';
 import { buildPlan as buildAnthropicPlan, buildPlan2 as buildAnthropicPlan2, PLAN2_CAP_MICROS } from '../../src/tools/q5-anthropic.mjs';
 import { NO_RESTART_EXITS } from '../../src/cli/run.mjs';
 import { UNIT_NAME } from '../../src/cli/service.mjs';
+import { ASSET_INSTALLER, ASSET_TARBALL, VERSION_RE } from '../../src/tools/release-server.mjs';
 import { KEY_ENV, PROBE_KEY_ENV, providerRulesRecorded } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { makeRoot, ROOT } from './_cli-helper.mjs';
 
@@ -1340,6 +1341,77 @@ test('the server version is described as offline only, with the user steps, and 
   for (const name of PUBLIC_DOCS) assertGone(read(name), ran, name);
   // CLAUDE.md names the phrase only to forbid it.
   assertGone(read('CLAUDE.md'), ran.slice(1), 'CLAUDE.md');
+});
+
+// Publishing the server version to GitHub Releases (the user's decision of 2026-12-11). The docs give the install flow
+// with the asset names the tool writes, say what the checksum does not show, and say that nothing has been published.
+test('the release pipeline and the installer are described as built offline, with no release published yet', () => {
+  const DECISIONS = DECISIONS_TEXT();
+  const LAYOUT = read('docs/server-layout.md');
+  const section = sectionOf(README, '#### 在 Linux 服务器上运行（服务器版，只做了离线测试）', '### 2. 填 `.env`');
+  const flow = sectionOf(README, '##### 从 GitHub Release 安装（发布流程写好了，还没有发布过任何一版）', '##### 详细步骤（也是自己打包的办法）');
+  assert.ok(flow.length > 0 && section.includes(flow), 'positive control: the install flow is inside the server section');
+  // The asset names are the tool's, under the latest-download address of this repository.
+  assert.equal(ASSET_TARBALL, 'clo-server.tar.gz');
+  assert.equal(ASSET_INSTALLER, 'clo-server-install.sh');
+  const base = 'https://github.com/BitterOrange/clo-qq/releases/latest/download/';
+  for (const asset of [ASSET_INSTALLER, ASSET_TARBALL, `${ASSET_TARBALL}.sha256`]) {
+    assert.ok(flow.includes(`curl -fsSLO ${base}${asset}\n`), `README downloads ${asset} by its fixed name`);
+    assert.ok(LAYOUT.includes(`| \`${asset}\` |`), `the contract lists ${asset}`);
+  }
+  // Every command of the flow stands alone in a bash block; none pipes a download into a shell.
+  const blocks = [...flow.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1].trim());
+  assert.ok(blocks.length >= 23, 'positive control: the flow has its commands in bash blocks');
+  // No block needs editing before it runs: a <placeholder> would be read by bash as a redirection. The linger line is
+  // the one exception, and the text next to it says to replace the name.
+  assert.deepEqual(blocks.filter((b) => /<[^>]*>/.test(b)), ['sudo loginctl enable-linger <用户>']);
+  // The Node the flow installs is the locked Linux version, and the flow says this route was not tried on a server.
+  assert.equal(JSON.parse(read('versions.lock.json')).nodeLinuxX64.version, '24.22.2');
+  assert.ok(flow.includes('**这条路没有在真实服务器上试过**') && flow.includes('Debian 12 自带的 `nodejs` 包是 18.x'));
+  for (const b of blocks) assert.ok(!b.includes('\n'), `one command per block: ${b}`);
+  for (const cmd of ['command -v curl tar sha256sum', 'curl -fsSLO https://nodejs.org/dist/v24.22.2/node-v24.22.2-linux-x64.tar.gz', 'curl -fsSLO https://nodejs.org/dist/v24.22.2/SHASUMS256.txt', 'sha256sum -c --ignore-missing SHASUMS256.txt', 'tar -xzf node-v24.22.2-linux-x64.tar.gz -C ~/opt',
+    'export PATH="$HOME/opt/node-v24.22.2-linux-x64/bin:$PATH"', 'cd clo-server-v*/', 'node --version', 'bash clo-server-install.sh', `sha256sum -c ${ASSET_TARBALL}.sha256`, `tar -xzf ${ASSET_TARBALL}`, 'sha256sum -c --quiet MANIFEST.sha256', 'cp -n .env.example .env && chmod 600 .env', 'npm ci --omit=dev --ignore-scripts', 'bin/clo apply', 'bin/clo doctor', 'bin/clo install --start', 'sudo loginctl enable-linger <用户>', 'bin/clo status']) {
+    assert.ok(blocks.includes(cmd), `the flow has ${cmd}`);
+  }
+  const piped = /(curl|wget)[^\n]*\|\s*(sudo\s+)?(ba)?sh\b/;
+  assert.match('curl -fsSL https://example.com/x.sh | bash', piped, 'positive control: the pattern sees a piped install');
+  for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['DECISIONS', DECISIONS], ['server-layout', LAYOUT]]) assert.doesNotMatch(text, piped, `${name} never pipes a download into a shell`);
+  // What is and is not claimed.
+  for (const item of ['**现在还没有任何发布。**', '返回 404', '`>=24.22.1 <25`', '**不说明是谁构建的**', '没有签名', '**CI 通过只是离线的。**', '不是真实 QQ 验收', '**升级不是自动的。**', '`release.yml` 没有在 GitHub Actions 上跑过', '不要把这些值贴到聊天里，也不要写进命令行']) {
+    assert.ok(flow.includes(item), `the flow says ${item}`);
+  }
+  assert.match(README.slice(0, 3500), /\*\*服务器版（只做了离线测试）：\*\*[^\n]*\*\*还没有发布过任何一版\*\*/, 'the status part says no release exists');
+  const published = ['已经发布', '已发布到', '第一个发布已经', 'the first release was', 'releases so far'];
+  assert.throws(() => assertGone(`${flow}\n第一个发布已经可以下载。`, published, 'planted'), /still says/, 'positive control');
+  for (const [name, text] of [['README', section], ['server-layout', LAYOUT]]) assertGone(text, published, name);
+  // The installer's exit codes are the same in its header, the contract and the README.
+  const installer = read('server/install.sh');
+  const codes = [...installer.matchAll(/^#   (\d)  /gm)].map((m) => Number(m[1]));
+  assert.deepEqual(codes, [0, 1, 2, 3, 4, 5], 'positive control: the header lists the exit codes');
+  for (const c of codes) assert.ok(LAYOUT.includes(`\`${c}\` `), `the contract names exit ${c}`);
+  assert.ok(flow.includes('退出码：0 做完，1 在解开之前拒绝，2 用法不对，3 下载失败，4 核对没通过（目录下不留东西），5 `npm ci` 失败'));
+  // The version pattern in the docs is the tool's.
+  const pattern = VERSION_RE.source;
+  assert.ok(installer.includes(`VERSION_RE='${pattern}'`), 'positive control: the installer holds the same pattern');
+  assert.ok(LAYOUT.includes(`\`${pattern}\``) && DECISIONS.includes(`\`${pattern}\``), 'the contract and DECISIONS give the pattern');
+  // DECISIONS: the user's decision apart from the developer's choices, and the status of the pipeline.
+  const decided = sectionOf(DECISIONS, '## 用户定的（2026-12-11，服务器版发布到 GitHub Release）', '## 开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）');
+  for (const item of ['GitHub Release', 'GitHub Actions', 'README', '自动校验']) assert.ok(decided.includes(item), `the decision has ${item}`);
+  const chosen = sectionOf(DECISIONS, '## 开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）', '## 待定（决策点 D）');
+  for (const item of ['**用户还没有逐条确认**', '不标成预发布', '拒绝 root', '没有签名', '`contents: write`', '发布流程从来没有产生过一个真实的发布', '没有推送过标签', '**服务器版仍然没有在真实服务器上跑过**']) {
+    assert.ok(chosen.includes(item), `the choices have ${item}`);
+  }
+  // The contract and DEPLOYMENT say the same about the pipeline, and CLAUDE.md lists the new files.
+  assert.ok(LAYOUT.includes('**No release has been published, the workflow has not run on GitHub Actions, and no tag has been pushed**'));
+  assert.ok(LAYOUT.includes('It is not real QQ acceptance.') && LAYOUT.includes('it does not show who built it'));
+  assert.match(DEPLOYMENT, /\| 发布流程（`\.github\/workflows\/release\.yml`） \| \*\*没有在 GitHub Actions 上跑过，没有推送过标签，没有发布过任何一版。\*\*/);
+  const taskBook = read('CLAUDE.md');
+  for (const item of ['server/install.sh', 'release.yml', 'tests/smoke/']) assert.ok(taskBook.includes(item), `CLAUDE.md lists ${item}`);
+  for (const f of ['server/install.sh', '.github/workflows/release.yml', 'tests/smoke/server-release-smoke.sh']) assert.ok(existsSync(join(ROOT, f)), `${f} exists`);
+  // tests.yml still says what it does not do, now about itself only.
+  const testsYml = read('.github/workflows/tests.yml');
+  assert.ok(testsYml.includes('This workflow\n# deploys, releases and publishes nothing') && testsYml.includes('release.yml'));
+  assert.doesNotMatch(testsYml, /Nothing is\n# deployed, released or published/);
 });
 
 test('probe plan 2 is described as run once, one sample, with the bound its plan prints and what it did not measure', () => {

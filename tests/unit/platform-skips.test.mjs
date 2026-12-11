@@ -50,7 +50,8 @@ function skipsIn(text) {
 //   refuses for Node's env proxy.
 // - LINUX_ONLY: everywhere but Linux. The test reads /proc, or runs a .sh through bash (the Linux install and the
 //   console wrappers, whose start and stop look processes up in /proc), or is the server layout's clo run and launcher,
-//   which are Linux only, or the server release, clo install and clo move into a built release, Linux only too.
+//   which are Linux only, or the server release, its installer (server/install.sh), clo install and clo move into a
+//   built release, Linux only too.
 // - t.skip(...): at run time, only when the machine cannot show the case (the reason is the text).
 // - OPENROUTER_ONLY, ANTHROPIC_ONLY, PROVIDER: by the provider the run was started for, on every platform.
 // - existsSync(...), seam: only while a file the test needs is not on disk.
@@ -114,9 +115,23 @@ const INVENTORY = [
   ['tests/unit/release-server.test.mjs', 'two builds of one commit give the same tarball; an existing target is refused', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'an untracked or ignored file in persona/ or policy/ stops the build; a clean tree builds', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'a dirty tree is marked; a file outside git is refused', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', '--version names the directory and the marker, and refuses a dirty tree or a malformed version', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', '--assets writes the tarball, its .sha256, the installer and the notes under fixed names', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'a symlink never ships: a committed link, a tracked file turned into a link, and a linked module are refused', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'no shipped file reads a file the release lacks, outside the paths the server layout skips', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'the built console runs in the server layout and refuses openclaw, with and without the marker', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', '--file: verifies, unpacks, runs npm ci in the directory and prints the steps; no .env, no start', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'a wrong, missing or malformed checksum file stops with 4 before anything is unpacked', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'a changed file, an extra file or a bad manifest inside the tarball stops with 4, and nothing is installed', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'a hostile tarball is refused from its listing: absolute path, .., two top-level names, a link, a wrong name, an odd character', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'a tarball with a directory its owner cannot write is still refused with 4 and removed; a release with such a directory installs writable', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'run by sh instead of bash it says so in one line and stops with 2', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'run by sh instead of bash it says so in one line and stops with 2', "t.skip('no dash on this machine')"],
+  ['tests/unit/server-install.test.mjs', 'an existing target, a bad --dir and root are refused with 1, and what was there stays', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'Node outside >=24.22.1 <25, no Node, no npm or a missing tool: 1 before any download; CLO_NODE wins over PATH', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'wrong usage is 2: a malformed --version or --repo, --file with --version, an unknown argument, no repository to download from', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'download mode asks GitHub for the two assets of the latest release or of a tag, https only, and verifies them the same way', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', '--verify-only needs no Node, unpacks nothing into the folder and cleans its work folder; a failed npm ci is 5 with the directory in place', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'install writes the unit, reloads and enables it, prints the linger step and never runs sudo', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'a re-run changes nothing; --start adds a start; a changed unit while active gets the restart hint and no restart', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'another unit file is never touched; a clo-qq.service clo install did not write is refused and left as it is', 'LINUX_ONLY'],
@@ -188,11 +203,11 @@ test('every skip in tests/ is in the inventory, with its test and its condition'
 test('the platform skips are the ones counted: seven PowerShell wrapper tests, the /proc tests, nine bash script tests and the server layout tests', () => {
   const count = (when) => INVENTORY.filter((r) => r[2] === when).length;
   assert.equal(count('WINDOWS_ONLY'), 7);
-  // 14 earlier, plus 14 for clo run (cli-run), 5 for the server launcher (server-launcher), 10 for the release
-  // (release-server: GNU tar, file modes and symlinks), 7 for clo install (service-install: systemd user units) and 1
-  // for the unit lifetime warning (lifecycle-own: the cgroup reader is Linux only), and 1 for clo move into a built
-  // release (move-release-e2e).
-  assert.equal(count('LINUX_ONLY'), 52);
+  // 14 earlier, plus 14 for clo run (cli-run), 5 for the server launcher (server-launcher), 12 for the release
+  // (release-server: GNU tar, file modes and symlinks), 11 for its installer (server-install: bash and GNU tar), 7 for
+  // clo install (service-install: systemd user units) and 1 for the unit lifetime warning (lifecycle-own: the cgroup
+  // reader is Linux only), and 1 for clo move into a built release (move-release-e2e).
+  assert.equal(count('LINUX_ONLY'), 65);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

@@ -1,6 +1,6 @@
 # Server layout (own runtime, system Node, systemd user unit)
 
-Status: **built and tested offline only, plus one container trial (2026-12-09, below in §10). It has not run on a real server.** No unit was installed on a real Debian 12 host, `npm ci --omit=dev --ignore-scripts` ran only in a Debian 12 container, and every systemd behaviour below that is marked *from docs* was read in systemd's documentation or source and not tried. The offline tests use a temp HOME and stub `systemctl`, `loginctl`, `timedatectl` and `node`.
+Status: **built and tested offline only, plus one container trial (2026-12-09, below in §10). It has not run on a real server.** The release pipeline and the installer (§3a) are offline-tested too; no release has been published. No unit was installed on a real Debian 12 host, `npm ci --omit=dev --ignore-scripts` ran only in a Debian 12 container, and every systemd behaviour below that is marked *from docs* was read in systemd's documentation or source and not tried. The offline tests use a temp HOME and stub `systemctl`, `loginctl`, `timedatectl` and `node`.
 
 The user's decisions are in `DECISIONS.md` under 用户定的（2026-12-03，服务器版）; the choices made while building it are under 开发时定的，用户还没有确认（2026-12-03，服务器版）. The Chinese steps for the user are in `README.md` and `DEPLOYMENT.md`.
 
@@ -23,7 +23,71 @@ The user's decisions are in `DECISIONS.md` under 用户定的（2026-12-03，服
 - Contents: the import closure of `src/cli/clo.mjs` and `src/bot/main.mjs` (computed at build time; the only external package is `@tencent-connect/qqbot-nodejs`, and no shipped file may import `openclaw`), `persona/`, `policy/`, `config.example.json` (its one `"runtime": "openclaw"` rewritten to `"own"`), `.env.example`, `package.json`, `package-lock.json`, `versions.lock.json`, `LICENSE`, `README.md`, `bin/clo` (from `server/bin/clo`), the generated `clo-server.json` and `MANIFEST.sha256` (`sha256sum -c` format, every file but itself).
 - Never shipped: `tests/`, `docs/`, `scripts/`, `runtime-lock/`, `src/tools/`, the OpenClaw plugin entry and the OpenClaw-only channel files, `CLAUDE.md`, `DECISIONS.md`, `DEPLOYMENT.md`, `.env`, `config.json`, `.runtime/`, `captures/`, the ignored private notes folder, `node_modules/`, `dist/`.
 - Output: `dist/clo-server-<commit7>[-dirty]/`, `<name>.tar.gz` (deterministic: sorted, root owner, the commit's time) and `<name>.tar.gz.sha256`. An existing target is refused.
+- `--version <tag>` (pattern `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`, exported as `VERSION_RE`): the directory is `clo-server-<tag>`, `clo-server.json` gains `"version"` (before `commit`), and a tree with uncommitted changes to tracked files is refused, so a named release is always a commit. Without it nothing changes. Nothing reads `version` at run time: `layoutOf` only tests that the marker exists, and `clo move` reads `commit`.
+- `--assets <owner/name>` writes the GitHub release assets (§3a) instead of `<name>.tar.gz`. The tarball bytes are the same with and without it. Neither option makes a request or uploads anything.
 - `package-lock.json` holds only the SDK and `ws`. The user runs `npm ci --omit=dev --ignore-scripts`; neither package needs install scripts. npm only warns on an engines mismatch; the launcher and the JS gate are the real check.
+
+## 3a. Release pipeline and installer (`.github/workflows/release.yml`, `server/install.sh`)
+
+The user's decision is in `DECISIONS.md` under 用户定的（2026-12-11，服务器版发布到 GitHub Release）; the choices below are under 开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）. **No release has been published, the workflow has not run on GitHub Actions, and no tag has been pushed** (§10).
+
+### Assets
+
+`release-server --assets <owner/name>` writes, into `--out`, files whose names do not change between releases, so `https://github.com/<owner>/<name>/releases/latest/download/<asset>` always gives the latest release:
+
+| File | What it is |
+|---|---|
+| `clo-server.tar.gz` | The tarball of §3. Its one top-level directory is still `clo-server-<tag>` (or `clo-server-<commit7>[-dirty]` without `--version`) |
+| `clo-server.tar.gz.sha256` | One line, `<sha256>  clo-server.tar.gz`, so `sha256sum -c` works next to the tarball |
+| `clo-server-install.sh` | `server/install.sh` with its one `CLO_REPO_DEFAULT=''` line replaced by `CLO_REPO_DEFAULT='<owner/name>'`. The line must occur exactly once, and `<owner/name>` must match `^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`. The installer is tracked, is not inside the tarball (`server/` is never shipped), and has no checksum of its own |
+| `release-notes.md` | Only with `--version`. Chinese: version, commit, the tarball's sha256, the status paragraph, the install line. It is the release body, not an uploaded asset |
+
+### Workflow
+
+- Triggers: a push of a tag matching the glob `v*.*.*`; a push to the working branch `claude/elegant-ptolemy-hofhze`; a pull request touching the release inputs (the `paths` list in the file); `workflow_dispatch`. Only a tag push publishes.
+- Shell: `defaults.run.shell: bash`, so GitHub runs each script with `bash --noprofile --norc -eo pipefail`; every multi-line script starts with `set -u`. The `.sh` files they call set `-euo pipefail` themselves.
+- Job `build` (`contents: read`): reads `github.ref` through `env`, and for a tag ref checks it against the version pattern (the glob lets `va.b.c` or a tag with a fourth number through; they stop here); `scripts/setup.sh --runtime`; **for a tag only**, the offline tests of the own runtime (`tests/e2e-own tests/seam tests/unit`, then `tests/e2e-own` again with `--provider anthropic`, unsharded); `scripts/release-server.sh --assets <repository> [--version <tag>]`; `sha256sum -c`; the smoke test. Its outputs are the version and the sha256 of the tarball and of the installer.
+- Job `publish` (`needs: build`, the only job with `contents: write`, runs only when `github.event_name == 'push'` and the ref starts with `refs/tags/v`): checks the version again and that the two sha256 values it was handed are 64 hex digits, builds the assets again from the same commit, and stops unless the tarball and the installer have the sha256 the build job reported. No artifact passes between the jobs; this relies on the build being deterministic. Then `gh release view` — an existing release for the tag fails the run, and assets are never replaced — and `gh release create <tag> --verify-tag --title "clo-server <tag>" --notes-file release-notes.md` with the three assets.
+- No secret but the run's own token (`GH_TOKEN: github.token`, in the last step only). The only action is `actions/checkout` at the same full commit SHA as `tests.yml`, with `persist-credentials: false`. No event text is written into a `run:` script; it arrives through `env:`.
+- The release is never marked as a prerelease, also for a `-suffix` tag: `releases/latest/download` skips prereleases. The notes carry the status instead. A `-suffix` tag therefore becomes what the latest URL serves.
+- The publish job does not check which branch the tag's commit is on.
+
+### Installer (`server/install.sh`, asset `clo-server-install.sh`)
+
+```text
+bash clo-server-install.sh [--version vX.Y.Z] [--dir <parent>] [--repo <owner/name>]
+bash clo-server-install.sh --file <tarball> [--sha256-file <file>] [--dir <parent>]
+... --verify-only
+```
+
+- Bash, `set -euo pipefail`, `umask 077`. Run by `sh` instead (dash on Debian) it prints one line, `请用 bash 运行：bash clo-server-install.sh`, and exits 2 before anything else. Needs `tar`, `sha256sum`, `find`, `sed`, `mktemp`, `chmod`, and `curl` for a download. No `wget` fallback. Messages are Chinese (UTF-8).
+- Without `--file` it downloads `clo-server.tar.gz` and `clo-server.tar.gz.sha256` from `https://github.com/<repo>/releases/latest/download/` or, with `--version`, `.../releases/download/<tag>/`, with `curl -q`, https only (redirects included). `<repo>` is `--repo`, else the stamped `CLO_REPO_DEFAULT`; the tracked file has none, so a download from it needs `--repo`. The two downloads are separate requests: a release published between them gives a checksum mismatch (exit 4; run it again).
+- With `--file` no request is made before npm. The checksum file is `<tarball>.sha256` unless `--sha256-file` names another; without one nothing is installed.
+- It drops the proxy variables and `NODE_OPTIONS` that `bin/clo` drops, so curl and npm connect directly. The list does not include the lowercase `npm_config_proxy` / `npm_config_https_proxy`.
+- Order of work, and of the checks:
+  1. Arguments (exit 2). `--version` must match the version pattern; `--file` excludes `--version`; `--sha256-file` needs `--file`.
+  2. Not root (`id -u`), exit 1.
+  3. The tools above, exit 1.
+  4. Unless `--verify-only`: Node (`CLO_NODE`, else `node` on PATH) reports a version within `>=24.22.1 <25`, and npm exists (next to that Node first, else on PATH). A relative `CLO_NODE` is made absolute here, because npm runs after a `cd` into the release directory. Exit 1. This is before any download.
+  5. Unless `--verify-only`: `--dir` (default `.`) exists, is writable, and its resolved path holds only `[A-Za-z0-9._@+/-]`; with `--version`, `<dir>/clo-server-<tag>` does not exist. Exit 1.
+  6. Download (exit 3), or the files exist.
+  7. The checksum file is one line `<64 hex>  <name>`; `<name>` is `clo-server.tar.gz` for a download and the tarball's own file name with `--file` (not compared when `--sha256-file` names the checksum file, for a tarball renamed after the download); and the tarball's sha256 equals it. Exit 4.
+  8. The listing, before anything is unpacked: only plain files and directories (a symlink or other member type is refused); every member name within `[A-Za-z0-9._@+/-]`; no absolute path, `..`, `.` or doubled slash; exactly one top-level name, matching `clo-server-*`, and equal to `clo-server-<tag>` when `--version` was given. Exit 4.
+  9. Unless `--verify-only`: `<dir>/<top>` does not exist. Exit 1.
+  10. Unpacked in a work folder (inside `--dir`, or under the temp directory with `--verify-only`; removed on exit): `MANIFEST.sha256`, `clo-server.json` and `bin/clo` exist; the manifest lists exactly the files present (plus itself); the only directories are the ones those files sit in (an empty or extra directory is refused); `sha256sum -c` passes. Exit 4. `--verify-only` stops here with 0. After unpacking, and again before the work folder is removed, the owner is given read, write and search rights on everything in it (`chmod -R u+rwX`), so a tarball that stores a directory without owner write can still be removed, and a refusal still exits 4 with nothing left.
+  11. `mv` into `<dir>/<top>`.
+  12. `npm ci --omit=dev --ignore-scripts` in it. Exit 5 on failure; the directory stays, verified, and npm can be run again.
+  13. It prints the remaining steps (`.env`, `config.json`, `bin/clo apply`, `doctor`, `install`, linger, or `bin/clo move import`).
+- Exit codes: `0` done, or every check passed with `--verify-only`; `1` refused before anything was unpacked into `--dir`; `2` usage; `3` a download failed; `4` a check failed, nothing left in `--dir`; `5` `npm ci` failed, directory in place.
+- It never runs as root, never runs sudo, changes no system setting, does not install Node, does not create `.env` or `config.json`, does not read, print or write a key, does not start the bot and does not install the unit. It never touches an existing release directory: an upgrade is a new directory plus `clo move` (§9, §9a). Nothing updates by itself.
+- **What the checks show.** The `.sha256` file is in the same release as the tarball and the manifest is inside the tarball. A pass shows the download is intact and complete; it does not show who built it. A tarball forged together with its own checksum file passes (a test shows this). There is no signature and no build attestation; trust in a release is trust in the GitHub repository and its workflow.
+
+### Smoke test (`tests/smoke/server-release-smoke.sh <assets dir>`)
+
+Run by the `build` job on every trigger. It starts `debian:12` (by tag, not by digest) with `docker run`, as the runner's uid (uid 1000 when the host user is root), with the assets and the private Node of `scripts/setup.sh` mounted read-only and that Node first on PATH. `--no-container` runs the same steps on the host; `--node-dir` names another Node.
+
+- A pass shows, on Debian 12 userland as a normal user with only the three assets: `sha256sum -c` works next to the assets; `--verify-only` leaves nothing behind; a wrong checksum exits 4 and leaves nothing; `--file` verifies, unpacks and runs `npm ci` from the npm registry (the SDK and `ws` are there); no `.env` or `config.json` was created; `MANIFEST.sha256` still passes after `npm ci`; a second install into the same folder exits 1; on a copy of the dry-run template, with no `.env` and no key, `bin/clo apply`, `bin/clo doctor --json` (ok, layout `server`, runtime `own`, no failed error check, and `config_valid`, `server_runtime`, `node_engines`, `lock_versions`, `release_manifest` passing) and `bin/clo status` work. `doctor` exits 0 with failed checks too, so the JSON report is read.
+- It does not show: the installer's download mode against a real release; Debian's own Node package or a Node the user installed; a systemd user service (`clo install`, `clo run` under systemd, linger, start at boot); any connection to QQ or to a model; live mode; a real server. It is not real QQ acceptance.
 
 ## 4. Launcher (`bin/clo`)
 
@@ -152,6 +216,8 @@ Built and tested offline only (`tests/unit/cli-move.test.mjs`, `move-bundle.test
 
 ## 10. Not verified
 
+- The release pipeline (§3a): the workflow has never run on GitHub Actions, no tag has been pushed and no release exists. Unverified there: `gh release create --verify-tag` with the run token, the rebuild in `publish` matching the `build` job's sha256 on a second runner, the pull of `debian:12` on the runner, and that a tag push is not held back by the `pull_request` paths filter. The installer's download mode has only met a stub `curl` in the offline tests, never a real release.
+- What did run for §3a, in the development container only (2026-12-11, once each): a versioned build with assets in a scratch clone; the installer in `--file` mode as an unprivileged user with the private Node 24.22.2 and a real `npm ci`; the smoke steps with `--no-container`; the smoke steps inside a Debian 12 container started by a hand-written `docker run` (image from a registry mirror, host network, that environment's npm proxy and CA added). The smoke script's own `docker run` stopped at `npm ci` there, on that environment's TLS interception, so the exact command the workflow uses has not passed end to end.
 - From docs or source, not tried on Debian 12 (systemd 252): user units cannot order on `time-sync.target` or `network-online.target`; `RestartPreventExitStatus`, `StartLimit*` in `[Unit]`, `KillMode=mixed`, `NoNewPrivileges` and `UMask` in a user manager; `timedatectl` with chrony; `loginctl show-user` without sudo.
 - `npm ci --omit=dev --ignore-scripts` on the server. The `node:sqlite` ExperimentalWarning the bot child may print to `gateway.log`. The bot child's PATH becomes the Node's directory (for example `/usr/bin`).
 - The residual lease race above, and the stop budget.

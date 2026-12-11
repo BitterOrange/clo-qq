@@ -16,7 +16,7 @@
 
 **过渡期：两套运行时。** 用户已决定去掉 OpenClaw，之后的实现和测试都优先用项目自己的运行时（配置项 `runtime: "own"`）。配置的默认值仍是 `openclaw`。2026-11-17 在用户的 Ubuntu 机器上，own 运行时在测试群里走过了 Q3、Q4、Q6、Q7，Q5 探测工具又跑了一次（不接 QQ，不算 own 的 Q5 阶段；每种情况只看了一两条消息，见 `DECISIONS.md`）；更早的 Windows 上的真实记录是在 OpenClaw 上得到的。这份 README 写的都是 openclaw 路线，另有说明的除外。怎么切换、怎么回退、改了什么，见 [docs/own-runtime.md](docs/own-runtime.md)。
 
-**服务器版（只做了离线测试）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24，只有 own 运行时）上长期运行。打包、启动入口和装服务的命令已经写好，**没有在真实服务器上跑过**。见下面“在 Linux 服务器上运行”。
+**服务器版（只做了离线测试）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24，只有 own 运行时）上长期运行。打包、启动入口和装服务的命令已经写好，**没有在真实服务器上跑过**。用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本，推不推第一个版本标签仍由用户决定：两样都已经写好，只做了离线测试，**还没有发布过任何一版**，流程也没有在 GitHub 上跑过。见下面“在 Linux 服务器上运行”。
 
 **模型接口（只在新运行时）：** 新运行时的模型调用可以走 OpenRouter（默认），也可以用 `clo provider use` 换成直连 Anthropic API。直连 Anthropic 这条路先在离线测试（mock QQ、mock Anthropic）里跑过，**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过**；Anthropic 的付费探测跑通过一次（2026-12-03，一次样本，见 `DEPLOYMENT.md`）。怎么配、怎么换、钱怎么管，见下面“模型接口”。
 
@@ -90,9 +90,201 @@ bash scripts/setup.sh --runtime
 
 **用一个普通用户。** 服务器版用一个普通用户运行，不是 root（`clo install`、`clo uninstall` 以 root 运行会拒绝）。新服务器上只有 root 时，先建一个普通用户。下面的解开、`npm ci`、写 `.env` 和 `config.json` 都用这个用户做；用 root 做过的话，这些文件属于 root，这个用户读不了。
 
-1. **装 Node 24（你自己做）。** 版本要在 `>=24.22.1 <25` 之内。`bin/clo` 在范围外、找不到 `node` 或读不出版本时都拒绝，退出码 78。不在 PATH 上的 Node 用环境变量 `CLO_NODE` 指明。
-2. **打包和拷贝。** 在开发机（Linux，要 GNU tar；Windows 上不支持打包）的项目目录里运行 `bash scripts/release-server.sh`，得到 `dist/clo-server-<提交>/`、`dist/clo-server-<提交>.tar.gz` 和它的 `.sha256`。只打包 git 跟踪的文件，`persona/`、`policy/` 里有没跟踪的文件时拒绝。把压缩包和 `.sha256` 拷到服务器，`sha256sum -c clo-server-<提交>.tar.gz.sha256` 核对，再 `tar -xzf` 解开。目录路径只能用字母、数字和 `. _ / @ + -`，不能有空格、`%`、`$`、`\`。解开后可以用 `sha256sum -c MANIFEST.sha256` 核对每个文件。
-3. **装 SDK。** 在发布目录里 `npm ci --omit=dev --ignore-scripts`。只装 QQ SDK 和它依赖的 `ws`。Node 版本不对时 npm 只警告，`bin/clo` 会拒绝。
+##### 从 GitHub Release 安装（发布流程写好了，还没有发布过任何一版）
+
+**现在还没有任何发布。** 下面的下载地址在仓库所有者推送第一个版本标签之前返回 404；在那之前，用“详细步骤”第 2 步的办法自己打包。发布流程（`.github/workflows/release.yml`）没有在 GitHub 上跑过，安装脚本的下载方式也没有对着真实的发布试过，见本节最后的“验证到哪一步”。
+
+下面每一步都用那个普通用户做。
+
+1. **装 Node 24（你自己做）。** 版本要在 `>=24.22.1 <25` 之内。安装脚本和 `bin/clo` 都不替你装 Node，版本不对就拒绝。Debian 12 自带的 `nodejs` 包是 18.x，太旧，不能用。下面是一种不需要 root 的办法：从 nodejs.org 下载官方的 linux-x64 构建，解到自己的目录里（服务器是 x86_64 时；`uname -m` 显示别的架构就换成对应的文件）。**这条路没有在真实服务器上试过**；项目的离线测试和容器检查用的是 nodejs.org 的同一版 linux-x64 构建，是 `scripts/setup.sh` 下载的。用发行版的包或别的安装方式是你自己的选择，通常要 root。
+
+   这一步和第 2 步要用到 `curl`、`tar`、`sha256sum`。先看一眼，三个路径都要打印出来：
+
+   ```bash
+   command -v curl tar sha256sum
+   ```
+
+   缺 `curl` 的话（精简安装的 Debian 12 可能没有），由你自己用有 root 权限的账号装：`sudo apt install curl ca-certificates`。安装脚本不运行 sudo，也不装系统软件。
+
+   下载 Node 24.22.2：
+
+   ```bash
+   curl -fsSLO https://nodejs.org/dist/v24.22.2/node-v24.22.2-linux-x64.tar.gz
+   ```
+
+   下载 nodejs.org 的校验值清单：
+
+   ```bash
+   curl -fsSLO https://nodejs.org/dist/v24.22.2/SHASUMS256.txt
+   ```
+
+   核对，要看到 `node-v24.22.2-linux-x64.tar.gz: OK`（这同样只说明下载完整，清单和压缩包来自同一个网站）：
+
+   ```bash
+   sha256sum -c --ignore-missing SHASUMS256.txt
+   ```
+
+   建一个放它的目录：
+
+   ```bash
+   mkdir -p ~/opt
+   ```
+
+   解开：
+
+   ```bash
+   tar -xzf node-v24.22.2-linux-x64.tar.gz -C ~/opt
+   ```
+
+   让这个终端找得到它（只对当前终端有效；要每次登录都有，由你自己把这一行加进 `~/.profile`，这个项目不改你的 shell 配置）：
+
+   ```bash
+   export PATH="$HOME/opt/node-v24.22.2-linux-x64/bin:$PATH"
+   ```
+
+   不想改 PATH 的话，也可以用环境变量 `CLO_NODE` 指明 `node` 的路径，安装脚本和 `bin/clo` 都认。`clo install` 会把当时用的 Node 的实际路径写进服务的单元文件，所以服务本身不依赖 PATH。装好后看一眼，要显示 `v24.22.2`：
+
+   ```bash
+   node --version
+   ```
+
+2. **下载、核对、解开。** 两种办法，选一种。
+
+   **用安装脚本。** 先下载：
+
+   ```bash
+   curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/latest/download/clo-server-install.sh
+   ```
+
+   运行之前先读一遍（它是一个 bash 脚本，开头的注释写了它做什么、不做什么）：
+
+   ```bash
+   less clo-server-install.sh
+   ```
+
+   再运行（要用 `bash`；写成 `sh clo-server-install.sh` 时它只打印一行“请用 bash 运行”就停下）：
+
+   ```bash
+   bash clo-server-install.sh
+   ```
+
+   装好后进到发布目录里（这一行假定当前目录下只有一个 `clo-server-v*` 目录；有几个时它会报错，照安装脚本最后打印的那一行 `cd` 做）：
+
+   ```bash
+   cd clo-server-v*/
+   ```
+
+   它按这个顺序做：检查 Node 和 npm；下载最新发布的 `clo-server.tar.gz` 和 `clo-server.tar.gz.sha256`；核对压缩包的 sha256（校验文件里写的文件名也要是这个压缩包）；检查压缩包里只有一个 `clo-server-*` 顶层目录，只有普通文件和目录，没有绝对路径和 `..`；在临时目录里解开，按 `MANIFEST.sha256` 核对每个文件（清单里没有的文件或用不到的目录也算没通过）；把目录放到当前目录下（`clo-server-<版本>/`）；在里面运行 `npm ci --omit=dev --ignore-scripts`；最后打印剩下要你自己做的步骤。它不启动机器人，不装服务，不运行 sudo，不装 Node，不读也不写 `.env` 和任何密钥。用 root 运行会拒绝；目标目录已经存在也拒绝，不覆盖。
+
+   可选的参数：`--version v1.2.3` 装指定的一版；`--dir <上级目录>` 解到别的目录下（目录要已经存在；路径只能用字母、数字和 `. _ / @ + -`）；`--verify-only` 只核对，不解开、不运行 npm；`--file <压缩包>`（可加 `--sha256-file <文件>`）不下载，核对并安装已经在本机的压缩包。脚本会去掉代理的环境变量，直接连接；要经代理下载时，自己把两个文件下载好，再用 `--file`。退出码：0 做完，1 在解开之前拒绝，2 用法不对，3 下载失败，4 核对没通过（目录下不留东西），5 `npm ci` 失败（目录已经解开并核对过，可以进去重新运行 `npm ci`）。
+
+   **不用安装脚本，手动做。** 下载压缩包：
+
+   ```bash
+   curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/latest/download/clo-server.tar.gz
+   ```
+
+   下载校验文件：
+
+   ```bash
+   curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/latest/download/clo-server.tar.gz.sha256
+   ```
+
+   核对，要看到 `clo-server.tar.gz: OK`：
+
+   ```bash
+   sha256sum -c clo-server.tar.gz.sha256
+   ```
+
+   解开，得到 `clo-server-<版本>/`：
+
+   ```bash
+   tar -xzf clo-server.tar.gz
+   ```
+
+   进到目录里（这一行假定当前目录下只有一个 `clo-server-v*` 目录），核对每个文件：
+
+   ```bash
+   cd clo-server-v*/
+   ```
+
+   ```bash
+   sha256sum -c --quiet MANIFEST.sha256
+   ```
+
+   手动做没有安装脚本对压缩包内容的检查（顶层目录、文件类型、路径）。两个文件下载好以后，也可以交给安装脚本核对和安装：`bash clo-server-install.sh --file clo-server.tar.gz`。
+
+   **这个校验说明什么。** `.sha256` 和压缩包来自同一个发布，`MANIFEST.sha256` 在压缩包里面：核对通过只说明下载完整、解开后没有缺文件或改动，**不说明是谁构建的**。没有签名，也没有构建来源证明；安装脚本自己没有校验值。信不信这个发布，就是信不信这个 GitHub 仓库和它的发布流程。
+
+3. **填 `.env` 和 `config.json`。** 从这一步起都在发布目录里做（第 2 步最后的 `cd` 已经进来了；安装脚本最后也会打印这个目录）。复制 `.env` 模板，只有自己能读写：
+
+   ```bash
+   cp -n .env.example .env && chmod 600 .env
+   ```
+
+   用编辑器填，例如：
+
+   ```bash
+   nano .env
+   ```
+
+   键名和各自什么时候要，见下面的[“2. 填 `.env`”](#2-填-env)：dry-run 只要 `CLO_QQ_APP_ID` 和 `CLO_QQ_APP_SECRET`，模型和搜索的 Key 到 live 之前再填。**不要把这些值贴到聊天里，也不要写进命令行。** 再复制配置模板：
+
+   ```bash
+   cp -n config.example.json config.json && chmod 600 config.json
+   ```
+
+   用编辑器按下面的[“3. 改 `config.json`”](#3-改-configjson)改（发布里的模板已经写好 `"runtime": "own"`，模式是 dry-run，保持 dry-run）。
+
+4. **装 SDK。** 用了安装脚本的，这一步它已经做过，跳过。手动解开的，在发布目录里运行：
+
+   ```bash
+   npm ci --omit=dev --ignore-scripts
+   ```
+
+5. **生成配置，检查。**
+
+   ```bash
+   bin/clo apply
+   ```
+
+   ```bash
+   bin/clo doctor
+   ```
+
+6. **装服务并启动，开 linger。** 要用这个用户直接 SSH 登录后做（原因见“详细步骤”第 6 步）：
+
+   ```bash
+   bin/clo install --start
+   ```
+
+   再由你自己运行一次（`<用户>` 换成这个普通用户的名字；不开的话，SSH 断开后服务会停，开机也不启动）：
+
+   ```bash
+   sudo loginctl enable-linger <用户>
+   ```
+
+7. **先在 dry-run 下看。** 这时模式是 dry-run：只连接，不调模型，不回复。
+
+   ```bash
+   bin/clo status
+   ```
+
+   之后照本文后面的“4. 把机器人加进群，打开权限”到“8. 确认三件事，进入 live”做，命令里的 `.\scripts\clo.ps1` 都换成 `bin/clo`。`bin/clo mode live` 照常逐项检查，不满足就拒绝。从开发机搬过来（已经有账本和确认）时，不做上面第 3 步里的 `config.json`，改用下面“从开发机搬到服务器”的 `bin/clo move import`。
+
+**发布是怎么做出来的。** 仓库所有者推送一个 `v1.2.3` 这样的标签（可以带 `-后缀`，比如 `v1.2.3-rc.1`），GitHub Actions 的 `release.yml` 在那个提交上：跑 own 运行时的离线测试（mock QQ、mock 模型）；从干净的提交打包（工作区有改动就拒绝）；在一个 Debian 12 容器里以普通用户用安装脚本的 `--file` 方式核对、解开、`npm ci`，再在 dry-run 模板上运行 `bin/clo apply`、`doctor`、`status`（没有密钥）；另一个任务重新打包一次，和测过的那一份逐字节相同才发布。发布里有三个文件，名字每一版都一样：`clo-server.tar.gz`、`clo-server.tar.gz.sha256`、`clo-server-install.sh`，所以上面的 `releases/latest/download/` 地址总是指向最新的一版。同一个标签已经有发布时不覆盖，直接失败。推送到工作分支、改到发布相关文件的 PR 和手动触发只打包和做容器检查，不发布。带后缀的标签现在也按正式发布处理，会成为“最新的一版”。
+
+**CI 通过只是离线的。** 它说明离线测试通过、容器里的安装检查通过；容器里没有 systemd 用户服务，没有 linger，没有连接 QQ 和模型，用的 Node 是项目安装脚本下载的那一份，不是你在服务器上装的。它不是真实 QQ 验收，也不说明服务器版在真实服务器上跑过。每个发布的说明里都写着这一条。
+
+**升级不是自动的。** 没有任何东西会自己更新：安装脚本从不改已有的目录，可洛也不检查新版本。要升级，把新版本装到一个新目录（再运行一次安装脚本，目录名带版本号，不会和旧目录重名），然后按“详细步骤”第 12 步用 `clo move` 把状态带过去。
+
+**验证到哪一步。** 离线测试里：带版本号的打包、三个文件的名字和内容、安装脚本对真实压缩包的各种情况（正常、校验值不对、清单被改、恶意的压缩包、目标已存在、root、Node 版本不对），下载用的是假的 `curl`。开发用的容器里（2026-12-11，一次）：安装脚本的 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过；同样的检查步骤在一个 Debian 12 容器里通过过一次，但那次的 `docker run` 是手写的（镜像来自镜像站，加了那个环境的代理和证书），检查脚本自己的 `docker run` 在那个环境里停在 `npm ci`（代理的 TLS 拦截）。**没有做过的：** `release.yml` 没有在 GitHub Actions 上跑过，没有推送过标签，没有产生过任何发布；安装脚本没有从真实的发布下载过；真实服务器、systemd 用户服务、真实 QQ 都没有。
+
+##### 详细步骤（也是自己打包的办法）
+
+1. **装 Node 24（你自己做）。** 版本要在 `>=24.22.1 <25` 之内。`bin/clo` 在范围外、找不到 `node` 或读不出版本时都拒绝，退出码 78。不在 PATH 上的 Node 用环境变量 `CLO_NODE` 指明。Debian 12 自带的 `nodejs` 包太旧；一种不需要 root 的装法见上面“从 GitHub Release 安装”第 1 步（没有在真实服务器上试过）。
+2. **打包和拷贝（不从 GitHub Release 下载时）。** 从发布下载的照上面“从 GitHub Release 安装”第 2 步做，这一步跳过。自己打包：在开发机（Linux，要 GNU tar；Windows 上不支持打包）的项目目录里运行 `bash scripts/release-server.sh`，得到 `dist/clo-server-<提交>/`、`dist/clo-server-<提交>.tar.gz` 和它的 `.sha256`。只打包 git 跟踪的文件，`persona/`、`policy/` 里有没跟踪的文件时拒绝。把压缩包和 `.sha256` 拷到服务器，`sha256sum -c clo-server-<提交>.tar.gz.sha256` 核对，再 `tar -xzf` 解开。目录路径只能用字母、数字和 `. _ / @ + -`，不能有空格、`%`、`$`、`\`。解开后可以用 `sha256sum -c MANIFEST.sha256` 核对每个文件。自己打包时也可以加 `--version v1.2.3`（目录名变成 `clo-server-v1.2.3`，工作区有未提交的改动时拒绝）和 `--assets <owner/name>`（按发布用的固定名字写出 `clo-server.tar.gz`、它的 `.sha256` 和 `clo-server-install.sh`）；这只是在本机写文件，不上传。
+3. **装 SDK。** 在发布目录里 `npm ci --omit=dev --ignore-scripts`（用安装脚本装的，它已经做过）。只装 QQ SDK 和它依赖的 `ws`。Node 版本不对时 npm 只警告，`bin/clo` 会拒绝。
 4. **`.env` 和 `config.json`。** `cp -n .env.example .env && chmod 600 .env`，用编辑器填（不要贴到聊天或命令行里）；`cp -n config.example.json config.json && chmod 600 config.json`，再改（发布里的模板已经写好 `"runtime": "own"`）。
 5. **检查。** `bin/clo apply`，然后 `bin/clo doctor`。
 6. **装服务。** 用这个用户直接 SSH 登录（或 `machinectl shell <用户>@`）；`su -` 和 `sudo -u` 不会带上用户的 systemd 实例，`clo install` 会拒绝。shell 里设了 `XDG_CONFIG_HOME` 而且不是 `~/.config` 时也拒绝，先 `unset XDG_CONFIG_HOME`。然后 `bin/clo install`（只开机启用）或 `bin/clo install --start`（同时启动）。它写 `~/.config/systemd/user/clo-qq.service`，运行 `systemctl --user daemon-reload` 和 `enable`，单元文件里没有密钥，`.env` 由 `clo run` 自己读。重复运行结果一样。有 `clo start` 启动的进程在跑时拒绝，先 `bin/clo stop`。
@@ -115,7 +307,7 @@ bash scripts/setup.sh --runtime
 3. `clo move export --out <包目录>`。`<包目录>` 必须还不存在，也不能在项目目录里面；不要放在云同步或网络共享的文件夹里（程序会提醒）。它先把旧目录锁住，再写迁移包，最后打印迁移包编号（16 位）。
 4. **你自己用 scp 把整个包目录传到服务器**，放在服务器上那个普通用户自己的目录里，例如 `scp -r <包目录> <用户>@<服务器>:clo-bundle`。迁移包里有真实 ID 和账本的盐，只传到你自己的服务器。
 
-在服务器上（新解包的发布目录，按上面第 1–3 步装好 Node、解开发布包；这个目录里还没有 `config.json`、`.env` 和 `.runtime/clo/clo.db`）：
+在服务器上（新解包的发布目录，按上面“详细步骤”第 1–3 步（或“从 GitHub Release 安装”第 1、2 步）装好 Node、解开发布包；这个目录里还没有 `config.json`、`.env` 和 `.runtime/clo/clo.db`）：
 
 5. `npm ci --omit=dev --ignore-scripts`。
 6. `bin/clo move verify <包目录>`：核对每个文件的校验值，不改任何东西。也可以在包目录里 `sha256sum -c SHA256SUMS`。
@@ -512,9 +704,11 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 
 单元和接缝要几分钟，机器忙时更久，没有可靠的时长记录。e2e 串行有记录的一次约 88 分钟。这些测试证明的是接线，不是平台行为。最近的结果和没跑的部分见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
-这些离线测试也可以在 Linux x64 上跑，命令相同，Node 换成 `.runtime/node/bin/node`，一个文件一个文件跑。那里因为平台不同跳过 8 个测试：7 个要用 `powershell.exe` 运行 `.ps1` 包装脚本的（`lifecycle.test.mjs` 4 个，`q5-probe.test.mjs` 2 个，`q5-anthropic.test.mjs` 1 个），和 1 个检查 Windows 环境变量形状的（`test-spawn-env.test.mjs`）。在 Windows 上则跳过 14 个只在 Linux 上跑的测试：4 个读 `/proc` 的，10 个用 bash 运行 `.sh` 脚本的（`lifecycle.test.mjs` 4 个，`setup-sh.test.mjs` 6 个）。`entry-symlink.test.mjs` 里经由符号链接运行 `clo.mjs` 的一组测试、`private-modes.test.mjs` 里检查文件模式的一组测试和 `qq-send-probe.test.mjs` 里检查结果文件模式的 1 个测试、`env-proxy.test.mjs` 里直接启动控制台的一组测试在 Windows 上也跳过。两个 Q5 包装脚本的文本检查（ASCII、换行、用私有 Node）拆成了单独的测试，在 Linux 上照样跑。另有几个测试在运行时看机器条件决定跳不跳（比如用 root 跑时有一个跳过）。反过来，`tests/e2e/qq-first-run.test.mjs` 在 Linux 上要以 root 跑：它要读每个进程打开的文件，确认只有记录里的 Gateway 在听端口，普通用户读不了别人的进程，会失败。每一处跳过和它的条件都列在 `tests/unit/platform-skips.test.mjs` 里。**这不等于支持在 Linux 上部署：** Linux 的安装脚本和 shell 包装脚本只用离线测试验证过；`versions.lock.json` 里 Linux Node 的校验值和 nodejs.org 的 `SHASUMS256.txt` 对过，压缩包本身还没有下载核对过；一个 `.runtime` 只能给一个系统、一个容器用，不能在 Windows 和 WSL 之间或两个容器之间共用；内存和时长在 Linux 上没有量过；Linux 上的真实 QQ 测试只在一个测试群里做过（Q3、Q4、Q6、Q7），真实群验收没有做。
+这些离线测试也可以在 Linux x64 上跑，命令相同，Node 换成 `.runtime/node/bin/node`，一个文件一个文件跑。那里因为平台不同跳过 8 个测试：7 个要用 `powershell.exe` 运行 `.ps1` 包装脚本的（`lifecycle.test.mjs` 4 个，`q5-probe.test.mjs` 2 个，`q5-anthropic.test.mjs` 1 个），和 1 个检查 Windows 环境变量形状的（`test-spawn-env.test.mjs`）。在 Windows 上则跳过只在 Linux 上跑的测试：4 个读 `/proc` 的，10 个用 bash 运行 `.sh` 脚本的（`lifecycle.test.mjs` 4 个，`setup-sh.test.mjs` 6 个），再加服务器版的各组（`clo run`、启动脚本、打包、安装脚本、`clo install`、`clo move` 进发布目录等）；总数以 `tests/unit/platform-skips.test.mjs` 里的计数为准。`entry-symlink.test.mjs` 里经由符号链接运行 `clo.mjs` 的一组测试、`private-modes.test.mjs` 里检查文件模式的一组测试和 `qq-send-probe.test.mjs` 里检查结果文件模式的 1 个测试、`env-proxy.test.mjs` 里直接启动控制台的一组测试在 Windows 上也跳过。两个 Q5 包装脚本的文本检查（ASCII、换行、用私有 Node）拆成了单独的测试，在 Linux 上照样跑。另有几个测试在运行时看机器条件决定跳不跳（比如用 root 跑时有一个跳过）。反过来，`tests/e2e/qq-first-run.test.mjs` 在 Linux 上要以 root 跑：它要读每个进程打开的文件，确认只有记录里的 Gateway 在听端口，普通用户读不了别人的进程，会失败。每一处跳过和它的条件都列在 `tests/unit/platform-skips.test.mjs` 里。**这不等于支持在 Linux 上部署：** Linux 的安装脚本和 shell 包装脚本只用离线测试验证过；`versions.lock.json` 里 Linux Node 的校验值和 nodejs.org 的 `SHASUMS256.txt` 对过，压缩包本身还没有下载核对过；一个 `.runtime` 只能给一个系统、一个容器用，不能在 Windows 和 WSL 之间或两个容器之间共用；内存和时长在 Linux 上没有量过；Linux 上的真实 QQ 测试只在一个测试群里做过（Q3、Q4、Q6、Q7），真实群验收没有做。
 
-**CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。先看 own 运行时：Linux 上的单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；OpenClaw 的 `tests/e2e/` 和 Windows 是单独的任务。`qq-first-run.test.mjs` 在 CI 里用 `sudo` 以 root 跑，其余以普通用户跑。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
+**CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。先看 own 运行时：Linux 上的单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；OpenClaw 的 `tests/e2e/` 和 Windows 是单独的任务。`qq-first-run.test.mjs` 在 CI 里用 `sudo` 以 root 跑，其余以普通用户跑。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。这个工作流不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
+
+**发布：** 另一个工作流 `.github/workflows/release.yml` 只在推送 `v1.2.3` 这样的标签时把服务器版发布到 GitHub Release（先跑 own 运行时的离线测试，再打包，再在 Debian 12 容器里做安装检查）；推送到工作分支、改到发布相关文件的 PR 和手动触发时只打包和做容器检查，不发布。它只用运行时自带的令牌，只有发布那一个任务有写权限。**它还没有在 GitHub 上跑过，也没有发布过任何一版。** 见上面“从 GitHub Release 安装”和 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”。
 
 ## 排错
 
@@ -559,7 +753,7 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 | [DECISIONS.md](DECISIONS.md) | 决定和理由，平台实测得到的事实 |
 | [docs/group-chat-design.md](docs/group-chat-design.md) | 群聊部分的设计（英文） |
 | [docs/own-runtime.md](docs/own-runtime.md) | 自己的运行时：现状、切换和回退、改了什么、测试对照 |
-| [docs/server-layout.md](docs/server-layout.md) | 服务器版的合同（英文）：发布目录、`bin/clo`、`clo run` 的退出码、systemd 用户单元、装和卸、升级。只做了离线测试 |
+| [docs/server-layout.md](docs/server-layout.md) | 服务器版的合同（英文）：发布目录、`bin/clo`、`clo run` 的退出码、systemd 用户单元、装和卸、升级、发布流程和安装脚本。只做了离线测试 |
 | [docs/provider-contract.md](docs/provider-contract.md) | 模型接口层的合同（英文）：两种接口的请求、结算、暂停，以及还没确认的事实 |
 | [docs/cost-options.md](docs/cost-options.md) | 记下来、还没有实现的省钱办法，和排除的办法 |
 | [docs/q0a-guide.zh.md](docs/q0a-guide.zh.md) | 只监听、不回复的实测指引 |

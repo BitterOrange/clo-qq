@@ -1,8 +1,13 @@
 // Builds the server release: a self-contained directory and a .tar.gz with only what the own runtime needs, on the
 // system Node. Offline: it reads the repository and runs git and tar, nothing else. Linux only (GNU tar).
-//   node src/tools/release-server.mjs [--out <dir>] [--repo <dir>]
+//   node src/tools/release-server.mjs [--out <dir>] [--repo <dir>] [--version <vX.Y.Z>] [--assets <owner/name>]
 // Only tracked files are shipped, so a filled-in group notice or a local override with real IDs never leaves the
 // machine. The source files are the working tree's (a dirty tree is marked as such in clo-server.json).
+// --version names the release: the directory is clo-server-<version>, clo-server.json records it, and a dirty tree is
+// refused, since a published release must be a commit. --assets writes what a GitHub release of that repository
+// carries, under names that do not change between releases, so .../releases/latest/download/<name> always works: the
+// tarball as clo-server.tar.gz with its .sha256, the installer as clo-server-install.sh with the repository written
+// into it, and with --version the release notes. Nothing is uploaded here; .github/workflows/release.yml does that.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -30,6 +35,18 @@ const FIXED_FILES = Object.freeze(['.env.example', 'package.json', 'package-lock
 const WHOLE_DIRS = Object.freeze(['persona', 'policy']);
 const LAUNCHER = Object.freeze({ from: 'server/bin/clo', to: 'bin/clo' });
 const CONFIG_TEMPLATE = 'config.example.json';
+// A release tag: vMAJOR.MINOR.PATCH with an optional -suffix. The workflow and server/install.sh use the same pattern.
+export const VERSION_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/;
+// owner/name on GitHub, as server/install.sh accepts it.
+export const GITHUB_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/;
+// The release assets. server/install.sh downloads the first two by these names.
+export const ASSET_TARBALL = 'clo-server.tar.gz';
+export const ASSET_INSTALLER = 'clo-server-install.sh';
+export const ASSET_NOTES = 'release-notes.md';
+// The installer is not shipped inside the tarball (it is what unpacks it). It is tracked, and goes out as an asset with
+// this one line filled in.
+const INSTALLER_SOURCE = 'server/install.sh';
+const INSTALLER_REPO_LINE = "CLO_REPO_DEFAULT=''";
 // Never in a release, whatever the lists above say. Checked on the final list as a second guard.
 export const NEVER_SHIPPED = Object.freeze([
   /^(tests|docs|scripts|runtime-lock|src\/tools|\.runtime|captures|\.private|node_modules|dist|\.github|\.claude|server)\//,
@@ -156,22 +173,58 @@ export function manifestText(entries) {
   return [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map((e) => `${sha256(e.bytes)}  ${e.path}\n`).join('');
 }
 
-function parseArgv(argv) {
-  const out = { out: null, repo: null };
+export function parseArgv(argv) {
+  const out = { out: null, repo: null, version: null, assets: null };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if ((a === '--out' || a === '--repo') && argv[i + 1] && !argv[i + 1].startsWith('--')) {
+    if (['--out', '--repo', '--version', '--assets'].includes(a) && argv[i + 1] && !argv[i + 1].startsWith('--')) {
       out[a.slice(2)] = argv[i + 1];
       i += 1;
     } else {
-      throw new ReleaseError(`不认识的参数 ${a}。用法：release-server [--out <目录>] [--repo <目录>]`);
+      throw new ReleaseError(`不认识的参数 ${a}。用法：release-server [--out <目录>] [--repo <目录>] [--version <vX.Y.Z>] [--assets <owner/name>]`);
     }
   }
   return out;
 }
 
-// Returns { name, dir, tarball, sha256, files }. Throws ReleaseError on every refusal, before anything is written.
-export function buildRelease({ repo = REPO_ROOT, out = null, env = process.env } = {}) {
+// server/install.sh with the repository it downloads from written in. The line must be there exactly once.
+export function stampInstaller(text, githubRepo) {
+  if (!GITHUB_REPO_RE.test(String(githubRepo ?? ''))) throw new ReleaseError('--assets 要写成 owner/name。');
+  const lines = text.split('\n');
+  const at = lines.flatMap((l, i) => (l === INSTALLER_REPO_LINE ? [i] : []));
+  if (at.length !== 1) throw new ReleaseError(`${INSTALLER_SOURCE} 里 ${INSTALLER_REPO_LINE} 这一行出现了 ${at.length} 次，应该正好 1 次。`);
+  lines[at[0]] = `CLO_REPO_DEFAULT='${githubRepo}'`;
+  return lines.join('\n');
+}
+
+// The release notes, in Chinese. They carry the status: the release is not marked as a prerelease (the latest/download
+// URL skips those), so this text is where a reader learns what was and was not tested.
+export function releaseNotes({ version, commit, sha256: sum, githubRepo }) {
+  const base = `https://github.com/${githubRepo}/releases`;
+  return [
+    `- 版本：${version}`,
+    `- 提交：${commit}`,
+    `- ${ASSET_TARBALL} 的 sha256：${sum}`,
+    '',
+    '**状态：服务器版没有在真实服务器上跑过。** 这次发布前 CI 通过的只有离线测试（模拟的 QQ 和模型），和一次 Debian 12 容器里的安装检查（解包、校验、`npm ci`、`bin/clo apply` 和 `bin/clo doctor`；没有 systemd 用户服务，没有 linger，没有连接真实 QQ）。CI 通过不是真实 QQ 验收。',
+    '',
+    '安装：先自己装好 Node 24（`>=24.22.1 <25`），用普通用户（不是 root）运行：',
+    '',
+    '```bash',
+    `curl -fsSLO ${base}/latest/download/${ASSET_INSTALLER} && bash ${ASSET_INSTALLER}`,
+    '```',
+    '',
+    `上面装的是最新的发布。要装这一版，在后面加 \`--version ${version}\`。脚本下载 \`${ASSET_TARBALL}\` 和它的 \`.sha256\`，核对后解开，运行 \`npm ci --omit=dev --ignore-scripts\`，然后打印接下来要你自己做的步骤（填 \`.env\` 和 \`config.json\` 等）。它不启动机器人，不运行 sudo，不读也不写任何密钥。`,
+    '',
+    `\`.sha256\` 和压缩包来自同一个发布：核对通过只说明下载完整，不说明是谁构建的。完整步骤见压缩包里的 README.md。`,
+    '',
+  ].join('\n');
+}
+
+// Returns { name, version, dir, tarball, sha256, installer, notes, files }. Throws ReleaseError on every refusal, before anything is written.
+export function buildRelease({ repo = REPO_ROOT, out = null, version = null, assets = null, env = process.env } = {}) {
+  if (version !== null && !VERSION_RE.test(String(version))) throw new ReleaseError('--version 要写成 v1.2.3 这样（可以带 -后缀，后缀只用字母、数字和点）。');
+  if (assets !== null && !GITHUB_REPO_RE.test(String(assets))) throw new ReleaseError('--assets 要写成 owner/name。');
   if (process.platform !== 'linux') throw new ReleaseError('打包只支持 Linux（要 GNU tar）。');
   if (!/GNU tar/.test(String(runTool('tar', ['--version'], { env })))) throw new ReleaseError('打包要 GNU tar。');
   repo = resolve(repo);
@@ -186,6 +239,7 @@ export function buildRelease({ repo = REPO_ROOT, out = null, env = process.env }
   const commitTime = Number(String(git(repo, ['log', '-1', '--format=%ct'], env)).trim());
   if (!/^[0-9a-f]{40,64}$/.test(commit) || !Number.isInteger(commitTime)) throw new ReleaseError('读不出当前提交。');
   const dirty = String(git(repo, ['status', '--porcelain', '--untracked-files=no'], env)).trim() !== '';
+  if (version !== null && dirty) throw new ReleaseError('工作区有未提交的改动。带 --version 的发布只能从干净的提交打包。');
   // Mode and path of every tracked file. Only plain files (100644, 100755) may ship: 120000 is a symlink, 160000 a
   // submodule.
   const modes = new Map(String(git(repo, ['ls-files', '-s', '-z'], env)).split('\0').filter(Boolean).map((line) => {
@@ -206,28 +260,35 @@ export function buildRelease({ repo = REPO_ROOT, out = null, env = process.env }
     { from: CONFIG_TEMPLATE, to: CONFIG_TEMPLATE },
     { ...LAUNCHER },
   ];
+  // The installer goes through the same checks as a shipped file (tracked, a plain file), though it is not shipped.
+  if (assets !== null) sources.push({ from: INSTALLER_SOURCE, to: null });
   const untracked = sources.filter((s) => !tracked.has(s.from)).map((s) => s.from);
   if (untracked.length) throw new ReleaseError(`这些文件没有被 git 跟踪，不打包：${untracked.join('、')}。`);
   const linked = sources.filter((s) => !['100644', '100755'].includes(modes.get(s.from))).map((s) => s.from);
   if (linked.length) throw new ReleaseError(`这些文件在 git 里不是普通文件（符号链接或子模块），不打包：${linked.join('、')}。`);
-  const files = sources.map((s) => {
+  const installer = assets === null ? null : Buffer.from(stampInstaller(readPlainFile(repo, INSTALLER_SOURCE).toString('utf8'), assets), 'utf8');
+  const files = sources.filter((s) => s.to !== null).map((s) => {
     let bytes = readPlainFile(repo, s.from);
     if (s.from === CONFIG_TEMPLATE) bytes = Buffer.from(serverConfigTemplate(bytes.toString('utf8')), 'utf8');
     return { path: s.to, bytes, mode: s.to === LAUNCHER.to ? 0o755 : 0o644 };
   });
   checkPackageLock(JSON.parse(readFileSync(join(repo, 'package-lock.json'), 'utf8')), JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')), JSON.parse(readFileSync(join(repo, 'versions.lock.json'), 'utf8').replace(/^﻿/, '')));
-  files.push({ path: SERVER_MARKER, bytes: Buffer.from(`${JSON.stringify({ layout: 'server', commit, dirty, engines: NODE_ENGINES }, null, 2)}\n`), mode: 0o644 });
+  files.push({ path: SERVER_MARKER, bytes: Buffer.from(`${JSON.stringify({ layout: 'server', ...(version === null ? {} : { version }), commit, dirty, engines: NODE_ENGINES }, null, 2)}\n`), mode: 0o644 });
   const banned = files.filter((f) => NEVER_SHIPPED.some((re) => re.test(f.path))).map((f) => f.path);
   if (banned.length) throw new ReleaseError(`清单里有不该发布的文件：${banned.join('、')}。`);
   const paths = files.map((f) => f.path);
   if (new Set(paths).size !== paths.length) throw new ReleaseError('清单里有重复的文件。');
   files.push({ path: MANIFEST_FILE, bytes: Buffer.from(manifestText(files)), mode: 0o644 });
 
-  const name = `clo-server-${commit.slice(0, 7)}${dirty ? '-dirty' : ''}`;
+  const name = version === null ? `clo-server-${commit.slice(0, 7)}${dirty ? '-dirty' : ''}` : `clo-server-${version}`;
   const outDir = resolve(out ?? join(repo, 'dist'));
   const dir = join(outDir, name);
-  const tarball = join(outDir, `${name}.tar.gz`);
-  for (const p of [dir, tarball, `${tarball}.sha256`]) {
+  const tarName = assets === null ? `${name}.tar.gz` : ASSET_TARBALL;
+  const tarball = join(outDir, tarName);
+  const installerPath = assets === null ? null : join(outDir, ASSET_INSTALLER);
+  const notesPath = assets === null || version === null ? null : join(outDir, ASSET_NOTES);
+  const written = [tarball, `${tarball}.sha256`, installerPath, notesPath].filter(Boolean);
+  for (const p of [dir, ...written]) {
     if (existsSync(p)) throw new ReleaseError(`${p} 已经存在，不覆盖。换一个 --out 或先移走它。`);
   }
 
@@ -253,12 +314,14 @@ export function buildRelease({ repo = REPO_ROOT, out = null, env = process.env }
     const gz = gzipSync(tar, { level: 9 });
     writeFileSync(tarball, gz, { mode: 0o644 });
     const sum = sha256(gz);
-    writeFileSync(`${tarball}.sha256`, `${sum}  ${name}.tar.gz\n`, { mode: 0o644 });
-    return { name, dir, tarball, sha256: sum, commit, dirty, files: files.map((f) => f.path).sort(), externals: closure.externals };
+    // The line names the tarball as it is called on disk, so sha256sum -c works next to it.
+    writeFileSync(`${tarball}.sha256`, `${sum}  ${tarName}\n`, { mode: 0o644 });
+    if (installerPath) writeFileSync(installerPath, installer, { mode: 0o644 });
+    if (notesPath) writeFileSync(notesPath, releaseNotes({ version, commit, sha256: sum, githubRepo: assets }), { mode: 0o644 });
+    return { name, version, dir, tarball, sha256: sum, commit, dirty, installer: installerPath, notes: notesPath, files: files.map((f) => f.path).sort(), externals: closure.externals };
   } catch (e) {
     rmSync(dir, { recursive: true, force: true });
-    rmSync(tarball, { force: true });
-    rmSync(`${tarball}.sha256`, { force: true });
+    for (const p of written) rmSync(p, { force: true });
     throw e;
   }
 }
@@ -266,10 +329,12 @@ export function buildRelease({ repo = REPO_ROOT, out = null, env = process.env }
 export function main(argv = process.argv.slice(2), { out = (s) => process.stdout.write(`${s}\n`), err = (s) => process.stderr.write(`${s}\n`), env = process.env } = {}) {
   try {
     const args = parseArgv(argv);
-    const r = buildRelease({ repo: args.repo ?? REPO_ROOT, out: args.out, env });
+    const r = buildRelease({ repo: args.repo ?? REPO_ROOT, out: args.out, version: args.version, assets: args.assets, env });
     out(`服务器版已打包：${r.dir}`);
     out(`压缩包：${r.tarball}`);
     out(`sha256：${r.sha256}`);
+    if (r.installer) out(`安装脚本：${r.installer}`);
+    if (r.notes) out(`发布说明：${r.notes}`);
     out(`${r.files.length} 个文件${r.dirty ? '；工作区有未提交的改动，已在 clo-server.json 里标为 dirty' : ''}。`);
     out('这只是离线打包，没有在真实服务器上跑过。');
     return 0;
