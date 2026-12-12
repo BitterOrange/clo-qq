@@ -1,5 +1,7 @@
-// Start, stop and status with a stand-in Gateway and project-owned PIDs. The last test uses the real
-// Gateway against loopback mocks. Nothing here can reach QQ or OpenRouter; other Node processes must survive.
+// Start, stop and status with a stand-in bot entry and project-owned PIDs: the start lock, the PID record, .env
+// parsing, and the .ps1 and .sh wrappers. Nothing here can reach QQ or OpenRouter; other Node processes must survive.
+// The real bot under clo start is in tests/e2e-own (qq-first-run, qq-model-live); the own runtime's own rules are in
+// lifecycle-own.test.mjs.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -8,10 +10,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { assertTestModeWired, digestOf, duplicateEnvNames, duplicateLinesHint, gatewayArgs, gatewayEnv, inspectGateway, openclawEntry, lookupProcess, oldLinesHint, parseEnvFile, inspectStartLock, processInfo, PROVIDER_ENV_FILE_KEYS, readPidRecord, renamedEnvNames, requireSecrets, startGateway, startLockFile, stopGateway, withStartLock } from '../../src/cli/lifecycle.mjs';
+import { assertTestModeWired, digestOf, duplicateEnvNames, duplicateLinesHint, inspectGateway, lookupProcess, oldLinesHint, ownArgs, ownEnv, parseEnvFile, inspectStartLock, processInfo, PROVIDER_ENV_FILE_KEYS, readPidRecord, renamedEnvNames, requireSecrets, startLockFile, startOwn, stopGateway, withStartLock } from '../../src/cli/lifecycle.mjs';
 import { makeContext } from '../../src/cli/common.mjs';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
-import { e2eGatewayArgs, e2eGatewayEnv } from '../harness/gateway.mjs';
+import { e2eOwnArgs, e2eOwnEnv } from '../harness/own.mjs';
 import { endRecordedTree } from '../../src/cli/platform.mjs';
 import { brokenLookupEnv, IS_WINDOWS, killIfSame, LINUX_ONLY, otherStartTime, startTicksOf, WINDOWS_ONLY, withheldCmdlinePid } from '../harness/platform.mjs';
 import { APP_ID, baseConfig, clo, configOf, enabledConfig, fakeProvider, FAKE_KEY, FAKE_SECRET, makeRoot, NET_GUARD, NODE, readJson, ROOT, testEnv, withDb, withProviders } from './_cli-helper.mjs';
@@ -45,19 +47,15 @@ async function until(cond, what, ms = 20000) {
   }
 }
 
-// Answers `plugins inspect` the way the host does, and otherwise stays up with a child, like a launcher.
-const FAKE_HOST = `
+// Stands in for src/bot/main.mjs: reports what it was started with, then stays up with a child of its own, so a stop
+// has a tree to end.
+const FAKE_BOT = `
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-const args = process.argv.slice(2);
-if (args[0] === 'plugins') {
-  console.log(JSON.stringify({ plugin: { status: 'loaded' }, typedHooks: [{ name: 'before_agent_run' }, { name: 'before_prompt_build' }, { name: 'before_tool_call' }], policy: { allowConversationAccess: true } }));
-  process.exit(0);
-}
 const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: process.cwd(), env: { SystemRoot: process.env.SystemRoot }, stdio: 'ignore', windowsHide: true });
-writeFileSync(join(process.env.CLO_TEST_ROOT, 'fake-gateway.json'), JSON.stringify({ pid: process.pid, childPid: child.pid, cwd: process.cwd(), args, execPath: process.execPath, env: process.env }));
-console.log('fake gateway up');
+writeFileSync(join(process.env.CLO_TEST_ROOT, 'fake-bot.json'), JSON.stringify({ pid: process.pid, childPid: child.pid, cwd: process.cwd(), args: process.argv.slice(2), execArgv: process.execArgv, execPath: process.execPath, env: process.env }));
+console.log('fake bot up');
 setInterval(() => {}, 1000);
 `;
 const FAKE_FAILS = "console.error('boom'); process.exit(9);";
@@ -72,17 +70,19 @@ async function freePort() {
   });
 }
 
-async function stack(label, { config = enabledConfig(), host = FAKE_HOST, extraEnv = {}, parentProxy = true } = {}) {
+async function stack(label, { config = enabledConfig(), bot = FAKE_BOT, extraEnv = {}, parentProxy = true } = {}) {
   const r = makeRoot(label, config);
   roots.push(r);
-  const hostFile = join(r.root, 'fake-host.mjs');
-  writeFileSync(hostFile, host);
+  const botFile = join(r.root, 'fake-bot.mjs');
+  writeFileSync(botFile, bot);
   const cfg = configOf(r.root);
+  cfg.runtime = 'own';
+  // Never the default port: start checks it for an unrecorded Gateway, and a test must not depend on the machine's.
   cfg.gatewayPort = await freePort();
   writeFileSync(join(r.root, 'config.json'), JSON.stringify(cfg, null, 2));
   const env = {
     CLO_TEST_NODE_IMPORT: NET_GUARD,
-    CLO_TEST_GATEWAY_ENTRY: hostFile,
+    CLO_TEST_BOT_ENTRY: botFile,
     CLO_NET_GUARD_LOG: join(r.root, 'net-guard.jsonl'),
     // A hostile parent: none of these may reach the child.
     HTTP_PROXY: 'http://127.0.0.1:1',
@@ -107,7 +107,7 @@ async function stack(label, { config = enabledConfig(), host = FAKE_HOST, extraE
 }
 
 const pidFileOf = (root) => join(root, '.runtime', 'pids', 'gateway.json');
-const fakeInfo = (root) => until(() => existsSync(join(root, 'fake-gateway.json')) && readJson(join(root, 'fake-gateway.json')), 'fake gateway to report');
+const fakeInfo = (root) => until(() => existsSync(join(root, 'fake-bot.json')) && readJson(join(root, 'fake-bot.json')), 'fake bot to report');
 
 // A Node process this test owns, to prove stop leaves others alone.
 function bystander() {
@@ -129,55 +129,55 @@ test('parseEnvFile reads named keys only, with quotes, BOM and CRLF, and survive
   assert.deepEqual(parseEnvFile(join(r.root, 'none.env')), {});
 });
 
-test('the Gateway env is an allowlist: no proxy, no parent key, only what .env gave', () => {
+test('the child env is an allowlist: no proxy, no parent key, only what .env gave', () => {
   const r = makeRoot('allow', null);
   roots.push(r);
   const ctx = makeContext({ env: testEnv(r.root), stdout: { write() {} }, stderr: { write() {} } });
-  const parent = { ...ctx.env, HTTP_PROXY: 'x', NODE_OPTIONS: '--require=x', OPENROUTER_API_KEY: 'PARENT', CLO_CHAT_API_KEY: 'PARENT', CLO_SEARCH_API_KEY: 'PARENT', CLO_QQ_APP_SECRET: 'PARENT', PERPLEXITY_API_KEY: 'x', USERNAME: 'someone', RANDOM_VAR: 'x' };
-  const child = gatewayEnv(ctx.paths, parent, { secrets: { CLO_CHAT_API_KEY: 'FROMFILE' }, token: 'T' });
-  assert.equal(child.OPENROUTER_API_KEY, 'FROMFILE', 'the file name is handed on under the host name');
+  const parent = { ...ctx.env, HTTP_PROXY: 'x', NODE_OPTIONS: '--require=x', OPENROUTER_API_KEY: 'PARENT', CLO_CHAT_API_KEY: 'PARENT', CLO_SEARCH_API_KEY: 'PARENT', CLO_QQ_APP_SECRET: 'PARENT', PERPLEXITY_API_KEY: 'x', USERNAME: 'someone', RANDOM_VAR: 'x', OPENCLAW_STATE_DIR: 'PARENT' };
+  const child = ownEnv(ctx.paths, parent, { secrets: { CLO_CHAT_API_KEY: 'FROMFILE' } });
+  assert.equal(child.OPENROUTER_API_KEY, 'FROMFILE', 'the file name is handed on under the name the bot reads');
   assert.equal(child.CLO_CHAT_API_KEY, undefined);
   assert.equal(child.CLO_SEARCH_API_KEY, undefined);
-  assert.equal(gatewayEnv(ctx.paths, parent, { secrets: { OPENROUTER_API_KEY: 'OLDNAME' }, token: 'T' }).OPENROUTER_API_KEY, undefined, 'the old name is not a way in');
-  assert.equal(gatewayEnv(ctx.paths, parent, { token: 'T' }).OPENROUTER_API_KEY, undefined, 'nothing from the parent stands in for the file');
-  assert.equal(child.OPENCLAW_GATEWAY_TOKEN, 'T');
+  assert.equal(ownEnv(ctx.paths, parent, { secrets: { OPENROUTER_API_KEY: 'OLDNAME' } }).OPENROUTER_API_KEY, undefined, 'the old name is not a way in');
+  assert.equal(ownEnv(ctx.paths, parent).OPENROUTER_API_KEY, undefined, 'nothing from the parent stands in for the file');
   for (const k of ['HTTP_PROXY', 'NODE_OPTIONS', 'CLO_QQ_APP_SECRET', 'PERPLEXITY_API_KEY', 'USERNAME', 'RANDOM_VAR']) assert.equal(child[k], undefined, k);
+  assert.deepEqual(Object.keys(child).filter((k) => k.startsWith('OPENCLAW_')), [], 'no host setting, from the builder or from the parent');
   assert.ok(child.USERPROFILE.startsWith(r.root));
-  assert.ok(child.OPENCLAW_STATE_DIR.startsWith(r.root));
+  assert.ok(child.CLO_EFFECTIVE_PATH.startsWith(r.root));
   assert.ok(!child.PATH.toLowerCase().includes('nodejs'), 'the system Node is not on PATH');
 });
 
-// A compile cache that is not the host's own folder makes openclaw.mjs relaunch itself, and the recorded PID would be
-// a launcher. The semi-space flag must be a Node argument: NODE_OPTIONS never reaches the child.
-test('the Gateway runs with the compile cache off and a small semi-space, as one process', () => {
+// The semi-space flag must be a Node argument: NODE_OPTIONS never reaches the child.
+test('the bot runs with the compile cache off and a small semi-space', () => {
   const r = makeRoot('memtune', null);
   roots.push(r);
   const ctx = makeContext({ env: testEnv(r.root), stdout: { write() {} }, stderr: { write() {} } });
-  const child = gatewayEnv(ctx.paths, ctx.env, { token: 'T' });
+  const child = ownEnv(ctx.paths, ctx.env);
   assert.equal(child.NODE_DISABLE_COMPILE_CACHE, '1');
   assert.equal('NODE_COMPILE_CACHE' in child, false, 'no cache folder is handed on');
-  assert.equal(child.OPENCLAW_NO_RESPAWN, '1', 'positive control: the env under test is the one start builds');
-  assert.equal(gatewayEnv(ctx.paths, { ...ctx.env, NODE_COMPILE_CACHE: 'x' }).NODE_COMPILE_CACHE, undefined, 'and none comes from the parent');
-  const args = gatewayArgs(ctx.paths, ctx.env, 18790);
-  const entry = args.indexOf(openclawEntry(ctx.paths));
+  assert.equal(child.CLO_EFFECTIVE_PATH, ctx.paths.effectiveJson, 'positive control: the env under test is the one start builds');
+  assert.equal(ownEnv(ctx.paths, { ...ctx.env, NODE_COMPILE_CACHE: 'x' }).NODE_COMPILE_CACHE, undefined, 'and none comes from the parent');
+  const args = ownArgs(ctx.paths, ctx.env);
+  const entry = args.indexOf(join(ROOT, 'src', 'bot', 'main.mjs'));
   assert.ok(entry > 0, 'positive control: the entry script is in the args');
   const flag = args.indexOf('--max-semi-space-size=8');
-  assert.ok(flag >= 0 && flag < entry, 'the flag comes before the entry script, so Node takes it and not the host');
-  assert.deepEqual(args.slice(entry + 1), ['gateway', 'run', '--port', '18790', '--bind', 'loopback']);
+  assert.ok(flag >= 0 && flag < entry, 'the flag comes before the entry script, so Node takes it');
+  assert.deepEqual(args.slice(entry + 1), [], 'nothing after the entry: no port, no bind');
 });
 
-test('the e2e harness starts the Gateway with the same env and args as clo start', () => {
+test('the e2e harness starts the bot with the same env and args as clo start', () => {
   const r = makeRoot('harness-drift', null);
   roots.push(r);
   const ctx = makeContext({ env: testEnv(r.root), stdout: { write() {} }, stderr: { write() {} } });
-  const harnessEnv = e2eGatewayEnv(r.root, ctx.paths);
-  const startEnv = gatewayEnv(ctx.paths, ctx.env, { token: 'T' });
-  for (const k of ['NODE_DISABLE_COMPILE_CACHE', 'NODE_COMPILE_CACHE', 'NODE_OPTIONS', 'OPENCLAW_NO_RESPAWN', 'OPENCLAW_NO_AUTO_UPDATE', 'OPENCLAW_OFFLINE', 'PATH', 'HOME', 'OPENCLAW_CONFIG_PATH']) {
+  const harnessEnv = e2eOwnEnv(r.root, ctx.paths);
+  const startEnv = ownEnv(ctx.paths, ctx.env);
+  for (const k of ['NODE_DISABLE_COMPILE_CACHE', 'NODE_COMPILE_CACHE', 'NODE_OPTIONS', 'NODE_NO_WARNINGS', 'PATH', 'HOME', 'CLO_EFFECTIVE_PATH']) {
     assert.equal(harnessEnv[k], startEnv[k], k);
   }
   assert.equal(harnessEnv.NODE_DISABLE_COMPILE_CACHE, '1', 'positive control: the compared value is set');
-  const harnessArgs = e2eGatewayArgs(r.root, 18790);
-  assert.deepEqual(harnessArgs, gatewayArgs(ctx.paths, { ...ctx.env, CLO_TEST_NODE_IMPORT: NET_GUARD }, 18790));
+  assert.deepEqual(Object.keys(harnessEnv).filter((k) => k.startsWith('OPENCLAW_')), []);
+  const harnessArgs = e2eOwnArgs(r.root, NET_GUARD);
+  assert.deepEqual(harnessArgs, ownArgs(ctx.paths, { ...ctx.env, CLO_TEST_NODE_IMPORT: NET_GUARD }));
   assert.ok(harnessArgs.includes('--max-semi-space-size=8'));
   assert.ok(harnessArgs.some((a) => /net-guard\.mjs$/.test(a)), 'the harness still loads the net guard');
 });
@@ -201,35 +201,35 @@ test('start, status, a second start, stop: own PID only, secrets by env, bystand
 
   assert.equal(info.cwd.toLowerCase(), join(s.root, '.runtime', 'gateway-cwd').toLowerCase(), 'never the project root');
   assert.equal(info.execPath.toLowerCase(), NODE.toLowerCase(), 'the private Node');
-  assert.deepEqual(info.args.slice(0, 2), ['gateway', 'run']);
-  assert.ok(info.args.includes('loopback'));
+  assert.deepEqual(info.args, [], 'no arguments after the entry: no port, no bind');
+  assert.ok(info.execArgv.includes('--max-semi-space-size=8'), 'positive control: these are the arguments start built');
   assert.equal(info.env.CLO_QQ_APP_SECRET, FAKE_SECRET);
   assert.equal(info.env.OPENROUTER_API_KEY, FAKE_KEY, 'from the temp .env, not the parent');
-  assert.ok(info.env.OPENCLAW_GATEWAY_TOKEN?.length >= 32);
+  assert.equal(info.env.CLO_EFFECTIVE_PATH.toLowerCase(), join(s.root, '.runtime', 'clo', 'effective.json').toLowerCase());
+  assert.deepEqual(Object.keys(info.env).filter((k) => k.startsWith('OPENCLAW_')), [], 'no host setting reaches the bot');
   for (const k of ['HTTP_PROXY', 'https_proxy', 'PERPLEXITY_API_KEY', 'NODE_OPTIONS', 'CLO_CHAT_API_KEY', 'CLO_SEARCH_API_KEY']) assert.equal(info.env[k], undefined, k);
 
   const cmd = processInfo(rec.pid).commandLine;
-  for (const raw of [FAKE_KEY, FAKE_SECRET, info.env.OPENCLAW_GATEWAY_TOKEN]) assert.ok(!cmd.includes(raw), 'a secret on the command line');
+  for (const raw of [FAKE_KEY, FAKE_SECRET]) assert.ok(!cmd.includes(raw), 'a secret on the command line');
   // Off Windows that text is an identity and holds no argument, so the same is asked of the arguments themselves.
   if (!IS_WINDOWS) {
     const { argv } = processInfo(rec.pid);
-    assert.ok(argv.includes('gateway run') && argv.includes('loopback'), 'positive control: these are the arguments it was started with');
-    for (const raw of [FAKE_KEY, FAKE_SECRET, info.env.OPENCLAW_GATEWAY_TOKEN]) assert.ok(!argv.includes(raw), 'a secret among the arguments');
+    assert.ok(argv.includes('--max-semi-space-size=8') && argv.includes('fake-bot.mjs'), 'positive control: these are the arguments it was started with');
+    for (const raw of [FAKE_KEY, FAKE_SECRET]) assert.ok(!argv.includes(raw), 'a secret among the arguments');
   }
   if (IS_WINDOWS) {
-    // No console window for the Gateway: no main window handle at all.
+    // No console window for the bot: no main window handle at all.
     const handle = spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${rec.pid}).MainWindowHandle.ToInt64()`], { cwd: tmpdir(), env: cleanChildEnv({ PSModulePath: process.env.PSModulePath }), encoding: 'utf8', windowsHide: true });
-    assert.equal(handle.stdout.trim(), '0', 'the Gateway has a visible window');
+    assert.equal(handle.stdout.trim(), '0', 'the bot has a visible window');
   } else {
-    // Off Windows there is no window to have. The Gateway leads a session of its own with no terminal, so nothing
+    // Off Windows there is no window to have. The bot leads a session of its own with no terminal, so nothing
     // sent to the terminal that ran `clo start` reaches it.
     const stat = procStat(rec.pid);
-    assert.deepEqual({ pgrp: stat.pgrp, session: stat.session, tty: stat.tty }, { pgrp: rec.pid, session: rec.pid, tty: 0 }, 'the Gateway is not detached');
+    assert.deepEqual({ pgrp: stat.pgrp, session: stat.session, tty: stat.tty }, { pgrp: rec.pid, session: rec.pid, tty: 0 }, 'the bot is not detached');
     assert.notEqual(procStat(process.pid).session, rec.pid, 'positive control: this process is in another session');
   }
 
-  const tokenFile = readFileSync(join(s.root, '.runtime', 'clo', 'gateway.token'), 'utf8');
-  assert.ok(!started.out.includes(tokenFile), 'token not printed');
+  assert.equal(existsSync(join(s.root, '.runtime', 'clo', 'gateway.token')), false, 'no control-port token is made: nothing listens');
 
   // Alive needs both the PID and a fresh heartbeat.
   let status = await s.run(['status', '--json']);
@@ -252,8 +252,8 @@ test('start, status, a second start, stop: own PID only, secrets by env, bystand
 
   const stopped = await s.run(['stop']);
   assert.equal(stopped.code, 0, stopped.err);
-  assert.equal(alive(info.pid), false, 'the Gateway is gone');
-  await until(() => !alive(info.childPid), 'the launcher child to go', 10000);
+  assert.equal(alive(info.pid), false, 'the bot is gone');
+  await until(() => !alive(info.childPid), 'the child it started to go', 10000);
   assert.equal(existsSync(pidFileOf(s.root)), false);
   assert.equal(alive(other.pid), true, 'another Node process is untouched');
   assert.equal(withDb(s.root, (store) => store.getControl('connected')), 'false');
@@ -303,18 +303,8 @@ test('a dead PID record is cleaned up, and start then works', { timeout: 90000 }
   assert.equal((await s.run(['stop'])).code, 0);
 });
 
-test('start refuses when doctor fails, and nothing is spawned', { timeout: 60000 }, async () => {
-  const s = await stack('doctorfail', { host: FAKE_HOST.replace("{ name: 'before_agent_run' }, ", '') });
-  const res = await s.run(['start']);
-  assert.equal(res.code, 1);
-  assert.match(res.out, /hook_registered/);
-  assert.match(res.err, /doctor 没有通过/);
-  assert.equal(existsSync(pidFileOf(s.root)), false);
-  assert.equal(existsSync(join(s.root, 'fake-gateway.json')), false);
-});
-
-test('start reports a Gateway that dies at once, and leaves no PID file', { timeout: 60000 }, async () => {
-  const s = await stack('dies', { host: `const a = process.argv.slice(2); if (a[0] === 'plugins') { ${FAKE_HOST.split('\n').find((l) => l.includes('console.log(JSON'))}; process.exit(0); } ${FAKE_FAILS}` });
+test('start reports a bot that dies at once, and leaves no PID file', { timeout: 60000 }, async () => {
+  const s = await stack('dies', { bot: FAKE_FAILS });
   const res = await s.run(['start']);
   assert.equal(res.code, 1);
   assert.match(res.err, /退出码 9/);
@@ -392,7 +382,7 @@ test('live refuses to start on a .env with only the old key name, names the new 
   assert.match(res.err, /OPENROUTER_API_KEY 已不再读取，请把这一行改名为 CLO_CHAT_API_KEY/);
   assert.ok(!`${res.out}${res.err}`.includes(OLD_NAME_VALUE), 'printed the old value');
   assert.equal(existsSync(pidFileOf(s.root)), false);
-  assert.equal(existsSync(join(s.root, 'fake-gateway.json')), false);
+  assert.equal(existsSync(join(s.root, 'fake-bot.json')), false);
 
   // The parent of stack() holds OPENROUTER_API_KEY and CLO_CHAT_API_KEY. Neither stands in for the file.
   writeFileSync(join(s.root, '.env'), `CLO_QQ_APP_ID=${APP_ID}\nCLO_QQ_APP_SECRET=${FAKE_SECRET}\n`);
@@ -404,12 +394,12 @@ test('live refuses to start on a .env with only the old key name, names the new 
   assert.equal(existsSync(pidFileOf(s.root)), false);
 });
 
-test('the new name wins over a leftover old line in the key the Gateway gets', () => {
+test('the new name wins over a leftover old line in the key the bot gets', () => {
   const r = makeRoot('bothnames', null);
   roots.push(r);
   const ctx = makeContext({ env: testEnv(r.root), stdout: { write() {} }, stderr: { write() {} } });
   writeFileSync(ctx.paths.envFile, `OPENROUTER_API_KEY=${OLD_NAME_VALUE}\nCLO_CHAT_API_KEY=${FAKE_KEY}\n`);
-  const child = gatewayEnv(ctx.paths, ctx.env, { secrets: parseEnvFile(ctx.paths.envFile), token: 'T' });
+  const child = ownEnv(ctx.paths, ctx.env, { secrets: parseEnvFile(ctx.paths.envFile) });
   assert.equal(child.OPENROUTER_API_KEY, FAKE_KEY);
   assert.ok(!Object.values(child).includes(OLD_NAME_VALUE));
 });
@@ -428,30 +418,7 @@ test('test mode cannot start without the net guard or against a non-loopback end
   const real = await s.run(['start']);
   assert.equal(real.code, 1);
   assert.match(real.err, /loopback/);
-  assert.equal(existsSync(join(s.root, 'fake-gateway.json')), false);
-});
-
-test('an occupied port is reported, and the process holding it is left alone', { timeout: 60000 }, async () => {
-  const s = await stack('port');
-  const holder = createServer();
-  await new Promise((res) => { holder.listen(configOf(s.root).gatewayPort, '127.0.0.1', res); });
-  cleanups.push(() => holder.close());
-  const res = await s.run(['start']);
-  assert.equal(res.code, 1);
-  assert.match(res.err, /已被占用/);
-  assert.equal(holder.listening, true);
-  assert.equal(existsSync(pidFileOf(s.root)), false);
-  holder.close();
-});
-
-test('the token is created once and reused', { timeout: 90000 }, async () => {
-  const s = await stack('token');
-  assert.equal((await s.run(['start'])).code, 0);
-  const first = readFileSync(join(s.root, '.runtime', 'clo', 'gateway.token'), 'utf8');
-  await s.run(['stop']);
-  assert.equal((await s.run(['start'])).code, 0);
-  assert.equal(readFileSync(join(s.root, '.runtime', 'clo', 'gateway.token'), 'utf8'), first);
-  await s.run(['stop']);
+  assert.equal(existsSync(join(s.root, 'fake-bot.json')), false);
 });
 
 function ps(script, args, env) {
@@ -502,15 +469,15 @@ test('the PowerShell wrappers carry output and exit codes, with a temp root that
   assert.match(stop.stdout, /没有 PID 文件/);
 });
 
-test('start.ps1 returns promptly and leaves the Gateway up after PowerShell exits; stop.ps1 ends it', { timeout: 180000, skip: WINDOWS_ONLY }, async () => {
+test('start.ps1 returns promptly and leaves the bot up after PowerShell exits; stop.ps1 ends it', { timeout: 180000, skip: WINDOWS_ONLY }, async () => {
   const s = await stack('pswrap');
   const scripts = join(ROOT, 'scripts');
-  const env = psEnv(s.root, { CLO_TEST_GATEWAY_ENTRY: join(s.root, 'fake-host.mjs'), CLO_NET_GUARD_LOG: join(s.root, 'net-guard.jsonl') });
+  const env = psEnv(s.root, { CLO_TEST_BOT_ENTRY: join(s.root, 'fake-bot.mjs'), CLO_NET_GUARD_LOG: join(s.root, 'net-guard.jsonl') });
   const t0 = Date.now();
   const started = ps(join(scripts, 'start.ps1'), [], env);
   assert.equal(started.status, 0, `${started.stdout}${started.stderr}`);
-  assert.equal(started.error, undefined, 'a caller capturing the output must not wait for the Gateway');
-  assert.ok(Date.now() - t0 < 60000, 'returned without waiting for the Gateway');
+  assert.equal(started.error, undefined, 'a caller capturing the output must not wait for the bot');
+  assert.ok(Date.now() - t0 < 60000, 'returned without waiting for the bot');
   assert.match(started.stdout, /已启动/, 'the output still reaches the caller');
   const info = await fakeInfo(s.root);
   assert.equal(info.env.CLO_TEST_ROOT, s.root);
@@ -618,15 +585,15 @@ test('the bash wrappers carry output and exit codes, with a temp root that has s
   assert.match(stop.stdout, /没有 PID 文件/);
 });
 
-test('clo.sh start returns promptly and leaves the Gateway up after bash exits; stop.sh ends it', { timeout: 180000, skip: LINUX_ONLY }, async () => {
+test('clo.sh start returns promptly and leaves the bot up after bash exits; stop.sh ends it', { timeout: 180000, skip: LINUX_ONLY }, async () => {
   const s = await stack('shwrap');
   const scripts = join(ROOT, 'scripts');
-  const env = shEnv(s.root, { CLO_TEST_GATEWAY_ENTRY: join(s.root, 'fake-host.mjs'), CLO_NET_GUARD_LOG: join(s.root, 'net-guard.jsonl') });
+  const env = shEnv(s.root, { CLO_TEST_BOT_ENTRY: join(s.root, 'fake-bot.mjs'), CLO_NET_GUARD_LOG: join(s.root, 'net-guard.jsonl') });
   const t0 = Date.now();
   const started = sh(join(scripts, 'clo.sh'), ['start'], env);
   assert.equal(started.status, 0, `${started.stdout}${started.stderr}`);
-  assert.equal(started.error, undefined, 'a caller capturing the output must not wait for the Gateway');
-  assert.ok(Date.now() - t0 < 60000, 'returned without waiting for the Gateway');
+  assert.equal(started.error, undefined, 'a caller capturing the output must not wait for the bot');
+  assert.ok(Date.now() - t0 < 60000, 'returned without waiting for the bot');
   assert.match(started.stdout, /已启动/, 'the output still reaches the caller');
   const info = await fakeInfo(s.root);
   assert.equal(info.env.CLO_TEST_ROOT, s.root);
@@ -717,48 +684,6 @@ test('the bash scripts work from a folder whose path has spaces, called by any p
   assert.equal(missing.stdout, '');
 });
 
-test('real Gateway against loopback mocks: start, connected, status, stop, no second connection', { timeout: 300000 }, async () => {
-  const { startMockQq } = await import('../harness/mock-qq.mjs');
-  const { startMockOpenRouter } = await import('../harness/mock-openrouter.mjs');
-  const qq = await startMockQq();
-  const model = await startMockOpenRouter();
-  cleanups.push(() => { qq.stop(); model.stop(); });
-  const cfg = enabledConfig();
-  cfg.qq.apiBaseUrl = qq.base;
-  cfg.qq.tokenBaseUrl = qq.base;
-  cfg.openrouter = { baseUrl: model.base };
-  const s = await stack('real', { config: cfg, extraEnv: { CLO_TEST_GATEWAY_ENTRY: '' } });
-  // Keep the base URLs the helper's refresh left in place, and lock against the mock's address.
-  const started = await s.run(['start']);
-  assert.equal(started.code, 0, `${started.out}${started.err}`);
-  const rec = readJson(pidFileOf(s.root));
-
-  await until(() => {
-    const report = withDb(s.root, (store) => store.statusSnapshot());
-    return report.connected && report.heartbeatAt;
-  }, 'the Gateway to connect and beat', 180000);
-  const report = JSON.parse((await s.run(['status', '--json'])).out);
-  assert.equal(report.pidState, 'running');
-  assert.equal(report.alive, true);
-  assert.equal(report.db.connected, true);
-  assert.equal(qq.peak(), 1, 'one connection');
-
-  assert.equal((await s.run(['stop'])).code, 0);
-  assert.equal(alive(rec.pid), false);
-  await until(() => qq.connected() === 0, 'the socket to close', 15000);
-  const log = readFileSync(join(s.root, '.runtime', 'logs', 'gateway.log'), 'utf8');
-  for (const raw of [FAKE_KEY, FAKE_SECRET]) assert.ok(!log.includes(raw), 'a secret in the gateway log');
-  const doctor = await s.run(['doctor', '--config-only']);
-  assert.ok(doctor.out.includes('[通过] render_fresh'), `the host rewrote openclaw.json behind us\n${doctor.out}`);
-  const guard = join(s.root, 'net-guard.jsonl');
-  if (existsSync(guard)) {
-    const hosts = readFileSync(guard, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).host);
-    assert.deepEqual(hosts.filter((h) => h !== 'clawhub.ai'), [], 'only the known startup lookup was refused');
-  }
-  await qq.stop();
-  await model.stop();
-});
-
 test('the test file itself sits in the repo it claims', () => {
   assert.equal(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), ROOT);
 });
@@ -797,24 +722,10 @@ test('start kills what it spawned when it cannot record the PID, so nothing is l
   const s = await stack('startlookup');
   const ctx = makeContext({ env: { ...testEnv(s.root), ...s.env }, stdout: { write() {} }, stderr: { write() {} } });
   const cfg = configOf(s.root);
-  await assert.rejects(startGateway(ctx, cfg, { secrets: {}, lookup: () => null }), /已结束刚启动的进程/);
+  await assert.rejects(startOwn(ctx, cfg, { secrets: {}, lookup: () => null }), /已结束刚启动的进程/);
   assert.equal(existsSync(pidFileOf(s.root)), false);
   const { pid } = await fakeInfo(s.root);
   await until(() => !alive(pid), 'the stand-in to be gone');
-});
-
-test('the Gateway is started with the output filter loaded', { timeout: 60000 }, async () => {
-  const s = await stack('filterarg');
-  assert.equal((await s.run(['start'])).code, 0);
-  const rec = readJson(pidFileOf(s.root));
-  // Off Windows the command line in the lookup is an identity, not text; the arguments are read as argv.
-  if (!IS_WINDOWS) {
-    assert.match(processInfo(rec.pid).argv, /host-output-filter\.mjs/);
-    assert.equal((await s.run(['stop'])).code, 0);
-    return;
-  }
-  assert.match(processInfo(rec.pid).commandLine, /host-output-filter\.mjs/);
-  assert.equal((await s.run(['stop'])).code, 0);
 });
 
 // Lock tests use a bare context: the lock needs only the PID file's folder, the env and a clock.
@@ -1029,7 +940,7 @@ test('start ends what it spawned when the PID file cannot be written, and report
   const s = await stack('pidwrite');
   const ctx = makeContext({ env: { ...testEnv(s.root), ...s.env }, stdout: { write() {} }, stderr: { write() {} } });
   mkdirSync(pidFileOf(s.root), { recursive: true }); // A folder in its place, so the final rename fails.
-  const failure = await startGateway(ctx, configOf(s.root), { secrets: {} }).then(() => null, (e) => e);
+  const failure = await startOwn(ctx, configOf(s.root), { secrets: {} }).then(() => null, (e) => e);
   const pid = await cleanUpStandIn(s.root);
   assert.match(String(failure?.message), /写不进 PID 文件.*已结束刚启动的进程/);
   await until(() => !alive(pid), 'the stand-in to be gone');
@@ -1038,16 +949,16 @@ test('start ends what it spawned when the PID file cannot be written, and report
 test('start treats a lookup with no command line as no information: it ends the child and writes no record', { timeout: 60000 }, async () => {
   const s = await stack('startnocmd');
   const ctx = makeContext({ env: { ...testEnv(s.root), ...s.env }, stdout: { write() {} }, stderr: { write() {} } });
-  const failure = await startGateway(ctx, configOf(s.root), { secrets: {}, lookup: () => ({ startTime: 'x', commandLine: null }) }).then(() => null, (e) => e);
+  const failure = await startOwn(ctx, configOf(s.root), { secrets: {}, lookup: () => ({ startTime: 'x', commandLine: null }) }).then(() => null, (e) => e);
   const pid = await cleanUpStandIn(s.root);
   assert.match(String(failure?.message), /已结束刚启动的进程/);
   assert.equal(existsSync(pidFileOf(s.root)), false);
   await until(() => !alive(pid), 'the stand-in to be gone');
 });
 
-// --- Provider Keys: read from .env by their own names, never mapped into the Gateway env. ---
+// --- Provider Keys: read from .env by their own names; a bot on OpenRouter with search off gets none of them. ---
 
-test('the Anthropic Key is read from .env and counted for duplicates, but the Gateway env never gets it under any name', () => {
+test('the Anthropic Key is read from .env and counted for duplicates, but a bot on OpenRouter never gets it under any name', () => {
   const r = makeRoot('env-anthropic', null);
   roots.push(r);
   const f = join(r.root, 'x.env');
@@ -1057,13 +968,13 @@ test('the Anthropic Key is read from .env and counted for duplicates, but the Ga
   assert.ok(PROVIDER_ENV_FILE_KEYS.includes('CLO_ANTHROPIC_API_KEY'));
   assert.deepEqual(duplicateEnvNames(f), ['CLO_ANTHROPIC_API_KEY']);
   const ctx = makeContext({ env: testEnv(r.root), stdout: { write() {} }, stderr: { write() {} } });
-  const host = gatewayEnv(ctx.paths, { ...ctx.env, ANTHROPIC_API_KEY: 'parent', CLO_PROVIDER_API_KEY: 'parent' }, { secrets, token: 'T' });
+  const host = ownEnv(ctx.paths, { ...ctx.env, ANTHROPIC_API_KEY: 'parent', CLO_PROVIDER_API_KEY: 'parent' }, { secrets });
   assert.equal(host.OPENROUTER_API_KEY, 'k', 'positive control: the chat key passes');
-  assert.ok(!Object.values(host).includes('a2'), 'the Anthropic Key value is nowhere in the Gateway env');
+  assert.ok(!Object.values(host).includes('a2'), 'the Anthropic Key value is nowhere in the env of a bot on OpenRouter');
   for (const k of ['CLO_ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY', 'CLO_PROVIDER_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY']) assert.equal(host[k], undefined, k);
 });
 
-test('both search Keys are read from .env by their own names, and the Gateway env never gets either under any name', () => {
+test('both search Keys are read from .env by their own names, and a bot with search off never gets either under any name', () => {
   const r = makeRoot('env-search-keys', null);
   roots.push(r);
   const f = join(r.root, 'x.env');
@@ -1073,9 +984,9 @@ test('both search Keys are read from .env by their own names, and the Gateway en
   assert.deepEqual(duplicateEnvNames(f), ['CLO_SEARCH_PERPLEXITY_API_KEY']);
   const ctx = makeContext({ env: testEnv(r.root), stdout: { write() {} }, stderr: { write() {} } });
   const parent = { ...ctx.env, PERPLEXITY_API_KEY: 'parent', CLO_SEARCH_KEY: 'parent', CLO_SEARCH_KEY_PROVIDER: 'perplexity-search', CLO_SEARCH_PERPLEXITY_API_KEY: 'parent', CLO_TEST_PERPLEXITY_API_KEY: 'parent' };
-  const host = gatewayEnv(ctx.paths, parent, { secrets, token: 'T' });
+  const host = ownEnv(ctx.paths, parent, { secrets });
   assert.equal(host.OPENROUTER_API_KEY, 'k', 'positive control: the chat key passes');
-  for (const v of ['s1', 'p2', 'parent']) assert.ok(!Object.values(host).includes(v), `${v} is nowhere in the Gateway env`);
+  for (const v of ['s1', 'p2', 'parent']) assert.ok(!Object.values(host).includes(v), `${v} is nowhere in the env of a bot with search off`);
   for (const k of ['CLO_SEARCH_API_KEY', 'CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY', 'PERPLEXITY_API_KEY', 'CLO_SEARCH_KEY', 'CLO_SEARCH_KEY_PROVIDER']) assert.equal(host[k], undefined, k);
 });
 

@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test';
 import { providerRulesRecorded } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { fullAt, nextId } from '../fixtures/qq-events.mjs';
 import { FAKE_ANTHROPIC_KEY } from '../harness/fake-keys.mjs';
-import { allocPort, GROUP_A, MEMBER, OWNER, pidAlive, PRIMARY_ID, DECISION_ID, until } from '../harness/gateway.mjs';
+import { allocPort, GROUP_A, MEMBER, OWNER, pidAlive, PRIMARY_ID, DECISION_ID, until } from '../harness/shared.mjs';
 import { defaultCatalog, startMockOpenRouter } from '../harness/mock-openrouter.mjs';
 import { startMockQq } from '../harness/mock-qq.mjs';
 import { MODEL_IDS, startMockModel, testProvider } from '../harness/model-view.mjs';

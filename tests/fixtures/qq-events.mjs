@@ -1,5 +1,5 @@
 // Raw gateway payloads with the observed shapes (no real bodies or IDs).
-import { BOT_MEMBER, GROUP_A, MEMBER, MEMBER2 } from '../harness/gateway.mjs';
+import { BOT_MEMBER, GROUP_A, MEMBER, MEMBER2 } from '../harness/shared.mjs';
 
 let serial = 0;
 export const nextId = (prefix = 'MSG') => `${prefix}${String(++serial).padStart(6, '0')}${Date.now().toString(36).toUpperCase()}`;

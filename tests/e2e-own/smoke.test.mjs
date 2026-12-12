@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test';
 import { checkSentinels } from '../../src/clo-plugin/lib/core/contentPolicy.js';
 import { fullAt, nextId } from '../fixtures/qq-events.mjs';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
-import { NODE } from '../harness/gateway.mjs';
+import { NODE } from '../harness/shared.mjs';
 import {
   assertEveryPostLegal, BOT_MEMBER, FAKE_MODEL_KEY, FAKE_QQ_SECRET, GROUP_A, listeningPids, MEMBER, netAttempts, pidAlive, PRIMARY_ID, processTree, readJsonl,
   startOwnStack,

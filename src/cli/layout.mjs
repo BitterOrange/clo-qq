@@ -10,13 +10,13 @@ export const NODE_ENGINES = '>=24.22.1 <25';
 const NODE_MIN = [24, 22, 1];
 // common.mjs imports this file, so test mode is read here directly (the same rule as isTestMode).
 
-// 'server' when the release marker exists, or when runtime-lock/ is missing: it is tracked in the repository and never
-// shipped, so deleting the marker or running src/cli/clo.mjs directly cannot put a release into the dev layout, where
-// openclaw passes validation and the Node gate is off. Test mode may ask for the server layout; nothing else can.
+// 'server' when the release marker exists, or when scripts/ is missing: it is tracked in the repository and never
+// shipped (NEVER_SHIPPED in src/tools/release-server.mjs), so deleting the marker or running src/cli/clo.mjs directly cannot put a release into the dev layout, where
+// the Node gate is off and the private Node is expected. Test mode may ask for the server layout; nothing else can.
 export function layoutOf(repoRoot, env = process.env) {
   if (env?.CLO_TEST_ROOT && env.CLO_TEST_LAYOUT === 'server') return 'server';
   if (existsSync(join(repoRoot, SERVER_MARKER))) return 'server';
-  if (!existsSync(join(repoRoot, 'runtime-lock'))) return 'server';
+  if (!existsSync(join(repoRoot, 'scripts'))) return 'server';
   return 'dev';
 }
 

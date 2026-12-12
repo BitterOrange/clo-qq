@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { normalize } from '../../src/clo-plugin/lib/channels/qq/normalize.js';
 import { classify } from '../../src/clo-plugin/lib/core/gate.js';
 import { ambiguousBot, atAll, atBotAndAll, atImage, atOther, dm, fullAt, groupAtOff, image103, imageOnly, plain, quoted } from '../fixtures/qq-events.mjs';
-import { BOT_MEMBER, GROUP_A, MEMBER, MEMBER2 } from '../harness/gateway.mjs';
+import { BOT_MEMBER, GROUP_A, MEMBER, MEMBER2 } from '../harness/shared.mjs';
 
 const run = ([type, raw]) => normalize(type, structuredClone(raw), { receivedAt: 1000 });
 const NAMES = ['可洛', '可洛小姐', 'Clo'];

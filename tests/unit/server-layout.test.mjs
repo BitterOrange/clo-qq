@@ -32,16 +32,16 @@ const quiet = { write() {} };
 const ctxOf = (root, env = {}) => makeContext({ env: testEnv(root, { CLO_TEST_NODE_IMPORT: NET_GUARD, ...env }), fetch: () => { throw new Error('no network'); }, stdout: quiet, stderr: quiet });
 const SERVER = { CLO_TEST_LAYOUT: 'server' };
 
-test('layout: the marker or a missing runtime-lock/ makes the server layout; test mode alone may ask for it', () => {
+test('layout: the marker or a missing scripts/ makes the server layout; test mode alone may ask for it', () => {
   const dev = temp('dev');
-  mkdirSync(join(dev, 'runtime-lock'));
-  assert.equal(layoutOf(dev, {}), 'dev', 'control: a tree with runtime-lock/ and no marker is the repository');
+  mkdirSync(join(dev, 'scripts'));
+  assert.equal(layoutOf(dev, {}), 'dev', 'control: a tree with scripts/ and no marker is the repository');
   writeFileSync(join(dev, SERVER_MARKER), '{}');
   assert.equal(layoutOf(dev, {}), 'server', 'the marker wins');
   rmSync(join(dev, SERVER_MARKER));
   assert.equal(layoutOf(dev, {}), 'dev');
 
-  // A release with its marker deleted is still a release: runtime-lock/ is never shipped.
+  // A release with its marker deleted is still a release: scripts/ is never shipped.
   const release = temp('release');
   assert.equal(layoutOf(release, {}), 'server');
 

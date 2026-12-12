@@ -24,14 +24,14 @@ import { FAKE_ANTHROPIC_KEY, FAKE_PERPLEXITY_KEY, FAKE_SEARCH_KEY } from './fake
 import {
   allocPort, APP_ID, cleanupTmp, deepMerge, FAKE_MODEL_KEY, FAKE_QQ_SECRET, GROUP_A, makeTmp, NODE, OWNER, pidAlive,
   readJsonl, ROOT, TERMINAL, until,
-} from './gateway.mjs';
+} from './shared.mjs';
 import { keySent, MODEL_IDS, stackKind, startMockModel, testProvider, view } from './model-view.mjs';
 
 // PRIMARY_ID and DECISION_ID are the ids of a stack made without a provider option, which is always OpenRouter.
 export {
   allocPort, APP_ID, assertEveryPostLegal, BOT_MEMBER, cleanupTmp, DECISION_ID, deepMerge, FAKE_MODEL_KEY, FAKE_QQ_SECRET, GROUP_A, GROUP_B,
   MEMBER, MEMBER2, OWNER, pidAlive, PRIMARY_ID, readJsonl, ROOT, sleep, TERMINAL, until,
-} from './gateway.mjs';
+} from './shared.mjs';
 export { FAKE_ANTHROPIC_KEY, FAKE_PERPLEXITY_KEY, FAKE_SEARCH_KEY } from './fake-keys.mjs';
 export { keySent, view } from './model-view.mjs';
 

@@ -407,10 +407,10 @@ test("the real own runtime's walk: no OpenClaw import, and the host files stay o
 });
 
 // Files the shipped code names by path rather than by import. Each one either ships or sits on a path the server
-// layout skips (doctor.mjs: claude_md_baseline, gitignore and the host lock; layout.mjs only asks whether runtime-lock
+// layout skips (doctor.mjs: claude_md_baseline, gitignore and the host lock; layout.mjs only asks whether scripts
 // exists). The skips themselves are tested in server-layout.test.mjs.
 const SKIPPED_IN_SERVER = new Set([
-  'src/cli/doctor.mjs:runtime-lock', 'src/cli/doctor.mjs:CLAUDE.md', 'src/cli/doctor.mjs:tests', 'src/cli/doctor.mjs:.gitignore', 'src/cli/layout.mjs:runtime-lock',
+  'src/cli/doctor.mjs:runtime-lock', 'src/cli/doctor.mjs:CLAUDE.md', 'src/cli/doctor.mjs:tests', 'src/cli/doctor.mjs:.gitignore', 'src/cli/layout.mjs:scripts',
 ]);
 test('no shipped file reads a file the release lacks, outside the paths the server layout skips', { skip: LINUX_ONLY }, () => {
   const shipped = new Set(walk(built.dir));
@@ -477,6 +477,6 @@ test('the built console runs in the server layout and refuses openclaw, with and
 
   rmSync(join(rel, SERVER_MARKER));
   const unmarked = doctor();
-  assert.equal(unmarked.layout, 'server', 'no runtime-lock/: still the server layout');
+  assert.equal(unmarked.layout, 'server', 'no scripts/: still the server layout');
   assert.equal(check(unmarked, 'server_runtime').ok, false);
 });

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fullAt, nextId, plain, push } from '../fixtures/qq-events.mjs';
 import { decisionText } from '../harness/mock-openrouter.mjs';
-import { assertAgentRequest, assertDecisionRequest } from '../harness/gateway.mjs';
+import { assertAgentRequest, assertDecisionRequest } from '../harness/shared.mjs';
 import { assertEveryPostLegal, GROUP_A, MEMBER, MEMBER2, netAttempts, OWNER, sleep, startOwnStack, until } from '../harness/own.mjs';
 
 const QUIET_OFF = { quietHours: { start: '00:00', end: '00:00', timezone: 'Asia/Shanghai' } };

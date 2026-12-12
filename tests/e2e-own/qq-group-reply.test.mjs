@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, describe, test } from 'node:test';
 import { atAll, atBotAndAll, atImage, atOther, dm, fullAt, groupAtOff, imageOnly, nextId, push, quoted } from '../fixtures/qq-events.mjs';
-import { assertAgentRequest } from '../harness/gateway.mjs';
+import { assertAgentRequest } from '../harness/shared.mjs';
 import { NEVER_SENT } from '../harness/model-view.mjs';
 import {
   assertEveryPostLegal, BOT_MEMBER, FAKE_ANTHROPIC_KEY, FAKE_MODEL_KEY, FAKE_QQ_SECRET, GROUP_A, GROUP_B, MEMBER, netAttempts, PROVIDER, sleep, startOwnStack, TEST_IDS, until, view,

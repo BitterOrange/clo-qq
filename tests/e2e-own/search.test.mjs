@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { fullAt, nextId, plain } from '../fixtures/qq-events.mjs';
-import { GROUP_A, GROUP_B, MEMBER, MEMBER2 } from '../harness/gateway.mjs';
+import { GROUP_A, GROUP_B, MEMBER, MEMBER2 } from '../harness/shared.mjs';
 import { decisionText } from '../harness/mock-openrouter.mjs';
 import { FAKE_ANTHROPIC_KEY, FAKE_MODEL_KEY, FAKE_SEARCH_KEY, netAttempts, startOwnStack } from '../harness/own.mjs';
 

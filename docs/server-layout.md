@@ -12,7 +12,7 @@ The user's decisions are in `DECISIONS.md` under 用户定的（2026-12-03，服
 
 ## 2. Layout detection (`src/cli/layout.mjs`)
 
-- `layoutOf(root)` is `server` if `clo-server.json` exists (only the release tool writes it; `.gitignore` keeps a stray one out of the repo), **or if `runtime-lock/` is absent**. `runtime-lock/` is tracked and never shipped, so deleting the marker or running `node src/cli/clo.mjs` directly cannot put a release into the dev layout. In test mode only, `CLO_TEST_LAYOUT=server` gives the server layout.
+- `layoutOf(root)` is `server` if `clo-server.json` exists (only the release tool writes it; `.gitignore` keeps a stray one out of the repo), **or if `scripts/` is absent**. `scripts/` is tracked and never shipped, so deleting the marker or running `node src/cli/clo.mjs` directly cannot put a release into the dev layout. In test mode only, `CLO_TEST_LAYOUT=server` gives the server layout.
 - In the server layout: config validation refuses any runtime but `own` (`apply`, `mode`, `start`, config writes); `startRuntime` refuses openclaw again; `clo` refuses a Node outside the range or a platform other than Linux (exit 78); the bot is spawned with `process.execPath`, never the private Node; nothing installs OpenClaw or the private Node.
 - `doctor` in the server layout: `node_engines` replaces `private_node`; `lock_versions` checks Node against the range and the SDK against `versions.lock.json`, not the host packages; `forbidden_plugins` looks at the release root only; `server_runtime` fails for a runtime other than own; `release_manifest` warns on a file that differs from `MANIFEST.sha256` (except `versions.lock.json`); `claude_md_baseline` and `gitignore` are skipped (those files are not shipped).
 

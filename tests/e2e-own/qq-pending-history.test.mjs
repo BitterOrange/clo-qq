@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { nextId, plain, push } from '../fixtures/qq-events.mjs';
 import { decisionText } from '../harness/mock-openrouter.mjs';
-import { assertAgentRequest } from '../harness/gateway.mjs';
+import { assertAgentRequest } from '../harness/shared.mjs';
 import { assertEveryPostLegal, GROUP_A, MEMBER, MEMBER2, netAttempts, startOwnStack, until } from '../harness/own.mjs';
 
 const REPLY = decisionText({ action: 'reply' });

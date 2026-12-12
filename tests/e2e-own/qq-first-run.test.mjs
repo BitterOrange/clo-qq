@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { osToolEnv } from '../../src/cli/lifecycle.mjs';
 import { fullAt, nextId, plain } from '../fixtures/qq-events.mjs';
-import { allocPort, GROUP_A, MEMBER, OWNER, pidAlive, readJsonl, until } from '../harness/gateway.mjs';
+import { allocPort, GROUP_A, MEMBER, OWNER, pidAlive, readJsonl, until } from '../harness/shared.mjs';
 import { startMockOpenRouter } from '../harness/mock-openrouter.mjs';
 import { startMockQq } from '../harness/mock-qq.mjs';
 import { IS_WINDOWS, linuxProcessList } from '../harness/platform.mjs';
