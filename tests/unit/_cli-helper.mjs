@@ -119,13 +119,17 @@ export function testEnv(root, extra = {}) {
   };
 }
 
-export async function clo(root, argv, { env = {}, fetch, now } = {}) {
+// hooks: test-mode stand-ins the console passes to clo upgrade (a peer run in-process, a sleep). envProxy: why Node's
+// env proxy would be on in this console (makeContext), for the refusals that depend on it.
+export async function clo(root, argv, { env = {}, fetch, now, hooks, envProxy } = {}) {
   let out = '';
   let err = '';
   const code = await main(argv, {
     env: testEnv(root, env),
     fetch: fetch ?? (() => { throw new Error('this test did not expect a network call'); }),
     now,
+    hooks,
+    ...(envProxy ? { envProxy } : {}),
     stdout: { write: (s) => { out += s; } },
     stderr: { write: (s) => { err += s; } },
   });

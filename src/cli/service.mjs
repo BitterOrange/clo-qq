@@ -215,12 +215,16 @@ const uidOf = (env) => (isTestMode(env) && /^\d+$/.test(env.CLO_TEST_UID ?? '') 
 const userOf = (env) => (isTestMode(env) && env.CLO_TEST_USER ? env.CLO_TEST_USER : userInfo().username);
 
 // What both commands need before anything else: Linux, the server layout, not root, a reachable user manager.
-function assertServiceHost(ctx, what) {
+export function assertNotRoot(ctx, what) {
+  if (uidOf(ctx.env) === 0) throw new CliError(`不要用 root 运行 clo ${what}。用运行可洛的那个普通用户。`);
+}
+
+export function assertServiceHost(ctx, what) {
   if (process.platform !== 'linux' || !isServerLayout(ctx)) {
     throw new CliError(`clo ${what} 只在 Linux 上的服务器版里用。开发目录用 clo start 和 clo stop。`);
   }
   // root's systemctl --user is root's own manager and linger, not the user's, which is not what was decided.
-  if (uidOf(ctx.env) === 0) throw new CliError(`不要用 root 运行 clo ${what}。用运行可洛的那个普通用户。`);
+  assertNotRoot(ctx, what);
   if (!unitDir(ctx.env)) throw new CliError('没有 HOME，找不到 systemd 用户单元的目录。');
   if (configHomeElsewhere(ctx.env)) {
     throw new CliError(`这个 shell 设了 XDG_CONFIG_HOME，指向 ~/.config 以外的目录。systemd 用户实例按 ~/.config/systemd/user 找单元，clo ${what} 只用那里。先 unset XDG_CONFIG_HOME 再运行。`);
@@ -288,7 +292,7 @@ export function installService(ctx, { flags = {} } = {}, deps) {
       throw new CliError(`已经装了 clo-qq 服务，它用的是另一个目录${state.active === 'unknown' ? '，查不到它的状态，可能正在运行' : '，正在运行'}。先 ${SYSTEMCTL_STOP}。`);
     }
     if (!flags['--move']) {
-      throw new CliError('已经装了 clo-qq 服务，它用的是另一个目录。数据按目录分开：升级时先在旧目录 clo move export --out <迁移包>，在这里 clo move import <迁移包>，再在这里运行 clo install --move。');
+      throw new CliError('已经装了 clo-qq 服务，它用的是另一个目录。数据按目录分开：升级用旧目录的 bin/clo upgrade（它会把数据带过来并改好服务单元）；手动搬的话，先在旧目录 clo move export --out <迁移包>，在这里 clo move import <迁移包>，再在这里运行 clo install --move。');
     }
     const missing = [['.runtime/clo/clo.db', ctx.paths.db], ['.env', ctx.paths.envFile], ['config.json', ctx.paths.configJson]].filter(([, p]) => !existsSync(p)).map(([n]) => n);
     if (missing.length) throw new CliError(`--move 要先把旧目录的数据搬过来，这里还没有：${missing.join('、')}。用 clo move export / import 搬（.env 由你本人填），再试。`);

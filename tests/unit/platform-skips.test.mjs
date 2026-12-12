@@ -141,6 +141,33 @@ const INVENTORY = [
   ['tests/unit/service-install.test.mjs', 'uninstall stops through systemd, then disables, resets and removes the unit; it keeps the unit when the stop fails', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'refused: root, no user bus, the dev layout, a missing launcher, and paths systemd would mangle', 'LINUX_ONLY'],
   ['tests/unit/move-release-e2e.test.mjs', 'dev checkout -> bundle -> built release: import, apply, doctor and status in the release, the hard-cap binding still matches the same Key', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'upgrade, dry-run stays dry-run: order of the steps, state carried, the old directory locked, the unit re-pointed, acks kept', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', '--check only reports: it asks the installer for the latest final release and changes nothing', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'live stays live when every clo mode live check passes in the new directory', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'live is not kept when a live check fails in the new directory: dry-run, the failing item named, exit 27', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'identity: a different READY username, or an ack made without a username, is not kept and live is not restored', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a changed recipient is a model change: refused without the flags, and with them notices and D3 are cleared and the mode is dry-run', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a failed download, verification or npm ci leaves the old version running and no new directory', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'preflight in the new version fails: nothing is stopped, the new directory is removed, exit 23', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'the service does not stop, or the new version takes nothing: undone, the old directory unlocked and running again, exit 24', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'the new version fails halfway through taking the state: exit 25, neither directory runs, --abort restores the old one', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'the bot does not connect after the switch: exit 26, dry-run, identity withheld; --continue finishes it and restores live', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a service that was not running is not started by the upgrade; a latched close code travels and is not started either', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', '--rollback: the state as it is now goes back, the previous directory unlocks, this one locks, the mode is kept', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', '--rollback refuses when the previous directory is gone, was unlocked, or cannot read the newer database', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'refusals before anything is touched', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'not in a development layout, not without the service, not when the unit names another directory', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a rollback that fails halfway: --abort puts the previous directory back as a locked snapshot and this one runs again', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'an upgrade that changes the database format asks for --accept-no-rollback before anything is stopped', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', '--abort does not start a service that was not running, and says so with exit 24 when the restart fails', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'something still runs from the old directory after the stop: nothing is exported, undone, exit 24', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a config changed while the upgrade was downloading or checking is not carried over as it was: undone, exit 24', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'upgrade adopt refuses, with nothing landed, anything but the bundle of the upgrade that is running', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'doctor fails in the new directory after it adopted: exit 26, the service is not started, and the old directory cannot take the state back', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a rollback that stopped before its very last step (the lock file of the previous directory): --continue there finishes it', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a clo mode the owner runs after the switch is the later word: --continue does not put live back', 'LINUX_ONLY'],
+  ['tests/unit/upgrade-release-e2e.test.mjs', 'v1.0.0 installed from its tarball -> bin/clo upgrade --file v1.0.1 -> bin/clo upgrade --rollback, each release running its own code', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'for bin/clo upgrade: --print-top names the verified top-level directory, --no-next-steps leaves the first-install steps out', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh removes a tarball whose checksum differs and installs nothing; one that matches is installed', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh is repeatable, and --runtime installs the host packages from runtime-lock', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh stops when an installed lockfile entry differs from versions.lock.json', 'LINUX_ONLY'],
@@ -208,8 +235,10 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // (release-server: GNU tar, file modes and symlinks), 11 for its installer (server-install: bash and GNU tar), 7 for
   // clo install (service-install: systemd user units) and 1 for the unit lifetime warning (lifecycle-own: the cgroup
   // reader is Linux only), 1 for clo move into a built release (move-release-e2e), and 1 for the release workflow's
-  // scripts run through bash (release-workflow).
-  assert.equal(count('LINUX_ONLY'), 66);
+  // scripts run through bash (release-workflow), and 27 for clo upgrade: 25 in cli-upgrade (stub systemctl and a stub
+  // installer run through bash), 1 between two built releases (upgrade-release-e2e) and 1 for the installer's two
+  // flags (server-install).
+  assert.equal(count('LINUX_ONLY'), 93);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

@@ -47,6 +47,8 @@
 
 例外是服务器版：Linux 服务器（Debian 12）上的 systemd 用户服务，用系统自己的 Node（`>=24.22.1 <25`），只有 own 运行时。这是用户定的，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。它只做了离线测试，没有在真实服务器上跑过。用户 2026-12-11 说考虑把它发布到 GitHub Release（原话和做了什么见 `DECISIONS.md` 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”），按这句话做了发布流程和安装脚本，推不推第一个版本标签仍由用户决定；两样只做了离线测试，流程没有在 GitHub 上跑过，还没有发布过任何一版。标签只有两种（用户定的，2026-12-11，见 `DECISIONS.md` 的“用户定的（2026-12-11，版本标签和预发布）”）：`v1.0.0` 是正式发布，`v1.0.0-rc1` 是预发布（GitHub 上标成 pre-release，不算“最新发布”）；第一个标签会是 `v1.0.0-rc1`，由仓库所有者推送，开发代理不推标签。在第一个正式发布之前 `releases/latest/download/…` 返回 404，文档里装预发布要给带标签的地址。
 
+服务器版的升级用 `bin/clo upgrade`（用户定的，2026-12-11，见 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”；做法是开发时定的，用户还没有确认，合同在 `docs/server-layout.md` 第 9b 节）：只在 owner 运行这条命令时升级，后台不检查、不更新；新版本解到旁边的新目录，状态带过去，旧目录锁住，`--rollback` 换回去；模式和升级前一样，告知和 D3 在接收方没变时保留，身份确认在 AppID 和 READY 用户名都相同时保留。它只在服务器版的发布目录里用，开发目录拒绝。**它只做了离线测试，没有在真实服务器上跑过，也还没有任何发布可以升到。**
+
 动手前重新确认 OS/CPU 架构、私有 Node、端口占用（默认 18790）、已有进程与配置。不要假定上次看到的状态仍然成立。探测时不打印 `.env` 的值和原始 ID。
 
 遇到明确阻塞时，先保留已完成的代码和离线测试，再说明具体失败点与最小替代方案。
@@ -100,7 +102,7 @@ OpenClaw Gateway（项目 PID 管理，环境按白名单构造，只绑 loopbac
 
 | 业务项 | 位置 | 说明 |
 |---|---|---|
-| 模式 | `mode` | `dry-run` 或 `live`，只有 `clo mode` 能写 `live` |
+| 模式 | `mode` | `dry-run` 或 `live`，只有 `clo mode` 能写 `live`。记录在案的例外只有一个：服务器版的 `clo upgrade`（含 `--rollback`、`--continue`）在升级前是 live 时把 live 放回去（用户定的，2026-12-11，见 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”），而且只在新目录里 `clo mode live` 的全部检查重新通过之后（这一条是开发时加的，用户还没有确认）；有一项不过就留在 dry-run |
 | 账号 | `qq.appId` | 必须等于 `CLO_QQ_APP_ID` |
 | 管理员 | `qq.owner.groupMember[群 ID]` | 按群列稳定成员 ID。没有 owner 的群不能 live |
 | 允许的群 | `qq.allowedGroupIds`、`qq.groups` | 这是群 ID，不是发送者 ID。准入群的普通成员都能聊天 |
@@ -446,16 +448,16 @@ config.example.json          # 不含凭据，默认 dry-run、空白名单
 persona/                     # 可洛人设、内容范围、判定提示词、告知草稿
 policy/                      # 本地规则和危险信号短表
 src/clo-plugin/              # 通道、gate、出口、账本
-src/cli/                     # clo 控制台、doctor、启停
+src/cli/                     # clo 控制台、doctor、启停；服务器版的 move（搬状态）和 upgrade（升级、回滚）
 src/tools/                   # Q0、Q5 探测工具
 scripts/setup.ps1  start.ps1  stop.ps1  status.ps1  doctor.ps1  clo.ps1
 scripts/release-server.sh    # 服务器版的打包（只在 Linux 上）
 server/bin/clo               # 服务器版的启动脚本，发布后是 bin/clo
-server/install.sh            # 服务器版的安装和校验脚本，发布里叫 clo-server-install.sh
+server/install.sh            # 服务器版的安装和校验脚本，发布里叫 clo-server-install.sh；压缩包里也带一份（bin/clo-server-install.sh），给 bin/clo upgrade 用
 .github/workflows/           # tests.yml 跑离线测试；release.yml 在推送版本标签（v1.0.0 或 v1.0.0-rc1）时发布服务器版
 tests/                       # 离线测试及回放样例；tests/smoke/ 是发布前的容器检查
 docs/group-chat-design.md    # 实现合同
-docs/server-layout.md        # 服务器版的合同
+docs/server-layout.md        # 服务器版的合同（第 9b 节是 clo upgrade）
 ```
 
 **仓库按公开处理。** 调研记录、原始计划和部署日志放 git 忽略的 `.private/`，仓库里的文件不能依赖它们才读得懂。提交前做隐私审计：不放密钥、真实 ID、群友消息和本机路径。提交只在用户要求时做。

@@ -9,6 +9,7 @@ import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutState, readMovedOutRow } from
 import { openStore } from '../clo-plugin/lib/core/store.js';
 import { maskId, readConfig, readEffective } from './common.mjs';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
+import { readJournal, upgradeStatusLines } from './upgrade.mjs';
 
 const HEARTBEAT_FRESH_MS = 90000;
 
@@ -56,7 +57,18 @@ export function collectStatus(ctx) {
     movedOut: moved.latched ? { bundleId: moved.bundleId, at: moved.at, sources: moved.sources } : null,
     // { bundleId, at } once clo move import has put a bundle's state here.
     movedIn: null,
+    // clo upgrade (server layout): where an upgrade or rollback stands here, as lines; and whether the moved-out lock
+    // is that upgrade's own, in which case clo move cancel is not the way out.
+    upgrade: [],
+    movedByUpgrade: false,
   };
+  try {
+    report.upgrade = upgradeStatusLines(ctx);
+    const journal = readJournal(ctx);
+    report.movedByUpgrade = Boolean(moved.latched && moved.bundleId && journal && !journal.unreadable && journal.phase !== 'aborted' && journal.id === moved.bundleId);
+  } catch {
+    report.upgrade = ['升级：读不出升级记录。'];
+  }
   // The provider config.json names, or, with no readable config, the one the effective file runs on. Only the name, the
   // kind and whether its Key can be read leave here; capabilities come from code by kind.
   const p = cfg ? providerOfConfig(cfg) : (effective ? providerOfEffective(effective) : null);
@@ -129,9 +141,12 @@ const MOVED_SOURCE = {
 };
 
 // The lines of the moved-out lock: whether it holds, what refuses, how to lift it, and whether the three copies agree.
-export function movedOutLines(m) {
+export function movedOutLines(m, { byUpgrade = false } = {}) {
   if (!m) return [];
   const seen = m.sources.map((x) => MOVED_SOURCE[x] ?? x).join('、');
+  if (byUpgrade && m.bundleId) {
+    return [`迁出：这个目录已经由 clo upgrade 交出状态（${m.bundleId}，${m.at}）。同一个 AppID 只能有一个消费者，clo start、clo run、clo install、clo mode live 都会拒绝。怎么继续见下面“升级”一行；不要用 clo move cancel。`];
+  }
   if (!m.bundleId) {
     return [`迁出：有迁出锁，但锁的内容读不出来（${seen}）。照已锁住处理：clo start、clo run、clo install、clo mode live 都会拒绝。先查清这几个文件的权限和内容，再 clo move show。`];
   }
@@ -151,7 +166,8 @@ export const residualBehind = (reason, over) => (reason !== null && reason !== '
 export function formatStatus(s) {
   const lines = [];
   if (s.configError) lines.push('config.json 读不了，下面的配置项不可信。');
-  lines.push(...movedOutLines(s.movedOut));
+  lines.push(...movedOutLines(s.movedOut, { byUpgrade: s.movedByUpgrade }));
+  lines.push(...(s.upgrade ?? []));
   if (s.movedIn) lines.push(`迁入：从迁移包 ${s.movedIn.bundleId} 导入（${s.movedIn.at}）。`);
   lines.push(`模式：${s.mode ?? '无配置'}${s.effectiveMode && s.effectiveMode !== s.mode ? `（生效中：${s.effectiveMode}，运行 clo apply）` : ''}`);
   lines.push(`QQ：${s.qqEnabled ? '启用' : '关闭'}，AppID ${s.appIdMasked ?? '未填'}，身份已确认：${yn(s.identityConfirmed)}${s.db?.readyUsername ? `，READY 用户名：${s.db.readyUsername}` : ''}`);

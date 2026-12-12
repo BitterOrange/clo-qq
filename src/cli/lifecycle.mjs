@@ -618,8 +618,8 @@ function readLockText(file) {
 // { state: 'free' } | { state: 'stale', text, record } | { state: 'held', cause, text, record }.
 // Stale only on proof the holder ended: the OS says the PID is gone, or the PID now has another start time.
 // Anything less counts as held. cause is 'running', 'lookup_failed' or 'unreadable' (record is null for that one).
-export function inspectStartLock(ctx, { lookup = lookupProcess } = {}) {
-  const text = readLockText(startLockFile(ctx.paths));
+export function inspectLockFile(file, env, { lookup = lookupProcess } = {}) {
+  const text = readLockText(file);
   if (text === null) return { state: 'free' };
   let record = null;
   try {
@@ -629,12 +629,14 @@ export function inspectStartLock(ctx, { lookup = lookupProcess } = {}) {
     // Same as a lock with no PID in it: a holder may be between creating the file and writing it.
   }
   if (!record) return { state: 'held', cause: 'unreadable', text, record };
-  const { outcome, info } = lookup(record.pid, ctx.env);
+  const { outcome, info } = lookup(record.pid, env);
   if (outcome === 'gone') return { state: 'stale', text, record };
   if (outcome !== 'found') return { state: 'held', cause: 'lookup_failed', text, record };
   const reused = Boolean(record.startTime && info?.startTime) && record.startTime !== info.startTime;
   return { state: reused ? 'stale' : 'held', cause: reused ? undefined : 'running', text, record };
 }
+
+export const inspectStartLock = (ctx, opts) => inspectLockFile(startLockFile(ctx.paths), ctx.env, opts);
 
 function startLockBusyError(file, seen) {
   if (seen.cause === 'running') return transientError(`另一个 clo start 正在运行（进程 ${seen.record.pid}），等它结束再试。`);
@@ -660,12 +662,14 @@ function removeStaleLock(file, text) {
   }
 }
 
-function acquireStartLock(ctx, lookup) {
-  const file = startLockFile(ctx.paths);
+// what: the lock's name in a message; busy(file, seen): the error for a lock another process holds; extra: fields
+// the record carries besides pid, startTime, token and startedAt.
+function acquireLockFile(file, ctx, lookup, { what = '启动锁', busy = startLockBusyError, extra = {} } = {}) {
   mkdirSync(dirname(file), { recursive: true });
   // Looked up before the file exists, so the file stays empty for as short a time as possible.
   const self = lookup(process.pid, ctx.env).info;
-  const text = JSON.stringify({ pid: process.pid, startTime: self?.startTime ?? null, token: randomBytes(8).toString('hex'), startedAt: new Date(ctx.now()).toISOString() });
+  const record = { pid: process.pid, startTime: self?.startTime ?? null, token: randomBytes(8).toString('hex'), ...extra, startedAt: new Date(ctx.now()).toISOString() };
+  const text = JSON.stringify(record);
   for (let attempt = 0; attempt < START_LOCK_TRIES; attempt += 1) {
     if (attempt > 0) sleepSync(START_LOCK_RETRY_MS);
     let fd;
@@ -673,36 +677,35 @@ function acquireStartLock(ctx, lookup) {
       fd = openSync(file, 'wx');
     } catch (e) {
       if (e.code === 'EEXIST') {
-        const seen = inspectStartLock(ctx, { lookup });
-        if (seen.state === 'held') throw startLockBusyError(file, seen);
+        const seen = inspectLockFile(file, ctx.env, { lookup });
+        if (seen.state === 'held') throw busy(file, seen);
         if (seen.state === 'stale') removeStaleLock(file, seen.text);
         continue;
       }
       // On Windows a file being deleted refuses new opens until its last reader closes it.
       if (['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) continue;
-      throw new CliError(`建不了启动锁（${e.code ?? '未知错误'}）。`);
+      throw new CliError(`建不了${what}（${e.code ?? '未知错误'}）。`);
     }
     try {
       writeSync(fd, text);
     } catch (e) {
       closeSync(fd);
       rmSync(file, { force: true });
-      throw new CliError(`写不进启动锁（${e.code ?? '未知错误'}）。`);
+      throw new CliError(`写不进${what}（${e.code ?? '未知错误'}）。`);
     }
     closeSync(fd);
-    return text;
+    return { text, record };
   }
-  throw transientError(`拿不到启动锁。如果确认没有 clo start 在运行，删除 ${file} 和 ${file}.reclaim 后再试。`);
+  throw transientError(`拿不到${what}。如果确认没有别的 clo 命令在运行，删除 ${file} 和 ${file}.reclaim 后再试。`);
 }
 
-// Runs fn while this process alone holds the project's start lock, and returns what fn returns.
-// A second caller gets a CliError and its fn does not run. The lock is released when fn settles. A process that dies
-// holding it leaves a lock the next caller can reclaim.
-export async function withStartLock(ctx, fn, { lookup = lookupProcess } = {}) {
-  const file = startLockFile(ctx.paths);
-  const text = acquireStartLock(ctx, lookup);
+// Runs fn(record) while this process alone holds the lock file, and returns what fn returns. A second caller gets the
+// busy error and its fn does not run. The lock is released when fn settles. A process that dies holding it leaves a
+// lock the next caller can reclaim, on proof that the holder ended.
+export async function withLockFile(file, ctx, fn, { lookup = lookupProcess, ...opts } = {}) {
+  const { text, record } = acquireLockFile(file, ctx, lookup, opts);
   try {
-    return await fn();
+    return await fn(record);
   } finally {
     // Never someone else's lock. A release that fails leaves a lock the next caller can prove stale.
     try {
@@ -712,6 +715,9 @@ export async function withStartLock(ctx, fn, { lookup = lookupProcess } = {}) {
     }
   }
 }
+
+// The project's start lock: one start, export or import at a time in this directory.
+export const withStartLock = (ctx, fn, { lookup = lookupProcess } = {}) => withLockFile(startLockFile(ctx.paths), ctx, fn, { lookup });
 
 function waitForGone(pid, env, end = Date.now() + STOP_WAIT_MS) {
   while (Date.now() < end) {

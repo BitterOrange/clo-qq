@@ -771,7 +771,7 @@ Optional per-group `cooldownMinutes`, `perHour`, `perDay` override `interject`. 
 
 | §4 key | Here | Validation |
 |---|---|---|
-| `mode` | `mode` | `dry-run` or `live`. Only `clo mode` writes `live` |
+| `mode` | `mode` | `dry-run` or `live`. Only `clo mode` writes `live`. The one recorded exception is the server release's `clo upgrade` (with `--rollback` and `--continue`), which puts back a live the install had before the upgrade, and only through the same check list (`DECISIONS.md`, 用户定的（2026-12-11，`clo upgrade`）; `docs/server-layout.md` §9b) |
 | `accountId` | `qq.appId`; host account is the constant `default` | Non-empty when `qq.enabled`. Must equal `CLO_QQ_APP_ID` at start |
 | `ownerUserIds` | `qq.owner.groupMember[groupId]: string[]`; `qq.owner.dm` unused | Enabled group needs at least one owner. Admin rights separate from chat rights |
 | `allowedDmUserIds` | `qq.allowedDmUserIds` | **Must be empty in this build** |

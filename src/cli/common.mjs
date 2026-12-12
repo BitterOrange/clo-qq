@@ -316,7 +316,9 @@ function assertSearchUnchanged(ctx, cfg) {
 
 // Everything that can refuse this config, with nothing written and the render as the result. A command runs it before
 // it writes config.json, so a refusal cannot leave a config that the running effective file does not match.
-// Only `clo mode live` may turn a dry-run install live. Hand-editing config.json cannot do it.
+// Only `clo mode live` may turn a dry-run install live. Hand-editing config.json cannot do it. The one recorded
+// exception is clo upgrade, which puts back the live mode the install had before the upgrade, and only through the same
+// check list (tryEnterLive in clo.mjs; DECISIONS.md, 用户定的（2026-12-11，clo upgrade）).
 // lock is a model lock a change is about to record, of kind lockKind; the active kind's lock is what the config runs
 // on. A lock passed for a kind that is not active must still match its own models, and the render uses the active one.
 export function assertApplicable(ctx, cfg, { allowLive = false, lock, lockKind = 'openrouter', providerSwitch = false, searchSwitch = false } = {}) {

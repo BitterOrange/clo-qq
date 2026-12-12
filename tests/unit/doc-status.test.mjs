@@ -1508,3 +1508,94 @@ test('the 2026-12-09 test-group run on Anthropic and perplexity-search is record
   assert.throws(() => assertGone(`${row}已完成部署`, deployed, 'planted'), /still says/, 'positive control');
   assertGone(row + q7, deployed, 'the run row and Q7');
 });
+
+test('clo upgrade is documented as offline-tested only, with the user\'s five decisions, the live exception and the exit codes of the code', async () => {
+  const { UPGRADE_EXIT, PEER_EXIT, INTEGRITY_NOTE, WAIT_DEFAULT_S, WAIT_RANGE_S } = await import('../../src/cli/upgrade.mjs');
+  const DECISIONS = DECISIONS_TEXT();
+  const CLAUDE = read('CLAUDE.md');
+  const LAYOUT = read('docs/server-layout.md');
+  const usage = read('src/cli/clo.mjs').split('const USAGE = ')[1].split('`;')[0];
+  assert.match(usage, /upgrade \[--version <标签>\]/, 'positive control: the command exists in the console');
+
+  // DECISIONS: the user's section holds U1 to U5 and nothing claims the wording is the user's; the development
+  // choices sit in a section that says they are unconfirmed.
+  const user = sectionOf(DECISIONS, '## 用户定的（2026-12-11，`clo upgrade`）', '## 开发时定的，用户还没有确认（2026-12-11，`clo upgrade`）');
+  const dev = sectionOf(DECISIONS, '## 开发时定的，用户还没有确认（2026-12-11，`clo upgrade`）', '## 待定（决策点 D）');
+  assert.ok(user.length > 200 && dev.length > 2000, 'positive control: both sections exist');
+  for (const item of ['| U1 |', '| U2 |', '| U3 |', '| U4 |', '| U5 |', '不是用户的原话', '后台不检查、不更新', '`--check` 只报告', '**这是“只有 `clo mode` 能写 `live`”的一个例外**', '`bin/clo upgrade --rollback`', '只做了离线测试，没有在真实服务器上跑过']) {
+    assert.ok(user.includes(item), `the user's section has ${item}`);
+  }
+  for (const item of ['**用户还没有逐条确认**', 'live 只在全部检查通过后才放回去', '新旧目录并排', '`bin/clo-server-install.sh`', '只说明下载完整，不说明是谁构建的', '旧版本导出，新版本接手', '**不拿现在的用户名补上**', '`--confirm-model-change`', '`--accept-no-rollback`',
+    '回滚带回的是现在的状态', '`--abort` 会删掉没做完的新目录', '**只做了离线测试，没有在真实服务器上跑过；还没有任何发布，所以也没有从真实的发布下载过。**', '**没有验证的：**']) {
+    assert.ok(dev.includes(item), `the development section has ${item}`);
+  }
+  // The full re-check before live is a development choice: it must not be filed as the user's.
+  assert.ok(!user.includes('重新做一遍') && dev.includes('把 `clo mode live` 的整份前置检查重新做一遍'));
+  // The two earlier rows this changed say so.
+  assert.match(DECISIONS, /\| 安装脚本不在压缩包里（\*\*已改\*\*） \|[^\n]*`bin\/clo-server-install\.sh`/);
+  assertGone(DECISIONS, ['| 安装脚本不在压缩包里 | 它只作为发布里的一个文件'], 'DECISIONS');
+
+  // CLAUDE.md: the mode row names the one exception and who decided what.
+  const modeRow = CLAUDE.split('\n').find((l) => l.startsWith('| 模式 | `mode` |')) ?? '';
+  for (const item of ['只有 `clo mode` 能写 `live`', '记录在案的例外只有一个', '`clo upgrade`', '用户定的，2026-12-11', '全部检查重新通过之后', '开发时加的，用户还没有确认', '留在 dry-run']) assert.ok(modeRow.includes(item), `the mode row has ${item}`);
+  assert.match(CLAUDE, /服务器版的升级用 `bin\/clo upgrade`[^\n]*\*\*它只做了离线测试，没有在真实服务器上跑过，也还没有任何发布可以升到。\*\*/);
+  assert.match(read('src/cli/common.mjs'), /The one recorded\n\/\/ exception is clo upgrade/);
+
+  // README: the section, one command per block, the limits.
+  const section = sectionOf(README, '##### 升级（`clo upgrade`，只做了离线测试）', '##### 从开发机搬到服务器');
+  const blocks = [...section.matchAll(/```bash\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+  assert.deepEqual(blocks, ['bin/clo upgrade --check', 'bin/clo upgrade', 'bin/clo upgrade --version v1.0.1', 'bin/clo upgrade --file clo-server.tar.gz', 'bin/clo upgrade --rollback', 'bin/clo upgrade --status', 'bin/clo upgrade --continue', 'bin/clo upgrade --abort']);
+  for (const item of ['**`clo upgrade` 没有在真实服务器上跑过，也还没有任何发布可以升到。**', '**升级只在你运行这条命令时发生。**', '**旧目录旁边**', '**同一个 AppID 任何时刻只有一个消费者：**', '**模式和升级前一样。**', '用户还没有确认', '**每个群的“已告知”和 D3 记录保留**', '**机器人身份确认自动保留**',
+    '**确定不再回去之前，不要删旧目录**', '核对通过只说明下载完整，不说明是谁构建的', '**没有验证的：**', '**手动的办法仍然可以**', '`clo move cancel`']) {
+    assert.ok(section.includes(item), `the README section has ${item}`);
+  }
+  assert.ok(INTEGRITY_NOTE.includes('核对通过只说明下载完整，不说明是谁构建的'), 'the command prints the same sentence');
+  assert.ok(README.includes('**升级不是自动的。**') && /\*\*升级不是自动的。\*\*[^\n]*`bin\/clo upgrade`/.test(README));
+  // The exit codes are the code's, in the README, the contract and DECISIONS.
+  assert.deepEqual(UPGRADE_EXIT, { ok: 0, refused: 1, usage: 2, download: 20, verify: 21, npm: 22, preflight: 23, undone: 24, halfway: 25, pending: 26, dryRun: 27 });
+  assert.deepEqual(PEER_EXIT, { ok: 0, pending: 26, dryRun: 27, preflightFailed: 30, nothingLanded: 31, afterConsumed: 32 });
+  for (const item of ['退出码：0 做完；1 拒绝，什么都没有改；2 写法不对，什么都没有做（不认识的参数也算', '20 下载失败，21 核对没通过，22 `npm ci` 失败，23 新版本的检查没通过（这四种旧版本都照常运行）；24 切换没成、已经撤回到旧版本（`--abort` 撤销完了但服务没能重新启动时也是 24',
+    '25 停在半路，要 `--abort`；26 已经换到新版本，但还没连上或没核对完，要 `--continue`；27 已经换到新版本，但留在 dry-run', '`--check` 查不到最新的正式发布时是 20，下载到了但核对不过是 21']) {
+    assert.ok(section.includes(item), `the README exit codes have ${item}`);
+  }
+  const contract = sectionOf(LAYOUT, '## 9b. Upgrading in place of the installed root', '## 10. Not verified');
+  for (const code of [0, 1, 2, 20, 23, 24, 25, 26, 27]) assert.match(contract, new RegExp(`^\\| (\\d+, )*${code}(, \\d+)* \\|`, 'm'), `the contract table has exit ${code}`);
+  // What the review of 2026-12-12 found the texts to miss or misstate.
+  const { UPGRADE_FLAGS } = await import('../../src/cli/upgrade.mjs');
+  for (const flag of new Set(Object.values(UPGRADE_FLAGS).flat())) assert.ok(contract.includes(flag), `the contract's synopsis has ${flag}`);
+  for (const item of ['Any other flag, a mistyped one included, is a usage error', '**before the first file of this run exists**', '**but with a copy of `.env`**', 'a copy of `config.json` with raw group and owner IDs', '**The `done` mark (registry, or the bundle\'s own mark) is the commit point**', '| Rollback stopped at its last step |',
+    '| Stopped, lock maybe written |', 'stores `modeDecided` in the row', 'is not carried over as it was', 'an `--abort` that undid everything but could not start the service', '`--check` exits 20 or 21', 'never `--rollback`', 'The case where neither `done` mark can be written has no test',
+    'no database with another format and no migration between two builds was tried']) {
+    assert.ok(LAYOUT.includes(item), `the contract has ${item}`);
+  }
+  assertGone(LAYOUT, ['only a database with an edited `user_version` was tried', '| Stopped, not locked |', '| 1 | Refused; nothing changed |\n| 2 | Usage |'], 'docs/server-layout.md');
+  assert.throws(() => assertGone('| Stopped, not locked |', ['| Stopped, not locked |'], 'planted'), /still says/, 'positive control');
+  assertGone(README + DECISIONS + DEPLOYMENT, ['只用改过版本号的数据库测过', '和发布页上的是同一份脚本', '**升级之后的模式和确认**（用户定的，2026-12-11）：'], 'README, DECISIONS, DEPLOYMENT');
+  for (const item of ['没有用真的换了格式的数据库测过', '**以你定的为准**', '**里面有一份 `.env` 的副本**', '规则是用户定的，2026-12-11；参数和具体做法是开发时定的，用户还没有确认', '发布页上的那一份只多写了仓库名和版本号', '**这期间改过配置的话，升级不会带着旧的那份过去**']) assert.ok(section.includes(item), `the README section has ${item}`);
+  for (const item of ['| 不认识的参数 |', '| 收尾前用过 `clo mode` 的以它为准 |', '| 升级途中配置被改 |', '| 接手的提交点 |', '| 回滚的最后一步可以接着做 |', '没有用真的换了格式的数据库测过', '两份“接手已完成”的记录都写不下时的处理（没有测试）']) assert.ok(dev.includes(item), `the development section has ${item}`);
+  assert.ok(!user.includes('收尾前用过') || user.includes('开发时定的'), 'the later-word rule is not filed as the user\'s');
+  // "Only clo mode writes live" carries its one exception wherever it is stated.
+  const readmeMode = README.split('\n').find((l) => l.startsWith('| 模式 | `mode`，只能用 `clo mode` 切到 live')) ?? '';
+  for (const item of ['记录在案的例外只有一个', '`clo upgrade`', '全部检查在新目录里重新通过']) assert.ok(readmeMode.includes(item), `the README mode row has ${item}`);
+  const designMode = read('docs/group-chat-design.md').split('\n').find((l) => l.startsWith('| `mode` | `mode` |')) ?? '';
+  for (const item of ['Only `clo mode` writes `live`', 'The one recorded exception', '`clo upgrade`', 'only through the same check list']) assert.ok(designMode.includes(item), `the design doc's mode row has ${item}`);
+  for (const [name, text] of [['README', README], ['design doc', read('docs/group-chat-design.md')]]) {
+    for (const line of text.split('\n').filter((l) => /只能用 `clo mode` 切到 live|Only `clo mode` writes `live`/.test(l))) assert.match(line, /clo upgrade/, `${name}: the rule is stated with its exception`);
+  }
+  assert.ok(contract.includes('`preflight` 0 or 30; `adopt` 0, 26, 27, 31 (nothing landed) or 32'));
+  assert.ok(contract.includes(`(default ${WAIT_DEFAULT_S}, ${WAIT_RANGE_S[0]}–${WAIT_RANGE_S[1]})`), 'the wait default and range are the code\'s');
+  for (const item of ['**Offline-tested only**', 'It has not run on a real server', '**The version that runs exports; the version that takes over adopts.**', '**A passing checksum shows the download is intact, not who built it**', 'Linger is read, never changed', '**Recovery.**', '| Adopt half-done |', '| Stale upgrade lock |',
+    '**What returns is N\'s state as it is now**', 'There is no down-migration', 'is **not** backfilled', 'a development safeguard the user has not confirmed']) {
+    assert.ok(contract.includes(item), `the contract has ${item}`);
+  }
+  assert.match(LAYOUT.slice(LAYOUT.indexOf('## 10. Not verified')), /`clo upgrade` and `clo upgrade --rollback` \(§9b\) have never run on a server, and no release exists to upgrade to/);
+  // DEPLOYMENT: the step and the status row.
+  const dep = sectionOf(DEPLOYMENT, '## 服务器版（只做了离线测试）', '## 测试结果');
+  assert.match(dep, /^10\. 升级：在正在用的发布目录里 `bin\/clo upgrade`（\*\*只做了离线测试，没有在真实服务器上跑过，也还没有任何发布可以升到\*\*/m);
+  const depRow = dep.split('\n').find((l) => l.startsWith('| `clo upgrade`（')) ?? '';
+  for (const item of ['**只做了离线测试，没有在真实服务器上跑过；还没有任何发布，所以没有从真实的发布下载过。**', '**没有验证的：**', '两个版本的代码相同', '用户还没有确认', '测的只是两边的程序对预检材料里一个改过的版本号怎么回答', '不是真的杀进程']) assert.ok(depRow.includes(item), `the DEPLOYMENT row has ${item}`);
+  // Nothing in the upgrade texts claims a server run or a deployment.
+  const ran = ['已在服务器上升级', '在真实服务器上升级过', '已完成部署', 'was run on a server', 'verified on a server'];
+  assert.throws(() => assertGone(`${section}已在服务器上升级过一次`, ran, 'planted'), /still says/, 'positive control');
+  for (const [name, text] of [['README', section], ['contract', contract], ['DECISIONS', user + dev], ['DEPLOYMENT', depRow]]) assertGone(text, ran, name);
+});

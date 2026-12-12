@@ -4,6 +4,10 @@
 #   bash clo-server-install.sh [--version vX.Y.Z[-rcN] | --latest] [--dir <parent>] [--repo <owner/name>]
 #   bash clo-server-install.sh --file <tarball> [--sha256-file <file>] [--dir <parent>]
 #   ... --verify-only        stop after the checks; nothing is unpacked into --dir and npm is not run
+#   ... --print-top          (for bin/clo upgrade) after the checks, print one line TOP=<top-level directory name>
+#   ... --no-next-steps      (for bin/clo upgrade) do not print the first-install steps at the end
+# A copy of this script is shipped inside every release as bin/clo-server-install.sh; bin/clo upgrade runs that copy,
+# so an upgrade is checked by the same code as a first install.
 # Without --file it downloads clo-server.tar.gz and clo-server.tar.gz.sha256 from a GitHub release. Which one:
 #   --version <tag>   that release (vX.Y.Z, or the pre-release vX.Y.Z-rcN);
 #   --latest          the latest final release (GitHub's latest is never a pre-release);
@@ -79,6 +83,7 @@ usage() {
   bash clo-server-install.sh --file <压缩包> [--sha256-file <文件>] [--dir <上级目录>]
       不下载，核对并安装已经在本机的压缩包。校验文件默认是 <压缩包>.sha256。
   加 --verify-only：只核对，不解开到 <上级目录>，不运行 npm。
+  --print-top 和 --no-next-steps 是给 bin/clo upgrade 用的（打印顶层目录名；不打印首次安装的步骤）。
 要先自己装好 Node 24（>=24.22.1 <25）。用普通用户运行，不要用 root。
 USAGE
 }
@@ -90,6 +95,8 @@ dir='.'
 repo="$CLO_REPO_DEFAULT"
 verify_only=0
 latest=0
+print_top=0
+next_steps=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --version | --file | --sha256-file | --dir | --repo)
@@ -109,6 +116,14 @@ while [ $# -gt 0 ]; do
       ;;
     --latest)
       latest=1
+      shift
+      ;;
+    --print-top)
+      print_top=1
+      shift
+      ;;
+    --no-next-steps)
+      next_steps=0
       shift
       ;;
     -h | --help)
@@ -194,7 +209,7 @@ if [ "$verify_only" -eq 0 ]; then
   [ -w "$parent" ] || die 1 '--dir 指的目录不能写。'
   if ! [[ "$parent/" =~ $NAME_RE ]]; then die 1 '目录路径只能用字母、数字和 . _ / @ + -，不能有空格、%、$、\。换一个目录。'; fi
   if [ -n "$version" ] && { [ -e "$parent/clo-server-$version" ] || [ -L "$parent/clo-server-$version" ]; }; then
-    die 1 "$parent/clo-server-$version 已经存在，不覆盖。升级请解到新目录，再用 clo move（见 README）。"
+    die 1 "$parent/clo-server-$version 已经存在，不覆盖。升级用旧目录里的 bin/clo upgrade（见 README）。"
   fi
   work_base="$parent"
 else
@@ -277,7 +292,7 @@ if [ -n "$version" ] && [ "$top" != "clo-server-$version" ]; then bad_listing "�
 
 if [ "$verify_only" -eq 0 ]; then
   target="$parent/$top"
-  if [ -e "$target" ] || [ -L "$target" ]; then die 1 "$target 已经存在，不覆盖。升级请解到新目录，再用 clo move（见 README）。"; fi
+  if [ -e "$target" ] || [ -L "$target" ]; then die 1 "$target 已经存在，不覆盖。升级用旧目录里的 bin/clo upgrade（见 README）。"; fi
 fi
 
 # 4. Unpack in the work folder and check every file against the manifest.
@@ -308,6 +323,8 @@ found_dirs="$(cd "$root" && find . -mindepth 1 -type d | sed 's|^\./||')"
 if [ "$(printf '%s' "$listed_dirs" | LC_ALL=C sort -u)" != "$(printf '%s\n' "$found_dirs" | LC_ALL=C sort)" ]; then bad_manifest '有清单里的文件用不到的目录'; fi
 (cd "$root" && sha256sum -c --quiet MANIFEST.sha256 >/dev/null 2>&1) || bad_manifest '有文件的 sha256 不对'
 say 'MANIFEST.sha256 核对通过：每个文件都在清单里，sha256 都一致。'
+# For bin/clo upgrade: the name every check above accepted. Only after all of them.
+if [ "$print_top" -eq 1 ]; then say "TOP=$top"; fi
 
 if [ "$verify_only" -eq 1 ]; then
   say '只核对，没有安装。'
@@ -323,6 +340,11 @@ say "已解开：$target"
 say '运行 npm ci --omit=dev --ignore-scripts（只装 QQ SDK 和它依赖的 ws）'
 if ! (cd "$target" && PATH="$node_dir:$PATH" "$npm" ci --omit=dev --ignore-scripts); then
   die 5 "npm ci 失败。目录已经解开并核对过：$target。查清原因后在这个目录里重新运行 npm ci --omit=dev --ignore-scripts。"
+fi
+
+if [ "$next_steps" -eq 0 ]; then
+  say "已装好：$target"
+  exit 0
 fi
 
 cat <<NEXT

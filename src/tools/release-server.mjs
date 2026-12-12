@@ -48,9 +48,12 @@ export const GITHUB_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/;
 export const ASSET_TARBALL = 'clo-server.tar.gz';
 export const ASSET_INSTALLER = 'clo-server-install.sh';
 export const ASSET_NOTES = 'release-notes.md';
-// The installer is not shipped inside the tarball (it is what unpacks it). It is tracked, and goes out as an asset with
-// these lines filled in: the repository always, the version when the build has one.
+// The installer is tracked, and goes out as an asset with these lines filled in: the repository always, the version
+// when the build has one. The tracked file is also shipped inside the tarball, byte for byte and unstamped, as
+// bin/clo-server-install.sh: bin/clo upgrade runs that copy to download and check the next release, so an upgrade is
+// verified by the same code as a first install. The repository it downloads from is in clo-server.json ("repo").
 const INSTALLER_SOURCE = 'server/install.sh';
+export const SHIPPED_INSTALLER = Object.freeze({ from: INSTALLER_SOURCE, to: 'bin/clo-server-install.sh' });
 const INSTALLER_REPO_LINE = "CLO_REPO_DEFAULT=''";
 const INSTALLER_VERSION_LINE = "CLO_VERSION_DEFAULT=''";
 // Never in a release, whatever the lists above say. Checked on the final list as a second guard.
@@ -283,9 +286,8 @@ export function buildRelease({ repo = REPO_ROOT, out = null, version = null, ass
     ...FIXED_FILES.map((f) => ({ from: f, to: f })),
     { from: CONFIG_TEMPLATE, to: CONFIG_TEMPLATE },
     { ...LAUNCHER },
+    { ...SHIPPED_INSTALLER },
   ];
-  // The installer goes through the same checks as a shipped file (tracked, a plain file), though it is not shipped.
-  if (assets !== null) sources.push({ from: INSTALLER_SOURCE, to: null });
   const untracked = sources.filter((s) => !tracked.has(s.from)).map((s) => s.from);
   if (untracked.length) throw new ReleaseError(`这些文件没有被 git 跟踪，不打包：${untracked.join('、')}。`);
   const linked = sources.filter((s) => !['100644', '100755'].includes(modes.get(s.from))).map((s) => s.from);
@@ -297,7 +299,7 @@ export function buildRelease({ repo = REPO_ROOT, out = null, version = null, ass
     return { path: s.to, bytes, mode: s.to === LAUNCHER.to ? 0o755 : 0o644 };
   });
   checkPackageLock(JSON.parse(readFileSync(join(repo, 'package-lock.json'), 'utf8')), JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')), JSON.parse(readFileSync(join(repo, 'versions.lock.json'), 'utf8').replace(/^﻿/, '')));
-  files.push({ path: SERVER_MARKER, bytes: Buffer.from(`${JSON.stringify({ layout: 'server', ...(version === null ? {} : { version }), commit, dirty, engines: NODE_ENGINES }, null, 2)}\n`), mode: 0o644 });
+  files.push({ path: SERVER_MARKER, bytes: Buffer.from(`${JSON.stringify({ layout: 'server', ...(version === null ? {} : { version }), ...(assets === null ? {} : { repo: assets }), commit, dirty, engines: NODE_ENGINES }, null, 2)}\n`), mode: 0o644 });
   const banned = files.filter((f) => NEVER_SHIPPED.some((re) => re.test(f.path))).map((f) => f.path);
   if (banned.length) throw new ReleaseError(`清单里有不该发布的文件：${banned.join('、')}。`);
   const paths = files.map((f) => f.path);

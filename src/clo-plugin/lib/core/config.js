@@ -279,6 +279,8 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   if (cfg.openrouter?.baseUrl !== undefined && !(testMode && isLoopbackUrl(cfg.openrouter.baseUrl))) err('openrouter.baseUrl', 'allowed only in test mode, on loopback');
 
   validateProviders(cfg, err, testMode);
+  // The READY username clo ack identity saw, kept so clo upgrade can compare it with the one after the upgrade.
+  if (cfg.acks?.identityConfirmedUsername !== undefined && typeof cfg.acks.identityConfirmedUsername !== 'string') err('acks.identityConfirmedUsername', 'must be a string; set it with clo ack identity');
 
   return { ok: errors.length === 0, errors, warnings };
 }

@@ -16,7 +16,7 @@ import {
 } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCapControlKey, KEY_ENV, liveStartCheck, providerRecord, providerRulesRecorded } from '../clo-plugin/lib/core/providers/registry.js';
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { apply as applyRender, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
+import { apply as applyRender, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
 import { assertRuntimeSwitchAllowed, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, startRuntime, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
@@ -27,6 +27,7 @@ import { IS_WINDOWS, isEntryPath } from './platform.mjs';
 import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
 import { INSTALL_REFUSED, LIVE_REFUSED, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { assertNotMovedOut, cmdMove } from './move.mjs';
+import { cmdUpgrade, settleUpgradeMode, upgradePendingOf } from './upgrade.mjs';
 
 const USAGE = `用法：clo <命令>
   apply                              按 config.json 重新生成运行配置
@@ -60,9 +61,16 @@ const USAGE = `用法：clo <命令>
   uninstall                          服务器版：用 systemctl --user 停止并删除 clo-qq 服务
   move export --out <目录>            把这里的状态导出成迁移包，并锁住这个目录（不带 .env）
        import <包目录> [--again-from <目录>] [--stale-ok]   服务器版：把迁移包导入刚解包的发布目录
-       cancel <包编号> --confirm (--bundle <包目录> | --bundle-gone) [--stale-ok] | show | verify <包目录>`;
+       cancel <包编号> --confirm (--bundle <包目录> | --bundle-gone) [--stale-ok] | show | verify <包目录>
+  upgrade [--version <标签>] [--file <压缩包> [--sha256-file <文件>]] [--repo <owner/name>] [--wait <秒>]
+          [--confirm-model-change] [--qq-platform-notified] [--accept-no-rollback]
+                                     服务器版：下载并核对新版本，解到旁边的新目录，把状态带过去并换掉服务单元；
+                                     只在你运行这条命令时升级，默认升到最新的正式发布
+          --check                    只看有没有更新的正式发布，什么都不改
+          --rollback                 换回上一个版本的目录（把现在的状态带回去）
+          --continue | --abort | --status   升级停在半路时：接着做、撤销、看现在在哪一步`;
 
-const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone']);
+const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -367,14 +375,14 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
   });
 }
 
-async function cmdModeLive(ctx) {
+// The one way into live: every precondition of the list, then the write. Returns { ok, already, failed, lines }:
+// lines is the refusal as clo mode live prints it. source: who asked ('upgrade' when clo upgrade restores the mode the
+// install had before; DECISIONS.md, 用户定的（2026-12-11，clo upgrade）); it goes into the log and nowhere else.
+export async function tryEnterLive(ctx, { source = null, notes = (line) => ctx.out(line) } = {}) {
   // A directory that moved out never goes live again: its state is somewhere else now.
   assertNotMovedOut(ctx, (state) => movedOutMessage(state, { refused: LIVE_REFUSED }));
   const cfg = readConfig(ctx);
-  if (cfg.mode === 'live' && readEffective(ctx)?.mode === 'live') {
-    ctx.out('已经是 live。');
-    return 0;
-  }
+  if (cfg.mode === 'live' && readEffective(ctx)?.mode === 'live') return { ok: true, already: true, failed: [], lines: [] };
   // Before anything is written: the checks below read the Key over the network.
   assertNoEnvProxy(ctx);
   const dry = { ...cfg, mode: 'dry-run' };
@@ -385,25 +393,56 @@ async function cmdModeLive(ctx) {
   // Fresh render first, so doctor and the ledger read this config and not a stale one.
   apply(ctx, dry);
   const facts = await gatherLiveFacts(ctx, cfg);
-  for (const line of facts.doctorNotes) ctx.out(line);
+  for (const line of facts.doctorNotes) notes(line);
   const result = livePreconditions(cfg, facts);
   if (!result.ok) {
-    ctx.out('拒绝进入 live，以下条件未满足：');
+    const lines = [];
     const keyName = KEY_ENV[activeKindOf(cfg)] ?? KEY_ENV.openrouter;
     const hasKey = Boolean(parseEnvFile(ctx.paths.envFile)[keyName]);
-    for (const code of result.failed) ctx.out(`  ${code}：${liveHint(code, result.failed, hasKey, keyName, facts, runtimeOf(cfg), searchProviderOf(cfg), startHint(ctx))}`);
+    const pending = upgradePendingOf(ctx);
+    for (const code of result.failed) {
+      let hint = liveHint(code, result.failed, hasKey, keyName, facts, runtimeOf(cfg), searchProviderOf(cfg), startHint(ctx));
+      if (code === 'identity' && pending) hint = `${hint}。升级后身份还没核对：bin/clo upgrade --continue`;
+      lines.push(`  ${code}：${hint}`);
+    }
     const hint = hasKey ? '' : renamedKeyHint(renamedEnvNames(ctx.paths.envFile), [keyName]);
-    if (hint) ctx.out(hint);
-    ctx.log('cli_mode_refused', { count: result.failed.length });
-    return 1;
+    if (hint) lines.push(hint);
+    ctx.log('cli_mode_refused', { count: result.failed.length, ...(source ? { source } : {}) });
+    return { ok: false, already: false, failed: result.failed, lines };
   }
   const next = { ...cfg, mode: 'live' };
   assertApplicable(ctx, next, { allowLive: true });
   writeConfig(ctx, next);
   withStore(ctx, (store) => store.clearDiscovery());
   apply(ctx, next, { allowLive: true });
-  ctx.log('cli_mode', { state: 'live' });
+  ctx.log('cli_mode', { state: 'live', ...(source ? { source } : {}) });
+  return { ok: true, already: false, failed: [], lines: [] };
+}
+
+// An upgrade that is not finished here (clo upgrade --continue pending) would put back the mode the install had before
+// it. A clo mode the owner runs after the switch is the later word: --continue then leaves the mode alone.
+function noteModeSettled(ctx) {
+  try {
+    if (settleUpgradeMode(ctx)) ctx.out('这个目录还有没收尾的升级（bin/clo upgrade --continue）：模式以你这次定的为准，收尾时不会再改。');
+  } catch {
+    ctx.err('注意：没能记下“模式已由你定过”。这个目录还有没收尾的升级，之后的 bin/clo upgrade --continue 可能把模式改回升级前的样子：运行完它以后用 clo mode show 核对。');
+  }
+}
+
+async function cmdModeLive(ctx) {
+  const r = await tryEnterLive(ctx);
+  if (r.already) {
+    ctx.out('已经是 live。');
+    noteModeSettled(ctx);
+    return 0;
+  }
+  if (!r.ok) {
+    ctx.out('拒绝进入 live，以下条件未满足：');
+    for (const line of r.lines) ctx.out(line);
+    return 1;
+  }
   ctx.out('已进入 live。可洛会回复准入群里的 @，这会产生费用。暂停：clo pause --all');
+  noteModeSettled(ctx);
   return 0;
 }
 
@@ -421,6 +460,7 @@ function cmdModeDryRun(ctx) {
   }
   ctx.log('cli_mode', { state: 'dry-run' });
   ctx.out('已切到 dry-run：不调用模型，不发送。');
+  noteModeSettled(ctx);
   return 0;
 }
 
@@ -1270,8 +1310,14 @@ function cmdAck(ctx, { positional, flags }) {
   if (sub === 'identity') {
     if (!cfg.qq?.appId) throw new CliError('config.json 的 qq.appId 还没填。');
     cfg.acks.identityConfirmedAppId = cfg.qq.appId;
+    // The READY username this ack was given for, as the platform last returned it. clo upgrade keeps the ack only
+    // when the same pair comes back after the upgrade (DECISIONS.md, 用户定的（2026-12-11，clo upgrade）).
+    const username = existsSync(ctx.paths.db) ? withStore(ctx, (store) => store.getControl('ready_username')) : null;
+    if (typeof username === 'string' && username) cfg.acks.identityConfirmedUsername = username;
+    else delete cfg.acks.identityConfirmedUsername;
     writeConfig(ctx, cfg);
-    ctx.out(`已确认机器人身份：AppID ${maskId(cfg.qq.appId)}。`);
+    ctx.out(`已确认机器人身份：AppID ${maskId(cfg.qq.appId)}${username ? `，READY 用户名 ${username}` : ''}。`);
+    if (!username) ctx.out('这次确认时还没有读到 READY 用户名（可洛还没连上过）。之后用 clo upgrade 升级时，这样的确认不能自动保留，要在升级后重新 clo ack identity。连上以后再确认一次就会记下用户名。');
     return 0;
   }
   if (sub === 'q0') {
@@ -1736,6 +1782,12 @@ const cmdUninstall = (ctx, args) => uninstallService(ctx, args);
 // the ones clo start runs.
 const cmdMoveWith = (ctx, args) => cmdMove(ctx, args, { untrackedBot, systemdOwnsBot, serviceRefusal, apply, movedMessage: movedOutMessage });
 
+// clo upgrade: server layout only. The checks against a running bot, apply, doctor and the live check list are the
+// ones the other commands run; test hooks (a peer run in-process, a sleep) come only through a test-mode context.
+const cmdUpgradeWith = (ctx, args) => cmdUpgrade(ctx, args, {
+  untrackedBot, apply, tryEnterLive, inspectGateway, inspectStartLock, noRestart: NO_RESTART_EXITS, movedMessage: movedOutMessage, ...(ctx.hooks ?? {}),
+});
+
 const COMMANDS = {
   apply: cmdApply,
   mode: cmdMode,
@@ -1758,6 +1810,7 @@ const COMMANDS = {
   install: cmdInstall,
   uninstall: cmdUninstall,
   move: cmdMoveWith,
+  upgrade: cmdUpgradeWith,
 };
 
 // start.ps1 runs this with no console, so the text goes to a file it prints afterwards.
@@ -1770,6 +1823,8 @@ function outputToFile(argv, io) {
 export async function main(rawArgv, rawIo = {}) {
   const { argv, io } = outputToFile(rawArgv, rawIo);
   const ctx = makeContext(io);
+  // Test mode only: stand-ins for what a test cannot run (the other version's bin/clo, a real wait).
+  if (isTestMode(ctx.env) && io.hooks) ctx.hooks = io.hooks;
   const [command, ...rest] = argv;
   const handler = Object.hasOwn(COMMANDS, command ?? '') ? COMMANDS[command] : null;
   if (!handler) {

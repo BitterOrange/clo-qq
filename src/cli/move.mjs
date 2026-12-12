@@ -42,6 +42,9 @@ export const STALE_MS = 24 * 3600000;
 export const TRANSIENT_CONTROL_KEYS = Object.freeze([
   'bot_consumer', 'heartbeat_at', 'bot_stop_request', 'connected', 'last_ready_at', 'ready_username', 'last_event_at',
   'conn_down_since', 'conn_down_alerted', 'gateway_key', 'search_key', 'discovery_until', MOVED_OUT_CONTROL, MOVED_IN_CONTROL,
+  // clo upgrade's records of one directory (upgrade.mjs): an unfinished adopt and where this state came from. Both
+  // travel in an upgrade bundle's manifest, never in a database.
+  'upgrade_pending', 'upgrade_chain',
 ]);
 // The parts of versions.lock.json's models section that belong to an install: what clo model lock / refresh, clo search
 // lock and every model change wrote. The rest (the hand-entered price books, the comment) comes with the release.
@@ -79,6 +82,8 @@ export function importConfig(cfg) {
     if (g && typeof g === 'object') g.noticeGiven = false;
   }
   next.acks = { ...next.acks, d3: '', identityConfirmedAppId: '' };
+  // The READY username the ack was given for (clo ack identity) goes with the ack.
+  delete next.acks.identityConfirmedUsername;
   return next;
 }
 
@@ -241,7 +246,7 @@ export function movedOutOf(ctx) {
 
 // config.json with the lock field set (a record) or removed (null), everything else byte for byte as parsed. Raw JSON,
 // not readConfig/writeConfig: the field is the lock's, not part of the configuration the validator checks.
-function setConfigLock(ctx, record) {
+export function setConfigLock(ctx, record) {
   const file = ctx.paths.configJson;
   if (!existsSync(file)) return false;
   let cfg;
@@ -286,7 +291,7 @@ export function registryFile(env, bundleId) {
 // Where a bundle went before: { seen, root, at, done } from the registry and the bundle's own mark. A record that
 // cannot be read is seen, with no root, so nothing can name it. done: either record says the import finished, so its
 // root has had every chance to run, and whatever it did since is not in the bundle.
-function priorImport(env, dir, bundleId) {
+export function priorImport(env, dir, bundleId) {
   const reg = registryFile(env, bundleId);
   const r = reg ? readJsonQuiet(reg) : { ok: true, value: null, missing: true };
   const m = dir ? readJsonQuiet(join(dir, IMPORTED_MARK)) : { ok: true, value: null, missing: true };
@@ -337,6 +342,96 @@ function removeQuietly(dir) {
   return !existsSync(dir);
 }
 
+// An export that failed after the lock was written: the lock stays (the safe side) and out is removed where possible.
+export class ExportFailed extends Error {
+  constructor(bundleId, kind, gone) {
+    super(`export failed: ${kind}`);
+    this.bundleId = bundleId;
+    this.kind = kind;
+    this.gone = gone;
+  }
+}
+
+// The core of an export, for clo move export and clo upgrade: locks this directory (all three copies) and then writes
+// the bundle into out, which must not exist. The caller holds the start lock and has checked that nothing runs here.
+// cfg: the config the bundle carries (rewriteBundleConfig's). extraManifest: more manifest fields (clo upgrade's
+// "upgrade" block). Returns { bundleId, exportedAt, carried }; throws ExportFailed once the lock is written.
+export function exportBundle(ctx, { out, cfg, bundleId = randomBytes(8).toString('hex'), sourceRuntime = runtimeOf(cfg), extraManifest = {}, hooks = {} }) {
+  const { paths } = ctx;
+  const server = isServerLayout(ctx);
+  const exportedAt = new Date(ctx.now()).toISOString();
+  const closeCode = filedCloseCode(paths.db);
+  const lockText = movedOutText(bundleId, exportedAt);
+  // 1. The lock first, all three copies: the row, the root file, then config.json (the copy that survives a cleanup of
+  // ignored state). A failure anywhere after leaves it locked, the safe side.
+  withStore(ctx, (store) => store.setControl(MOVED_OUT_CONTROL, lockText.trim(), 'cli'));
+  writeAtomic(join(paths.root, MOVED_OUT_FILE), lockText);
+  setConfigLock(ctx, movedOutRecord(bundleId, exportedAt));
+  ctx.log('cli_move_export', { kind: sourceRuntime });
+
+  let made = false;
+  let carried;
+  try {
+    if (PRIVATE_MODES) mkdirPrivate(out);
+    else mkdirSync(out, { recursive: true });
+    made = true;
+    // 2. A consistent copy, WAL included, then narrowed: it holds the salt and, until step 3, raw IDs.
+    const tmp = join(out, 'clo.db.tmp');
+    const src = new DatabaseSync(paths.db);
+    let userVersion;
+    try {
+      src.exec('PRAGMA busy_timeout=5000');
+      userVersion = src.prepare('PRAGMA user_version').get().user_version;
+      src.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`);
+    } finally {
+      src.close();
+    }
+    tryNarrowMode(tmp);
+    hooks.afterSnapshot?.(tmp);
+    // 3. Cleaned in place, checked, then named.
+    const db = new DatabaseSync(tmp);
+    try {
+      carried = sanitizeSnapshot(db, { closeCode, now: ctx.now() });
+    } finally {
+      db.close();
+    }
+    renameSync(tmp, join(out, 'clo.db'));
+    // 4, 5. The config as the user wrote it, but dry-run on own; the install's model-lock history.
+    writeFilePrivate(join(out, 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`);
+    writeFilePrivate(join(out, 'models.json'), `${JSON.stringify({ models: readVersionsLock(paths)?.models ?? {} }, null, 2)}\n`);
+    // 6. The manifest, then the sums over all four.
+    const files = Object.fromEntries(BUNDLE_FILES.map((f) => [f, fileSha(join(out, f))]));
+    const manifest = {
+      format: BUNDLE_FORMAT,
+      kind: BUNDLE_KIND,
+      bundleId,
+      exportedAt,
+      source: { layout: server ? 'server' : 'dev', runtime: sourceRuntime, commit: sourceCommit(paths) },
+      db: { userVersion: userVersion || SCHEMA_VERSION, bytes: statSync(join(out, 'clo.db')).size },
+      files,
+      carried: { terminalClose: carried },
+      rewritten: { mode: 'dry-run', runtime: sourceRuntime === 'own' ? null : 'own' },
+      ...extraManifest,
+    };
+    writeFilePrivate(join(out, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+    writeFilePrivate(join(out, SUMS_FILE), manifestOf({ ...files, [MANIFEST_FILE]: fileSha(join(out, MANIFEST_FILE)) }));
+  } catch (e) {
+    const gone = !made || removeQuietly(out);
+    const kind = e?.code ?? e?.constructor?.name ?? '未知错误';
+    ctx.log('cli_move_export_failed', { kind: e?.code ?? e?.constructor?.name ?? 'Error' });
+    throw new ExportFailed(bundleId, kind, gone);
+  }
+  return { bundleId, exportedAt, carried };
+}
+
+// Lifts this directory's lock, all three copies. The caller holds the start lock and has decided the move did not
+// happen (clo move cancel) or was undone (clo upgrade).
+export function liftMovedOutLock(ctx) {
+  if (existsSync(ctx.paths.db)) withStore(ctx, (store) => store.delControl(MOVED_OUT_CONTROL));
+  rmSync(join(ctx.paths.root, MOVED_OUT_FILE), { force: true });
+  setConfigLock(ctx, null);
+}
+
 // deps: untrackedBot, systemdOwnsBot and movedMessage from clo.mjs. hooks.afterSnapshot: a test's way to fail between
 // the raw copy and its cleaning.
 async function cmdExport(ctx, flags, deps, hooks) {
@@ -370,67 +465,16 @@ async function cmdExport(ctx, flags, deps, hooks) {
       throw new CliError('clo.db 里还有活着的连接租约或新鲜的心跳，可能有进程连着这个 AppID。不导出，等它停下再试。');
     }
 
-    const bundleId = randomBytes(8).toString('hex');
-    const exportedAt = new Date(ctx.now()).toISOString();
-    const closeCode = filedCloseCode(paths.db);
-    const lockText = movedOutText(bundleId, exportedAt);
-    // 1. The lock first, all three copies: the row, the root file, then config.json (the copy that survives a cleanup of
-    // ignored state). A failure anywhere after leaves it locked, the safe side.
-    withStore(ctx, (store) => store.setControl(MOVED_OUT_CONTROL, lockText.trim(), 'cli'));
-    writeAtomic(join(paths.root, MOVED_OUT_FILE), lockText);
-    setConfigLock(ctx, movedOutRecord(bundleId, exportedAt));
-    ctx.log('cli_move_export', { kind: runtimeOf(cfg) });
-
-    let made = false;
+    let bundleId;
     let carried;
     try {
-      if (PRIVATE_MODES) mkdirPrivate(out);
-      else mkdirSync(out, { recursive: true });
-      made = true;
-      // 2. A consistent copy, WAL included, then narrowed: it holds the salt and, until step 3, raw IDs.
-      const tmp = join(out, 'clo.db.tmp');
-      const src = new DatabaseSync(paths.db);
-      try {
-        src.exec('PRAGMA busy_timeout=5000');
-        src.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`);
-      } finally {
-        src.close();
-      }
-      tryNarrowMode(tmp);
-      hooks.afterSnapshot?.(tmp);
-      // 3. Cleaned in place, checked, then named.
-      const db = new DatabaseSync(tmp);
-      try {
-        carried = sanitizeSnapshot(db, { closeCode, now: ctx.now() });
-      } finally {
-        db.close();
-      }
-      renameSync(tmp, join(out, 'clo.db'));
-      // 4, 5. The config as the user wrote it, but dry-run on own; the install's model-lock history.
-      writeFilePrivate(join(out, 'config.json'), `${JSON.stringify(rewritten, null, 2)}\n`);
-      writeFilePrivate(join(out, 'models.json'), `${JSON.stringify({ models: readVersionsLock(paths)?.models ?? {} }, null, 2)}\n`);
-      // 6. The manifest, then the sums over all four.
-      const files = Object.fromEntries(BUNDLE_FILES.map((f) => [f, fileSha(join(out, f))]));
-      const manifest = {
-        format: BUNDLE_FORMAT,
-        kind: BUNDLE_KIND,
-        bundleId,
-        exportedAt,
-        source: { layout: server ? 'server' : 'dev', runtime: runtimeOf(cfg), commit: sourceCommit(paths) },
-        db: { userVersion: SCHEMA_VERSION, bytes: statSync(join(out, 'clo.db')).size },
-        files,
-        carried: { terminalClose: carried },
-        rewritten: { mode: 'dry-run', runtime: runtimeOf(cfg) === 'own' ? null : 'own' },
-      };
-      writeFilePrivate(join(out, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
-      writeFilePrivate(join(out, SUMS_FILE), manifestOf({ ...files, [MANIFEST_FILE]: fileSha(join(out, MANIFEST_FILE)) }));
+      ({ bundleId, carried } = exportBundle(ctx, { out, cfg: rewritten, sourceRuntime: runtimeOf(cfg), hooks }));
     } catch (e) {
-      const gone = !made || removeQuietly(out);
-      ctx.log('cli_move_export_failed', { kind: e?.code ?? e?.constructor?.name ?? 'Error' });
+      if (!(e instanceof ExportFailed)) throw e;
       throw new CliError([
-        `导出没做完（${e?.code ?? e?.constructor?.name ?? '未知错误'}）。`,
-        gone ? '' : `${out} 里可能留着没清理的 clo.db 副本（有盐，也可能有原始 ID），请你本人删掉这个目录。`,
-        `这个目录的迁出锁还在。迁移包没有写成，要回到这里运行或者重新导出：clo move cancel ${bundleId} --confirm --bundle-gone。`,
+        `导出没做完（${e.kind}）。`,
+        e.gone ? '' : `${out} 里可能留着没清理的 clo.db 副本（有盐，也可能有原始 ID），请你本人删掉这个目录。`,
+        `这个目录的迁出锁还在。迁移包没有写成，要回到这里运行或者重新导出：clo move cancel ${e.bundleId} --confirm --bundle-gone。`,
       ].filter(Boolean).join(''));
     }
 
@@ -486,6 +530,117 @@ function previewRecovery(store) {
   return null;
 }
 
+// An import that failed after the bundle was marked used: state may have landed in part.
+export class ImportFailed extends Error {
+  constructor(detail) {
+    super(`import failed: ${detail}`);
+    this.detail = detail;
+  }
+}
+
+// The core of an import, for clo move import and clo upgrade's adopt: stages the bundle under .runtime/, checks the
+// staged copy, marks the bundle used (its own mark and this machine's registry), then lands clo.db, the model locks and
+// the config, and marks it done. The caller holds the start lock, has verified the bundle (manifest) and has checked
+// that nothing runs here. A CliError means nothing landed and the bundle is unused; ImportFailed comes after the mark.
+//   transformConfig(cfg): what is written from the bundle's config (default importConfig).
+//   afterLand(store): rows written in the landed database, before the config.
+//   replace: clo upgrade --rollback only. This root already holds a clo.db and a config.json, both older than the
+//     bundle; the bundle's state takes their place. The root's own moved-out lock file is the caller's to remove, last.
+// Returns { counts, dbInfo, cfg, importedAt, unmarked }.
+export function importBundle(ctx, dir, manifest, { apply, transformConfig = importConfig, afterLand = null, replace = false }) {
+  const { paths } = ctx;
+  const id = manifest.bundleId;
+  const reg = registryFile(ctx.env, id);
+  if (!reg) throw new CliError('没有 HOME，记不下这台机器的导入记录，没有导入。');
+  // Staged under .runtime/ and checked again there: the copy that lands is the copy that was checked.
+  const staging = join(paths.cloDir, `import-${id}.tmp`);
+  ensurePrivateDirs(paths.runtime, [paths.cloDir]);
+  rmSync(staging, { recursive: true, force: true });
+  ensurePrivateDirs(paths.runtime, [staging]);
+  let cfg;
+  let dbInfo;
+  let models;
+  try {
+    for (const f of BUNDLE_FILES) {
+      copyFileSync(join(dir, f), join(staging, f));
+      tryNarrowMode(join(staging, f));
+      if (fileSha(join(staging, f)) !== manifest.files[f]) throw new CliError(`包里的 ${f} 和 move.json 记的校验值不一致，可能没传完整或被改过。从旧目录重新复制这个包（不用重新导出，同一个包可以再传一次）。`);
+    }
+    dbInfo = assertBundleDb(join(staging, 'clo.db'));
+    let carriedCfg;
+    try {
+      carriedCfg = JSON.parse(readFileSync(join(staging, 'config.json'), 'utf8'));
+      models = JSON.parse(readFileSync(join(staging, 'models.json'), 'utf8')).models ?? {};
+    } catch {
+      throw new CliError(`包里的 config.json 或 models.json 读不出来，没有导入。`);
+    }
+    if (carriedCfg?.mode !== 'dry-run' || runtimeOf(carriedCfg) !== 'own') throw new CliError('包里的 config.json 不是 dry-run 加 own 运行时，不是 clo move export 做的，或者被改过。没有导入。');
+    cfg = transformConfig(carriedCfg);
+    if (cfg.mode !== 'dry-run' || runtimeOf(cfg) !== 'own') throw new CliError('包里的 config.json 不是 dry-run 加 own 运行时，不是 clo move export 做的，或者被改过。没有导入。');
+    assertValid(ctx, cfg);
+  } catch (e) {
+    rmSync(staging, { recursive: true, force: true });
+    throw e;
+  }
+
+  // The bundle is used from here on: marked before any state lands, so a failure below still counts as an import.
+  const importedAt = new Date(ctx.now()).toISOString();
+  const record = importRecord(id, paths.root, importedAt, false);
+  try {
+    writeFilePrivate(join(dir, IMPORTED_MARK), record);
+    writeAtomic(reg, record);
+  } catch (e) {
+    rmSync(staging, { recursive: true, force: true });
+    throw new CliError(`记不下导入记录（${e.code ?? e.constructor.name}），没有导入：包目录和 ~/.local/state/clo-qq/ 要能写。`);
+  }
+
+  let counts;
+  try {
+    if (replace) {
+      // The database this root held is older than the bundle's in every row: it is set aside, never merged, and
+      // deleted once the bundle's has landed. A latch file beside it belonged to it and goes too; the bundle carries
+      // its own latch in its rows.
+      const old = `${paths.db}.superseded`;
+      rmSync(old, { force: true });
+      if (existsSync(paths.db)) renameSync(paths.db, old);
+      for (const suffix of ['-wal', '-shm', '-journal', '.terminal_close']) rmSync(`${paths.db}${suffix}`, { force: true });
+    }
+    renameSync(join(staging, 'clo.db'), paths.db);
+    tryNarrowMode(paths.db);
+    // openStore migrates an older schema as any start would. No recovery runs here: only a rolled-back preview.
+    const store = openStore(paths.db, { now: ctx.now });
+    try {
+      counts = previewRecovery(store);
+      store.setControl(MOVED_IN_CONTROL, JSON.stringify({ bundleId: id, at: new Date(ctx.now()).toISOString() }), 'cli');
+      afterLand?.(store);
+    } finally {
+      store.close();
+    }
+    writeAtomic(paths.versionsLock, `${JSON.stringify(mergeModels(readVersionsLock(paths), models), null, 2)}\n`);
+    // Last: a config.json is what makes this a configured root.
+    writeConfig(ctx, cfg);
+    apply(ctx, cfg);
+    rmSync(staging, { recursive: true, force: true });
+    if (replace) rmSync(`${paths.db}.superseded`, { force: true });
+  } catch (e) {
+    ctx.log('cli_move_import_failed', { kind: e?.code ?? e?.constructor?.name ?? 'Error' });
+    throw new ImportFailed(e instanceof CliError ? e.message : (e?.code ?? e?.constructor?.name ?? '未知错误'));
+  }
+  ctx.log('cli_move_import', { kind: manifest.source?.runtime === 'own' ? 'own' : 'openclaw' });
+  // Done: from here this root can run, so the bundle may never be imported again, even with --again-from, and the old
+  // directory's cancel refuses where it can see either record.
+  const doneRecord = importRecord(id, paths.root, importedAt, true);
+  const unmarked = [];
+  for (const [file, write] of [[join(dir, IMPORTED_MARK), writeFilePrivate], [reg, writeAtomic]]) {
+    try {
+      write(file, doneRecord);
+    } catch {
+      unmarked.push(file);
+    }
+  }
+  return { counts, dbInfo, cfg, importedAt, unmarked };
+}
+
 async function cmdImport(ctx, positional, flags, deps) {
   const { paths } = ctx;
   if (!isServerLayout(ctx)) throw new CliError(`导入只能在服务器版发布目录里做（有 ${SERVER_MARKER} 的目录）。`);
@@ -499,6 +654,7 @@ async function cmdImport(ctx, positional, flags, deps) {
   if (!v.ok) throw new CliError(v.message);
   const { manifest } = v;
   const id = manifest.bundleId;
+  if (manifest.upgrade !== undefined) throw new CliError('这是 clo upgrade 的内部包，不能用 clo move import 导入。升级没做完的话，在旧目录 bin/clo upgrade --status 看该怎么继续。');
   if (existsSync(join(dir, VOIDED_MARK))) throw new CliError(`迁移包 ${id} 已经在旧目录撤销时作废了，不能导入。要搬，就在旧目录重新导出一个。`);
   const prior = priorImport(ctx.env, dir, id);
   if (prior.seen) {
@@ -523,78 +679,14 @@ async function cmdImport(ctx, positional, flags, deps) {
   return withStartLock(ctx, async () => {
     const seen = inspectGateway(paths, ctx.env);
     if (seen.state === 'running' || seen.state === 'unknown') throw new CliError(`可洛进程 ${seen.record.pid} ${seen.state === 'running' ? '正在运行' : '查不到状态'}，不导入。`);
-    // Staged under .runtime/ and checked again there: the copy that lands is the copy that was checked.
-    const staging = join(paths.cloDir, `import-${id}.tmp`);
-    ensurePrivateDirs(paths.runtime, [paths.cloDir]);
-    rmSync(staging, { recursive: true, force: true });
-    ensurePrivateDirs(paths.runtime, [staging]);
-    let cfg;
-    let dbInfo;
-    let models;
+    let landed;
     try {
-      for (const f of BUNDLE_FILES) {
-        copyFileSync(join(dir, f), join(staging, f));
-        tryNarrowMode(join(staging, f));
-        if (fileSha(join(staging, f)) !== manifest.files[f]) throw new CliError(`包里的 ${f} 和 move.json 记的校验值不一致，可能没传完整或被改过。从旧目录重新复制这个包（不用重新导出，同一个包可以再传一次）。`);
-      }
-      dbInfo = assertBundleDb(join(staging, 'clo.db'));
-      try {
-        cfg = importConfig(JSON.parse(readFileSync(join(staging, 'config.json'), 'utf8')));
-        models = JSON.parse(readFileSync(join(staging, 'models.json'), 'utf8')).models ?? {};
-      } catch {
-        throw new CliError(`包里的 config.json 或 models.json 读不出来，没有导入。`);
-      }
-      if (cfg.mode !== 'dry-run' || runtimeOf(cfg) !== 'own') throw new CliError('包里的 config.json 不是 dry-run 加 own 运行时，不是 clo move export 做的，或者被改过。没有导入。');
-      assertValid(ctx, cfg);
+      landed = importBundle(ctx, dir, manifest, { apply: deps.apply });
     } catch (e) {
-      rmSync(staging, { recursive: true, force: true });
-      throw e;
+      if (!(e instanceof ImportFailed)) throw e;
+      throw new CliError(`导入没做完（${e.detail}）。把这个发布目录删掉，重新解包后再导入同一个包：clo move import ${dir} --again-from ${paths.root}。`);
     }
-
-    // The bundle is used from here on: marked before any state lands, so a failure below still counts as an import.
-    const importedAt = new Date(ctx.now()).toISOString();
-    const record = importRecord(id, paths.root, importedAt, false);
-    try {
-      writeFilePrivate(join(dir, IMPORTED_MARK), record);
-      writeAtomic(reg, record);
-    } catch (e) {
-      rmSync(staging, { recursive: true, force: true });
-      throw new CliError(`记不下导入记录（${e.code ?? e.constructor.name}），没有导入：包目录和 ~/.local/state/clo-qq/ 要能写。`);
-    }
-
-    let counts;
-    try {
-      renameSync(join(staging, 'clo.db'), paths.db);
-      tryNarrowMode(paths.db);
-      // openStore migrates an older schema as any start would. No recovery runs here: only a rolled-back preview.
-      const store = openStore(paths.db, { now: ctx.now });
-      try {
-        counts = previewRecovery(store);
-        store.setControl(MOVED_IN_CONTROL, JSON.stringify({ bundleId: id, at: new Date(ctx.now()).toISOString() }), 'cli');
-      } finally {
-        store.close();
-      }
-      writeAtomic(paths.versionsLock, `${JSON.stringify(mergeModels(readVersionsLock(paths), models), null, 2)}\n`);
-      // Last: a config.json is what makes this a configured root.
-      writeConfig(ctx, cfg);
-      deps.apply(ctx, cfg);
-      rmSync(staging, { recursive: true, force: true });
-    } catch (e) {
-      ctx.log('cli_move_import_failed', { kind: e?.code ?? e?.constructor?.name ?? 'Error' });
-      throw new CliError(`导入没做完（${e instanceof CliError ? e.message : (e?.code ?? e?.constructor?.name ?? '未知错误')}）。把这个发布目录删掉，重新解包后再导入同一个包：clo move import ${dir} --again-from ${paths.root}。`);
-    }
-    ctx.log('cli_move_import', { kind: manifest.source?.runtime === 'own' ? 'own' : 'openclaw' });
-    // Done: from here this root can run, so the bundle may never be imported again, even with --again-from, and the old
-    // directory's cancel refuses where it can see either record.
-    const doneRecord = importRecord(id, paths.root, importedAt, true);
-    const unmarked = [];
-    for (const [file, write] of [[join(dir, IMPORTED_MARK), writeFilePrivate], [reg, writeAtomic]]) {
-      try {
-        write(file, doneRecord);
-      } catch {
-        unmarked.push(file);
-      }
-    }
+    const { counts, dbInfo, unmarked } = landed;
 
     const terminal = dbInfo.terminalClose;
     ctx.out(`已导入迁移包 ${id}（${ageHours(Math.max(0, age))} 小时前导出）。模式：dry-run。运行时：own。`);
@@ -626,6 +718,18 @@ async function cmdImport(ctx, positional, flags, deps) {
 
 // ---- cancel, show, verify ----
 
+// The id of clo upgrade's record in this directory (upgrade.mjs writes it), or null. Read here, not imported: that
+// file imports this one.
+function upgradeJournal(paths) {
+  try {
+    const j = JSON.parse(readFileSync(join(paths.cloDir, 'upgrade.json'), 'utf8'));
+    return typeof j?.id === 'string' && j.phase !== 'aborted' ? j : null;
+  } catch {
+    return null;
+  }
+}
+const upgradeJournalId = (paths) => upgradeJournal(paths)?.id ?? null;
+
 // The move did not happen, so the old directory may run again. What this machine can check: the import records under
 // this HOME and the bundle copy named by --bundle. An import on another machine leaves no trace here, so the user's
 // word (--confirm) is what covers that, and the texts say so.
@@ -636,6 +740,11 @@ async function cmdCancel(ctx, positional, flags) {
     throw new CliError(`${MOVED_OUT_FILE}、clo.db 或 config.json 里的迁出锁读不出来，没有撤销。先修好这个文件的权限或内容。`);
   }
   const id = state.bundleId;
+  if (upgradeJournalId(ctx.paths) === id) {
+    throw new CliError(upgradeJournal(ctx.paths).direction === 'rollback'
+      ? '这把迁出锁是 clo upgrade --rollback 加的，不用 clo move cancel 解。看 bin/clo upgrade --status：回滚没做完时用 bin/clo upgrade --abort；做完了，这个目录就是回滚前的那个版本，不会再运行，要再用这个版本得把它整个删掉、在正在用的目录重新 bin/clo upgrade。'
+      : '这把迁出锁是 clo upgrade 加的，不用 clo move cancel 解。看 bin/clo upgrade --status：升级没做完时用 bin/clo upgrade --abort，做完了要回到这里就在新目录 bin/clo upgrade --rollback。');
+  }
   if (positional[1] !== id) throw new CliError(`迁移包编号不对。这个目录导出的是 ${id}。`);
   const bundleArg = typeof flags['--bundle'] === 'string' && flags['--bundle'] ? resolve(flags['--bundle']) : null;
   if (!bundleArg && !flags['--bundle-gone']) {
@@ -665,9 +774,7 @@ async function cmdCancel(ctx, positional, flags) {
     writeFilePrivate(join(bundleArg, VOIDED_MARK), `${JSON.stringify({ bundleId: id, at: new Date(ctx.now()).toISOString() })}\n`);
   }
   return withStartLock(ctx, async () => {
-    if (existsSync(ctx.paths.db)) withStore(ctx, (store) => store.delControl(MOVED_OUT_CONTROL));
-    rmSync(join(ctx.paths.root, MOVED_OUT_FILE), { force: true });
-    setConfigLock(ctx, null);
+    liftMovedOutLock(ctx);
     ctx.log('cli_move_cancel', {});
     ctx.out(`已撤销迁出锁 ${id}。这里仍是 dry-run。`);
     ctx.out(bundleArg
@@ -682,7 +789,7 @@ function cmdShow(ctx) {
   const state = movedOutOf(ctx);
   if (!state.latched) ctx.out('迁出：无');
   else {
-    ctx.out(`迁出：${state.bundleId ?? '（读不出编号）'}${state.at ? `，${state.at}` : ''}`);
+    ctx.out(`迁出：${state.bundleId ?? '（读不出编号）'}${state.at ? `，${state.at}` : ''}${state.bundleId && upgradeJournalId(ctx.paths) === state.bundleId ? '（clo upgrade 加的锁：看 bin/clo upgrade --status，不用 clo move cancel）' : ''}`);
     const copies = ['file', 'db', 'config'].filter((s) => state.sources.includes(s));
     if (copies.length < 3 || state.sources.some((s) => s.endsWith('_unreadable'))) {
       ctx.out(`  三份锁不一致（看到的：${state.sources.join('、')}）。照“已锁住”处理；撤销用 clo move cancel <编号> --confirm --bundle <包目录>。`);

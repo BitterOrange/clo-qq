@@ -10,7 +10,7 @@ import { dirname, join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
 import { MANIFEST_FILE } from '../../src/cli/doctor.mjs';
 import { SERVER_MARKER } from '../../src/cli/layout.mjs';
-import { ASSET_INSTALLER, ASSET_NOTES, ASSET_TARBALL, buildRelease, checkPackageLock, GITHUB_REPO_RE, importClosure, main, manifestText, NEVER_SHIPPED, ReleaseError, serverConfigTemplate, specifiersOf, isPrerelease, stampInstaller, VERSION_RE } from '../../src/tools/release-server.mjs';
+import { ASSET_INSTALLER, ASSET_NOTES, ASSET_TARBALL, buildRelease, checkPackageLock, GITHUB_REPO_RE, importClosure, isPrerelease, main, manifestText, NEVER_SHIPPED, ReleaseError, serverConfigTemplate, SHIPPED_INSTALLER, specifiersOf, stampInstaller, VERSION_RE } from '../../src/tools/release-server.mjs';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
 import { NODE, ROOT } from './_cli-helper.mjs';
 
@@ -238,9 +238,15 @@ test('--assets writes the tarball, its .sha256, the installer and the notes unde
   assert.equal(readFileSync(join(out, `${ASSET_TARBALL}.sha256`), 'utf8'), `${sha(readFileSync(a.tarball))}  ${ASSET_TARBALL}\n`);
   const check = () => spawnSync('sha256sum', ['-c', `${ASSET_TARBALL}.sha256`], { cwd: out, env: toolEnv(), encoding: 'utf8' });
   assert.equal(check().status, 0);
-  // The tarball is the one a build with the version alone gives: the asset name changes the file name only.
+  // Against a build with the version alone: the same files, and only the marker (which names the repository, for
+  // bin/clo upgrade) and the manifest that lists it differ.
   const plain = buildRelease({ repo, out: join(base, 'out-assets-plain'), version: 'v1.2.3', env: toolEnv() });
-  assert.equal(a.sha256, plain.sha256);
+  assert.deepEqual(a.files, plain.files);
+  const differing = a.files.filter((f) => !readFileSync(join(a.dir, f)).equals(readFileSync(join(plain.dir, f))));
+  assert.deepEqual(differing, ['MANIFEST.sha256', 'clo-server.json']);
+  assert.equal(JSON.parse(readFileSync(join(a.dir, 'clo-server.json'), 'utf8')).repo, slug);
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(plain.dir, 'clo-server.json'), 'utf8')), 'repo'), false, 'control: no repository without --assets');
+  assert.notEqual(a.sha256, plain.sha256);
   assert.equal(plain.installer, null);
   assert.equal(existsSync(join(base, 'out-assets-plain', ASSET_INSTALLER)), false, 'control: no installer without --assets');
 
@@ -252,7 +258,15 @@ test('--assets writes the tarball, its .sha256, the installer and the notes unde
   assert.deepEqual(changed, [`CLO_REPO_DEFAULT='${slug}'`, "CLO_VERSION_DEFAULT='v1.2.3'"], 'the installer of a release names that release');
   assert.ok(tracked.split('\n').includes("CLO_VERSION_DEFAULT=''"), 'control: the tracked script names no version');
   assert.equal(stamped.split('\n').length, tracked.split('\n').length);
-  assert.ok(!a.files.some((f) => /install\.sh$/.test(f)), 'not shipped in the tarball');
+  // Inside the tarball: the tracked script as it is (not the stamped one), under bin/, listed in the manifest. It is
+  // what bin/clo upgrade runs, and it takes the repository from the marker.
+  assert.deepEqual(a.files.filter((f) => /install\.sh$/.test(f)), [SHIPPED_INSTALLER.to]);
+  assert.equal(SHIPPED_INSTALLER.to, 'bin/clo-server-install.sh');
+  for (const b of [a, plain]) {
+    assert.equal(readFileSync(join(b.dir, SHIPPED_INSTALLER.to), 'utf8'), tracked);
+    assert.match(readFileSync(join(b.dir, 'MANIFEST.sha256'), 'utf8'), new RegExp(`^${sha(Buffer.from(tracked))}  bin/clo-server-install\\.sh$`, 'm'));
+  }
+  assert.notEqual(stamped, tracked, 'control: the stamped asset is another text');
   assert.throws(() => stampInstaller('#!/usr/bin/env bash\n', slug), /出现了 0 次/);
   assert.throws(() => stampInstaller("CLO_REPO_DEFAULT=''\nCLO_REPO_DEFAULT=''\n", slug), /出现了 2 次/);
   assert.throws(() => stampInstaller("CLO_REPO_DEFAULT=''\n", slug, 'v1.2.3'), /CLO_VERSION_DEFAULT='' 这一行出现了 0 次/);
@@ -296,7 +310,8 @@ test('--assets writes the tarball, its .sha256, the installer and the notes unde
   assert.equal(dev.name, built.name);
   assert.equal(dev.notes, null);
   assert.deepEqual(readdirSync(join(base, 'out-assets-dev')).sort(), [ASSET_INSTALLER, built.name, ASSET_TARBALL, `${ASSET_TARBALL}.sha256`].sort());
-  assert.equal(dev.sha256, built.sha256);
+  assert.notEqual(dev.sha256, built.sha256, 'the marker names the repository, so the bytes differ from a build without --assets');
+  assert.deepEqual(dev.files, built.files);
 
   // An existing asset is never replaced.
   rmSync(a.dir, { recursive: true });

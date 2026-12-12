@@ -623,6 +623,34 @@ test('--verify-only needs no Node, unpacks nothing into the folder and cleans it
 
 // Static checks on the text. Comments and the two here-documents (the usage and the steps for the user) are text the
 // script prints or nobody runs; everything else is code.
+test('for bin/clo upgrade: --print-top names the verified top-level directory, --no-next-steps leaves the first-install steps out', { skip: LINUX_ONLY }, () => {
+  const tmp = join(base, 'tmp-top');
+  mkdirSync(tmp);
+  const top = install([...fileArgs(), '--verify-only', '--print-top'], { path: `${bare}:${tools}`, env: { TMPDIR: tmp } });
+  assert.equal(top.code, 0, top.err);
+  assert.deepEqual(top.out.split('\n').filter((l) => l.startsWith('TOP=')), [`TOP=${TOP}`]);
+  emptied(top);
+  assert.deepEqual(readdirSync(tmp), [], 'the work folder is gone');
+  // Without the flag no such line (control), and a tarball that fails its checks prints none.
+  assert.doesNotMatch(install([...fileArgs(), '--verify-only'], { path: `${bare}:${tools}` }).out, /^TOP=/m);
+  const zero = join(base, 'zero-top.sha256');
+  writeFileSync(zero, `${'0'.repeat(64)}  ${ASSET_TARBALL}\n`);
+  const bad = install([...fileArgs(), '--verify-only', '--print-top', '--sha256-file', zero]);
+  assert.equal(bad.code, 4);
+  assert.doesNotMatch(bad.out, /^TOP=/m);
+
+  const quiet = install([...fileArgs(), '--no-next-steps']);
+  assert.equal(quiet.code, 0, quiet.err);
+  assert.ok(quiet.out.includes(`已装好：${join(quiet.dest, TOP)}`));
+  assert.doesNotMatch(quiet.out, /bin\/clo install|\.env\.example|机器人没有启动/);
+  assert.deepEqual(walk(join(quiet.dest, TOP)), built.files, 'the same install');
+  assert.match(quiet.npm, /^NPM path\nARGV \[ci\] \[--omit=dev\] \[--ignore-scripts\]\n/);
+  const loud = install(fileArgs());
+  assert.match(loud.out, /机器人没有启动/, 'control: a plain install prints the steps');
+  // The installer inside the release is this script, byte for byte.
+  assert.ok(readFileSync(join(quiet.dest, TOP, 'bin', 'clo-server-install.sh')).equals(readFileSync(INSTALLER)));
+});
+
 test('the script: bash with LF, the patterns of the release tool, and no root rights, system change, key or piped download in its code', () => {
   const bytes = readFileSync(INSTALLER);
   assert.ok(!bytes.includes(13), 'no CR');
