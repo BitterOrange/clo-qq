@@ -11,7 +11,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
-import { ASSET_INSTALLER, ASSET_TARBALL, buildRelease, GITHUB_REPO_RE, VERSION_RE } from '../../src/tools/release-server.mjs';
+import { ASSET_INSTALLER, ASSET_TARBALL, buildRelease, GITHUB_REPO_RE, stampInstaller, VERSION_RE } from '../../src/tools/release-server.mjs';
 import { ROOT } from './_cli-helper.mjs';
 
 const LINUX_ONLY = process.platform === 'linux' ? false : 'Linux only: runs bash and GNU tar';
@@ -470,15 +470,30 @@ test('Node outside >=24.22.1 <25, no Node, no npm or a missing tool: 1 before an
   assert.match(noSum.err, /找不到 sha256sum/);
 });
 
-test('wrong usage is 2: a malformed --version or --repo, --file with --version, an unknown argument, no repository to download from', { skip: LINUX_ONLY }, () => {
+test('wrong usage is 2: a malformed --version or --repo, --file with --version or --latest, --latest with --version, an unknown argument, no repository to download from', { skip: LINUX_ONLY }, () => {
   const stamped = { script: built.installer };
-  for (const v of ['1.2.3', 'v1.2', 'latest', 'v1.2.3/../x', 'v1.2.3 x', '']) {
+  for (const v of ['1.2.3', 'v1.2', 'v1.0', 'latest', 'v1.2.3/../x', 'v1.2.3 x', '', 'v1.0.0-rc.1', 'v1.0.0-beta', 'v1.0.0-rc0', 'v1.0.0-rc01', 'v1.0.0-rc', 'v01.0.0', 'v1.2.3-rc1x', 'V1.0.0', 'v1.0.0-rc1\n', 'v1.0.0\n']) {
     const r = install(['--version', v], stamped);
     assert.equal(r.code, 2, JSON.stringify(v));
     assert.equal(r.curl, null, v);
   }
-  assert.match(install(['--version', 'v1'], stamped).err, /--version 要写成 v1\.2\.3/);
+  assert.match(install(['--version', 'v1'], stamped).err, /--version 要写成 v1\.0\.0（正式发布）或 v1\.0\.0-rc1（预发布）/);
   assert.equal(install([...fileArgs(), '--version', VERSION]).code, 2);
+  const both = install(['--latest', '--version', VERSION], stamped);
+  assert.equal(both.code, 2);
+  assert.match(both.err, /--latest 和 --version 不能一起用/);
+  assert.equal(both.curl, null);
+  const latestFile = install([...fileArgs(), '--latest']);
+  assert.equal(latestFile.code, 2);
+  assert.match(latestFile.err, /--file 和 --latest 不能一起用/);
+  // A copy whose written-in version was changed to something that is not a version stops before any request.
+  const tampered = join(base, 'tampered-install.sh');
+  writeFileSync(tampered, readFileSync(built.installer, 'utf8').replace(`CLO_VERSION_DEFAULT='${VERSION}'`, "CLO_VERSION_DEFAULT='v1.2.3/../x'"));
+  const bad = install([], { script: tampered });
+  assert.equal(bad.code, 2);
+  assert.match(bad.err, /这份脚本里写的版本不对/);
+  assert.equal(bad.curl, null);
+  assert.equal(install(fileArgs(), { script: tampered }).code, 0, 'control: --file does not read the written-in version');
   assert.equal(install(['--sha256-file', `${built.tarball}.sha256`], stamped).code, 2);
   assert.equal(install(['--frobnicate']).code, 2);
   assert.equal(install(['--dir']).code, 2, 'a flag with no value');
@@ -498,25 +513,57 @@ test('wrong usage is 2: a malformed --version or --repo, --file with --version, 
   emptied(help);
 });
 
-test('download mode asks GitHub for the two assets of the latest release or of a tag, https only, and verifies them the same way', { skip: LINUX_ONLY }, () => {
+test('download mode asks GitHub for the two assets of its own release, of a tag or of the latest release, https only, and verifies them the same way', { skip: LINUX_ONLY }, () => {
   const flags = '[-q] [--fail] [--location] [--proto] [=https] [--proto-redir] [=https] [--silent] [--show-error] [--output]';
   const urls = (r) => r.curl.trim().split('\n').map((l) => l.split(' ').at(-1));
-  const latest = install([], { script: built.installer, env: { HTTPS_PROXY: 'http://127.0.0.1:9' } });
+  const tagUrls = (v, slug = SLUG) => [`[https://github.com/${slug}/releases/download/${v}/${ASSET_TARBALL}]`, `[https://github.com/${slug}/releases/download/${v}/${ASSET_TARBALL}.sha256]`];
+  const latestUrls = (slug = SLUG) => [`[https://github.com/${slug}/releases/latest/download/${ASSET_TARBALL}]`, `[https://github.com/${slug}/releases/latest/download/${ASSET_TARBALL}.sha256]`];
+  // The installer of a release, with no argument: its own version, not the latest.
+  assert.ok(readFileSync(built.installer, 'utf8').split('\n').includes(`CLO_VERSION_DEFAULT='${VERSION}'`), 'control: the release tool wrote the version in');
+  const own = install([], { script: built.installer, env: { HTTPS_PROXY: 'http://127.0.0.1:9' } });
+  assert.equal(own.code, 0, own.err);
+  assert.deepEqual(urls(own), tagUrls(VERSION));
+  assert.match(own.out, new RegExp(`这份安装脚本属于 ${VERSION.replaceAll('.', '\\.')}，装的就是这一版`));
+  for (const line of own.curl.trim().split('\n')) assert.ok(line.startsWith(`CURL ${flags} [`), line);
+  assert.deepEqual(readdirSync(own.dest), [TOP], 'installed, and the downloads are gone with the work folder');
+  assert.match(own.npm, /ARGV \[ci\] \[--omit=dev\] \[--ignore-scripts\]/);
+
+  // --latest on the same installer: the latest final release, whatever version is written in.
+  const latest = install(['--latest'], { script: built.installer });
   assert.equal(latest.code, 0, latest.err);
-  assert.deepEqual(urls(latest), [`[https://github.com/${SLUG}/releases/latest/download/${ASSET_TARBALL}]`, `[https://github.com/${SLUG}/releases/latest/download/${ASSET_TARBALL}.sha256]`]);
-  for (const line of latest.curl.trim().split('\n')) assert.ok(line.startsWith(`CURL ${flags} [`), line);
-  assert.deepEqual(readdirSync(latest.dest), [TOP], 'installed, and the downloads are gone with the work folder');
-  assert.match(latest.npm, /ARGV \[ci\] \[--omit=dev\] \[--ignore-scripts\]/);
+  assert.deepEqual(urls(latest), latestUrls());
+  assert.match(latest.out, /装最新的正式发布/);
+  assert.doesNotMatch(latest.out, /这份安装脚本属于/);
+
+  // The installer of a pre-release: the address with the rc tag, never latest/download. The served tarball here is
+  // another version, so it is refused from its listing: an installer and a tarball of two releases do not mix.
+  const rcScript = join(base, 'rc-install.sh');
+  writeFileSync(rcScript, stampInstaller(readFileSync(INSTALLER, 'utf8'), SLUG, 'v1.0.0-rc1'));
+  const rc = install([], { script: rcScript });
+  assert.deepEqual(urls(rc), tagUrls('v1.0.0-rc1'));
+  assert.equal(rc.code, 4);
+  assert.match(rc.err, /顶层目录不是 clo-server-v1\.0\.0-rc1/);
+  emptied(rc);
+  assert.deepEqual(urls(install(['--version', 'v2.0.0-rc12'], { script: built.installer })), tagUrls('v2.0.0-rc12'));
+  // An existing directory for the written-in version stops before any download.
+  const takenOwn = join(base, 'taken-own');
+  mkdirSync(join(takenOwn, TOP), { recursive: true });
+  const earlyOwn = install([], { script: built.installer, dest: takenOwn });
+  assert.equal(earlyOwn.code, 1);
+  assert.equal(earlyOwn.curl, null);
 
   const tagged = install(['--version', VERSION], { script: built.installer });
   assert.equal(tagged.code, 0, tagged.err);
-  assert.deepEqual(urls(tagged), [`[https://github.com/${SLUG}/releases/download/${VERSION}/${ASSET_TARBALL}]`, `[https://github.com/${SLUG}/releases/download/${VERSION}/${ASSET_TARBALL}.sha256]`]);
+  assert.deepEqual(urls(tagged), tagUrls(VERSION));
+  assert.doesNotMatch(tagged.out, /这份安装脚本属于/);
 
-  // The tracked script with --repo, and --repo over the written-in repository.
+  // The tracked script (no version written in) with --repo takes the latest final release; --repo over the
+  // written-in repository keeps the written-in version.
   const byRepo = install(['--repo', 'other-owner/other.repo']);
   assert.equal(byRepo.code, 0, byRepo.err);
   assert.equal(urls(byRepo)[0], `[https://github.com/other-owner/other.repo/releases/latest/download/${ASSET_TARBALL}]`);
-  assert.equal(urls(install(['--repo', 'other-owner/x'], { script: built.installer }))[0], `[https://github.com/other-owner/x/releases/latest/download/${ASSET_TARBALL}]`);
+  assert.match(byRepo.out, /装最新的正式发布/);
+  assert.deepEqual(urls(install(['--repo', 'other-owner/x'], { script: built.installer })), tagUrls(VERSION, 'other-owner/x'));
 
   // The tarball of another version than the one asked for: refused from its listing.
   const wrong = install(['--version', 'v9.9.9'], { script: built.installer });
@@ -587,7 +634,8 @@ test('the script: bash with LF, the patterns of the release tool, and no root ri
   const guard = lines.indexOf("if [ -z \"${BASH_VERSION:-}\" ]; then echo '请用 bash 运行：bash clo-server-install.sh' >&2; exit 2; fi");
   assert.ok(guard > 0 && guard === lines.indexOf('set -euo pipefail') - 1);
   assert.ok(lines.slice(0, guard).every((l) => l.startsWith('#')), 'only comments before it');
-  assert.equal(lines.filter((l) => l === "CLO_REPO_DEFAULT=''").length, 1, 'the one line the release tool fills in');
+  assert.equal(lines.filter((l) => l === "CLO_REPO_DEFAULT=''").length, 1, 'the repository line the release tool fills in');
+  assert.equal(lines.filter((l) => l === "CLO_VERSION_DEFAULT=''").length, 1, 'the version line the release tool fills in; empty in the repository');
   assert.ok(lines.includes(`VERSION_RE='${VERSION_RE.source}'`), 'the same version pattern as the release tool');
   assert.ok(lines.includes(`REPO_RE='${GITHUB_REPO_RE.source.replace('\\/', '/')}'`), 'the same repository pattern');
   assert.ok(lines.includes(`ASSET='${ASSET_TARBALL}'`));

@@ -10,7 +10,7 @@ import { dirname, join, relative } from 'node:path';
 import { after, before, test } from 'node:test';
 import { MANIFEST_FILE } from '../../src/cli/doctor.mjs';
 import { SERVER_MARKER } from '../../src/cli/layout.mjs';
-import { ASSET_INSTALLER, ASSET_NOTES, ASSET_TARBALL, buildRelease, checkPackageLock, GITHUB_REPO_RE, importClosure, main, manifestText, NEVER_SHIPPED, ReleaseError, serverConfigTemplate, specifiersOf, stampInstaller, VERSION_RE } from '../../src/tools/release-server.mjs';
+import { ASSET_INSTALLER, ASSET_NOTES, ASSET_TARBALL, buildRelease, checkPackageLock, GITHUB_REPO_RE, importClosure, main, manifestText, NEVER_SHIPPED, ReleaseError, serverConfigTemplate, specifiersOf, isPrerelease, stampInstaller, VERSION_RE } from '../../src/tools/release-server.mjs';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
 import { NODE, ROOT } from './_cli-helper.mjs';
 
@@ -188,7 +188,7 @@ test('a dirty tree is marked; a file outside git is refused', { skip: LINUX_ONLY
 });
 
 test('--version names the directory and the marker, and refuses a dirty tree or a malformed version', { skip: LINUX_ONLY }, () => {
-  const version = 'v1.2.3-rc.1';
+  const version = 'v1.2.3-rc1';
   const out = join(base, 'out-version');
   const v = buildRelease({ repo, out, version, env: toolEnv() });
   assert.equal(v.name, `clo-server-${version}`);
@@ -201,11 +201,18 @@ test('--version names the directory and the marker, and refuses a dirty tree or 
   assert.equal(built.version, null, 'control: the first build had no version');
   assert.equal(built.name, `clo-server-${built.commit.slice(0, 7)}`, 'and keeps the commit name');
 
-  for (const bad of ['', '1.2.3', 'v1.2', 'v1.2.3-', 'v1.2.3_x', 'v1.2.3/..', 'v1.2.3 x', 'V1.2.3', 'v1.2.3-rc/1']) {
+  assert.equal(v.prerelease, true, 'a -rcN version is a pre-release');
+  assert.equal(built.prerelease, false, 'control: a build with no version is not one');
+
+  // Only vMAJOR.MINOR.PATCH and vMAJOR.MINOR.PATCH-rcN. The dotted and the named suffixes the pattern used to take are refused.
+  for (const bad of ['', '1.2.3', 'v1.2', 'v1.0', 'v1.2.3-', 'v1.2.3_x', 'v1.2.3/..', 'v1.2.3 x', 'V1.2.3', 'v1.2.3-rc/1', 'v1.0.0-rc.1', 'v1.0.0-beta', 'v1.0.0-rc', 'v1.0.0-rc0', 'v1.0.0-rc01', 'v1.0.0-RC1', 'v1.0.0-rc1.2', 'v1.0.0-rc1-rc2',
+    'v01.0.0', 'v1.00.0', 'v1.0.0.0', 'v1.0.0rc1', 'v1.0.0-rc1\n', 'v1.0.0-alpha1']) {
     assert.throws(() => buildRelease({ repo, out: join(base, 'out-badversion'), version: bad, env: toolEnv() }), /--version/, JSON.stringify(bad));
     assert.equal(VERSION_RE.test(bad), false, bad);
   }
-  for (const good of ['v0.0.1', 'v1.2.3', 'v10.20.30-rc.1']) assert.ok(VERSION_RE.test(good), good);
+  for (const good of ['v0.0.1', 'v1.0.0', 'v1.2.3', 'v1.0.0-rc1', 'v10.20.30-rc12', 'v0.10.0-rc10']) assert.ok(VERSION_RE.test(good), good);
+  assert.equal(VERSION_RE.source, '^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$');
+  for (const [tag, pre] of [['v1.0.0', false], ['v1.0.0-rc1', true], ['v2.3.4-rc10', true], ['v1.0.0-rc.1', false], ['v1.0.0-beta', false], ['', false], [null, false]]) assert.equal(isPrerelease(tag), pre, String(tag));
   assert.equal(existsSync(join(base, 'out-badversion')), false, 'nothing was written');
 
   const dirtyRepo = join(base, 'dirty-version');
@@ -237,31 +244,55 @@ test('--assets writes the tarball, its .sha256, the installer and the notes unde
   assert.equal(plain.installer, null);
   assert.equal(existsSync(join(base, 'out-assets-plain', ASSET_INSTALLER)), false, 'control: no installer without --assets');
 
-  // The installer: the tracked file with its one repository line filled in, and not inside the tarball.
+  assert.equal(a.prerelease, false, 'a version without the suffix is a final release');
+  // The installer: the tracked file with its repository and version lines filled in, and not inside the tarball.
   const tracked = readFileSync(join(repo, 'server', 'install.sh'), 'utf8');
   const stamped = readFileSync(a.installer, 'utf8');
   const changed = stamped.split('\n').filter((l, i) => l !== tracked.split('\n')[i]);
-  assert.deepEqual(changed, [`CLO_REPO_DEFAULT='${slug}'`]);
+  assert.deepEqual(changed, [`CLO_REPO_DEFAULT='${slug}'`, "CLO_VERSION_DEFAULT='v1.2.3'"], 'the installer of a release names that release');
+  assert.ok(tracked.split('\n').includes("CLO_VERSION_DEFAULT=''"), 'control: the tracked script names no version');
   assert.equal(stamped.split('\n').length, tracked.split('\n').length);
   assert.ok(!a.files.some((f) => /install\.sh$/.test(f)), 'not shipped in the tarball');
   assert.throws(() => stampInstaller('#!/usr/bin/env bash\n', slug), /出现了 0 次/);
   assert.throws(() => stampInstaller("CLO_REPO_DEFAULT=''\nCLO_REPO_DEFAULT=''\n", slug), /出现了 2 次/);
+  assert.throws(() => stampInstaller("CLO_REPO_DEFAULT=''\n", slug, 'v1.2.3'), /CLO_VERSION_DEFAULT='' 这一行出现了 0 次/);
+  assert.throws(() => stampInstaller("CLO_REPO_DEFAULT=''\nCLO_VERSION_DEFAULT=''\nCLO_VERSION_DEFAULT=''\n", slug, 'v1.2.3'), /出现了 2 次/);
+  assert.throws(() => stampInstaller(tracked, slug, 'v1.0.0-rc.1'), /--version/);
+  assert.equal(stampInstaller("CLO_REPO_DEFAULT=''\nCLO_VERSION_DEFAULT=''\n", slug, 'v1.0.0-rc1'), `CLO_REPO_DEFAULT='${slug}'\nCLO_VERSION_DEFAULT='v1.0.0-rc1'\n`);
   for (const bad of ['owner', 'a b/c', 'owner/repo/x', '../x', "o/r'; x", '-o/r', 'o/r$(x)', '']) {
     assert.equal(GITHUB_REPO_RE.test(bad), false, bad);
     assert.throws(() => buildRelease({ repo, out: join(base, 'out-badslug'), assets: bad, env: toolEnv() }), /owner\/name/, bad);
   }
   assert.equal(existsSync(join(base, 'out-badslug')), false);
 
-  // The notes: version, commit, checksum, the install line, and the status.
+  // The notes of a final release: version, commit, checksum, the install commands through latest/download (each in
+  // its own block), that the installer installs this version, and the status.
   const notes = readFileSync(a.notes, 'utf8');
-  for (const part of ['v1.2.3', a.commit, a.sha256, `curl -fsSLO https://github.com/${slug}/releases/latest/download/${ASSET_INSTALLER} && bash ${ASSET_INSTALLER}`, '服务器版没有在真实服务器上跑过', 'CI 通过不是真实 QQ 验收', '没有 systemd 用户服务', '不说明是谁构建的']) {
+  for (const part of ['v1.2.3', a.commit, a.sha256, `\n\`\`\`bash\ncurl -fsSLO https://github.com/${slug}/releases/latest/download/${ASSET_INSTALLER}\n\`\`\`\n\n\`\`\`bash\nbash ${ASSET_INSTALLER}\n\`\`\`\n`,
+    '最新的正式发布', '把地址里的 `latest/download` 换成 `download/v1.2.3`', '这一版的安装脚本装的是这一版（v1.2.3）', '加 `--latest`', '服务器版没有在真实服务器上跑过', 'CI 通过不是真实 QQ 验收', '没有 systemd 用户服务', '不说明是谁构建的']) {
     assert.ok(notes.includes(part), part);
   }
-  assert.doesNotMatch(notes, /已完成部署|已观察|\|\s*(bash|sh)\b/);
+  assert.doesNotMatch(notes, /已完成部署|已观察|\|\s*(bash|sh)\b|预发布|&&/);
   assert.match('curl https://x | bash', /\|\s*(bash|sh)\b/, 'positive control: a download piped to a shell would be caught');
 
-  // Without a version: the same fixed names, the commit in the directory name, and no notes.
+  // A pre-release (-rcN): the same tarball bytes but for the version, the installer names the rc, and the notes give
+  // the address with the tag in it, never latest/download as the way to get it.
+  const rc = buildRelease({ repo, out: join(base, 'out-assets-rc'), version: 'v1.0.0-rc1', assets: slug, env: toolEnv() });
+  assert.equal(rc.prerelease, true);
+  assert.equal(rc.name, 'clo-server-v1.0.0-rc1');
+  assert.deepEqual(readdirSync(join(base, 'out-assets-rc')).sort(), [ASSET_INSTALLER, 'clo-server-v1.0.0-rc1', ASSET_TARBALL, `${ASSET_TARBALL}.sha256`, ASSET_NOTES].sort());
+  assert.ok(readFileSync(rc.installer, 'utf8').split('\n').includes("CLO_VERSION_DEFAULT='v1.0.0-rc1'"));
+  const rcNotes = readFileSync(rc.notes, 'utf8');
+  for (const part of ['- 版本：v1.0.0-rc1', rc.commit, rc.sha256, `\n\`\`\`bash\ncurl -fsSLO https://github.com/${slug}/releases/download/v1.0.0-rc1/${ASSET_INSTALLER}\n\`\`\`\n\n\`\`\`bash\nbash ${ASSET_INSTALLER}\n\`\`\`\n`,
+    '**这是预发布（v1.0.0-rc1）。**', '它不是“最新发布”', '返回 404', '这一版的安装脚本装的是这一版（v1.0.0-rc1）', '服务器版没有在真实服务器上跑过', 'CI 通过不是真实 QQ 验收']) {
+    assert.ok(rcNotes.includes(part), part);
+  }
+  assert.doesNotMatch(rcNotes, /curl[^\n]*latest\/download|已完成部署|已观察|\|\s*(bash|sh)\b|&&/);
+  assert.match(notes, /curl[^\n]*latest\/download/, 'positive control: the final notes do use latest/download');
+
+  // Without a version: the same fixed names, the commit in the directory name, no notes, and no version in the installer.
   const dev = buildRelease({ repo, out: join(base, 'out-assets-dev'), assets: slug, env: toolEnv() });
+  assert.ok(readFileSync(dev.installer, 'utf8').split('\n').includes("CLO_VERSION_DEFAULT=''"));
   assert.equal(dev.name, built.name);
   assert.equal(dev.notes, null);
   assert.deepEqual(readdirSync(join(base, 'out-assets-dev')).sort(), [ASSET_INSTALLER, built.name, ASSET_TARBALL, `${ASSET_TARBALL}.sha256`].sort());

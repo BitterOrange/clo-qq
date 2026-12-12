@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Installer and verifier for the server release (own runtime, system Node, Debian 12). Run it as the normal user the
 # bot will run as, never as root:
-#   bash clo-server-install.sh [--version vX.Y.Z] [--dir <parent>] [--repo <owner/name>]
+#   bash clo-server-install.sh [--version vX.Y.Z[-rcN] | --latest] [--dir <parent>] [--repo <owner/name>]
 #   bash clo-server-install.sh --file <tarball> [--sha256-file <file>] [--dir <parent>]
 #   ... --verify-only        stop after the checks; nothing is unpacked into --dir and npm is not run
-# Without --file it downloads clo-server.tar.gz and clo-server.tar.gz.sha256 from the GitHub release (the latest one,
-# or the tag given with --version). With --file it makes no request before npm: the tarball is already on disk, and its
-# checksum file is <tarball>.sha256 unless --sha256-file names another.
+# Without --file it downloads clo-server.tar.gz and clo-server.tar.gz.sha256 from a GitHub release. Which one:
+#   --version <tag>   that release (vX.Y.Z, or the pre-release vX.Y.Z-rcN);
+#   --latest          the latest final release (GitHub's latest is never a pre-release);
+#   neither           the release this copy of the script was published with (the release tool writes the version
+#                     in below), so installer and tarball match; a copy with no version written in (the one in the
+#                     repository) takes the latest final release.
+# With --file it makes no request before npm: the tarball is already on disk, and its checksum file is
+# <tarball>.sha256 unless --sha256-file names another.
 #
 # What it checks, in this order, before anything lands in --dir:
 #   1. Node (CLO_NODE, or node on PATH, as bin/clo finds it) is within >=24.22.1 <25, and npm is there.
@@ -44,8 +49,12 @@ umask 077
 # Filled in by the release tool (src/tools/release-server.mjs --assets). Empty in the repository: then a download
 # needs --repo, and --file needs nothing.
 CLO_REPO_DEFAULT=''
+# Filled in by the release tool when it builds a named release (--version with --assets): the release this copy of the
+# script belongs to, and the one it downloads when neither --version nor --latest is given. Empty in the repository.
+CLO_VERSION_DEFAULT=''
 ASSET='clo-server.tar.gz'
-VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+# vMAJOR.MINOR.PATCH, or the same with -rcN for a pre-release; nothing else. The release tool's VERSION_RE.
+VERSION_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$'
 REPO_RE='^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$'
 # Member names a release can hold, and the paths bin/clo and clo install accept (README: letters, digits, . _ / @ + -).
 NAME_RE='^[A-Za-z0-9._@+/-]+$'
@@ -62,8 +71,11 @@ die() {
 usage() {
   cat <<'USAGE'
 用法：
-  bash clo-server-install.sh [--version vX.Y.Z] [--dir <上级目录>] [--repo <owner/name>]
-      下载最新的发布（或 --version 指定的那一版），核对后解开到 <上级目录>（默认是当前目录）。
+  bash clo-server-install.sh [--version <标签> | --latest] [--dir <上级目录>] [--repo <owner/name>]
+      下载一个发布，核对后解开到 <上级目录>（默认是当前目录）。下载哪一版：
+        --version <标签>  指定的那一版，标签写成 v1.0.0（正式发布）或 v1.0.0-rc1（预发布）；
+        --latest          最新的正式发布（预发布不算“最新”）；
+        都不写            这份脚本所属的那一版（从发布页下载的脚本里写着版本）；脚本里没写版本时是最新的正式发布。
   bash clo-server-install.sh --file <压缩包> [--sha256-file <文件>] [--dir <上级目录>]
       不下载，核对并安装已经在本机的压缩包。校验文件默认是 <压缩包>.sha256。
   加 --verify-only：只核对，不解开到 <上级目录>，不运行 npm。
@@ -77,6 +89,7 @@ sha_file=''
 dir='.'
 repo="$CLO_REPO_DEFAULT"
 verify_only=0
+latest=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --version | --file | --sha256-file | --dir | --repo)
@@ -94,6 +107,10 @@ while [ $# -gt 0 ]; do
       verify_only=1
       shift
       ;;
+    --latest)
+      latest=1
+      shift
+      ;;
     -h | --help)
       usage
       exit 0
@@ -105,12 +122,21 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ -n "$version" ] && ! [[ "$version" =~ $VERSION_RE ]]; then die 2 '--version 要写成 v1.2.3 这样（可以带 -后缀）。'; fi
+if [ -n "$version" ] && ! [[ "$version" =~ $VERSION_RE ]]; then die 2 '--version 要写成 v1.0.0（正式发布）或 v1.0.0-rc1（预发布）这样，别的都不接受。'; fi
 if [ -n "$file" ] && [ -n "$version" ]; then die 2 '--file 和 --version 不能一起用：--file 不下载。'; fi
+if [ "$latest" -eq 1 ] && [ -n "$version" ]; then die 2 '--latest 和 --version 不能一起用。'; fi
+if [ "$latest" -eq 1 ] && [ -n "$file" ]; then die 2 '--file 和 --latest 不能一起用：--file 不下载。'; fi
 if [ -n "$sha_file" ] && [ -z "$file" ]; then die 2 '--sha256-file 只和 --file 一起用。'; fi
 if [ -z "$file" ]; then
   if [ -z "$repo" ]; then die 2 '这份脚本里没有写仓库（它不是从发布页下载的）。用 --repo <owner/name> 指明，或者用 --file 安装已经下载的压缩包。'; fi
   if ! [[ "$repo" =~ $REPO_RE ]]; then die 2 '--repo 要写成 owner/name。'; fi
+  # Neither --version nor --latest: the release this copy of the script was published with, when one is written in.
+  own_version=0
+  if [ -z "$version" ] && [ "$latest" -eq 0 ] && [ -n "$CLO_VERSION_DEFAULT" ]; then
+    if ! [[ "$CLO_VERSION_DEFAULT" =~ $VERSION_RE ]]; then die 2 '这份脚本里写的版本不对（它被改过）。用 --version <标签> 或 --latest 指明要装哪一版。'; fi
+    version="$CLO_VERSION_DEFAULT"
+    own_version=1
+  fi
 fi
 
 # The server version runs as a normal user; files unpacked by root would be unreadable to that user.
@@ -193,11 +219,16 @@ if [ -z "$file" ]; then
   if [ -n "$version" ]; then base="https://github.com/$repo/releases/download/$version"; else base="https://github.com/$repo/releases/latest/download"; fi
   tarball="$work/$ASSET"
   sha_file="$work/$ASSET.sha256"
+  if [ "$own_version" -eq 1 ]; then
+    say "这份安装脚本属于 $version，装的就是这一版。要装别的版本用 --version <标签>，要装最新的正式发布用 --latest。"
+  elif [ -z "$version" ]; then
+    say '装最新的正式发布（预发布不算“最新”；还没有正式发布时下载会失败，那时用 --version <标签> 指明预发布）。'
+  fi
   say "下载 $base/$ASSET"
   # -q first: no curlrc, so no proxy or other setting comes from the user's files. https only, redirects included.
   fetch() {
     curl -q --fail --location --proto '=https' --proto-redir '=https' --silent --show-error --output "$2" "$base/$1" \
-      || die 3 "下载 $1 失败。检查网络和版本号；也可以自己下载压缩包和 .sha256，再用 --file 安装。"
+      || die 3 "下载 $1 失败。检查网络和版本号（不带版本号的地址只给出最新的正式发布，预发布要用 --version 指明）；也可以自己下载压缩包和 .sha256，再用 --file 安装。"
   }
   fetch "$ASSET" "$tarball"
   fetch "$ASSET.sha256" "$sha_file"

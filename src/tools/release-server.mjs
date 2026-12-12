@@ -1,13 +1,15 @@
 // Builds the server release: a self-contained directory and a .tar.gz with only what the own runtime needs, on the
 // system Node. Offline: it reads the repository and runs git and tar, nothing else. Linux only (GNU tar).
-//   node src/tools/release-server.mjs [--out <dir>] [--repo <dir>] [--version <vX.Y.Z>] [--assets <owner/name>]
+//   node src/tools/release-server.mjs [--out <dir>] [--repo <dir>] [--version <vX.Y.Z[-rcN]>] [--assets <owner/name>]
 // Only tracked files are shipped, so a filled-in group notice or a local override with real IDs never leaves the
 // machine. The source files are the working tree's (a dirty tree is marked as such in clo-server.json).
 // --version names the release: the directory is clo-server-<version>, clo-server.json records it, and a dirty tree is
 // refused, since a published release must be a commit. --assets writes what a GitHub release of that repository
-// carries, under names that do not change between releases, so .../releases/latest/download/<name> always works: the
-// tarball as clo-server.tar.gz with its .sha256, the installer as clo-server-install.sh with the repository written
-// into it, and with --version the release notes. Nothing is uploaded here; .github/workflows/release.yml does that.
+// carries, under names that do not change between releases: the tarball as clo-server.tar.gz with its .sha256, the
+// installer as clo-server-install.sh with the repository and (with --version) the version written into it, and with
+// --version the release notes. The installer of a release therefore downloads that same release unless it is told
+// otherwise. A version vX.Y.Z-rcN is a pre-release: GitHub's .../releases/latest/download/<name> never serves it, so
+// its notes give the address with the tag in it. Nothing is uploaded here; .github/workflows/release.yml does that.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -35,8 +37,11 @@ const FIXED_FILES = Object.freeze(['.env.example', 'package.json', 'package-lock
 const WHOLE_DIRS = Object.freeze(['persona', 'policy']);
 const LAUNCHER = Object.freeze({ from: 'server/bin/clo', to: 'bin/clo' });
 const CONFIG_TEMPLATE = 'config.example.json';
-// A release tag: vMAJOR.MINOR.PATCH with an optional -suffix. The workflow and server/install.sh use the same pattern.
-export const VERSION_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/;
+// A release tag: vMAJOR.MINOR.PATCH for a final release, the same with -rcN (N a positive integer, no dot) for a
+// pre-release, and nothing else. No leading zeros. The workflow and server/install.sh use the same pattern.
+export const VERSION_RE = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$/;
+// A pre-release is a valid version with the -rcN suffix. The workflow publishes it with gh release create --prerelease.
+export const isPrerelease = (version) => VERSION_RE.test(String(version ?? '')) && /-rc[1-9][0-9]*$/.test(String(version));
 // owner/name on GitHub, as server/install.sh accepts it.
 export const GITHUB_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/;
 // The release assets. server/install.sh downloads the first two by these names.
@@ -44,9 +49,10 @@ export const ASSET_TARBALL = 'clo-server.tar.gz';
 export const ASSET_INSTALLER = 'clo-server-install.sh';
 export const ASSET_NOTES = 'release-notes.md';
 // The installer is not shipped inside the tarball (it is what unpacks it). It is tracked, and goes out as an asset with
-// this one line filled in.
+// these lines filled in: the repository always, the version when the build has one.
 const INSTALLER_SOURCE = 'server/install.sh';
 const INSTALLER_REPO_LINE = "CLO_REPO_DEFAULT=''";
+const INSTALLER_VERSION_LINE = "CLO_VERSION_DEFAULT=''";
 // Never in a release, whatever the lists above say. Checked on the final list as a second guard.
 export const NEVER_SHIPPED = Object.freeze([
   /^(tests|docs|scripts|runtime-lock|src\/tools|\.runtime|captures|\.private|node_modules|dist|\.github|\.claude|server)\//,
@@ -64,6 +70,8 @@ export const NEVER_SHIPPED = Object.freeze([
 const LOCK_PACKAGES = Object.freeze(['', `node_modules/${SDK}`, 'node_modules/ws']);
 
 export class ReleaseError extends Error {}
+
+const VERSION_HELP = '--version 要写成 v1.0.0（正式发布）或 v1.0.0-rc1（预发布）这样，别的都不接受（v1.0.0-rc.1、v1.0.0-beta、v1.0 都不行）。';
 
 const TOOL_ENV = (env) => ({ PATH: env.PATH ?? '/usr/bin:/bin', LC_ALL: 'C', ...(env.HOME ? { HOME: env.HOME } : {}) });
 
@@ -181,26 +189,34 @@ export function parseArgv(argv) {
       out[a.slice(2)] = argv[i + 1];
       i += 1;
     } else {
-      throw new ReleaseError(`不认识的参数 ${a}。用法：release-server [--out <目录>] [--repo <目录>] [--version <vX.Y.Z>] [--assets <owner/name>]`);
+      throw new ReleaseError(`不认识的参数 ${a}。用法：release-server [--out <目录>] [--repo <目录>] [--version <vX.Y.Z[-rcN]>] [--assets <owner/name>]`);
     }
   }
   return out;
 }
 
-// server/install.sh with the repository it downloads from written in. The line must be there exactly once.
-export function stampInstaller(text, githubRepo) {
+// server/install.sh with the repository it downloads from written in and, when the build has a version, that version:
+// the installer of a release then downloads the tarball of the same release. Each line must be there exactly once;
+// without a version the version line stays empty.
+export function stampInstaller(text, githubRepo, version = null) {
   if (!GITHUB_REPO_RE.test(String(githubRepo ?? ''))) throw new ReleaseError('--assets 要写成 owner/name。');
+  if (version !== null && !VERSION_RE.test(String(version))) throw new ReleaseError(VERSION_HELP);
   const lines = text.split('\n');
-  const at = lines.flatMap((l, i) => (l === INSTALLER_REPO_LINE ? [i] : []));
-  if (at.length !== 1) throw new ReleaseError(`${INSTALLER_SOURCE} 里 ${INSTALLER_REPO_LINE} 这一行出现了 ${at.length} 次，应该正好 1 次。`);
-  lines[at[0]] = `CLO_REPO_DEFAULT='${githubRepo}'`;
+  for (const [line, value] of [[INSTALLER_REPO_LINE, githubRepo], [INSTALLER_VERSION_LINE, version]]) {
+    const at = lines.flatMap((l, i) => (l === line ? [i] : []));
+    if (at.length !== 1) throw new ReleaseError(`${INSTALLER_SOURCE} 里 ${line} 这一行出现了 ${at.length} 次，应该正好 1 次。`);
+    if (value !== null) lines[at[0]] = `${line.slice(0, -2)}'${value}'`;
+  }
   return lines.join('\n');
 }
 
-// The release notes, in Chinese. They carry the status: the release is not marked as a prerelease (the latest/download
-// URL skips those), so this text is where a reader learns what was and was not tested.
+// The release notes, in Chinese. They carry the status (what was and was not tested) for every release, and the
+// install commands: a final release is reached through latest/download, a pre-release (-rcN) only through the address
+// with its tag, because GitHub's latest never is a pre-release. Either way the installer installs its own version.
 export function releaseNotes({ version, commit, sha256: sum, githubRepo }) {
   const base = `https://github.com/${githubRepo}/releases`;
+  const pre = isPrerelease(version);
+  const url = pre ? `${base}/download/${version}/${ASSET_INSTALLER}` : `${base}/latest/download/${ASSET_INSTALLER}`;
   return [
     `- 版本：${version}`,
     `- 提交：${commit}`,
@@ -211,19 +227,27 @@ export function releaseNotes({ version, commit, sha256: sum, githubRepo }) {
     '安装：先自己装好 Node 24（`>=24.22.1 <25`），用普通用户（不是 root）运行：',
     '',
     '```bash',
-    `curl -fsSLO ${base}/latest/download/${ASSET_INSTALLER} && bash ${ASSET_INSTALLER}`,
+    `curl -fsSLO ${url}`,
     '```',
     '',
-    `上面装的是最新的发布。要装这一版，在后面加 \`--version ${version}\`。脚本下载 \`${ASSET_TARBALL}\` 和它的 \`.sha256\`，核对后解开，运行 \`npm ci --omit=dev --ignore-scripts\`，然后打印接下来要你自己做的步骤（填 \`.env\` 和 \`config.json\` 等）。它不启动机器人，不运行 sudo，不读也不写任何密钥。`,
+    '```bash',
+    `bash ${ASSET_INSTALLER}`,
+    '```',
+    '',
+    ...(pre
+      ? [`**这是预发布（${version}）。** 它不是“最新发布”：\`${base}/latest/download/…\` 不会给出这一版（还没有正式发布时那个地址返回 404），所以上面用的是带版本号的地址。`]
+      : [`上面的地址总是给出最新的正式发布；在这一版还是最新的时候，它给出的就是这一版。之后要固定装这一版，把地址里的 \`latest/download\` 换成 \`download/${version}\`。`]),
+    '',
+    `这一版的安装脚本装的是这一版（${version}），不是当时最新的。要装别的版本，在后面加 \`--version <标签>\`；要装最新的正式发布，加 \`--latest\`。脚本下载 \`${ASSET_TARBALL}\` 和它的 \`.sha256\`，核对后解开，运行 \`npm ci --omit=dev --ignore-scripts\`，然后打印接下来要你自己做的步骤（填 \`.env\` 和 \`config.json\` 等）。它不启动机器人，不运行 sudo，不读也不写任何密钥。`,
     '',
     `\`.sha256\` 和压缩包来自同一个发布：核对通过只说明下载完整，不说明是谁构建的。完整步骤见压缩包里的 README.md。`,
     '',
   ].join('\n');
 }
 
-// Returns { name, version, dir, tarball, sha256, installer, notes, files }. Throws ReleaseError on every refusal, before anything is written.
+// Returns { name, version, prerelease, dir, tarball, sha256, installer, notes, files }. Throws ReleaseError on every refusal, before anything is written.
 export function buildRelease({ repo = REPO_ROOT, out = null, version = null, assets = null, env = process.env } = {}) {
-  if (version !== null && !VERSION_RE.test(String(version))) throw new ReleaseError('--version 要写成 v1.2.3 这样（可以带 -后缀，后缀只用字母、数字和点）。');
+  if (version !== null && !VERSION_RE.test(String(version))) throw new ReleaseError(VERSION_HELP);
   if (assets !== null && !GITHUB_REPO_RE.test(String(assets))) throw new ReleaseError('--assets 要写成 owner/name。');
   if (process.platform !== 'linux') throw new ReleaseError('打包只支持 Linux（要 GNU tar）。');
   if (!/GNU tar/.test(String(runTool('tar', ['--version'], { env })))) throw new ReleaseError('打包要 GNU tar。');
@@ -266,7 +290,7 @@ export function buildRelease({ repo = REPO_ROOT, out = null, version = null, ass
   if (untracked.length) throw new ReleaseError(`这些文件没有被 git 跟踪，不打包：${untracked.join('、')}。`);
   const linked = sources.filter((s) => !['100644', '100755'].includes(modes.get(s.from))).map((s) => s.from);
   if (linked.length) throw new ReleaseError(`这些文件在 git 里不是普通文件（符号链接或子模块），不打包：${linked.join('、')}。`);
-  const installer = assets === null ? null : Buffer.from(stampInstaller(readPlainFile(repo, INSTALLER_SOURCE).toString('utf8'), assets), 'utf8');
+  const installer = assets === null ? null : Buffer.from(stampInstaller(readPlainFile(repo, INSTALLER_SOURCE).toString('utf8'), assets, version), 'utf8');
   const files = sources.filter((s) => s.to !== null).map((s) => {
     let bytes = readPlainFile(repo, s.from);
     if (s.from === CONFIG_TEMPLATE) bytes = Buffer.from(serverConfigTemplate(bytes.toString('utf8')), 'utf8');
@@ -318,7 +342,7 @@ export function buildRelease({ repo = REPO_ROOT, out = null, version = null, ass
     writeFileSync(`${tarball}.sha256`, `${sum}  ${tarName}\n`, { mode: 0o644 });
     if (installerPath) writeFileSync(installerPath, installer, { mode: 0o644 });
     if (notesPath) writeFileSync(notesPath, releaseNotes({ version, commit, sha256: sum, githubRepo: assets }), { mode: 0o644 });
-    return { name, version, dir, tarball, sha256: sum, commit, dirty, installer: installerPath, notes: notesPath, files: files.map((f) => f.path).sort(), externals: closure.externals };
+    return { name, version, prerelease: version !== null && isPrerelease(version), dir, tarball, sha256: sum, commit, dirty, installer: installerPath, notes: notesPath, files: files.map((f) => f.path).sort(), externals: closure.externals };
   } catch (e) {
     rmSync(dir, { recursive: true, force: true });
     for (const p of written) rmSync(p, { force: true });

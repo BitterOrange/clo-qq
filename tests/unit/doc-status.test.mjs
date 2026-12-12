@@ -9,7 +9,7 @@ import { buildPlan } from '../../src/tools/q5-probe.mjs';
 import { buildPlan as buildAnthropicPlan, buildPlan2 as buildAnthropicPlan2, PLAN2_CAP_MICROS } from '../../src/tools/q5-anthropic.mjs';
 import { NO_RESTART_EXITS } from '../../src/cli/run.mjs';
 import { UNIT_NAME } from '../../src/cli/service.mjs';
-import { ASSET_INSTALLER, ASSET_TARBALL, VERSION_RE } from '../../src/tools/release-server.mjs';
+import { ASSET_INSTALLER, ASSET_TARBALL, isPrerelease, VERSION_RE } from '../../src/tools/release-server.mjs';
 import { KEY_ENV, PROBE_KEY_ENV, providerRulesRecorded } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { makeRoot, ROOT } from './_cli-helper.mjs';
 
@@ -1355,13 +1355,19 @@ test('the release pipeline and the installer are described as built offline, wit
   assert.equal(ASSET_TARBALL, 'clo-server.tar.gz');
   assert.equal(ASSET_INSTALLER, 'clo-server-install.sh');
   const base = 'https://github.com/BitterOrange/clo-qq/releases/latest/download/';
+  // The first tag is to be the pre-release v1.0.0-rc1, which the latest address never serves: the flow gives the
+  // address with the tag for each asset too.
+  const rcBase = 'https://github.com/BitterOrange/clo-qq/releases/download/v1.0.0-rc1/';
+  assert.ok(VERSION_RE.test('v1.0.0-rc1') && isPrerelease('v1.0.0-rc1') && !isPrerelease('v1.0.0'), 'the tag the flow names is a pre-release by the tool');
   for (const asset of [ASSET_INSTALLER, ASSET_TARBALL, `${ASSET_TARBALL}.sha256`]) {
     assert.ok(flow.includes(`curl -fsSLO ${base}${asset}\n`), `README downloads ${asset} by its fixed name`);
+    assert.ok(flow.includes(`curl -fsSLO ${rcBase}${asset}\n`), `README downloads ${asset} of the first pre-release by its tag`);
     assert.ok(LAYOUT.includes(`| \`${asset}\` |`), `the contract lists ${asset}`);
   }
   // Every command of the flow stands alone in a bash block; none pipes a download into a shell.
   const blocks = [...flow.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1].trim());
-  assert.ok(blocks.length >= 23, 'positive control: the flow has its commands in bash blocks');
+  assert.ok(blocks.length >= 26, 'positive control: the flow has its commands in bash blocks');
+  assert.ok(blocks.includes(`curl -fsSLO ${rcBase}${ASSET_INSTALLER}`), 'the rc installer download is a block of its own');
   // No block needs editing before it runs: a <placeholder> would be read by bash as a redirection. The linger line is
   // the one exception, and the text next to it says to replace the name.
   assert.deepEqual(blocks.filter((b) => /<[^>]*>/.test(b)), ['sudo loginctl enable-linger <用户>']);
@@ -1377,7 +1383,8 @@ test('the release pipeline and the installer are described as built offline, wit
   assert.match('curl -fsSL https://example.com/x.sh | bash', piped, 'positive control: the pattern sees a piped install');
   for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['DECISIONS', DECISIONS], ['server-layout', LAYOUT]]) assert.doesNotMatch(text, piped, `${name} never pipes a download into a shell`);
   // What is and is not claimed.
-  for (const item of ['**现在还没有任何发布。**', '返回 404', '`>=24.22.1 <25`', '**不说明是谁构建的**', '没有签名', '**CI 通过只是离线的。**', '不是真实 QQ 验收', '**升级不是自动的。**', '`release.yml` 没有在 GitHub Actions 上跑过', '不要把这些值贴到聊天里，也不要写进命令行']) {
+  for (const item of ['**现在还没有任何发布。**', '返回 404', '**两种发布，地址不一样**（用户定的，2026-12-11）', '第一个标签会是 `v1.0.0-rc1`，由仓库所有者推送', '**在第一个正式发布出来之前，它一直返回 404，有了 `v1.0.0-rc1` 也一样。**', '没有对着真实的发布看过',
+    '**它装的是它自己那一版。**', '`--latest` 装最新的正式发布', '`v1.0.0-rc.1`、`v1.0.0-beta`、`v1.0` 这些都不接受', '`gh release create --prerelease`', '`>=24.22.1 <25`', '**不说明是谁构建的**', '没有签名', '**CI 通过只是离线的。**', '不是真实 QQ 验收', '**升级不是自动的。**', '`release.yml` 没有在 GitHub Actions 上跑过', '不要把这些值贴到聊天里，也不要写进命令行']) {
     assert.ok(flow.includes(item), `the flow says ${item}`);
   }
   assert.match(README.slice(0, 3500), /\*\*服务器版（只做了离线测试）：\*\*[^\n]*\*\*还没有发布过任何一版\*\*/, 'the status part says no release exists');
@@ -1395,10 +1402,21 @@ test('the release pipeline and the installer are described as built offline, wit
   assert.ok(installer.includes(`VERSION_RE='${pattern}'`), 'positive control: the installer holds the same pattern');
   assert.ok(LAYOUT.includes(`\`${pattern}\``) && DECISIONS.includes(`\`${pattern}\``), 'the contract and DECISIONS give the pattern');
   // DECISIONS: the user's decision apart from the developer's choices, and the status of the pipeline.
-  const decided = sectionOf(DECISIONS, '## 用户定的（2026-12-11，服务器版发布到 GitHub Release）', '## 开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）');
+  const decided = sectionOf(DECISIONS, '## 用户定的（2026-12-11，服务器版发布到 GitHub Release）', '## 用户定的（2026-12-11，版本标签和预发布）');
   for (const item of ['GitHub Release', 'GitHub Actions', 'README', '自动校验']) assert.ok(decided.includes(item), `the decision has ${item}`);
+  // The tag format and the pre-release rule are the user's (2026-12-11), apart from the developer's choices that follow.
+  const tags = sectionOf(DECISIONS, '## 用户定的（2026-12-11，版本标签和预发布）', '## 开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）');
+  for (const item of ['`vMAJOR.MINOR.PATCH`，比如 `v1.0.0`', '比如 `v1.0.0-rc1`', '`v1.0.0-rc.1`、`v1.0.0-beta`、`v1.0` 都拒绝', '`gh release create --prerelease`', '`v1.0.0-rc1`，由仓库所有者推送', `\`${pattern}\``, '一直返回 404', '**没有在 GitHub 上看过**', '不是用户的原话']) {
+    assert.ok(tags.includes(item), `the tag decision has ${item}`);
+  }
+  // The old format and the old "never a prerelease" choice are gone from every doc. Positive control: a planted one is caught.
+  const oldTags = ['[0-9A-Za-z.]+)?$', 'v*.*.*', '不标成预发布 |', 'never marked as a prerelease', '可以带 `-后缀`，比如', 'v1.2.3-rc.1'];
+  assert.throws(() => assertGone(`${LAYOUT}\nThe release is never marked as a prerelease.`, oldTags, 'planted'), /still says/, 'positive control');
+  for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['DECISIONS', DECISIONS], ['server-layout', LAYOUT], ['CLAUDE.md', read('CLAUDE.md')], ['release.yml', read('.github/workflows/release.yml')], ['install.sh', installer]]) assertGone(text, oldTags, name);
+  for (const [name, text] of [['server-layout', LAYOUT], ['DEPLOYMENT', DEPLOYMENT], ['CLAUDE.md', read('CLAUDE.md')]]) assert.ok(text.includes('v1.0.0-rc1') && /pre-release|预发布/.test(text), `${name} names the pre-release tag`);
+  assert.ok(LAYOUT.includes('is published with `--prerelease`') && LAYOUT.includes('`CLO_VERSION_DEFAULT`') && LAYOUT.includes('not observed on a real release'));
   const chosen = sectionOf(DECISIONS, '## 开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）', '## 待定（决策点 D）');
-  for (const item of ['**用户还没有逐条确认**', '不标成预发布', '拒绝 root', '没有签名', '`contents: write`', '发布流程从来没有产生过一个真实的发布', '没有推送过标签', '**服务器版仍然没有在真实服务器上跑过**']) {
+  for (const item of ['**用户还没有逐条确认**', '安装脚本装自己那一版', '`CLO_VERSION_DEFAULT`', '**这两条过滤模式没有在 GitHub 上试过**', '`--prerelease` 发布出来的是不是不算“最新发布”', '拒绝 root', '没有签名', '`contents: write`', '发布流程从来没有产生过一个真实的发布', '没有推送过标签', '**服务器版仍然没有在真实服务器上跑过**']) {
     assert.ok(chosen.includes(item), `the choices have ${item}`);
   }
   // The contract and DEPLOYMENT say the same about the pipeline, and CLAUDE.md lists the new files.

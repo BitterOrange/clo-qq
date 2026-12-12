@@ -1,13 +1,18 @@
 // Static checks on .github/workflows/release.yml and the smoke script it calls. The workflow itself has never run
 // here: these read its text. They hold it to: one pinned action, a read-only token everywhere but the publish job, no
 // secret, nothing from the event written into a script, the tag checked against the release tool's pattern, the tests
-// and the smoke test before the release, and no way to replace an existing release.
+// and the smoke test before the release, and no way to replace an existing release. One test runs the tag check, the
+// version check and the release command of the workflow through bash, with a stub gh; nothing is asked of GitHub.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ASSET_INSTALLER, ASSET_NOTES, ASSET_TARBALL, VERSION_RE } from '../../src/tools/release-server.mjs';
+import { ASSET_INSTALLER, ASSET_NOTES, ASSET_TARBALL, isPrerelease, VERSION_RE } from '../../src/tools/release-server.mjs';
 import { ROOT } from './_cli-helper.mjs';
+
+const LINUX_ONLY = process.platform === 'linux' ? false : 'Linux only: runs the workflow scripts through bash';
 
 // The workflow files are not pinned to LF: a Windows checkout may hold them with CRLF, and the patterns below are
 // written for LF.
@@ -59,7 +64,8 @@ test('the reader finds block and single-line scripts, and an expression inside o
 
 test('triggers: a version tag publishes; the working branch, a pull request on release files and a run by hand only build', () => {
   const on = WORKFLOW.slice(WORKFLOW.indexOf('\non:\n'), WORKFLOW.indexOf('\npermissions:\n'));
-  assert.match(on, /^ {2}push:\n {4}tags: \['v\*\.\*\.\*'\]\n {4}branches: \[claude\/elegant-ptolemy-hofhze\]\n/m);
+  assert.ok(on.includes("\n  push:\n    # GitHub's filter patterns, not regular expressions: + is \"one or more of the character before\", . is a dot.\n    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+']\n    branches: [claude/elegant-ptolemy-hofhze]\n"));
+  assert.doesNotMatch(on, /v\*/, 'no wildcard tag filter');
   assert.match(on, /^ {2}pull_request:\n {4}paths:\n/m);
   for (const p of ['.github/workflows/release.yml', 'scripts/release-server.sh', 'server/**', 'src/**', 'persona/**', 'policy/**', 'tests/smoke/**', 'package-lock.json']) assert.ok(on.includes(`      - ${p}\n`), p);
   assert.match(on, /^ {2}workflow_dispatch:$/m);
@@ -118,8 +124,10 @@ test('nothing from the event is written into a script: expressions sit in env, i
   assert.ok(build.includes(`if ! [[ "$version" ${check}; then`));
   assert.ok(build.includes('version="${REF#refs/tags/}"'));
   assert.ok(jobText(WORKFLOW, 'publish').includes(`if ! [[ "$VERSION" ${check}; then`));
-  for (const tag of ['v1.2.3', 'v0.1.0-rc.1']) assert.ok(VERSION_RE.test(tag), tag);
-  for (const tag of ['v1.2.3.4', 'va.b.c', 'v1.2.3;x']) assert.ok(!VERSION_RE.test(tag), `${tag} passes the glob filter and stops at the check`);
+  for (const tag of ['v1.0.0', 'v1.0.0-rc1', 'v0.1.0-rc12']) assert.ok(VERSION_RE.test(tag), tag);
+  for (const tag of ['v01.2.3', 'v1.2.3-rc0', 'v1.2.3-rc01']) assert.ok(!VERSION_RE.test(tag), `${tag} passes the tag filter and stops at the check`);
+  for (const tag of ['v1.0.0-rc.1', 'v1.0.0-beta', 'v1.0', 'v1.2.3.4', 'va.b.c', 'v1.2.3;x']) assert.ok(!VERSION_RE.test(tag), tag);
+  assert.ok(WORKFLOW.includes("echo '::error::The tag is not a version like v1.0.0 or v1.0.0-rc1. Nothing is built.'"));
 });
 
 test('the scripts run under bash with pipefail, stop on an unset variable, and the publish job checks the sha256 it was handed', () => {
@@ -166,13 +174,86 @@ test('before publishing: the offline tests on a tag, the build from a clean comm
   assert.doesNotMatch(publish, /continue-on-error|\|\| true/);
   // An existing release stops the run; nothing here can replace or remove one.
   assert.ok(publish.indexOf('gh release view "$VERSION"') > 0 && publish.indexOf('gh release view "$VERSION"') < publish.indexOf('gh release create'));
-  assert.ok(publish.includes(`gh release create "$VERSION" --repo "$REPO" --verify-tag --title "clo-server $VERSION" --notes-file ${ASSET_NOTES} ${ASSET_TARBALL} ${ASSET_TARBALL}.sha256 ${ASSET_INSTALLER}\n`));
-  assert.doesNotMatch(WORKFLOW, /--clobber|gh release (upload|edit|delete)|--prerelease|--draft|git push|git tag/);
+  // A -rcN tag is published as a pre-release (so releases/latest does not serve it), any other as a normal release.
+  // The two commands differ in that one flag only, and the branch is taken on the suffix of the checked version.
+  const rest = `--title "clo-server $VERSION" --notes-file ${ASSET_NOTES} ${ASSET_TARBALL} ${ASSET_TARBALL}.sha256 ${ASSET_INSTALLER}\n`;
+  const create = ['          if [[ "$VERSION" =~ -rc[1-9][0-9]*$ ]]; then', `            gh release create "$VERSION" --repo "$REPO" --verify-tag --prerelease ${rest.trimEnd()}`, '          else',
+    `            gh release create "$VERSION" --repo "$REPO" --verify-tag ${rest.trimEnd()}`, '          fi', ''].join('\n');
+  assert.ok(publish.endsWith(create), 'the release is created last, as a pre-release for -rcN only');
+  assert.equal(WORKFLOW.split('gh release create').length - 1, 2);
+  assert.equal(WORKFLOW.split('\n').filter((l) => !/^\s*#/.test(l) && l.includes('--prerelease')).length, 1);
+  // The suffix test in the script agrees with the release tool on which versions are pre-releases.
+  for (const [tag, pre] of [['v1.0.0', false], ['v1.0.0-rc1', true], ['v12.3.4-rc10', true], ['v1.0.0', false]]) {
+    assert.equal(/-rc[1-9][0-9]*$/.test(tag), pre, tag);
+    assert.equal(isPrerelease(tag), pre, tag);
+  }
+  assert.doesNotMatch(WORKFLOW, /--clobber|gh release (upload|edit|delete)|--draft|--latest|git push|git tag/);
   assert.match('gh release upload v1 x --clobber', /--clobber|gh release (upload|edit|delete)/, 'positive control');
 });
 
+// The scripts themselves, run the way the runner runs them (bash --noprofile --norc -eo pipefail), so the bash
+// reading of the pattern is the one tested: the tag check of the build job, the version check of the publish job up to
+// its first refusal, and the release command with a gh that only records its arguments.
+test('run through bash: only vX.Y.Z and vX.Y.Z-rcN pass the tag and version checks, and only -rcN is created with --prerelease', { skip: LINUX_ONLY }, () => {
+  const dedent = (b) => b.split('\n').map((l) => l.replace(/^ {10}/, '')).join('\n');
+  const blocks = runBlocks(WORKFLOW).map(dedent);
+  const one = (part) => {
+    const hit = blocks.filter((b) => b.includes(part));
+    assert.equal(hit.length, 1, part);
+    return hit[0];
+  };
+  const tagCheck = one('version="${REF#refs/tags/}"');
+  const versionCheck = one('No valid version came from the build job');
+  const create = one('gh release create');
+  const base = mkdtempSync(join(tmpdir(), 'clo-release-wf-'));
+  try {
+    const bin = join(base, 'bin');
+    mkdirSync(bin);
+    mkdirSync(join(base, 'assets'));
+    // gh: "release view" finds nothing; anything else is recorded, one argument per bracket.
+    writeFileSync(join(bin, 'gh'), '#!/bin/bash\nif [ "$1 $2" = "release view" ]; then exit 1; fi\nprintf \'[%s]\' "$@" >> "$STUB_GH_LOG"\nprintf \'\\n\' >> "$STUB_GH_LOG"\n');
+    chmodSync(join(bin, 'gh'), 0o755);
+    const run = (script, env) => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { cwd: base, encoding: 'utf8', timeout: 60000, env: { PATH: `${bin}:${process.env.PATH}`, ...env } });
+    const output = join(base, 'output');
+    const good = ['v1.0.0', 'v1.0.0-rc1', 'v0.0.0', 'v10.20.30', 'v10.20.30-rc12'];
+    const bad = ['v1.0.0-rc.1', 'v1.0.0-rc0', 'v1.0.0-rc01', 'v01.0.0', 'v1.00.0', 'v1.0', 'v1.0.0.0', 'v1.0.0-beta', 'v1.0.0-rc', 'v1.0.0-', 'v1.0.0-RC1', 'V1.0.0', '1.0.0', 'v1.0.0-rc1-rc2',
+      'v1.0.0-rc1\n', 'v1.0.0\n', 'v1.0.0\nv2.0.0', ' v1.0.0', 'v1.0.0-rc1 ', 'v1.0.0 --prerelease', 'v1.0.0;id', ''];
+    for (const tag of [...good, ...bad]) {
+      const ok = good.includes(tag);
+      assert.equal(VERSION_RE.test(tag), ok, `the release tool on ${JSON.stringify(tag)}`);
+      // The build job: a tag ref gives the version or stops the job.
+      writeFileSync(output, '');
+      const a = run(tagCheck, { REF: `refs/tags/${tag}`, GITHUB_OUTPUT: output });
+      assert.equal(a.status, ok ? 0 : 1, `tag check on ${JSON.stringify(tag)}: ${a.stderr}`);
+      assert.equal(readFileSync(output, 'utf8'), ok ? `version=${tag}\n` : '', JSON.stringify(tag));
+      if (!ok) assert.match(a.stdout, /^::error::The tag is not a version/);
+      // The publish job: a bad version stops at the first check; a good one gets past it and stops at the sha256
+      // check, since none is handed in here. Nothing is built either way.
+      const b = run(versionCheck, { VERSION: tag, REPO: 'owner/name', WANT_TARBALL: '', WANT_INSTALLER: '', RUNNER_TEMP: base });
+      assert.equal(b.status, 1, JSON.stringify(tag));
+      assert.match(b.stdout, ok ? /^::error::No sha256 of the tested assets/ : /^::error::No valid version came from the build job/, JSON.stringify(tag));
+    }
+    // A branch push or a run by hand has no version, and that is not an error in the build job.
+    writeFileSync(output, '');
+    assert.equal(run(tagCheck, { REF: 'refs/heads/v1.0.0-rc.1', GITHUB_OUTPUT: output }).status, 0);
+    assert.equal(readFileSync(output, 'utf8'), 'version=\n');
+    // The release command, for the versions that pass.
+    const log = join(base, 'gh.log');
+    for (const tag of good) {
+      rmSync(log, { force: true });
+      const c = run(create, { VERSION: tag, REPO: 'owner/name', GH_TOKEN: 'stub', RUNNER_TEMP: base, STUB_GH_LOG: log });
+      assert.equal(c.status, 0, c.stderr);
+      const flag = isPrerelease(tag) ? '[--prerelease]' : '';
+      assert.equal(readFileSync(log, 'utf8'), `[release][create][${tag}][--repo][owner/name][--verify-tag]${flag}[--title][clo-server ${tag}][--notes-file][${ASSET_NOTES}][${ASSET_TARBALL}][${ASSET_TARBALL}.sha256][${ASSET_INSTALLER}]\n`, tag);
+    }
+    assert.ok(isPrerelease('v1.0.0-rc1') && !isPrerelease('v1.0.0'), 'both branches were taken');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('the workflow and the smoke script say what a green run does not show', () => {
-  for (const part of ['It does not mean the server version', 'no systemd user service, no linger, no connection to QQ', 'It is not real QQ', 'acceptance']) assert.ok(WORKFLOW.includes(part), part);
+  for (const part of ['is published as a GitHub pre-release', 'A pre-release is never "latest"', 'returns 404 until a final release exists', 'It does not mean the server version', 'no systemd user service, no linger, no connection to QQ', 'It is not real QQ', 'acceptance']) assert.ok(WORKFLOW.includes(part), part);
   const bytes = readFileSync(join(ROOT, 'tests', 'smoke', 'server-release-smoke.sh'));
   assert.ok(bytes.every((x) => x < 128) && !bytes.includes(13), 'ASCII with LF');
   const smoke = bytes.toString('utf8');

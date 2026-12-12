@@ -1,8 +1,14 @@
 # Builds the server release and, for a version tag only, publishes it as a GitHub release. The assets keep the same
 # names in every release (clo-server.tar.gz, clo-server.tar.gz.sha256, clo-server-install.sh), so
-# https://github.com/<owner>/<repo>/releases/latest/download/<name> always gives the latest one.
+# https://github.com/<owner>/<repo>/releases/latest/download/<name> gives the latest final release.
 #
-# A push of a tag vX.Y.Z (optionally with a -suffix) runs the offline tests of the own runtime on that commit, builds
+# Two kinds of tag, and nothing else: vMAJOR.MINOR.PATCH (v1.0.0) is a final release; the same with -rcN, N a positive
+# integer without a dot (v1.0.0-rc1), is published as a GitHub pre-release. A pre-release is never "latest": the
+# latest/download URL does not serve it, and returns 404 until a final release exists. Its assets are under
+# .../releases/download/<tag>/, and the release notes give that address. The installer of every release carries its
+# own version and downloads that version.
+#
+# A push of such a tag runs the offline tests of the own runtime on that commit, builds
 # the assets, runs the smoke test, and only then publishes. A push to the working branch, a pull request that touches
 # what goes into a release, and a run by hand do the build and the smoke test and publish nothing, so the pipeline is
 # exercised before any tag exists.
@@ -11,8 +17,7 @@
 # verified and unpacked the tarball, npm ci installed the SDK, and bin/clo apply, doctor and status worked in dry-run
 # with no key (tests/smoke/server-release-smoke.sh says exactly what is covered). It does not mean the server version
 # ran on a real server: no systemd user service, no linger, no connection to QQ or to a model. It is not real QQ
-# acceptance, and the release notes say so. The release is not marked as a prerelease, because the latest/download URL
-# skips prereleases.
+# acceptance, and the release notes of every release, final or pre-release, say so.
 #
 # No secret is used but the run's own token, and only the publish job can write (contents: write, to create the
 # release); everything else is read-only. The only action is actions/checkout at a full commit SHA. Nothing from the
@@ -23,7 +28,8 @@ name: release
 
 on:
   push:
-    tags: ['v*.*.*']
+    # GitHub's filter patterns, not regular expressions: + is "one or more of the character before", . is a dot.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+']
     branches: [claude/elegant-ptolemy-hofhze]
   pull_request:
     paths:
@@ -70,7 +76,7 @@ jobs:
         with:
           persist-credentials: false
       # The version is the tag, and only a tag gives one. The pattern is the release tool's VERSION_RE; the tag filter
-      # above is a glob and lets more through (v1.2.3.4, va.b.c), which stops here.
+      # above is looser (it lets v01.2.3 and v1.2.3-rc0 through), and those stop here.
       - name: Read and check the tag
         id: tag
         env:
@@ -81,8 +87,8 @@ jobs:
           case "$REF" in
             refs/tags/*)
               version="${REF#refs/tags/}"
-              if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-                echo '::error::The tag is not a version like v1.2.3 or v1.2.3-rc.1. Nothing is built.'
+              if ! [[ "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$ ]]; then
+                echo '::error::The tag is not a version like v1.0.0 or v1.0.0-rc1. Nothing is built.'
                 exit 1
               fi
               ;;
@@ -144,7 +150,7 @@ jobs:
           WANT_INSTALLER: ${{ needs.build.outputs.installer_sha256 }}
         run: |
           set -u
-          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+          if ! [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$ ]]; then
             echo '::error::No valid version came from the build job. Nothing is published.'
             exit 1
           fi
@@ -161,6 +167,8 @@ jobs:
             exit 1
           fi
       # gh is preinstalled on the runner. An existing release for this tag stops the run: assets are never replaced.
+      # A tag with the -rcN suffix becomes a pre-release, so it is not what releases/latest serves; a tag without it
+      # is a normal release. The version was checked against the full pattern in the step above.
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,4 +181,8 @@ jobs:
             echo '::error::A release for this tag already exists. It is left as it is; delete it by hand first if it must be replaced.'
             exit 1
           fi
-          gh release create "$VERSION" --repo "$REPO" --verify-tag --title "clo-server $VERSION" --notes-file release-notes.md clo-server.tar.gz clo-server.tar.gz.sha256 clo-server-install.sh
+          if [[ "$VERSION" =~ -rc[1-9][0-9]*$ ]]; then
+            gh release create "$VERSION" --repo "$REPO" --verify-tag --prerelease --title "clo-server $VERSION" --notes-file release-notes.md clo-server.tar.gz clo-server.tar.gz.sha256 clo-server-install.sh
+          else
+            gh release create "$VERSION" --repo "$REPO" --verify-tag --title "clo-server $VERSION" --notes-file release-notes.md clo-server.tar.gz clo-server.tar.gz.sha256 clo-server-install.sh
+          fi

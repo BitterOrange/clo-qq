@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the server release (own runtime only, system Node) from the tracked files: dist/clo-server-<commit>/ and its
 # .tar.gz with a .sha256. Offline: git and GNU tar only, no request. Linux only; Windows is not supported for building.
-#   release-server.sh [--out <dir>] [--version <vX.Y.Z>] [--assets <owner/name>]
+#   release-server.sh [--out <dir>] [--version <vX.Y.Z[-rcN]>] [--assets <owner/name>]
 # --version names a release and refuses a dirty tree; --assets writes the GitHub release assets under their fixed names
 # (clo-server.tar.gz, its .sha256, clo-server-install.sh, and the notes with --version). Nothing is uploaded.
 set -euo pipefail

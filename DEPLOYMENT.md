@@ -424,7 +424,7 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 步骤（详细说明见 README 的“在 Linux 服务器上运行”）：
 
 1. 你自己装 Node 24。下面都用一个普通用户做，不是 root（`clo install`、`clo uninstall` 以 root 运行会拒绝）；只有 root 时先建一个普通用户，解开、`npm ci`、写 `.env` 和 `config.json` 都用它。
-2. 取得发布包，两种办法。**从 GitHub Release**（还没有发布过任何一版，第一个标签推送之前地址返回 404）：下载 `clo-server-install.sh`，读过后 `bash clo-server-install.sh`，它下载 `clo-server.tar.gz` 和 `.sha256`、核对、解开并运行第 3 步；或者手动下载这两个文件，`sha256sum -c clo-server.tar.gz.sha256` 后 `tar -xzf`。校验只说明下载完整，不说明是谁构建的。**自己打包：** 开发机上 `bash scripts/release-server.sh`（只在 Linux 上，要 GNU tar），把 `dist/` 里的压缩包和 `.sha256` 拷到服务器，`sha256sum -c` 核对后解开。
+2. 取得发布包，两种办法。**从 GitHub Release**（还没有发布过任何一版，第一个标签推送之前地址返回 404；第一个标签会是预发布 `v1.0.0-rc1`，预发布不算“最新发布”，所以在第一个正式发布之前 `releases/latest/download/…` 仍然是 404，要用 `releases/download/v1.0.0-rc1/…` 这样带标签的地址）：下载 `clo-server-install.sh`，读过后 `bash clo-server-install.sh`，它下载它自己那一版的 `clo-server.tar.gz` 和 `.sha256`（`--version <标签>` 或 `--latest` 可以换）、核对、解开并运行第 3 步；或者手动下载这两个文件，`sha256sum -c clo-server.tar.gz.sha256` 后 `tar -xzf`。校验只说明下载完整，不说明是谁构建的。**自己打包：** 开发机上 `bash scripts/release-server.sh`（只在 Linux 上，要 GNU tar），把 `dist/` 里的压缩包和 `.sha256` 拷到服务器，`sha256sum -c` 核对后解开。
 3. 发布目录里 `npm ci --omit=dev --ignore-scripts`（用安装脚本的，它已经做过）。
 4. `cp -n .env.example .env && chmod 600 .env` 后填写；`config.json` 同样复制后改。
 5. `bin/clo apply`，`bin/clo doctor`。
@@ -438,9 +438,9 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 | 项目 | 状态 |
 |---|---|
 | 打包（`scripts/release-server.sh`） | 只在离线测试里验证过：只带 own 运行时要的文件和 `MANIFEST.sha256`，不带 `tests/`、`docs/`、`runtime-lock/`、`.env`、`.runtime/`、`captures/`、`node_modules/`；两次打包结果相同。Windows 上不支持打包 |
-| 带版本号的打包和发布用的文件（`--version`、`--assets`） | 只在离线测试里验证过：目录名和 `clo-server.json` 里的版本、工作区有改动时拒绝、三个固定名字的文件和 `.sha256` 的内容。开发用的容器里在一份临时克隆上真的打包过一次（2026-12-11） |
-| 安装脚本（`server/install.sh`，发布里叫 `clo-server-install.sh`） | 离线测试：对真实打出来的压缩包跑正常、校验值不对、清单被改、恶意压缩包（绝对路径、`..`、两个顶层目录）、带所有者不能写的目录的压缩包、多出空目录、校验文件里的文件名不对、目标已存在、root、Node 版本不对（包括 25 以上）、相对路径的 `CLO_NODE`、用 `sh` 运行、`--version` 写错；下载用假的 `curl`。“不能写的目录”那一项以 root 跑测试时碰不到权限，以普通用户手动对比过一次改动前后（2026-12-11）。开发用的容器里 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过一次（2026-12-11）。**没有从真实的发布下载过。** 只有校验值，没有签名：核对通过只说明下载完整 |
-| 发布流程（`.github/workflows/release.yml`） | **没有在 GitHub Actions 上跑过，没有推送过标签，没有发布过任何一版。** 离线只有一个静态测试（用到的 Action 和固定的提交、权限、不用仓库密钥、事件文字不直接进脚本、标签按正则检查、脚本用带 pipefail 的 bash 和 `set -u`）。容器检查（`tests/smoke/server-release-smoke.sh`）的步骤在开发用的容器里通过过一次，在一个 Debian 12 容器里用手写的 `docker run` 通过过一次；脚本自己的 `docker run` 在那里停在 `npm ci`（那个环境的代理）。容器检查不包括 systemd 用户服务、linger、QQ、模型。做法是开发时定的，用户还没有确认（`DECISIONS.md` 的“开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）”） |
+| 带版本号的打包和发布用的文件（`--version`、`--assets`） | 只在离线测试里验证过：目录名和 `clo-server.json` 里的版本、工作区有改动时拒绝、三个固定名字的文件和 `.sha256` 的内容；标签只接受 `v1.0.0` 和 `v1.0.0-rc1` 两种写法（用户定的，2026-12-11），安装脚本里写进仓库名和版本号，正式发布和预发布的发布说明各用各的下载地址。开发用的容器里在一份临时克隆上真的打包过一次（2026-12-11） |
+| 安装脚本（`server/install.sh`，发布里叫 `clo-server-install.sh`） | 离线测试：对真实打出来的压缩包跑正常、校验值不对、清单被改、恶意压缩包（绝对路径、`..`、两个顶层目录）、带所有者不能写的目录的压缩包、多出空目录、校验文件里的文件名不对、目标已存在、root、Node 版本不对（包括 25 以上）、相对路径的 `CLO_NODE`、用 `sh` 运行、`--version` 写错（包括 `v1.0.0-rc.1`、`v1.0.0-beta`、`v1.0`）、不带参数时下载脚本自己那一版、`--latest`、预发布的脚本用带标签的地址；下载用假的 `curl`。“不能写的目录”那一项以 root 跑测试时碰不到权限，以普通用户手动对比过一次改动前后（2026-12-11）。开发用的容器里 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过一次（2026-12-11）。**没有从真实的发布下载过。** 只有校验值，没有签名：核对通过只说明下载完整 |
+| 发布流程（`.github/workflows/release.yml`） | **没有在 GitHub Actions 上跑过，没有推送过标签，没有发布过任何一版。** 离线只有一个测试文件（`tests/unit/release-workflow.test.mjs`）：读工作流文字的静态检查（用到的 Action 和固定的提交、权限、不用仓库密钥、事件文字不直接进脚本、标签按正则检查、带 `-rcN` 的标签用 `--prerelease` 发布、脚本用带 pipefail 的 bash 和 `set -u`），再把其中三段脚本（标签检查、发布前的版本检查、建发布的命令）用本机的 bash 跑一遍，`gh` 是只记参数的假程序，不连 GitHub。预发布的标记、标签过滤的两条模式、“只有预发布时 `latest` 地址返回 404”都没有在 GitHub 上看过。容器检查（`tests/smoke/server-release-smoke.sh`）的步骤在开发用的容器里通过过一次，在一个 Debian 12 容器里用手写的 `docker run` 通过过一次；脚本自己的 `docker run` 在那里停在 `npm ci`（那个环境的代理）。容器检查不包括 systemd 用户服务、linger、QQ、模型。标签的格式和预发布是用户定的（`DECISIONS.md` 的“用户定的（2026-12-11，版本标签和预发布）”），其余做法是开发时定的，用户还没有确认（`DECISIONS.md` 的“开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）”） |
 | `bin/clo` 和 Node 版本 | 离线测试里用假的 `node`：范围外、找不到、读不出版本都退出码 78 |
 | `clo run`、退出码 | 离线测试里用假的可洛进程。退出码表和 `RestartPreventExitStatus` 见 `docs/server-layout.md` |
 | `clo install`、`clo uninstall` | 离线测试里用临时 HOME 和假的 `systemctl`、`loginctl`，从不运行 sudo |

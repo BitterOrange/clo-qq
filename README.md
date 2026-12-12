@@ -92,7 +92,9 @@ bash scripts/setup.sh --runtime
 
 ##### 从 GitHub Release 安装（发布流程写好了，还没有发布过任何一版）
 
-**现在还没有任何发布。** 下面的下载地址在仓库所有者推送第一个版本标签之前返回 404；在那之前，用“详细步骤”第 2 步的办法自己打包。发布流程（`.github/workflows/release.yml`）没有在 GitHub 上跑过，安装脚本的下载方式也没有对着真实的发布试过，见本节最后的“验证到哪一步”。
+**现在还没有任何发布。** 下面的下载地址在仓库所有者推送第一个版本标签之前返回 404；在那之前，用“详细步骤”第 2 步的办法自己打包。
+
+**两种发布，地址不一样**（用户定的，2026-12-11）。标签 `v1.0.0` 这样的是正式发布；`v1.0.0-rc1` 这样带 `-rcN` 的是预发布（GitHub 上标成 pre-release）。第一个标签会是 `v1.0.0-rc1`，由仓库所有者推送。按 GitHub 的规则，预发布不算“最新发布”，所以 `releases/latest/download/…` 这个地址只给出最新的**正式**发布：**在第一个正式发布出来之前，它一直返回 404，有了 `v1.0.0-rc1` 也一样。** 那时要装预发布，用第 2 步里带版本号的地址（`releases/download/v1.0.0-rc1/…`）。这是按 GitHub 的文档写的，没有对着真实的发布看过。发布流程（`.github/workflows/release.yml`）没有在 GitHub 上跑过，安装脚本的下载方式也没有对着真实的发布试过，见本节最后的“验证到哪一步”。
 
 下面每一步都用那个普通用户做。
 
@@ -150,11 +152,19 @@ bash scripts/setup.sh --runtime
 
 2. **下载、核对、解开。** 两种办法，选一种。
 
-   **用安装脚本。** 先下载：
+   **用安装脚本。** 先下载。有正式发布时（现在还没有，这个地址返回 404）：
 
    ```bash
    curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/latest/download/clo-server-install.sh
    ```
+
+   只有预发布时，下载那一版的安装脚本，地址里带标签。第一个预发布 `v1.0.0-rc1`（推送之后才有）：
+
+   ```bash
+   curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/download/v1.0.0-rc1/clo-server-install.sh
+   ```
+
+   之后的预发布把地址里的 `v1.0.0-rc1` 换成那个标签。两个地址下载到的文件都叫 `clo-server-install.sh`，下面的命令一样。
 
    运行之前先读一遍（它是一个 bash 脚本，开头的注释写了它做什么、不做什么）：
 
@@ -174,9 +184,11 @@ bash scripts/setup.sh --runtime
    cd clo-server-v*/
    ```
 
-   它按这个顺序做：检查 Node 和 npm；下载最新发布的 `clo-server.tar.gz` 和 `clo-server.tar.gz.sha256`；核对压缩包的 sha256（校验文件里写的文件名也要是这个压缩包）；检查压缩包里只有一个 `clo-server-*` 顶层目录，只有普通文件和目录，没有绝对路径和 `..`；在临时目录里解开，按 `MANIFEST.sha256` 核对每个文件（清单里没有的文件或用不到的目录也算没通过）；把目录放到当前目录下（`clo-server-<版本>/`）；在里面运行 `npm ci --omit=dev --ignore-scripts`；最后打印剩下要你自己做的步骤。它不启动机器人，不装服务，不运行 sudo，不装 Node，不读也不写 `.env` 和任何密钥。用 root 运行会拒绝；目标目录已经存在也拒绝，不覆盖。
+   **它装的是它自己那一版。** 每个发布里的安装脚本都写着所属的版本，不带参数时下载的就是同一版的压缩包（从 `v1.0.0-rc1` 下载的脚本装 `v1.0.0-rc1`），不是当时最新的；下载到的压缩包不是这一版就拒绝。所以脚本和压缩包总是一对。
 
-   可选的参数：`--version v1.2.3` 装指定的一版；`--dir <上级目录>` 解到别的目录下（目录要已经存在；路径只能用字母、数字和 `. _ / @ + -`）；`--verify-only` 只核对，不解开、不运行 npm；`--file <压缩包>`（可加 `--sha256-file <文件>`）不下载，核对并安装已经在本机的压缩包。脚本会去掉代理的环境变量，直接连接；要经代理下载时，自己把两个文件下载好，再用 `--file`。退出码：0 做完，1 在解开之前拒绝，2 用法不对，3 下载失败，4 核对没通过（目录下不留东西），5 `npm ci` 失败（目录已经解开并核对过，可以进去重新运行 `npm ci`）。
+   它按这个顺序做：检查 Node 和 npm；下载这一版的 `clo-server.tar.gz` 和 `clo-server.tar.gz.sha256`；核对压缩包的 sha256（校验文件里写的文件名也要是这个压缩包）；检查压缩包里只有一个 `clo-server-*` 顶层目录，只有普通文件和目录，没有绝对路径和 `..`；在临时目录里解开，按 `MANIFEST.sha256` 核对每个文件（清单里没有的文件或用不到的目录也算没通过）；把目录放到当前目录下（`clo-server-<版本>/`）；在里面运行 `npm ci --omit=dev --ignore-scripts`；最后打印剩下要你自己做的步骤。它不启动机器人，不装服务，不运行 sudo，不装 Node，不读也不写 `.env` 和任何密钥。用 root 运行会拒绝；目标目录已经存在也拒绝，不覆盖。
+
+   可选的参数：`--version <标签>` 装指定的一版（`v1.0.0` 或 `v1.0.0-rc1` 这样，别的写法不接受）；`--latest` 装最新的正式发布（预发布不算，还没有正式发布时下载失败，退出码 3）；`--dir <上级目录>` 解到别的目录下（目录要已经存在；路径只能用字母、数字和 `. _ / @ + -`）；`--verify-only` 只核对，不解开、不运行 npm；`--file <压缩包>`（可加 `--sha256-file <文件>`）不下载，核对并安装已经在本机的压缩包。脚本会去掉代理的环境变量，直接连接；要经代理下载时，自己把两个文件下载好，再用 `--file`。退出码：0 做完，1 在解开之前拒绝，2 用法不对，3 下载失败，4 核对没通过（目录下不留东西），5 `npm ci` 失败（目录已经解开并核对过，可以进去重新运行 `npm ci`）。
 
    **不用安装脚本，手动做。** 下载压缩包：
 
@@ -188,6 +200,18 @@ bash scripts/setup.sh --runtime
 
    ```bash
    curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/latest/download/clo-server.tar.gz.sha256
+   ```
+
+   上面两个地址只给出最新的正式发布。装预发布时改用带标签的地址，`v1.0.0-rc1` 的压缩包：
+
+   ```bash
+   curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/download/v1.0.0-rc1/clo-server.tar.gz
+   ```
+
+   `v1.0.0-rc1` 的校验文件：
+
+   ```bash
+   curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/download/v1.0.0-rc1/clo-server.tar.gz.sha256
    ```
 
    核对，要看到 `clo-server.tar.gz: OK`：
@@ -272,13 +296,13 @@ bash scripts/setup.sh --runtime
 
    之后照本文后面的“4. 把机器人加进群，打开权限”到“8. 确认三件事，进入 live”做，命令里的 `.\scripts\clo.ps1` 都换成 `bin/clo`。`bin/clo mode live` 照常逐项检查，不满足就拒绝。从开发机搬过来（已经有账本和确认）时，不做上面第 3 步里的 `config.json`，改用下面“从开发机搬到服务器”的 `bin/clo move import`。
 
-**发布是怎么做出来的。** 仓库所有者推送一个 `v1.2.3` 这样的标签（可以带 `-后缀`，比如 `v1.2.3-rc.1`），GitHub Actions 的 `release.yml` 在那个提交上：跑 own 运行时的离线测试（mock QQ、mock 模型）；从干净的提交打包（工作区有改动就拒绝）；在一个 Debian 12 容器里以普通用户用安装脚本的 `--file` 方式核对、解开、`npm ci`，再在 dry-run 模板上运行 `bin/clo apply`、`doctor`、`status`（没有密钥）；另一个任务重新打包一次，和测过的那一份逐字节相同才发布。发布里有三个文件，名字每一版都一样：`clo-server.tar.gz`、`clo-server.tar.gz.sha256`、`clo-server-install.sh`，所以上面的 `releases/latest/download/` 地址总是指向最新的一版。同一个标签已经有发布时不覆盖，直接失败。推送到工作分支、改到发布相关文件的 PR 和手动触发只打包和做容器检查，不发布。带后缀的标签现在也按正式发布处理，会成为“最新的一版”。
+**发布是怎么做出来的。** 仓库所有者推送一个版本标签，GitHub Actions 的 `release.yml` 在那个提交上做下面的事。标签只有两种写法：`v1.0.0`（正式发布）和 `v1.0.0-rc1`（预发布，`-rc` 后面是一个不带点的正整数）；`v1.0.0-rc.1`、`v1.0.0-beta`、`v1.0` 这些都不接受，不构建也不发布。工作流在那个提交上：跑 own 运行时的离线测试（mock QQ、mock 模型）；从干净的提交打包（工作区有改动就拒绝）；在一个 Debian 12 容器里以普通用户用安装脚本的 `--file` 方式核对、解开、`npm ci`，再在 dry-run 模板上运行 `bin/clo apply`、`doctor`、`status`（没有密钥）；另一个任务重新打包一次，和测过的那一份逐字节相同才发布。发布里有三个文件，名字每一版都一样：`clo-server.tar.gz`、`clo-server.tar.gz.sha256`、`clo-server-install.sh`，所以上面的 `releases/latest/download/` 地址总是指向最新的正式发布。带 `-rcN` 的标签发布成 GitHub 的预发布（`gh release create --prerelease`），不会成为“最新发布”，只能用带标签的地址下载；不带后缀的是普通发布。安装脚本里除了仓库名还写进了这一版的版本号。同一个标签已经有发布时不覆盖，直接失败。推送到工作分支、改到发布相关文件的 PR 和手动触发只打包和做容器检查，不发布。
 
 **CI 通过只是离线的。** 它说明离线测试通过、容器里的安装检查通过；容器里没有 systemd 用户服务，没有 linger，没有连接 QQ 和模型，用的 Node 是项目安装脚本下载的那一份，不是你在服务器上装的。它不是真实 QQ 验收，也不说明服务器版在真实服务器上跑过。每个发布的说明里都写着这一条。
 
-**升级不是自动的。** 没有任何东西会自己更新：安装脚本从不改已有的目录，可洛也不检查新版本。要升级，把新版本装到一个新目录（再运行一次安装脚本，目录名带版本号，不会和旧目录重名），然后按“详细步骤”第 12 步用 `clo move` 把状态带过去。
+**升级不是自动的。** 没有任何东西会自己更新：安装脚本从不改已有的目录，可洛也不检查新版本。要升级，把新版本装到一个新目录（下载新版本的安装脚本再运行；手里旧的那一份装的还是旧版本，要用它就加 `--version <新标签>` 或 `--latest`。目录名带版本号，不会和旧目录重名），然后按“详细步骤”第 12 步用 `clo move` 把状态带过去。
 
-**验证到哪一步。** 离线测试里：带版本号的打包、三个文件的名字和内容、安装脚本对真实压缩包的各种情况（正常、校验值不对、清单被改、恶意的压缩包、目标已存在、root、Node 版本不对），下载用的是假的 `curl`。开发用的容器里（2026-12-11，一次）：安装脚本的 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过；同样的检查步骤在一个 Debian 12 容器里通过过一次，但那次的 `docker run` 是手写的（镜像来自镜像站，加了那个环境的代理和证书），检查脚本自己的 `docker run` 在那个环境里停在 `npm ci`（代理的 TLS 拦截）。**没有做过的：** `release.yml` 没有在 GitHub Actions 上跑过，没有推送过标签，没有产生过任何发布；安装脚本没有从真实的发布下载过；真实服务器、systemd 用户服务、真实 QQ 都没有。
+**验证到哪一步。** 离线测试里：带版本号的打包、三个文件的名字和内容、安装脚本对真实压缩包的各种情况（正常、校验值不对、清单被改、恶意的压缩包、目标已存在、root、Node 版本不对），下载用的是假的 `curl`。开发用的容器里（2026-12-11，一次）：安装脚本的 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过；同样的检查步骤在一个 Debian 12 容器里通过过一次，但那次的 `docker run` 是手写的（镜像来自镜像站，加了那个环境的代理和证书），检查脚本自己的 `docker run` 在那个环境里停在 `npm ci`（代理的 TLS 拦截）。**没有做过的：** `release.yml` 没有在 GitHub Actions 上跑过，没有推送过标签，没有产生过任何发布；安装脚本没有从真实的发布下载过；预发布的标记、“只有预发布时 `latest` 地址返回 404”和工作流的标签过滤都没有在 GitHub 上看过；真实服务器、systemd 用户服务、真实 QQ 都没有。
 
 ##### 详细步骤（也是自己打包的办法）
 
@@ -708,7 +732,7 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 
 **CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。先看 own 运行时：Linux 上的单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；OpenClaw 的 `tests/e2e/` 和 Windows 是单独的任务。`qq-first-run.test.mjs` 在 CI 里用 `sudo` 以 root 跑，其余以普通用户跑。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。这个工作流不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
 
-**发布：** 另一个工作流 `.github/workflows/release.yml` 只在推送 `v1.2.3` 这样的标签时把服务器版发布到 GitHub Release（先跑 own 运行时的离线测试，再打包，再在 Debian 12 容器里做安装检查）；推送到工作分支、改到发布相关文件的 PR 和手动触发时只打包和做容器检查，不发布。它只用运行时自带的令牌，只有发布那一个任务有写权限。**它还没有在 GitHub 上跑过，也没有发布过任何一版。** 见上面“从 GitHub Release 安装”和 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”。
+**发布：** 另一个工作流 `.github/workflows/release.yml` 只在推送 `v1.0.0`（正式发布）或 `v1.0.0-rc1`（预发布）这样的标签时把服务器版发布到 GitHub Release（先跑 own 运行时的离线测试，再打包，再在 Debian 12 容器里做安装检查）；推送到工作分支、改到发布相关文件的 PR 和手动触发时只打包和做容器检查，不发布。它只用运行时自带的令牌，只有发布那一个任务有写权限。**它还没有在 GitHub 上跑过，也没有发布过任何一版。** 见上面“从 GitHub Release 安装”和 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”。
 
 ## 排错
 

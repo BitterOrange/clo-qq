@@ -120,6 +120,7 @@ const INVENTORY = [
   ['tests/unit/release-server.test.mjs', 'a symlink never ships: a committed link, a tracked file turned into a link, and a linked module are refused', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'no shipped file reads a file the release lacks, outside the paths the server layout skips', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'the built console runs in the server layout and refuses openclaw, with and without the marker', 'LINUX_ONLY'],
+  ['tests/unit/release-workflow.test.mjs', 'run through bash: only vX.Y.Z and vX.Y.Z-rcN pass the tag and version checks, and only -rcN is created with --prerelease', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', '--file: verifies, unpacks, runs npm ci in the directory and prints the steps; no .env, no start', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'a wrong, missing or malformed checksum file stops with 4 before anything is unpacked', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'a changed file, an extra file or a bad manifest inside the tarball stops with 4, and nothing is installed', 'LINUX_ONLY'],
@@ -129,8 +130,8 @@ const INVENTORY = [
   ['tests/unit/server-install.test.mjs', 'run by sh instead of bash it says so in one line and stops with 2', "t.skip('no dash on this machine')"],
   ['tests/unit/server-install.test.mjs', 'an existing target, a bad --dir and root are refused with 1, and what was there stays', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'Node outside >=24.22.1 <25, no Node, no npm or a missing tool: 1 before any download; CLO_NODE wins over PATH', 'LINUX_ONLY'],
-  ['tests/unit/server-install.test.mjs', 'wrong usage is 2: a malformed --version or --repo, --file with --version, an unknown argument, no repository to download from', 'LINUX_ONLY'],
-  ['tests/unit/server-install.test.mjs', 'download mode asks GitHub for the two assets of the latest release or of a tag, https only, and verifies them the same way', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'wrong usage is 2: a malformed --version or --repo, --file with --version or --latest, --latest with --version, an unknown argument, no repository to download from', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'download mode asks GitHub for the two assets of its own release, of a tag or of the latest release, https only, and verifies them the same way', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', '--verify-only needs no Node, unpacks nothing into the folder and cleans its work folder; a failed npm ci is 5 with the directory in place', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'install writes the unit, reloads and enables it, prints the linger step and never runs sudo', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'a re-run changes nothing; --start adds a start; a changed unit while active gets the restart hint and no restart', 'LINUX_ONLY'],
@@ -206,8 +207,9 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // 14 earlier, plus 14 for clo run (cli-run), 5 for the server launcher (server-launcher), 12 for the release
   // (release-server: GNU tar, file modes and symlinks), 11 for its installer (server-install: bash and GNU tar), 7 for
   // clo install (service-install: systemd user units) and 1 for the unit lifetime warning (lifecycle-own: the cgroup
-  // reader is Linux only), and 1 for clo move into a built release (move-release-e2e).
-  assert.equal(count('LINUX_ONLY'), 65);
+  // reader is Linux only), 1 for clo move into a built release (move-release-e2e), and 1 for the release workflow's
+  // scripts run through bash (release-workflow).
+  assert.equal(count('LINUX_ONLY'), 66);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.
