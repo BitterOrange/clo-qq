@@ -14,7 +14,10 @@ export const DOWN_CHECK_MS = 60000;
 // in restartCap.js, which `clo run` shares for process starts.
 export { LIVENESS_RESTARTS_PER_DAY, takeRestartSlot } from './restartCap.js';
 
-/** The runtime effective.json names. Every reader uses this default. */
+/**
+ * The runtime effective.json names; a file that names none reads as own. The bot process is stricter than this
+ * default (src/bot/main.mjs): clo apply always writes the field, so it refuses a file without one.
+ */
 export const runtimeOf = (eff) => eff?.runtime ?? 'own';
 
 /**
