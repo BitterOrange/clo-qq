@@ -14,7 +14,7 @@
 
 **分支：** 这里是 `native-runtime`，原生运行时在真实 QQ 验收通过、合并之前只在这个分支上。没有原生运行时、只走 OpenClaw 路线的版本在 [`master`](https://github.com/BitterOrange/clo-qq/tree/master)。
 
-**过渡期：两套运行时。** 用户已决定去掉 OpenClaw，之后的实现和测试都优先用项目自己的运行时（配置项 `runtime: "own"`）。配置的默认值现在是 `own`：`config.example.json` 不写 `runtime`，没写这一项就按 `own` 算（2026-12-12 起）。`"runtime": "openclaw"` 暂时还能写，宿主的代码删掉时一起去掉。宿主的 e2e（`tests/e2e/`）已经删除，删除前的代码在标签 `openclaw-last` 上。2026-11-17 在用户的 Ubuntu 机器上，own 运行时在测试群里走过了 Q3、Q4、Q6、Q7，Q5 探测工具又跑了一次（不接 QQ，不算 own 的 Q5 阶段；每种情况只看了一两条消息，见 `DECISIONS.md`）；更早的 Windows 上的真实记录是在 OpenClaw 上得到的。这份 README 的大部分还是按 openclaw 路线写的，还没有按 own 改写，另有说明的除外。怎么切换、怎么回退、改了什么，见 [docs/own-runtime.md](docs/own-runtime.md)。
+**过渡期：两套运行时。** 用户已决定去掉 OpenClaw，之后的实现和测试都优先用项目自己的运行时（配置项 `runtime: "own"`）。配置的默认值现在是 `own`：`config.example.json` 不写 `runtime`，没写这一项就按 `own` 算（2026-12-13 起）。`"runtime": "openclaw"` 暂时还能写，宿主的代码删掉时一起去掉。宿主的 e2e（`tests/e2e/`）已经删除，删除前的代码在标签 `openclaw-last` 上。2026-11-17 在用户的 Ubuntu 机器上，own 运行时在测试群里走过了 Q3、Q4、Q6、Q7，Q5 探测工具又跑了一次（不接 QQ，不算 own 的 Q5 阶段；每种情况只看了一两条消息，见 `DECISIONS.md`）；更早的 Windows 上的真实记录是在 OpenClaw 上得到的。这份 README 的大部分还是按 openclaw 路线写的，还没有按 own 改写，另有说明的除外。怎么切换、怎么回退、改了什么，见 [docs/own-runtime.md](docs/own-runtime.md)。
 
 **服务器版（只做了离线测试）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24，只有 own 运行时）上长期运行。打包、启动入口和装服务的命令已经写好，**没有在真实服务器上跑过**。用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本，推不推第一个版本标签仍由用户决定：两样都已经写好，只做了离线测试，**还没有发布过任何一版**，流程也没有在 GitHub 上跑过。见下面“在 Linux 服务器上运行”。
 

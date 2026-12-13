@@ -315,7 +315,7 @@ test('privacy lines: no mode claim on Windows, a warning for synced and network 
 
 // The bot itself: a locked directory is refused before the lease, so nothing is taken; without the lock the same site
 // takes the lease and connects (control).
-test('the bot refuses a moved-out directory (3, moved_out) before taking the lease, by row or by file', async () => {
+test('the bot refuses a moved-out directory (3, moved_out) before taking the lease, by each copy of the lock', async () => {
   const qq = await startMockQq();
   mocks.push(qq);
   const site = () => {
@@ -347,6 +347,14 @@ test('the bot refuses a moved-out directory (3, moved_out) before taking the lea
   const byFile = site();
   writeFileSync(join(byFile.root, MOVED_OUT_FILE), LOCK);
   assert.deepEqual(await runBot({ env: byFile.env }), { code: EXIT.refused, reason: 'moved_out' });
+  // The third copy alone: the field in the root's config.json, with no row and no root file.
+  const byConfig = site();
+  writeFileSync(join(byConfig.root, 'config.json'), JSON.stringify({ movedOut: JSON.parse(LOCK) }));
+  assert.deepEqual(await runBot({ env: byConfig.env }), { code: EXIT.refused, reason: 'moved_out' });
+  peek(byConfig, (store) => {
+    assert.equal(store.getControl(CONSUMER_LEASE_KEY), null, 'no lease taken');
+    assert.deepEqual(checkMovedOut({ store, dbPath: byConfig.db }).sources, ['config']);
+  });
   assert.equal(qq.opened(), 0, 'no connection');
 
   // Control: the same site with no lock connects and holds the lease.

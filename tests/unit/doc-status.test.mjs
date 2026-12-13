@@ -422,7 +422,7 @@ test('fixed gaps have left the open lists, and what still awaits a decision stay
   assert.match(DEPLOYMENT, /\*\*优雅停机：\*\* 没有/);
 });
 
-// The own runtime is the default since 2026-12-12 (the template names no runtime) and has no real-group acceptance. The
+// The own runtime is the default since 2026-12-13 (the template names no runtime) and has no real-group acceptance. The
 // docs must say so, and must not close the privacy gaps that only a real run on it could close.
 const OWN_DOC = read('docs/own-runtime.md');
 const DESIGN_DOC = read('docs/group-chat-design.md');
@@ -433,7 +433,7 @@ test('the own runtime is described as the default, tried in one test group only,
   assert.equal('runtime' in template, false, 'the template names no runtime, which means own');
   for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['own-runtime', OWN_DOC]]) {
     assert.match(text, /runtime: "own"/, `${name} names the switch`);
-    assert.match(text, /默认值现在是 `own`|现在是 `own`|现在是默认（2026-12-12 起）|从 2026-12-12 起是默认/, `${name} says what the default is`);
+    assert.match(text, /默认值现在是 `own`|现在是 `own`|现在是默认（2026-12-13 起）|从 2026-12-13 起是默认/, `${name} says what the default is`);
     assertGone(text, ['。默认仍是 `openclaw`', '| 默认 | 仍是 `openclaw`', '配置的默认值仍是', '还不是默认'], name);
   }
   // 2026-11-17: Q3, Q4, Q6 and Q7 ran on own in one test group; its Q5 stage and the real-group stages did not.
@@ -453,7 +453,7 @@ test('the own runtime is described as the default, tried in one test group only,
   assert.match(OWN_DOC, /新运行时在真实 QQ 上只在一个测试群里做过 Q3、Q4、Q6、Q7/);
   assert.match(OWN_DOC, /own 的 Q5 阶段没有做，真实群验收（Q8 到 Q10）没有做/);
   assert.match(OWN_DOC, /改默认不是新的实测/);
-  assert.match(DESIGN_DOC, /which was the default \(`runtime: 'openclaw'`\) until 2026-12-12/);
+  assert.match(DESIGN_DOC, /which was the default \(`runtime: 'openclaw'`\) until 2026-12-13/);
   assert.match(DESIGN_DOC, /The default is now the second runtime, `runtime: 'own'`/);
   assert.match(DESIGN_DOC, /on real QQ in one test group only \(Q3, Q4, Q6 and Q7 on 2026-11-17[^)]*\); no real-group acceptance has been done on it/);
   // No doc may count own's Q5 stage as done, or say Q3 to Q7 all ran on own. Positive control: a planted claim is caught.
@@ -510,7 +510,7 @@ test('the clawhub.ai, session-store and deletion gaps stay open during the dual-
 test('the host e2e suite is gone and said to be, and every own e2e file is in the mapping and exists', () => {
   assert.equal(existsSync(join(ROOT, 'tests', 'e2e')), false, 'the host suite was deleted');
   assert.equal(existsSync(join(ROOT, 'tests', 'harness', 'gateway.mjs')), false);
-  assert.match(OWN_DOC, /这个目录和 `tests\/harness\/gateway\.mjs` 已经删除（2026-12-12），删除前的代码在标签 `openclaw-last` 上/);
+  assert.match(OWN_DOC, /这个目录和 `tests\/harness\/gateway\.mjs` 已经删除（2026-12-13），删除前的代码在标签 `openclaw-last` 上/);
   assert.match(OWN_DOC, /下表左列是已经删除的文件，留作对照/);
   const own = readdirSync(join(ROOT, 'tests', 'e2e-own')).filter((f) => f.endsWith('.test.mjs'));
   assert.ok(own.length >= 20, 'positive control: the own suite was found');

@@ -4,7 +4,7 @@
 
 ## 现状
 
-- **新运行时（配置项 `runtime: "own"`）现在是默认（2026-12-12 起）。** `config.example.json` 不写 `runtime`，没写这一项的 `config.json` 按 `own` 算。`"runtime": "openclaw"` 暂时还能写，宿主的代码删掉时一起去掉。这份文档下面的章节大多是过渡期写的，还没有按这个变化改写。
+- **新运行时（配置项 `runtime: "own"`）现在是默认（2026-12-13 起）。** `config.example.json` 不写 `runtime`，没写这一项的 `config.json` 按 `own` 算。`"runtime": "openclaw"` 暂时还能写，宿主的代码删掉时一起去掉。这份文档下面的章节大多是过渡期写的，还没有按这个变化改写。
 - **改默认不是新的实测。** DEPLOYMENT 阶段表里 Windows 上的真实 QQ 记录（Q3 到 Q7）是在 OpenClaw Gateway 上得到的，对新运行时不算数。用户 2026-11-17 定了之后的实现和测试优先用新运行时。
 - **新运行时在真实 QQ 上只在一个测试群里做过 Q3、Q4、Q6、Q7**（2026-11-17，用户的 Ubuntu 机器，每种情况只看了一两条消息，见 `DECISIONS.md`）。own 的 Q5 阶段没有做，真实群验收（Q8 到 Q10）没有做。真实模型和真实 OpenRouter 另有两次付费探测（2026-11-07、2026-11-17，两个回合，不接 QQ，见下面“付费探测”）。除了这些，下面所有的“已观察”都是离线的：mock QQ、mock OpenRouter、临时目录、假密钥。
 - **模型接口：** 新运行时可以走 OpenRouter（默认），也可以换成直连 Anthropic，见下面“模型接口”。直连 Anthropic 先在离线测试（mock Anthropic）里跑过，**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过**；付费探测跑通过一次（2026-12-03，一次样本）。
@@ -157,7 +157,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 
 ## 测试对照
 
-宿主路线的 e2e 原来在 `tests/e2e/`，启动真实 OpenClaw Gateway；这个目录和 `tests/harness/gateway.mjs` 已经删除（2026-12-12），删除前的代码在标签 `openclaw-last` 上。own 的在 `tests/e2e-own/`，启动真实的 `src/bot/main.mjs`，用 `tests/harness/own.mjs`，只用 mock QQ 和 mock 模型接口。下表左列是已经删除的文件，留作对照。
+宿主路线的 e2e 原来在 `tests/e2e/`，启动真实 OpenClaw Gateway；这个目录和 `tests/harness/gateway.mjs` 已经删除（2026-12-13），删除前的代码在标签 `openclaw-last` 上。own 的在 `tests/e2e-own/`，启动真实的 `src/bot/main.mjs`，用 `tests/harness/own.mjs`，只用 mock QQ 和 mock 模型接口。下表左列是已经删除的文件，留作对照。
 
 ```powershell
 .\.runtime\node\node.exe --test --test-concurrency=1 tests/e2e-own/<文件>.test.mjs   # 一个文件一个文件跑

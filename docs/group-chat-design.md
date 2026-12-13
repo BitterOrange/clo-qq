@@ -8,7 +8,7 @@ Precedence: `DECISIONS.md` and the review notes in `docs/wiring-trial.md` overri
 
 When this was written, nothing here had run on real QQ or real OpenRouter. `DEPLOYMENT.md` says what has run since. Offline tests prove wiring, not platform behaviour.
 
-**Two runtimes.** This contract was written for the OpenClaw Gateway, which was the default (`runtime: 'openclaw'`) until 2026-12-12; most of this document still describes that host. The default is now the second runtime, `runtime: 'own'` (`src/bot/main.mjs`, `core/turn.js`, `core/openrouterChat.js`), which replaces the host with the project's own process; see `DECISIONS.md` (去掉 OpenClaw，改用自己的运行时) and [own-runtime.md](own-runtime.md). It has run offline, with mock QQ and a mock model, twice against real OpenRouter in the paid probe (two turns through the turn runner and its client, no QQ, gate, exit or ledger; see `DEPLOYMENT.md`), and on real QQ in one test group only (Q3, Q4, Q6 and Q7 on 2026-11-17, one or two messages each); no real-group acceptance has been done on it. Sections 7.4 and 8 and the host rows of section 10 apply to `openclaw` only. The own runtime's deltas are under "From the own runtime" at the end. This document is rewritten for one runtime at the cutover, not before.
+**Two runtimes.** This contract was written for the OpenClaw Gateway, which was the default (`runtime: 'openclaw'`) until 2026-12-13; most of this document still describes that host. The default is now the second runtime, `runtime: 'own'` (`src/bot/main.mjs`, `core/turn.js`, `core/openrouterChat.js`), which replaces the host with the project's own process; see `DECISIONS.md` (去掉 OpenClaw，改用自己的运行时) and [own-runtime.md](own-runtime.md). It has run offline, with mock QQ and a mock model, twice against real OpenRouter in the paid probe (two turns through the turn runner and its client, no QQ, gate, exit or ledger; see `DEPLOYMENT.md`), and on real QQ in one test group only (Q3, Q4, Q6 and Q7 on 2026-11-17, one or two messages each); no real-group acceptance has been done on it. Sections 7.4 and 8 and the host rows of section 10 apply to `openclaw` only. The own runtime's deltas are under "From the own runtime" at the end. This document is rewritten for one runtime at the cutover, not before.
 
 ## 0. Assumptions and open items
 
@@ -968,7 +968,7 @@ trigger=crisis_route：只判断 crisis，其余一律 skip。
 
 ## 10. Test map
 
-The files named here are the host suite (`tests/e2e/`), which was deleted on 2026-12-12 (the code is at tag `openclaw-last`). Each had a counterpart in `tests/e2e-own/` for the own runtime, or a stated reason why not; the mapping is in [own-runtime.md](own-runtime.md).
+The files named here are the host suite (`tests/e2e/`), which was deleted on 2026-12-13 (the code is at tag `openclaw-last`). Each had a counterpart in `tests/e2e-own/` for the own runtime, or a stated reason why not; the mapping is in [own-runtime.md](own-runtime.md).
 
 Rules for every test file:
 - R1. Temp cwd, fake keys, loopback mocks, net-guard. Never read `.env`. Private Node only.

@@ -1,7 +1,7 @@
 // connectAccount, the connection run the bot process starts (src/bot/main.mjs): how a run that ends on an error is
 // recorded. The real SDK against mock-qq and a real store. The latch through runBot is in bot-main.test.mjs.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { checkStartLatch, closeFilePath, connectAccount } from '../../src/clo-plugin/lib/channels/qq/startup.js';
@@ -112,6 +112,48 @@ test('a non-close failure whose alert cannot be written still ends as failed', a
   const bad = connect(qq, s, { signal: { aborted: false } });
   assert.deepEqual(await ends(bad.run, 'a non-close failure with no alert'), { outcome: 'failed' });
   assert.ok(bad.logs.some((l) => l.event === 'connection_error'));
+});
+
+// What a restart depends on: with the store refusing the write, the code has to be on file when the run resolves.
+test('4914 with the database not writable: the code stays in the latch file, and the next start moves it into the store', async () => {
+  const qq = await mockQq();
+  const log = () => {};
+  // Control: with the store working, the same close leaves the code in the store and no file behind.
+  const ok = site();
+  const good = connect(qq, ok);
+  await until(good.connected, 'connected');
+  qq.closeAll(4914);
+  assert.deepEqual(await ends(good.run, '4914 with the store working'), { outcome: 'fatal', closeCode: 4914 });
+  assert.equal(String(ok.store.getControl('terminal_close')), '4914');
+  assert.equal(existsSync(closeFilePath(ok.dbPath)), false, 'control: the file is dropped once the store holds the code');
+
+  const s = site();
+  const c = connect(qq, s);
+  await until(c.connected, 'connected');
+  const realSet = s.store.setControl;
+  const realAlert = s.store.addAlert;
+  s.store.setControl = (key, ...rest) => {
+    if (key === 'terminal_close') throw new Error('database is locked');
+    return realSet(key, ...rest);
+  };
+  s.store.addAlert = () => { throw new Error('database is locked'); };
+  qq.closeAll(4914);
+  assert.deepEqual(await ends(c.run, '4914 with the store locked'), { outcome: 'fatal', closeCode: 4914 });
+  assert.equal(s.store.getControl('terminal_close'), null, 'the store holds no latch');
+  assert.ok(existsSync(closeFilePath(s.dbPath)), 'the code survived outside the database');
+  assert.equal(readFileSync(closeFilePath(s.dbPath), 'utf8').trim(), '4914');
+  assert.ok(c.logs.some((l) => l.event === 'status_error' && l.reason === 'terminal_close'));
+
+  // A new process: nothing in memory (another site is not refused), the store writable again. Only the file refuses.
+  const other = site();
+  assert.equal(checkStartLatch({ store: other.store, dbPath: other.dbPath, log }), null, 'the code is not kept in memory');
+  s.store.setControl = realSet;
+  s.store.addAlert = realAlert;
+  assert.equal(String(checkStartLatch({ store: s.store, dbPath: s.dbPath, log })), '4914', 'the start is refused from the file');
+  assert.equal(String(s.store.getControl('terminal_close')), '4914', 'the code moved into the store');
+  assert.deepEqual(alertKinds(s.store), ['terminal_close']);
+  assert.equal(existsSync(closeFilePath(s.dbPath)), false, 'and the file is gone');
+  assert.equal(String(checkStartLatch({ store: s.store, dbPath: s.dbPath, log })), '4914', 'still latched, now by the store');
 });
 
 // Last in this file: the last-resort latch lasts as long as the module instance, which is the point.

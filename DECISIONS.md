@@ -662,7 +662,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 编号 | 事项 | 用户定的 |
 |---|---|---|
 | R1 | 什么时候删 | 现在，在第一个发布（`v1.0.0-rc1`）之前 |
-| R2 | 标签 | `openclaw-last` 标出最后一个带 OpenClaw 的提交（`662ef2dac75e4b8dac88cdf1a60017d6ea9867cf`）。**这个标签现在只在本地有：** 从开发环境推它被拒绝了（HTTP 403），要由仓库所有者推。推上去之前，这个提交在分支上按上面的哈希能找到 |
+| R2 | 标签 | `openclaw-last` 标出最后一个带 OpenClaw 的提交（`662ef2dac75e4b8dac88cdf1a60017d6ea9867cf`）。从开发环境推它被拒绝了（HTTP 403），要由仓库所有者推。**标签现在在远端有：** 2026-12-13 从开发环境列远端的标签，看到 `openclaw-last` 指向上面的哈希；是谁推的，开发环境看不到 |
 | R3 | 旧的 `config.json` | `"runtime": "openclaw"` 拒绝，用中文说明改成 `"own"`（或删掉这一行）再 `clo apply`；没写 `runtime` 就是 own；`"own"` 照旧接受（服务器配置和 `clo move` 的包里写着它）。不因此强制退回 dry-run。`gatewayPort` 和 `privacy.replaceSystemPrompt` 接受但不起作用，从模板里去掉，doctor 提醒一句 |
 | R4 | `.runtime` 里 OpenClaw 留下的数据 | `state/`、`home/`、`workspace/`、`pkg/`、`logs/host/`、`clo/gateway.token`、`temp/oc-br-*`：程序从不删。doctor 把还在的列出来作提醒；README 的“数据保留”披露，并写明没有 Gateway 在跑之后用户可以自己删这些文件夹。依据是 `CLAUDE.md` 的规则“不直接删除未知上游数据库文件” |
 | R5 | 告知草稿和 README 里的两条 | “Gateway 启动时访问 clawhub.ai”和“会话库留有正文”改成：这一版没有 OpenClaw；按代码，它不再连那里，也不再写会话库；这一点没有用抓包确认过；以前的版本留下的会话库可能还在磁盘上。**这改了 2026-11-06 那一节的“真实运行确认没有这些外联和落盘之后才从草稿里去掉”：** 现在是照代码改写并写明没有确认，不是确认之后去掉。人设文件和系统提示词的字节不动 |
