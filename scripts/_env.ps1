@@ -7,19 +7,12 @@ $script:Rt = if ($env:CLO_TEST_ROOT) { Join-Path $env:CLO_TEST_ROOT '.runtime' }
 $script:NodeDir = Join-Path $script:RepoRt 'node'
 $script:NodeExe = Join-Path $script:NodeDir 'node.exe'
 $script:NpmCli = Join-Path $script:NodeDir 'node_modules\npm\bin\npm-cli.js'
-$script:PkgDir = Join-Path $script:RepoRt 'pkg'
 $script:CliMjs = Join-Path $script:Root 'src\cli\clo.mjs'
 
 # No proxy may reach any request made by this project.
 foreach ($n in 'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy','NO_PROXY','no_proxy','NPM_CONFIG_PROXY','NPM_CONFIG_HTTPS_PROXY','NODE_USE_ENV_PROXY') {
   Remove-Item "Env:$n" -ErrorAction SilentlyContinue
 }
-
-# State isolation: never read or write the user's default OpenClaw directories.
-$env:OPENCLAW_HOME = Join-Path $script:Rt 'home'
-$env:OPENCLAW_STATE_DIR = Join-Path $script:Rt 'state'
-$env:OPENCLAW_CONFIG_PATH = Join-Path $script:Rt 'state\openclaw.json'
-$env:OPENCLAW_WORKSPACE_DIR = Join-Path $script:Rt 'workspace'
 
 function Invoke-Clo {
   # Runs the console on the private Node and returns its exit code. UTF-8 only for this call.
@@ -36,13 +29,13 @@ function Invoke-Clo {
 
 function Invoke-CloStart {
   # A process started normally inherits every inheritable handle PowerShell holds, and would pass them on to
-  # the Gateway. A caller reading this script's output would then wait until the Gateway exits (observed).
+  # the bot. A caller reading this script's output would then wait until the bot exits (observed).
   # Start-Process with a hidden window goes through ShellExecute, which passes none of them.
   if (-not (Test-Path -LiteralPath $script:NodeExe)) { throw 'Private Node is missing. Run scripts\setup.ps1 first.' }
   New-Item -ItemType Directory -Force -Path $script:Rt | Out-Null
   $outFile = Join-Path $script:Rt ("clo-start-" + [Guid]::NewGuid().ToString('N') + '.txt')
   $argList = @('--disable-warning=ExperimentalWarning', ('"' + $script:CliMjs + '"'), '--output-file', ('"' + $outFile + '"'), 'start') + $args
-  # Not -Wait: it also waits for descendants, and the Gateway is one on purpose.
+  # Not -Wait: it also waits for descendants, and the bot is one on purpose.
   $p = Start-Process -FilePath $script:NodeExe -ArgumentList $argList -WindowStyle Hidden -PassThru
   $null = $p.Handle
   $p.WaitForExit()

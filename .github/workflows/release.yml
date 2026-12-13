@@ -95,7 +95,7 @@ jobs:
           esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Install the private Node and the locked packages
-        run: bash scripts/setup.sh --runtime
+        run: bash scripts/setup.sh --tests
       # The gate for a tag: the same files as the own-linux job of tests.yml, unsharded, on this commit. Other runs
       # skip it; tests.yml runs them for branches and pull requests.
       - name: Run the offline tests (tag only)

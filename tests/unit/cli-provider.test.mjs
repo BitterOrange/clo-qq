@@ -111,7 +111,7 @@ test('provider add anthropic: the implicit entry becomes explicit and stays in u
   assert.deepEqual(configOf(r.root), after1, 'refusals wrote nothing');
 });
 
-test('provider use: refused without --confirm, in live, without a lock, without --qq-platform-notified, on openclaw; then it switches (control)', async () => {
+test('provider use: refused without --confirm, in live, without a lock, without --qq-platform-notified, with a config naming the removed runtime; then it switches (control)', async () => {
   const s = await install('use', { anthropicLock: false });
   const before = readFileSync(join(s.root, 'config.json'), 'utf8');
   const unchanged = () => assert.equal(readFileSync(join(s.root, 'config.json'), 'utf8'), before, 'config.json unchanged');
@@ -141,12 +141,10 @@ test('provider use: refused without --confirm, in live, without a lock, without 
   assert.match(inLive.err, /live 下不能换接口/);
   const host = structuredClone(live);
   host.runtime = 'openclaw';
-  // An entry's own base is for the own runtime only, so validation would refuse the file before the switch check.
-  delete host.providers.anthropic.baseUrl;
   writeCfg(s.root, host);
   const onHost = await s.run(['provider', 'use', 'anthropic', '--confirm', '--qq-platform-notified']);
   assert.equal(onHost.code, 1);
-  assert.match(onHost.err, /OpenClaw 运行时只能用 OpenRouter/);
+  assert.match(onHost.err, /配置无效：\n\s+runtime: /);
   writeFileSync(join(s.root, 'config.json'), beforeLocked);
 
   // Control: with every condition met, the switch goes through.

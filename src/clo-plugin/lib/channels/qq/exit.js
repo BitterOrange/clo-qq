@@ -4,11 +4,9 @@ import { createHash } from 'node:crypto';
 import { loadFixedLines } from '../../core/contentPolicy.js';
 import { crashpoint, hourBucket, shanghaiDay } from '../../core/ids.js';
 import { refShape } from '../../core/log.js';
-import { isHostNotice, noticeLogReason, withoutHostNotices } from './hostNotices.js';
 import { checkFormForQq, clipToSentence, removeUrls, shapeForQq, splitParts } from './text.js';
 
-// The token alone, whatever punctuation or symbols wrap it. The host swallows some wrapped forms and not others,
-// and shaping can reveal one from inside backticks, tildes or a code block.
+// The token alone, whatever punctuation or symbols wrap it. Shaping can reveal one from inside backticks, tildes or a code block.
 const SILENT = /^[\s\p{P}\p{S}]*(?:NO_REPLY|HEARTBEAT_OK|ANNOUNCE_SKIP|REPLY_SKIP)[\s\p{P}\p{S}]*$/iu;
 const PASSIVE_WINDOW_MS = 285000;
 // Room kept before every deadline. A check that passes with a few ms left still has the POST ahead of it, and the
@@ -71,11 +69,7 @@ export function classifySendError(err) {
   return { qqCode, httpStatus };
 }
 
-export function createExit({ bot, store, policy, getEffective, secrets = [], log = () => {}, now = Date.now, appId = null, sleep = realSleep, runtime = 'own' }) {
-  if (runtime !== 'openclaw' && runtime !== 'own') throw new TypeError('createExit: runtime must be openclaw or own');
-  // Fixed when the process builds it, never read from the effective file: a clo apply under a running process must not
-  // switch it halfway, so the host process keeps its notice filter whatever the file says.
-  const own = runtime === 'own';
+export function createExit({ bot, store, policy, getEffective, secrets = [], log = () => {}, now = Date.now, appId = null, sleep = realSleep }) {
   const turns = new Map();
   const wakers = new Set();
   let stopped = false;
@@ -513,18 +507,6 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     return { state: 'completed', reason: 'sent' };
   }
 
-  async function finishCommand(t, failed) {
-    const { turn } = t;
-    if (failed) {
-      // The host did not confirm it, so the group is not told it happened.
-      alertOnce('command_failed', refOf(turn));
-      return { state: 'failed', reason: 'host_error' };
-    }
-    const ack = await sendAck(refOf(turn), turn.ackText);
-    log('command_ack', { eventKey: turn.eventKey, reason: ack.reason ?? null });
-    return { state: 'completed', reason: 'cmd_owner' };
-  }
-
   async function finishEmpty(t, hostError) {
     const { turn } = t;
     if (!turn.required) return { state: 'silent', reason: hostError ? 'host_error' : 'no_reply' };
@@ -542,7 +524,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       turns.set(turn.turnId, { turn, buffer: [], hostError: false });
     },
 
-    // The host's deliver callback. It only buffers: nothing is posted until the turn has ended.
+    // The turn runner's deliver callback. It only buffers: nothing is posted until the turn has ended.
     collect(turnId, { text, isError } = {}, { kind } = {}) {
       const t = turns.get(turnId);
       if (stopped || !t) return suppressed('not_active');
@@ -554,25 +536,13 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       }
       const body = typeof text === 'string' ? text.trim() : '';
       if (!body || SILENT.test(body)) return suppressed('silent');
-      if (t.turn.cls === 'command') return suppressed('command');
-      // With no host there are no host notices: what arrives here is the model's text, and the checks below still apply.
-      if (own) {
-        t.buffer.push(body);
-        log('exit_collect', { eventKey: t.turn.eventKey, count: t.buffer.length });
-        return { messageIds: [], visibleReplySent: true };
-      }
-      const kept = isHostNotice(body) ? '' : withoutHostNotices(body);
-      if (kept !== body) {
-        t.hostError = true;
-        log('exit_drop', { eventKey: t.turn.eventKey, reason: noticeLogReason(body) });
-      }
-      if (!kept) return suppressed('host_notice');
-      t.buffer.push(kept);
+      // What arrives here is the model's text; the checks at the end of the turn apply to all of it.
+      t.buffer.push(body);
       log('exit_collect', { eventKey: t.turn.eventKey, count: t.buffer.length });
       return { messageIds: [], visibleReplySent: true };
     },
 
-    // Whether the host has handed this turn a reply that would be posted. Read-only: nothing is sent through it.
+    // Whether the run has handed this turn a reply that would be posted. Read-only: nothing is sent through it.
     hasReply(turnId) {
       return (turns.get(turnId)?.buffer.length ?? 0) > 0;
     },
@@ -584,7 +554,6 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       const { turn } = t;
       if (aborted) return refuse('aborted');
       const failed = hostError || t.hostError;
-      if (turn.cls === 'command') return finishCommand(t, failed);
       const whole = t.buffer.join('\n\n');
       if (!whole) return finishEmpty(t, failed);
 
@@ -612,8 +581,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
         ? splitParts(plain, eff.qq.maxPartChars, maxParts)
         : clipToSentence(plain, Math.min(eff.qq.interjectMaxChars, eff.qq.maxPartChars));
       if (parts.length === 0) return finishEmpty(t, failed);
-      if (!own) return deliver(turn, parts, 'reply', eff, ownerStopped);
-      // The own runtime keeps her posted words in the group's memory ring, so the gate is told which ones went out.
+      // Her posted words are kept in the group's memory ring, so the gate is told which ones went out.
       const posted = [];
       const out = await deliver(turn, parts, 'reply', eff, ownerStopped, posted);
       return posted.length > 0 ? { ...out, posted } : out;
@@ -637,7 +605,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
           await bot.api.get(PROBE_PATH);
           return true;
         } catch (err) {
-          // Logged so the classifier can be seen working in the real Gateway, where the host may change the fetch stack.
+          // Logged so the classifier can be seen working on a real connection.
           const notSent = isDefinitelyNotSent(err);
           log('liveness_probe', { state: notSent ? 'not_connected' : 'error_other', attempt, httpStatus: Number.isInteger(err?.httpStatus) ? err.httpStatus : null });
           if (!notSent || attempt >= PROBE_CONNECT_ATTEMPTS) return false;

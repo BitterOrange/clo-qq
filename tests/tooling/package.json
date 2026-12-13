@@ -1,0 +1,10 @@
+{
+  "name": "clo-test-tooling",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "Packages only the offline tests need. Installed by scripts/setup.sh --tests or scripts\\setup.ps1 -Tests; never part of a release.",
+  "devDependencies": {
+    "acorn": "8.18.0"
+  }
+}

@@ -3,7 +3,7 @@
 // Doctor fails on a .env, gateway.token or clo.db that group or others can reach, and warns on config.json.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -124,19 +124,10 @@ console.log(JSON.stringify({ plain: m(join(dir, 'plain.jsonl')), events: m(join(
     assert.deepEqual([out.events, out.logs, out.old, out.gw, out.oldGw], [0o600, 0o700, 0o600, 0o600, 0o600]);
   });
 
-  test('gateway.token and the Q0 salt are 0600 whether new or left 0644, in 0700 folders', () => {
+  test('the Q0 salt is 0600 whether new or left 0644, in a 0700 folder', () => {
     const out = underUmask022(`${PRELUDE}
-import { ensureGatewayToken } from ${JSON.stringify(mod('src/cli/lifecycle.mjs'))};
 import { loadSalt } from ${JSON.stringify(mod('src/tools/qq-listener.mjs'))};
-const paths = { runtime: join(dir, 'rt'), cloDir: join(dir, 'rt', 'clo') };
-ensureGatewayToken(paths);
-const res = { token: m(join(dir, 'rt', 'clo', 'gateway.token')), clo: m(join(dir, 'rt', 'clo')), rt: m(join(dir, 'rt')) };
-const old = { runtime: join(dir, 'old'), cloDir: join(dir, 'old', 'clo') };
-mkdirSync(old.cloDir, { recursive: true });
-writeFileSync(join(old.cloDir, 'gateway.token'), 'a'.repeat(64));
-res.oldBefore = m(join(old.cloDir, 'gateway.token'));
-res.same = ensureGatewayToken(old) === 'a'.repeat(64);
-res.oldAfter = m(join(old.cloDir, 'gateway.token'));
+const res = {};
 const salt = loadSalt(join(dir, 'q0', 'q0-salt'));
 res.salt = m(join(dir, 'q0', 'q0-salt'));
 res.saltDir = m(join(dir, 'q0'));
@@ -147,11 +138,7 @@ res.oldSalt = m(join(dir, 'old-salt'));
 res.saltLen = salt.length;
 console.log(JSON.stringify(res));
 `, tempDir('token'));
-    assert.equal(out.oldBefore, 0o644, 'control');
     assert.equal(out.oldSaltBefore, 0o644, 'control');
-    assert.deepEqual([out.token, out.clo, out.rt], [0o600, 0o700, 0o700]);
-    assert.equal(out.same, true, 'the existing token is kept');
-    assert.equal(out.oldAfter, 0o600);
     assert.deepEqual([out.salt, out.saltDir, out.oldSalt, out.saltLen], [0o600, 0o700, 0o600, 64]);
     assert.equal(out.oldSaltSame, true);
   });
@@ -212,7 +199,8 @@ const code = await main(['apply'], { env: { CLO_TEST_ROOT: dir }, fetch: () => {
 console.log(JSON.stringify({ code, text }));
 `, r.root);
     assert.equal(out.code, 0, out.text);
-    for (const d of [rt, join(rt, 'clo'), join(rt, 'logs'), join(rt, 'state'), join(rt, 'workspace'), join(rt, 'home')]) assert.equal(modeOf(d), 0o700, d);
+    for (const d of [rt, join(rt, 'clo'), join(rt, 'logs'), join(rt, 'state'), join(rt, 'home')]) assert.equal(modeOf(d), 0o700, d);
+    assert.equal(existsSync(join(rt, 'workspace')), false, 'apply creates no host folder');
     for (const f of [...files, join(rt, 'clo', 'system-prompt.md')]) assert.equal(modeOf(f), 0o600, f);
     // The user's files keep the mode they had: apply narrows only what is under the runtime folder.
     assert.equal(modeOf(join(r.root, '.env')), 0o644);

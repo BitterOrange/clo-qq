@@ -67,7 +67,7 @@ test('apply generates the files the bot reads, no host config, and a second appl
   const r = root('apply');
   const first = await clo(r, ['apply']);
   assert.equal(first.code, 0, first.err);
-  assert.match(first.out, /已生成运行配置。模式：dry-run。运行时：own/);
+  assert.match(first.out, /已生成运行配置。模式：dry-run。/);
   for (const p of ['.runtime/clo/effective.json', '.runtime/clo/system-prompt.md', '.runtime/temp']) {
     assert.ok(existsSync(join(r, p)), p);
   }
@@ -979,8 +979,8 @@ function ownEntryEnv(r) {
   return { CLO_TEST_BOT_ENTRY: entry };
 }
 
-// The reply_required hold the ledger of that runtime computes from this site's effective config, in dollars.
-const holdOf = (r, provider, runtime) => withDb(r, (store) => createLedger({ store, getEffective: () => effectiveOf(r), fetch: provider.fetch, getKey: () => null, log: () => {}, now: Date.now, runtime }).holdMicros('reply_required')) / 1e6;
+// The reply_required hold the ledger computes from this site's effective config, in dollars.
+const holdOf = (r, provider) => withDb(r, (store) => createLedger({ store, getEffective: () => effectiveOf(r), fetch: provider.fetch, getKey: () => null, log: () => {}, now: Date.now }).holdMicros('reply_required')) / 1e6;
 const setBudget = (r, x) => editConfig(r, (c) => { Object.assign(c.budget, { dailyUsd: x, addressedUsd: x, namedUsd: x, searchUsd: x, interjectUsd: x }); });
 
 test('mode live works under own with no host config at all, and refuses when its doctor checks fail', async () => {
@@ -1015,8 +1015,8 @@ test('under own the daily budget is checked against the hold the ledger computes
   const env = ownEntryEnv(r);
   assert.equal((await clo(r, ['apply'], { env })).code, 0);
   assert.equal(effectiveOf(r).runtime, 'own', 'positive control: the hold below is the own one');
-  const holdUsd = holdOf(r, provider, 'own');
-  assert.ok(holdUsd < holdOf(r, provider, 'openclaw'), 'positive control: the own hold is the smaller one, so the exact pass below tells them apart');
+  const holdUsd = holdOf(r, provider);
+  assert.ok(holdUsd > 0.000001, 'positive control: a real hold, so the two figures below differ');
   const setDaily = (x) => setBudget(r, x);
 
   setDaily(holdUsd - 0.000001);

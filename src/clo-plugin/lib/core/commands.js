@@ -15,7 +15,8 @@ const ACKS = {
 
 const MODE_LABEL = { live: '正常运行', 'dry-run': '试运行' };
 
-export const forwardAck = (authorizedCommand) => ACKS[authorizedCommand];
+// The fixed ack of /new, /reset or /stop.
+export const commandAck = (command) => ACKS[command];
 
 // Invisible characters and full-width forms cannot hide a command from the owner check.
 export function parseCommand(text) {
@@ -28,9 +29,9 @@ export function parseCommand(text) {
   return { name, args, standalone: args.length === 0 };
 }
 
-// 'local' runs here and never reaches the host. 'forward' reaches it with commands.authorized true.
+// 'local' changes or reads pause state here. 'gate' is /new, /reset and /stop, which the gate carries out itself.
 export function commandRoute(cmd) {
-  if (cmd.name === 'new' || cmd.name === 'reset' || cmd.name === 'stop') return cmd.standalone ? 'forward' : 'unknown';
+  if (cmd.name === 'new' || cmd.name === 'reset' || cmd.name === 'stop') return cmd.standalone ? 'gate' : 'unknown';
   if (cmd.name === 'status') return cmd.standalone ? 'local' : 'unknown';
   if (cmd.name !== 'clo') return 'unknown';
   const [verb, arg, extra] = cmd.args.map((a) => a.toLowerCase());
@@ -41,7 +42,7 @@ export function commandRoute(cmd) {
   return 'unknown';
 }
 
-// The own runtime's rule: only a listed owner command is a command. Any other slash text is ordinary text, so a
+// Only a listed owner command is a command. Any other slash text is ordinary text, so a
 // member's words that happen to start with a slash go through the normal triggers.
 export function listedCommand(text) {
   const cmd = parseCommand(text);

@@ -1,31 +1,31 @@
-// Starts and stops the project's one Gateway. It only ever signals a PID it recorded itself.
+// Starts and stops the project's one bot process. It only ever signals a PID it recorded itself.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { activeKindOf, runtimeOf } from '../clo-plugin/lib/core/config.js';
+import { pathToFileURL } from 'node:url';
+import { activeKindOf } from '../clo-plugin/lib/core/config.js';
 import { CHILD_KEY, DEFAULT_BASE, KEY_ENV } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CHILD_KEY, SEARCH_KEY_ENVS, SEARCH_KEY_TAG, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
-import { ensurePrivateDirs, openAppendPrivate, tryNarrowMode } from '../clo-plugin/lib/core/private-fs.js';
+import { ensurePrivateDirs, openAppendPrivate } from '../clo-plugin/lib/core/private-fs.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { releaseLeaseOfPid } from '../clo-plugin/lib/channels/qq/lease.js';
-import { CliError, isLoopback, isTestMode, SERVER_OWN_ONLY, withStore } from './common.mjs';
+import { CliError, isLoopback, isTestMode, withStore } from './common.mjs';
 import { isServerLayout, layoutOf } from './layout.mjs';
 import { stopHint } from './service.mjs';
 import { cgroupRiskOf, endRecordedTree, endSpawnedChild, IS_WINDOWS, linuxChildEnv, lookupProcessLinux, privateNodePath, snapshotLeft } from './platform.mjs';
 
-// .env name -> the name the Gateway child gets. The host's openrouter provider and the plugin read OPENROUTER_API_KEY,
-// so that is the child's name for the key. CLO_CHAT_API_KEY itself never reaches the child.
+// .env name -> the name the bot process gets. On OpenRouter the chat Key is OPENROUTER_API_KEY in the child;
+// CLO_CHAT_API_KEY itself never reaches it.
 const CHILD_ENV_NAMES = { CLO_QQ_APP_ID: 'CLO_QQ_APP_ID', CLO_QQ_APP_SECRET: 'CLO_QQ_APP_SECRET', CLO_CHAT_API_KEY: 'OPENROUTER_API_KEY' };
 export const ENV_FILE_KEYS = Object.keys(CHILD_ENV_NAMES);
-// The model Keys of the other provider kinds. Read from .env, but never mapped by CHILD_ENV_NAMES: only the own
-// runtime's env builder passes one, the active kind's, under its child name. The Gateway never gets any of them.
+// The model Keys of the other provider kinds. Read from .env, but never mapped by CHILD_ENV_NAMES: ownEnv passes one,
+// the active kind's, under its child name.
 export const PROVIDER_ENV_FILE_KEYS = Object.freeze(Object.values(KEY_ENV).filter((k) => !ENV_FILE_KEYS.includes(k)));
 // The search Keys, one per search provider. Read from .env, never mapped by CHILD_ENV_NAMES.
 export const SEARCH_ENV_FILE_KEYS = Object.freeze(Object.values(SEARCH_KEY_ENVS));
-// Everything start reads from .env. The search Keys too, though only the own runtime's env builder passes one, the
+// Everything start reads from .env. The search Keys too, though ownEnv passes only one, the
 // Key of the search provider in use, and only while search is on. The probes' Keys are not here: start never reads them.
 const READ_ENV_KEYS = [...ENV_FILE_KEYS, ...PROVIDER_ENV_FILE_KEYS, ...SEARCH_ENV_FILE_KEYS];
 // Old .env names. Never read as a key: finding one only changes what the refusal says.
@@ -33,13 +33,11 @@ export const RENAMED_ENV_KEYS = { OPENROUTER_API_KEY: 'CLO_CHAT_API_KEY', CLO_SE
 const OS_ENV_KEYS = ['SystemRoot', 'SYSTEMROOT', 'windir', 'WINDIR', 'ComSpec', 'COMSPEC', 'PATHEXT', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS'];
 // Exact names, never a prefix: CLO_TEST_API_KEY, the paid probe's key, shares the prefix and must never reach a child.
 const TEST_ENV_KEYS = ['CLO_TEST_ROOT', 'CLO_TEST_CRASH_AT', 'CLO_NET_GUARD_LOG'];
-const HOST_LOG_LEVELS = new Set(['fatal', 'error', 'warn', 'info', 'debug', 'trace']);
 const DEFAULT_PORT = 18790;
 const LOG_ROTATE_BYTES = 20 * 1024 * 1024;
 const EARLY_EXIT_WATCH_MS = 1500;
 const STOP_WAIT_MS = 15000;
 
-const OUTPUT_FILTER = fileURLToPath(new URL('./host-output-filter.mjs', import.meta.url));
 const START_LOOKUP_TRIES = 3;
 const START_LOCK_TRIES = 5;
 const START_LOCK_RETRY_MS = 100;
@@ -56,7 +54,6 @@ export const privateNode = (paths) => privateNodePath(paths.repoRoot);
 // The Node every child runs on: the private one in the dev layout, and in the server layout the system Node this
 // console runs on, which the launcher and main() have already held to the engines range.
 export const runtimeNode = (paths, env = process.env) => (layoutOf(paths.repoRoot, env) === 'server' ? process.execPath : privateNode(paths));
-export const openclawEntry = (paths) => join(paths.repoRoot, '.runtime', 'pkg', 'node_modules', 'openclaw', 'openclaw.mjs');
 const systemExe = (env, ...rest) => join(env.SystemRoot ?? process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...rest);
 
 // For the OS tools (powershell, taskkill): enough to run, and no key or secret the parent may hold.
@@ -108,20 +105,8 @@ export function renamedEnvNames(file) {
   return Object.keys(parseEnvFile(file, Object.keys(RENAMED_ENV_KEYS)));
 }
 
-export function ensureGatewayToken(paths) {
-  const file = join(paths.cloDir, 'gateway.token');
-  if (!existsSync(file)) {
-    if (IS_WINDOWS) mkdirSync(paths.cloDir, { recursive: true });
-    else ensurePrivateDirs(paths.runtime, [paths.cloDir]);
-    writeAtomic(file, randomBytes(32).toString('hex'));
-  }
-  // A token written before modes were set off Windows may still be readable by others.
-  if (!IS_WINDOWS) tryNarrowMode(file);
-  return readFileSync(file, 'utf8').trim();
-}
-
 // Built from an allowlist. A proxy variable or a key in the parent's environment cannot reach the child.
-export function gatewayEnv(paths, parentEnv, { secrets = {}, token = null } = {}) {
+function baseChildEnv(paths, parentEnv, { secrets = {} } = {}) {
   const keep = {};
   for (const k of OS_ENV_KEYS) {
     if (parentEnv[k]) keep[k] = parentEnv[k];
@@ -136,36 +121,19 @@ export function gatewayEnv(paths, parentEnv, { secrets = {}, token = null } = {}
     LOCALAPPDATA: join(paths.runtime, 'appdata', 'Local'),
     TEMP: join(paths.runtime, 'temp'),
     TMP: join(paths.runtime, 'temp'),
-    OPENCLAW_HOME: paths.home,
-    OPENCLAW_STATE_DIR: paths.stateDir,
-    OPENCLAW_CONFIG_PATH: paths.openclawJson,
-    OPENCLAW_WORKSPACE_DIR: paths.workspace,
-    OPENCLAW_NO_AUTO_UPDATE: '1',
-    OPENCLAW_DISABLE_BONJOUR: '1',
-    // Keeps the host's own restarts in this process, and its stack-size relaunch off (docs/gateway/embedding.md).
-    OPENCLAW_NO_RESPAWN: '1',
-    OPENCLAW_EXEC_SHELL_SNAPSHOT: '0',
-    // With a compile cache that is not its own folder, openclaw.mjs relaunches itself and the PID we record becomes
-    // a launcher whose child is the real Gateway. With the cache off it stays one process, so the recorded PID is
-    // the Gateway itself. The cache also cost memory: about 185 MB idle in offline runs, for about 0.5-1 s of start.
     NODE_DISABLE_COMPILE_CACHE: '1',
     NODE_NO_WARNINGS: '1',
   };
   // Off Windows the Windows-named keys above mean nothing to the child. PATH and the temp folder are set the way
   // that platform reads them.
   if (!IS_WINDOWS) Object.assign(base, linuxChildEnv(paths, runtimeNode(paths, parentEnv)));
-  if (token) base.OPENCLAW_GATEWAY_TOKEN = token;
   for (const [fileName, childName] of Object.entries(CHILD_ENV_NAMES)) {
     if (secrets[fileName]) base[childName] = secrets[fileName];
   }
   if (isTestMode(parentEnv)) {
-    base.OPENCLAW_OFFLINE = '1';
     for (const k of TEST_ENV_KEYS) {
       if (parentEnv[k]) base[k] = parentEnv[k];
     }
-    // Test mode only: raises the host's log level, which outranks logging.level in openclaw.json. Used by the
-    // offline test that checks where the host log lands. A real start never passes OPENCLAW_LOG_LEVEL.
-    if (HOST_LOG_LEVELS.has(parentEnv.CLO_TEST_HOST_LOG_LEVEL)) base.OPENCLAW_LOG_LEVEL = parentEnv.CLO_TEST_HOST_LOG_LEVEL;
   }
   return base;
 }
@@ -175,29 +143,20 @@ export function nodeImports(env) {
   return isTestMode(env) && env.CLO_TEST_NODE_IMPORT ? [`--import=${pathToFileURL(resolve(env.CLO_TEST_NODE_IMPORT)).href}`] : [];
 }
 
-function gatewayEntry(paths, env) {
-  return isTestMode(env) && env.CLO_TEST_GATEWAY_ENTRY ? resolve(env.CLO_TEST_GATEWAY_ENTRY) : openclawEntry(paths);
-}
-
 // A smaller young generation: less memory after a turn and a lower peak, in offline runs. It has to be an argument,
 // since NODE_OPTIONS never reaches the child.
-export const GATEWAY_NODE_FLAGS = Object.freeze(['--max-semi-space-size=8']);
+export const BOT_NODE_FLAGS = Object.freeze(['--max-semi-space-size=8']);
 
-export function gatewayArgs(paths, env, port) {
-  return [...GATEWAY_NODE_FLAGS, `--import=${pathToFileURL(OUTPUT_FILTER).href}`, ...nodeImports(env), gatewayEntry(paths, env), 'gateway', 'run', '--port', String(port), '--bind', 'loopback'];
-}
-
-// --- The own runtime: src/bot/main.mjs on the private Node, with no host and no port. ---
+// --- The bot process: src/bot/main.mjs on the private Node, with no port. ---
 
 export const botEntry = (paths) => join(paths.repoRoot, 'src', 'bot', 'main.mjs');
 
-// The entry start runs. Only test mode can point it elsewhere, as it can for the Gateway.
+// The entry start runs. Only test mode can point it elsewhere.
 export function ownEntry(paths, env) {
   return isTestMode(env) && env.CLO_TEST_BOT_ENTRY ? resolve(env.CLO_TEST_BOT_ENTRY) : botEntry(paths);
 }
 
-// The Gateway's env, minus what only the host reads: its OPENCLAW_* settings and the control-port token. On OpenRouter
-// the key keeps the name the Gateway gets. kind is the provider kind config.json runs on: exactly one model Key
+// The bot's whole environment. kind is the provider kind config.json runs on: exactly one model Key
 // reaches the bot, that kind's, under CHILD_KEY[kind]. An unknown or missing kind gets none.
 // search: the search provider config.json names, or anything else for off (a bare true hands over nothing: the Key has
 // to be some provider's). Only that provider's Key reaches the bot, as SEARCH_CHILD_KEY with the provider's name beside
@@ -205,10 +164,7 @@ export function ownEntry(paths, env) {
 // chat Key or the other provider's would be spent or sent where it does not belong. It is never a model Key.
 // CLO_EFFECTIVE_PATH tells the bot which effective.json to read.
 export function ownEnv(paths, parentEnv, { secrets = {}, kind = 'openrouter', search = false } = {}) {
-  const env = gatewayEnv(paths, parentEnv, { secrets });
-  for (const k of Object.keys(env)) {
-    if (k.startsWith('OPENCLAW_')) delete env[k];
-  }
+  const env = baseChildEnv(paths, parentEnv, { secrets });
   if (kind !== 'openrouter') {
     for (const child of Object.values(CHILD_KEY)) delete env[child];
     const fileName = Object.hasOwn(KEY_ENV, kind) ? KEY_ENV[kind] : null;
@@ -231,7 +187,8 @@ export function sharedSecretNames(secrets, name) {
   return Object.keys(secrets).filter((k) => k !== name && secrets[k] === value);
 }
 
-// Same as gatewayEnvForCheck, for the own runtime and the kind it would run on. The search placeholders are told apart
+// The environment start would build for the kind it would run on, with placeholders for the secrets, so a check sees
+// the real child names. The search placeholders are told apart
 // by name, as real search Keys have to be by value; the others keep the one placeholder.
 export function ownEnvForCheck(paths, parentEnv, { kind = 'openrouter', search = false } = {}) {
   const secrets = Object.fromEntries(READ_ENV_KEYS.map((k) => [k, SEARCH_ENV_FILE_KEYS.includes(k) ? `check-only:${k}` : 'check-only']));
@@ -242,7 +199,7 @@ export function ownEnvForCheck(paths, parentEnv, { kind = 'openrouter', search =
 const OWN_FORBIDDEN_ARG = /^--(inspect|debug|use-env-proxy|port|bind)\b/;
 
 export function ownArgs(paths, env) {
-  return [...GATEWAY_NODE_FLAGS, ...nodeImports(env), ownEntry(paths, env)];
+  return [...BOT_NODE_FLAGS, ...nodeImports(env), ownEntry(paths, env)];
 }
 
 // Names only. The flags in ownArgs that would open a port or a proxy path. Empty is the only good answer.
@@ -250,39 +207,17 @@ export function forbiddenOwnArgs(args) {
   return args.filter((a) => OWN_FORBIDDEN_ARG.test(a));
 }
 
-// For commands that only read, such as plugins inspect: same isolation, no secrets.
-export function hostCliEnv(paths, parentEnv) {
-  return gatewayEnv(paths, parentEnv);
-}
-
-export function inspectArgs(paths, env) {
-  return [...nodeImports(env), gatewayEntry(paths, env), 'plugins', 'inspect', 'clo', '--runtime', '--json'];
-}
-
 // For every child. ANTHROPIC_API_KEY is the name SDKs read on their own, so it is never set for anyone; the bot gets its
 // Anthropic Key as CLO_PROVIDER_API_KEY.
 const FORBIDDEN_CHILD_ENV = /proxy|^OPENCLAW_LOG_LEVEL$|^PERPLEXITY_API_KEY$|^CLO_CHAT_API_KEY$|^CLO_SEARCH_API_KEY$|^CLO_SEARCH_PERPLEXITY_API_KEY$|^CLO_SEARCH_OPENROUTER_KEY$|^CLO_TEST_API_KEY$|^CLO_TEST_PERPLEXITY_API_KEY$|^CLO_ANTHROPIC_API_KEY$|^CLO_TEST_ANTHROPIC_API_KEY$|^ANTHROPIC_API_KEY$|^NODE_OPTIONS$|^NODE_EXTRA_CA_CERTS$/i;
-// The Gateway runs on OpenRouter only, so the other kinds' child names never belong in its env. It has no search either.
-const FORBIDDEN_GATEWAY_ENV = new Set([...Object.values(CHILD_KEY).filter((k) => k !== CHILD_KEY.openrouter), SEARCH_CHILD_KEY, SEARCH_KEY_TAG]);
 
-// Names only. Used by doctor against gatewayEnvForCheck.
-export function ensureGatewayEnvClean(childEnv) {
-  return Object.keys(childEnv).filter((k) => FORBIDDEN_CHILD_ENV.test(k) || FORBIDDEN_GATEWAY_ENV.has(k));
-}
-
-// Names only. The same list for the bot, which may hold one model Key under its kind's child name.
+// Names only. Used by doctor against ownEnvForCheck. The bot may hold one model Key under its kind's child name.
 export function ensureOwnEnvClean(childEnv) {
   return Object.keys(childEnv).filter((k) => FORBIDDEN_CHILD_ENV.test(k));
 }
 
 // Names only: the model-Key child names in an env. The bot must hold exactly CHILD_KEY[its kind].
 export const modelKeyNames = (childEnv) => Object.values(CHILD_KEY).filter((k) => Object.hasOwn(childEnv, k));
-
-// The environment start would build, with placeholders for the secrets, so the check sees the real child names.
-export function gatewayEnvForCheck(paths, parentEnv) {
-  const secrets = Object.fromEntries(ENV_FILE_KEYS.map((k) => [k, 'check-only']));
-  return gatewayEnv(paths, parentEnv, { secrets, token: 'check-only' });
-}
 
 export const digestOf = (text) => createHash('sha256').update(String(text), 'utf8').digest('hex');
 
@@ -408,7 +343,9 @@ export function requireSecrets(cfg, secrets, { renamed = [] } = {}) {
 }
 
 export const RUNTIME_LABEL = Object.freeze({ openclaw: 'Gateway', own: '可洛进程' });
-// A record written before the runtime switch was always the Gateway.
+// A record with no runtime field was written by a build that still ran the OpenClaw Gateway, and was always the
+// Gateway. That runtime is gone from this build; the record is still read, so clo stop can stop such a process and
+// clo start refuses while it runs.
 export const recordRuntime = (record) => record?.runtime ?? 'openclaw';
 
 // What the user reads about a unit classifyCgroup flags: its kind and a literal prefix and suffix, which is enough to find
@@ -442,28 +379,21 @@ export function scopeWarning(ctx, kind, runtime) {
 // scopeWarning for a running PID: its own /proc/<pid>/cgroup. null off Linux, and when it cannot be read.
 export const scopeWarningOf = (ctx, pid, runtime) => scopeWarning(ctx, cgroupRiskOf(pid, ctx.env), runtime);
 
-// A running process reads effective.json for each event, so a runtime switch written under it would run one runtime's
-// rules inside the other (the own reply hold is smaller than what a host turn can cost). Only a record that is proved
-// gone or reused lets the switch through. Nothing is looked up when there is no record or no switch.
-export function assertRuntimeSwitchAllowed(ctx, runtime) {
+// A Gateway an older build started reads effective.json for each event, and this build writes that file for the bot
+// process only (its reply hold is smaller than what a host turn could cost). So nothing is written under a recorded
+// Gateway: only a record that is proved gone or reused lets an apply through. Nothing is looked up when there is no
+// record, or the record is the bot's.
+export function assertNoRecordedGateway(ctx) {
   const record = readPidRecord(ctx.paths);
-  if (!record || recordRuntime(record) === runtime) return;
+  if (!record || recordRuntime(record) === 'own') return;
   const { state } = inspectGateway(ctx.paths, ctx.env);
   if (state === 'gone' || state === 'mismatch' || state === 'none') return;
   const was = recordRuntime(record);
-  throw new CliError(`${RUNTIME_LABEL[was]}（${was} 运行时，进程 ${record.pid}）${state === 'running' ? '还在运行' : '可能还在运行'}，不能在它运行时把运行时换成 ${runtime}。先 ${stopHint(ctx, record)}，再 clo apply 或 clo start。`);
+  throw new CliError(`${RUNTIME_LABEL[was]}（${was} 运行时，进程 ${record.pid}）${state === 'running' ? '还在运行' : '可能还在运行'}，不能在它运行时把运行时换成 own。先 ${stopHint(ctx, record)}，再 clo apply 或 clo start。`);
 }
 
-export async function startGateway(ctx, cfg, { secrets, lookup = processInfo }) {
-  const { paths, env } = ctx;
-  const port = cfg.gatewayPort ?? DEFAULT_PORT;
-  if (!(await portFree(port))) throw new CliError(`端口 ${port} 已被占用。没有动占用它的进程；请改 gatewayPort 或先结束它。`);
-  const token = ensureGatewayToken(paths);
-  return spawnRecorded(ctx, { runtime: 'openclaw', args: gatewayArgs(paths, env, port), childEnv: gatewayEnv(paths, env, { secrets, token }), port, lookup });
-}
-
-// The own runtime listens on no port. The Gateway's port is still checked: something on it is most likely a Gateway
-// this project did not record, which would be a second consumer of the same AppID.
+// The bot listens on no port. The port an OpenClaw Gateway of an older build would hold is still checked: something on
+// it is most likely a Gateway this project did not record, which would be a second consumer of the same AppID.
 export async function startOwn(ctx, cfg, { secrets, lookup = processInfo, foreground = false, supervisor = null }) {
   const { paths, env } = ctx;
   const port = cfg.gatewayPort ?? DEFAULT_PORT;
@@ -474,17 +404,10 @@ export async function startOwn(ctx, cfg, { secrets, lookup = processInfo, foregr
   const args = ownArgs(paths, env);
   const bad = forbiddenOwnArgs(args);
   if (bad.length) throw new CliError(`可洛进程的启动参数含有不允许的选项：${bad.join('、')}。没有启动。`);
-  if (!existsSync(ownEntry(paths, env))) throw new CliError('没有 src/bot/main.mjs，不能用 own 运行时启动。');
+  if (!existsSync(ownEntry(paths, env))) throw new CliError('没有 src/bot/main.mjs，不能启动。');
   const kind = activeKindOf(cfg);
   if (!kind) throw new CliError('config.json 没有指定能用的模型接口，没有启动。');
   return spawnRecorded(ctx, { runtime: 'own', args, childEnv: ownEnv(paths, env, { secrets, kind, search: searchProviderOf(cfg) }), port: null, lookup, foreground, supervisor });
-}
-
-export function startRuntime(ctx, cfg, opts) {
-  if (runtimeOf(cfg) === 'own') return startOwn(ctx, cfg, opts);
-  // Config validation refuses it first; this is the second guard, at the spawn.
-  if (isServerLayout(ctx)) throw new CliError(SERVER_OWN_ONLY);
-  return startGateway(ctx, cfg, opts);
 }
 
 // Spawns the runtime with its log as stdout and stderr. Its own process group (detached), so a terminal's Ctrl-C reaches
@@ -497,8 +420,8 @@ function spawnChild(ctx, { args, childEnv }) {
       mkdirSync(d, { recursive: true });
     }
   } else {
-    // 0700, and narrowed if an earlier run left them wider. The Gateway's own files land inside them.
-    ensurePrivateDirs(paths.runtime, [...dirs, paths.cloDir, paths.stateDir, paths.home, paths.workspace]);
+    // 0700, and narrowed if an earlier run left them wider.
+    ensurePrivateDirs(paths.runtime, [...dirs, paths.cloDir, paths.home]);
   }
   rotateLog(paths.gatewayLog);
   const logFd = IS_WINDOWS ? openSync(paths.gatewayLog, 'a') : openAppendPrivate(paths.gatewayLog);
@@ -534,7 +457,7 @@ function spawnChild(ctx, { args, childEnv }) {
 function recordChild(ctx, { child, runtime, port, lookup, supervisor = null }) {
   const { paths, env } = ctx;
   const label = RUNTIME_LABEL[runtime];
-  // The child we spawned is the process itself: for the Gateway, the env above keeps the host from relaunching.
+  // The child we spawned is the process itself.
   // With no PID record, nothing could stop it later. This is the child we just spawned, by its handle.
   // Unref too, or a child that survived the kill would hold this command open until it exits.
   const endChild = () => {
@@ -596,7 +519,7 @@ export function noteBotDown(ctx, stoppedPid = null) {
   if (!existsSync(ctx.paths.db)) return;
   withStore(ctx, (store) => {
     store.setControl('connected', 'false', 'cli');
-    // A heartbeat only says something while the Gateway runs. A leftover one would read as fresh for a while.
+    // A heartbeat only says something while the bot runs. A leftover one would read as fresh for a while.
     store.delControl('heartbeat_at');
     if (stoppedPid !== null) releaseLeaseOfPid({ store, pid: stoppedPid });
   });

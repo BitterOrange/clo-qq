@@ -11,7 +11,7 @@ import {
 } from './providers/registry.js';
 import {
   SEARCH_BLOCK_FIELDS, SEARCH_BLOCK_LIMITS, SEARCH_CEILINGS, SEARCH_DEFAULT_BASE, SEARCH_DEFAULTS, SEARCH_LOCK_ID, SEARCH_MODEL, SEARCH_OFF,
-  SEARCH_PROVIDERS, SEARCH_RUNTIMES, searchCapAckProblems, searchCapsOf, searchOnInConfig, searchProviderOf, searchRulesRecorded,
+  SEARCH_PROVIDERS, searchCapAckProblems, searchCapsOf, searchOnInConfig, searchProviderOf, searchRulesRecorded,
 } from './providers/searchRegistry.js';
 
 export { providerOfConfig, providerOfEffective };
@@ -27,10 +27,14 @@ const DEFAULT_MAX_PART_CHARS = 1500;
 // Optional. Left out, the ledger's own defaults apply.
 const BUDGET_WAITS = ['decisionRetryMs', 'creditsRetryMs', 'unsettledClearMs', 'unsettledClearReads'];
 
-// Which process answers QQ: the OpenClaw Gateway, or the project's own runtime (src/bot/main.mjs).
-export const RUNTIMES = Object.freeze(['openclaw', 'own']);
-// A config or effective file that names none runs on the own runtime (DECISIONS.md, 用户定的（2026-12-12，现在删除 OpenClaw）).
+// The process that answers QQ is the project's own runtime (src/bot/main.mjs), the only one this build has. The field
+// stays optional in config.json: written, it must be 'own'; left out, it is 'own' (DECISIONS.md, 用户定的（2026-12-12，
+// 现在删除 OpenClaw）, R3).
+export const RUNTIMES = Object.freeze(['own']);
 export const DEFAULT_RUNTIME = 'own';
+// What an effective file written by a build that still ran the OpenClaw Gateway may name. Such a file keeps its shape
+// for a reader, and nothing in this build runs on it: the bot refuses to start on it and stops if it appears.
+const LEGACY_EFFECTIVE_RUNTIME = 'openclaw';
 // The decision input limits buildEffective sets. Exported so the Anthropic probe uses the bot's numbers.
 export const DECISION_RETENTION_DEFAULTS = Object.freeze({ decisionLines: 15, decisionLineChars: 200, decisionCurrentChars: 800 });
 
@@ -68,10 +72,10 @@ export function resolvePaths(env = process.env) {
     configJson: join(root, 'config.json'),
     envFile,
     versionsLock: join(root, 'versions.lock.json'),
+    // Only what an older build left there: nothing is created in it or read from it. Kept so its mode is narrowed.
     stateDir,
-    openclawJson: join(stateDir, 'openclaw.json'),
+    // The bot process's HOME, so it never reads the user's own.
     home: join(runtime, 'home'),
-    workspace: join(runtime, 'workspace'),
     gatewayCwd: join(runtime, 'gateway-cwd'),
     cloDir,
     effectiveJson: join(cloDir, 'effective.json'),
@@ -156,7 +160,7 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   for (const p of secretKeys) err(p, 'secrets belong in .env, not in config');
 
   if (cfg.mode !== 'dry-run' && cfg.mode !== 'live') err('mode', 'must be dry-run or live');
-  if (cfg.runtime !== undefined && !RUNTIMES.includes(cfg.runtime)) err('runtime', 'must be openclaw or own');
+  if (cfg.runtime !== undefined && !RUNTIMES.includes(cfg.runtime)) err('runtime', 'must be own');
   if (cfg.gatewayPort !== undefined && !(Number.isInteger(cfg.gatewayPort) && cfg.gatewayPort > 0 && cfg.gatewayPort < 65536)) err('gatewayPort', 'must be a port number');
 
   if (!tiersValid(cfg.budget)) err('budget', 'needs interjectUsd <= searchUsd <= namedUsd <= addressedUsd = dailyUsd, all non-negative');
@@ -290,7 +294,7 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
 const searchOwnBase = (provider) => SEARCH_DEFAULT_BASE[provider] ?? null;
 const attestedSearch = (provider) => searchCapsOf(provider)?.hardCap === 'attested';
 
-// Search (docs/search-contract.md). Off by default and on the OpenClaw runtime always. On, it needs the console's
+// Search (docs/search-contract.md). Off by default. On, it needs the console's
 // record of turning it on (acks.search, written by the same command that clears D3 and every group's notice) and, on a
 // provider whose hard cap is its Key's daily limit, that limit. A provider whose cap is the owner's attestation
 // (acks.searchCap, written by `clo ack search-cap`) needs no limit here; the live checks ask for the attestation. The
@@ -328,7 +332,6 @@ function validateSearch(cfg, err, testMode) {
   const limit = cfg.budget?.searchKeyDailyLimitUsd;
   if (limit !== undefined && !isPos(limit)) err('budget.searchKeyDailyLimitUsd', 'must be a positive number');
   if (!searchOnInConfig(cfg) || !SEARCH_PROVIDERS.includes(provider)) return;
-  if (!SEARCH_RUNTIMES.includes(runtimeOf(cfg))) err('searchProvider', 'search runs on the own runtime only; the OpenClaw runtime has no search in this build');
   // Only `clo search enable` writes both, so search turned on by editing searchProvider is refused here.
   const ack = cfg.acks?.search;
   if (!(isObj(ack) && ack.provider === provider && isStr(ack.at))) err('acks.search', 'must name searchProvider; turn search on with clo search enable');
@@ -360,7 +363,6 @@ function validateProviders(cfg, err, testMode) {
     err('providers', 'must be a non-empty object');
     return;
   }
-  const own = runtimeOf(cfg) === 'own';
   const kinds = new Set();
   for (const [name, e] of Object.entries(providers)) {
     const at = `providers.${name}`;
@@ -383,8 +385,6 @@ function validateProviders(cfg, err, testMode) {
     if (e.keyEnv !== KEY_ENV[e.kind]) err(`${at}.keyEnv`, `must be ${KEY_ENV[e.kind]} for kind ${e.kind}`);
     if (e.baseUrl !== undefined) {
       if (!(testMode && isLoopbackUrl(e.baseUrl))) err(`${at}.baseUrl`, 'allowed only in test mode, on loopback');
-      // The OpenClaw runtime reads only openrouter.baseUrl, so an entry's own address would be ignored there.
-      else if (!own) err(`${at}.baseUrl`, 'only with runtime own; the OpenClaw runtime reads openrouter.baseUrl');
       if (e.kind === 'openrouter' && cfg.openrouter?.baseUrl !== undefined) err(`${at}.baseUrl`, 'set either this or openrouter.baseUrl, not both');
     }
     if (e.kind === 'openrouter') {
@@ -415,7 +415,6 @@ function validateProviders(cfg, err, testMode) {
   if (cfg.acks?.provider?.name !== active) err('acks.provider', 'must name activeProvider; switch with clo provider use');
   const kind = providers[active]?.kind;
   if (!PROVIDER_KINDS.includes(kind)) return;
-  if (!own && kind !== 'openrouter') err('activeProvider', 'the OpenClaw runtime runs on OpenRouter only');
   if (kind === 'anthropic') {
     // Opus 5.5 cannot turn thinking off. The decision runs with thinking disabled, so its small max_tokens holds JSON.
     if (!ANTHROPIC_EFFORTS.primary.includes(cfg.claudeModel?.effort)) err('claudeModel.effort', `on Anthropic: one of ${ANTHROPIC_EFFORTS.primary.join(', ')}`);
@@ -540,7 +539,7 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       decisionPromptFile: join(paths.repoRoot, 'persona', 'decision-prompt.zh.md'),
     },
   };
-  // Only the own runtime with a providers block gets the field, so every other effective file stays as it was.
+  // Only a config with a providers block gets the field, so every other effective file stays as it was.
   const apiProvider = apiProviderOf(cfg);
   if (apiProvider) effective.apiProvider = apiProvider;
   // Only with search on, so every effective file written with it off stays as it was.
@@ -579,10 +578,10 @@ function searchOf(cfg, searchLock) {
   return out;
 }
 
-const ownWithProviders = (cfg) => runtimeOf(cfg) === 'own' && cfg.providers !== undefined;
+const ownWithProviders = (cfg) => cfg.providers !== undefined;
 
-// The base the OpenRouter Key reads and catalog use. An OpenRouter entry's own base counts only on the own runtime;
-// validation refuses it elsewhere, and refuses it together with openrouter.baseUrl.
+// The base the OpenRouter Key reads and catalog use. Validation refuses an OpenRouter entry's own base together with
+// openrouter.baseUrl.
 function openrouterBaseOf(cfg) {
   if (cfg.openrouter?.baseUrl !== undefined) return cfg.openrouter.baseUrl;
   if (ownWithProviders(cfg)) {
@@ -654,12 +653,12 @@ const hostOf = (url) => {
   }
 };
 
-// A search block this build knows, on a runtime with search, whose provider, base and price belong together: a block
+// A search block this build knows, in a file written for the own runtime, whose provider, base and price belong together: a block
 // that would send one provider's request or Key to the other's host reads as no config at all.
 function searchShapeOk(e) {
   const s = e.search;
   if (s === undefined) return true;
-  if (!isObj(s) || !SEARCH_PROVIDERS.includes(s.provider) || s.provider === SEARCH_OFF || !SEARCH_RUNTIMES.includes(runtimeOf(e))) return false;
+  if (!isObj(s) || !SEARCH_PROVIDERS.includes(s.provider) || s.provider === SEARCH_OFF || runtimeOf(e) !== 'own') return false;
   const ownBase = searchOwnBase(s.provider);
   if (ownBase) {
     const id = SEARCH_LOCK_ID[s.provider];
@@ -672,9 +671,9 @@ function searchShapeOk(e) {
 
 function isEffectiveShape(e) {
   // A runtime or a provider kind this build does not know reads as no config at all, so nothing runs on a guess.
-  return isObj(e) && e.version === 1 && (e.mode === 'dry-run' || e.mode === 'live') && (e.runtime === undefined || RUNTIMES.includes(e.runtime))
+  return isObj(e) && e.version === 1 && (e.mode === 'dry-run' || e.mode === 'live') && (e.runtime === undefined || RUNTIMES.includes(e.runtime) || e.runtime === LEGACY_EFFECTIVE_RUNTIME)
     && (e.apiProvider === undefined || (isObj(e.apiProvider) && PROVIDER_KINDS.includes(e.apiProvider.kind)))
-    // A search block this build does not know, or one on a runtime without search, reads the same way.
+    // A search block this build does not know, or one in a file of the older runtime, reads the same way.
     && searchShapeOk(e)
     && isObj(e.qq) && isObj(e.qq.groups) && isObj(e.budget) && isObj(e.limits) && isObj(e.window) && isObj(e.paths);
 }
@@ -729,7 +728,7 @@ export function liveConfigProblems(cfg) {
 //   provider_rules: facts.providerRulesRecorded is true and the registry says the rules are recorded for the kind.
 // The provider comes from config.json itself, never from a fact. A config that names no usable one fails 'provider'.
 // With search on these are checked too, from facts gatherLiveFacts collects:
-//   search_runtime: the own runtime; search_ack: config.json's acks.search and the record `clo search enable` keeps in
+//   search_ack: config.json's acks.search and the record `clo search enable` keeps in
 //   clo.db (facts.searchAckMatches); search_lock: the search model's price is locked (facts.searchLocked);
 //   search_key: the search Key is in .env and is neither the chat Key nor the probe Key (facts.searchKeyOk);
 //   search_key_limit: facts.searchKey, its /key read, has a daily limit equal to budget.searchKeyDailyLimitUsd and at
@@ -789,7 +788,6 @@ export function livePreconditions(cfg, facts = {}, { rulesRecorded = providerRul
     const sk = facts.searchKey;
     const skDaily = isObj(sk) && isNum(sk.limitMicros) && sk.limitReset === 'daily';
     const searchHold = facts.searchHoldMicros;
-    check('search_runtime', SEARCH_RUNTIMES.includes(runtimeOf(cfg)));
     check('search_ack', facts.searchAckMatches === true);
     check('search_lock', facts.searchLocked === true);
     check('search_key', facts.searchKeyOk === true);

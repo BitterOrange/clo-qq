@@ -101,25 +101,6 @@ test('the decision says no search: no call, no search key on the turn; a group w
   await h.close();
 });
 
-test('the OpenClaw runtime never searches, whatever the file and the decision say; the own runtime does', async () => {
-  const claw = searchHarness({ runtime: 'openclaw', decide: async () => needs(['F1 结果']) });
-  const e = await claw.sendAndFlush(claw.at({ text: '可洛，F1 谁赢了？' }));
-  assert.equal(claw.state(e), 'completed:sent');
-  assert.equal(claw.decideCalls.length, 0, 'no decision for an @');
-  assert.equal(claw.searchCalls.length, 0);
-  assert.equal('search' in turnOf(claw), false);
-  // A name decision there is asked without search, and its need means nothing.
-  await claw.sendAndFlush(claw.event({ text: '可洛，F1 谁赢了？' }));
-  assert.equal(claw.decideCalls.at(-1).trigger, 'name');
-  assert.equal('search' in claw.decideCalls.at(-1), false);
-  assert.equal(claw.searchCalls.length, 0);
-  await claw.close();
-  const own = searchHarness({ decide: async () => needs(['F1 结果']) });
-  await own.sendAndFlush(own.at({ text: '可洛，F1 谁赢了？' }));
-  assert.equal(own.searchCalls.length, 1, 'control');
-  await own.close();
-});
-
 test('a failed search decision never costs the answer: timeout, bad output and an open breaker all just answer', async () => {
   const ctl = { d: decisionOf({ invalid: 'timeout', httpStatus: null, actualMicros: null }) };
   const h = searchHarness({ decide: async () => ctl.d });

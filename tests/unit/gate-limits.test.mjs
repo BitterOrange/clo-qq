@@ -21,7 +21,6 @@ test('a good interjection: one decision, one optional turn, quota consumed', asy
   assert.equal(t.cls, 'interject');
   assert.equal(t.tier, 'interject');
   assert.equal(t.required, false);
-  assert.equal(t.authorizedCommand, null);
   assert.equal(h.row(e).cls, 'interject');
   assert.equal(h.state(e), 'completed:sent');
   assert.equal(h.claims()[0].status, 'consumed');
@@ -647,7 +646,7 @@ test('a turn the dispatcher found already expired raises the same alert as the g
 test('a refused turn that /stop reached sends no failure line, unless the person is in danger', async () => {
   for (const [text, lines] of [['讲个长故事', 0], ['我真的不想活了', 1]]) {
     const block = deferred();
-    const h = makeHarness({ dispatch: async (turn) => (turn.authorizedCommand ? { started: true, hostError: false, aborted: false, usage: null } : block.promise) });
+    const h = makeHarness({ dispatch: async (turn) => (turn.cls === 'command' ? { started: true, hostError: false, aborted: false, usage: null } : block.promise) });
     await h.send(h.at({ text }));
     await tick();
     await h.send(h.at({ text: '/stop', senderId: OWNER }));

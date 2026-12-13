@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createDispatcher, frameBody } from '../../src/clo-plugin/lib/channels/qq/dispatch.js';
 import { createContextBuffer, estimateTokens } from '../../src/clo-plugin/lib/core/context.js';
 import { shapeForQq } from '../../src/clo-plugin/lib/channels/qq/text.js';
 import { checkDisplayName, DISPLAY_NAME_MAX_POINTS, sanitizeDisplayName, speakerLabel } from '../../src/clo-plugin/lib/core/displayName.js';
@@ -651,59 +650,6 @@ test('the gate\'s persisted rows hold no name: raw bytes of the database and WAL
   assert.ok(!JSON.stringify(h.logs).includes('CANARYNAME'));
   assert.ok(!JSON.stringify(h.store.statusSnapshot(h.now())).includes('CANARYNAME'));
   await h.close();
-});
-
-// ---- dispatcher ----
-
-function fakeHost() {
-  const built = [];
-  const rt = {
-    routing: { resolveAgentRoute: () => ({ agentId: 'main', accountId: 'default', sessionKey: 'key' }) },
-    inbound: {
-      ingress: { resolve: async () => ({ ingress: { admission: 'dispatch' } }) },
-      buildContext: (params) => {
-        built.push(params);
-        return {};
-      },
-      run: async () => {},
-    },
-  };
-  const dispatch = createDispatcher({ rt, getCfg: () => ({}), account: { accountId: 'default' }, getExit: () => ({}), identity: {} });
-  return { built, dispatch };
-}
-
-const baseTurn = (over = {}) => ({
-  turnId: 't', eventKey: 'e', groupKey: 'g', groupId: GROUP_A, messageId: 'm', senderId: MEMBER, senderLabel: 'U1', speakerLabel: null,
-  cls: 'at', tier: 'addressed', required: true, authorizedCommand: null, text: '正文', history: [], inboundUrls: [],
-  replyReservationId: null, interjectLogId: null, receivedAt: T0, msgTs: T0, deadlineAt: Date.now() + 60000, ...over,
-});
-
-test('dispatcher, switch off: the host receives exactly the old fields, and no structured entry', async () => {
-  const { built, dispatch } = fakeHost();
-  await dispatch(baseTurn({ history: [{ sender: 'U2', body: '前一句', timestamp: T0 }] }));
-  const p = built[0];
-  assert.deepEqual(Object.keys(p).sort(), ['access', 'accountId', 'channel', 'channelIngress', 'conversation', 'from', 'message', 'messageId', 'messageIdFull', 'reply', 'route', 'sender', 'sessionTranscript', 'timestamp']);
-  assert.equal(p.sender.name, 'U1');
-  assert.equal(p.message.body, `[clo-turn class=at time=2026-11-03 12:00 Asia/Shanghai]\n正文`);
-  assert.deepEqual(p.message.inboundHistory, [{ sender: 'U2', body: '前一句', timestamp: T0 }]);
-});
-
-test('dispatcher, switch on: the name goes only in the structured entry; sender.name and the stored body keep the code', async () => {
-  const { built, dispatch } = fakeHost();
-  const turn = baseTurn({ speakerLabel: 'U1（显示名：小明）', history: [{ sender: 'U2（显示名：别人）', body: '前一句', timestamp: T0 }] });
-  await dispatch(turn);
-  const p = built[0];
-  assert.deepEqual(p.supplemental, { channelStructuredContext: [{ label: '当前发言人', source: 'clo', type: 'current_speaker', payload: { speaker: 'U1（显示名：小明）' } }] });
-  assert.equal(p.sender.name, 'U1');
-  for (const field of [p.message.body, p.message.rawBody, p.message.bodyForAgent, p.message.commandBody, p.from, p.reply.to]) assert.ok(!field.includes('小明'), field);
-  assert.equal(frameBody(turn), `[clo-turn class=at time=2026-11-03 12:00 Asia/Shanghai]\n正文`);
-});
-
-test('dispatcher: a forwarded command never carries a speaker or a history', async () => {
-  const { built, dispatch } = fakeHost();
-  await dispatch(baseTurn({ cls: 'command', authorizedCommand: '/new', senderLabel: null, speakerLabel: 'U1（显示名：小明）', text: '/new', history: [{ sender: 'x', body: 'y', timestamp: T0 }] }));
-  assert.equal(built[0].supplemental, undefined);
-  assert.equal(built[0].message.inboundHistory, undefined);
 });
 
 // ---- persona ----

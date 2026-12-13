@@ -19,8 +19,6 @@ const read = (name) => readFileSync(join(ROOT, name), 'utf8').replace(/\r\n/g, '
 const README = read('README.md');
 const DEPLOYMENT = read('DEPLOYMENT.md');
 const plan = buildPlan(ROOT);
-// The figure the tool prints: rounded up to 4 places, so it is never below the bound.
-const worst = `$${(Math.ceil(plan.totalWorstMicros / 100) / 1e4).toFixed(4)}`;
 
 const assertGone = (text, phrases, where) => {
   for (const phrase of phrases) assert.ok(!text.includes(phrase), `${where} still says: ${phrase}`);
@@ -52,14 +50,9 @@ test('neither file claims the model is filed or qualified', () => {
   assert.match(README, /不对外声称模型已备案/);
 });
 
-test('the figures the user agrees to are the ones the plan prints', () => {
-  assert.equal(plan.turnCallLimit, 2);
-  for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT]]) {
-    assert.ok(text.includes(`最坏费用 ${worst}`) || text.includes(`最坏 ${worst}`), `${name} has the worst case`);
-    assert.ok(text.includes(`最多 ${plan.maxModelCalls} 次模型调用`), `${name} has the call count`);
-  }
-  // Each example is checked against the plan of the runtime its line names.
-  const ownPlan = buildPlan(ROOT, { runtime: 'own' });
+test('every probe example in DEPLOYMENT names an amount its plan would accept', () => {
+  // The probe has one plan, the bot's own. Its figures in the docs are checked in the own probe test below.
+  const ownPlan = plan;
   const anthropicPlan = buildAnthropicPlan(ROOT);
   const anthropicPlan2 = buildAnthropicPlan2(ROOT);
   let examples = 0;
@@ -69,7 +62,7 @@ test('the figures the user agrees to are the ones the plan prints', () => {
     for (const m of line.matchAll(/(?:-MaxUsd|--max-usd) (\d+\.\d+)/g)) {
       if (m[0].startsWith('--') && !/q5-anthropic/.test(line)) continue;
       const isPlan2 = /(?:--plan|-Plan) 2\b/.test(line);
-      const bound = /q5-anthropic/.test(line) ? (isPlan2 ? anthropicPlan2 : anthropicPlan).totalWorstMicros : /-Runtime own\b/.test(line) ? ownPlan.totalWorstMicros : plan.totalWorstMicros;
+      const bound = /q5-anthropic/.test(line) ? (isPlan2 ? anthropicPlan2 : anthropicPlan).totalWorstMicros : ownPlan.totalWorstMicros;
       assert.ok(Number(m[1]) * 1e6 >= bound, `the example ${m[0]} would be refused: ${line.slice(0, 80)}`);
       if (isPlan2) {
         assert.ok(Number(m[1]) * 1e6 <= PLAN2_CAP_MICROS, `a plan 2 example above its cap: ${line.slice(0, 80)}`);
@@ -78,16 +71,10 @@ test('the figures the user agrees to are the ones the plan prints', () => {
       examples += 1;
     }
   }
-  assert.ok(examples >= 4, 'positive control: the examples of both runtimes and of the Anthropic probe were found');
+  assert.ok(examples >= 4, 'positive control: the examples of the probe and of the Anthropic probe were found');
   assert.ok(plan2Examples >= 2, 'positive control: the plan 2 examples (sh and ps1) were found and held to plan 2');
   assert.ok(anthropicPlan2.totalWorstMicros > anthropicPlan.totalWorstMicros, 'positive control: plan 2 is the larger bound, so a plan 1 check would not do');
-  const turnRow = `$${(plan.turns.reduce((a, t) => a + t.worstMicros, 0) / 1e6).toFixed(4)}`;
-  assert.ok(DEPLOYMENT.includes(turnRow), 'the Gateway row of the table, which moved with the probe text');
-  const primaryRow = `| 直连主模型：基线、内容范围、完整系统提示词 | 3 | $${(plan.calls.filter((c) => c.id.startsWith('primary_')).reduce((a, c) => a + c.worstMicros, 0) / 1e6).toFixed(4)} |`;
-  assert.ok(DEPLOYMENT.includes(primaryRow), 'the direct primary row, which moves with the system prompt');
-  // The plan as it stood before the 2026-12-09 AGENTS.md change is history; the current figure is not that one.
-  assert.notEqual(plan.totalWorstMicros, 1548352, 'positive control: the plan moved on 2026-12-09');
-  for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT]]) assert.ok(!text.includes('最坏 $1.5484，最多'), `${name} still gives the old worst case as current`);
+  assert.ok(DEPLOYMENT.includes('-Runtime own -Approve -MaxUsd 0.10') && 0.10 * 1e6 >= ownPlan.totalWorstMicros && 0.09 * 1e6 < ownPlan.totalWorstMicros, 'positive control: the own example is there, and an amount a cent lower would be refused');
 });
 
 test('the spend text says what bounds it, and does not lean on the old assumption', () => {
@@ -526,14 +513,13 @@ test('the host e2e suite is gone and said to be, and every own e2e file is in th
 });
 
 test('the own probe figures are the ones its plan prints, and its one real run is recorded as one run, not as QQ acceptance', () => {
-  const ownPlan = buildPlan(ROOT, { runtime: 'own' });
+  const ownPlan = buildPlan(ROOT);
   // The exact bound: the 4-place figure would round it down, below what the CLI accepts.
   const ownWorst = `$${(ownPlan.totalWorstMicros / 1e6).toFixed(6)}`;
   const ownPrinted = `$${(Math.ceil(ownPlan.totalWorstMicros / 100) / 1e4).toFixed(4)}`;
   const ownRoundedDown = `$${(Math.floor(ownPlan.totalWorstMicros / 100) / 1e4).toFixed(4)}`;
   assert.ok(Number(ownPrinted.slice(1)) * 1e6 >= ownPlan.totalWorstMicros && Number(ownRoundedDown.slice(1)) * 1e6 < ownPlan.totalWorstMicros, 'positive control: the 4-place figure is below the bound and the printed one is not');
   const [t1, t2] = ownPlan.turns;
-  assert.notEqual(ownWorst, worst, 'positive control: the two plans differ');
   // The shape the user agreed to on 2026-11-06.
   assert.equal(ownPlan.calls.length, 0);
   assert.equal(ownPlan.turns.length, 2);
@@ -545,7 +531,6 @@ test('the own probe figures are the ones its plan prints, and its one real run i
   for (const [name, text] of [['own-runtime', OWN_DOC], ['DEPLOYMENT', DEPLOYMENT], ['README', README]]) {
     assert.ok(text.includes(counted), `${name} has the own worst case and call count`);
   }
-  assert.ok(OWN_DOC.includes(`openclaw 版本是 ${worst}、${plan.maxModelCalls} 次`));
   const t1Formula = `(${t1.messageBytes} 字节的消息 + 500) × $${ownPlan.priceCeiling.inputPerM}/M + ${ownPlan.probeMaxTokens} × $${ownPlan.priceCeiling.outputPerM}/M`;
   assert.ok(OWN_DOC.includes(t1Formula), 'own-runtime.md has the turn-1 arithmetic');
   assert.ok(DEPLOYMENT.includes(t1Formula), 'DEPLOYMENT has the turn-1 arithmetic');
@@ -554,7 +539,7 @@ test('the own probe figures are the ones its plan prints, and its one real run i
   assert.ok(DEPLOYMENT.includes('skipped_cap') && OWN_DOC.includes('skipped_cap'));
   // The Key the own probe reads, and the script switch that selects it.
   const ps1 = read('scripts/q5-probe.ps1');
-  assert.match(ps1, /\[ValidateSet\('openclaw', 'own'\)\]\s*\[string\]\$Runtime = 'openclaw'/, 'the ps1 can pick the runtime, openclaw by default');
+  assert.match(ps1, /\[ValidateSet\('own'\)\]\s*\[string\]\$Runtime = 'own'/, 'the ps1 still takes -Runtime own, the only value, so the documented command works');
   assert.match(ps1, /'--runtime', \$Runtime/);
   for (const [name, text] of [['own-runtime', OWN_DOC], ['DEPLOYMENT', DEPLOYMENT], ['README', README]]) {
     assert.ok(text.includes('-Runtime own'), `${name} names the switch`);
@@ -626,7 +611,7 @@ test('the user decisions of 2026-11-06 on Q5 and cost are recorded, and the unco
   const dev = DECISIONS.slice(DECISIONS.indexOf('## 开发时定的，用户还没有确认（2026-11-06，Q5 探测）'), DECISIONS.indexOf('## 用户定的（2026-11-07，Provider）'));
   assert.ok(user.length > 200 && dev.length > 200, 'positive control: both sections were found, in order');
   assert.ok(!dev.includes('## 用户定的（2026-11-07') && !dev.includes('## 待定'), 'the Q5 developer section holds only its own rows');
-  const ownPlan = buildPlan(ROOT, { runtime: 'own' });
+  const ownPlan = buildPlan(ROOT);
   for (const item of ['第 2 回合按条件发', `\`max_tokens\` | ${ownPlan.probeMaxTokens}`, `$${ownPlan.priceCeiling.inputPerM}`, `$${ownPlan.priceCeiling.outputPerM}`, '`provider.max_price`', '**不加**', 'Fast Mode', 'CLO_TEST_API_KEY', 'docs/cost-options.md']) {
     assert.ok(user.includes(item), `the user section has ${item}`);
   }
@@ -997,7 +982,7 @@ test('the low findings stay fixed: the probe bound wording, the reload timing, M
   const printed = (m) => (Math.ceil(m / 100) / 1e4).toFixed(4);
   const readBack = (t) => Math.floor(Number(t) * 1e6);
   assert.ok([15700, 31400, 62800].some((m) => readBack(printed(m)) < m), 'positive control: some bounds read back one micro short');
-  const ownBound = buildPlan(ROOT, { runtime: 'own' }).totalWorstMicros;
+  const ownBound = buildPlan(ROOT).totalWorstMicros;
   assert.ok(readBack(printed(ownBound)) >= ownBound, 'for the current own plan the printed figure is enough');
   assertGone(DEPLOYMENT, ['照打印的数填就够'], 'DEPLOYMENT');
   assert.match(DEPLOYMENT, /但不是每个数都够/);
@@ -1010,7 +995,7 @@ test('the low findings stay fixed: the probe bound wording, the reload timing, M
   const m4 = DESIGN_DOC.split('\n').find((l) => l.startsWith('11. **A danger turn cut off at shutdown.**'));
   assert.ok(m4, 'the design has the item');
   assert.match(m4, /`crisis_dropped_on_stop` if it is stopped, and `crisis_refused` with reason `aborted` otherwise/);
-  assert.match(read('src/clo-plugin/lib/core/gate.js'), /if \(!ownerAborted && runtime === 'own'\) \{\s*alertMissed\(rec, why\);/, 'positive control: the gate does this on own');
+  assert.match(read('src/clo-plugin/lib/core/gate.js'), /if \(!ownerAborted\) \{\s*alertMissed\(rec, why\);/, 'positive control: the gate does this');
   // One prior estimate of the system block, wherever it is quoted.
   const ranges = [];
   for (const name of ['DECISIONS.md', 'DEPLOYMENT.md', 'docs/cost-options.md', 'docs/own-runtime.md', 'README.md']) {

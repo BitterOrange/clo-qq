@@ -499,7 +499,7 @@ test('_env.ps1 clears proxy variables and moves only project state in test mode'
   const r = makeRoot('psenv', null);
   roots.push(r);
   const probe = join(r.root, 'probe.ps1');
-  writeFileSync(probe, `. '${join(ROOT, 'scripts', '_env.ps1').replace(/'/g, "''")}'\n[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n@{ rt=$Rt; node=$NodeExe; state=$env:OPENCLAW_STATE_DIR; proxy=$env:HTTP_PROXY; lower=$env:all_proxy } | ConvertTo-Json -Compress\n`);
+  writeFileSync(probe, `. '${join(ROOT, 'scripts', '_env.ps1').replace(/'/g, "''")}'\n[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n@{ rt=$Rt; node=$NodeExe; state=$env:OPENCLAW_STATE_DIR; root=$Root; proxy=$env:HTTP_PROXY; lower=$env:all_proxy } | ConvertTo-Json -Compress\n`);
   const res = ps(probe, [], psEnv(r.root, { HTTP_PROXY: 'http://127.0.0.1:1', all_proxy: 'http://127.0.0.1:1' }));
   assert.equal(res.status, 0, res.stderr);
   const v = JSON.parse(res.stdout);
@@ -507,7 +507,8 @@ test('_env.ps1 clears proxy variables and moves only project state in test mode'
   assert.equal(v.lower, null);
   assert.equal(v.rt, join(r.root, '.runtime'));
   assert.equal(v.node, NODE);
-  assert.ok(v.state.startsWith(r.root));
+  assert.equal(v.state, null, 'no host setting is exported');
+  assert.equal(v.root, ROOT, 'control: a value the file does set');
 });
 
 test('the scripts work from a folder whose path has spaces', { timeout: 60000, skip: WINDOWS_ONLY }, () => {
@@ -616,7 +617,7 @@ test('_env.sh clears proxy variables and moves only project state in test mode',
   roots.push(r);
   const probe = join(r.root, 'probe.sh');
   const quoted = `'${join(ROOT, 'scripts', '_env.sh').replace(/'/g, "'\\''")}'`;
-  writeFileSync(probe, `printf 'before=%s|%s|%s|%s\\n' "\${HTTP_PROXY-unset}" "\${all_proxy-unset}" "\${NODE_USE_ENV_PROXY-unset}" "\${NODE_OPTIONS-unset}"\n. ${quoted}\nprintf '%s\\n' "$CLO_RT" "$CLO_NODE" "$OPENCLAW_STATE_DIR" "\${HTTP_PROXY-unset}" "\${all_proxy-unset}" "$CLO_ROOT" "\${NODE_USE_ENV_PROXY-unset}" "\${NODE_OPTIONS-unset}"\n`);
+  writeFileSync(probe, `printf 'before=%s|%s|%s|%s\\n' "\${HTTP_PROXY-unset}" "\${all_proxy-unset}" "\${NODE_USE_ENV_PROXY-unset}" "\${NODE_OPTIONS-unset}"\n. ${quoted}\nprintf '%s\\n' "$CLO_RT" "$CLO_NODE" "\${OPENCLAW_STATE_DIR-unset}" "\${HTTP_PROXY-unset}" "\${all_proxy-unset}" "$CLO_ROOT" "\${NODE_USE_ENV_PROXY-unset}" "\${NODE_OPTIONS-unset}"\n`);
   const res = sh(probe, [], shEnv(r.root, { HTTP_PROXY: 'http://127.0.0.1:1', all_proxy: 'http://127.0.0.1:1', NODE_USE_ENV_PROXY: '1', NODE_OPTIONS: '--use-env-proxy' }));
   assert.equal(res.status, 0, res.stderr);
   const [before, rt, node, state, proxy, lower, root, useEnvProxy, nodeOptions] = res.stdout.trim().split('\n');
@@ -628,7 +629,7 @@ test('_env.sh clears proxy variables and moves only project state in test mode',
   assert.equal(rt, join(r.root, '.runtime'));
   assert.equal(node, NODE, 'the private Node stays in the repo');
   assert.equal(root, ROOT);
-  assert.ok(state.startsWith(r.root));
+  assert.equal(state, 'unset', 'no host setting is exported');
 });
 
 test('the bash scripts work from a folder whose path has spaces, called by any path', { timeout: 60000, skip: LINUX_ONLY }, () => {

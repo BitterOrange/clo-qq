@@ -25,11 +25,9 @@ export const REPO_ROOT = resolve(HERE, '..', '..');
 
 // The own runtime: the console and the bot. Everything they import is walked from here.
 export const ENTRIES = Object.freeze(['src/cli/clo.mjs', 'src/bot/main.mjs']);
-// What the walk may reach. A file outside it (a test helper, a tool, the OpenClaw plugin entry) fails the build.
+// What the walk may reach. A file outside it (a test helper, a tool) fails the build.
 const CLOSURE_ALLOW = /^src\/(cli\/[^/]+\.mjs|bot\/[^/]+\.mjs|clo-plugin\/lib\/(core\/.+\.js|channels\/qq\/[^/]+\.js))$/;
-// The OpenClaw side of the channel. The own runtime never imports these; one in the walk means it now would.
-const HOST_ONLY = Object.freeze(['src/clo-plugin/index.js', 'src/clo-plugin/openclaw.plugin.json', 'src/clo-plugin/package.json', 'src/clo-plugin/lib/channels/qq/dispatch.js', 'src/clo-plugin/lib/channels/qq/hooks.js', 'src/clo-plugin/lib/channels/qq/services.js', 'src/clo-plugin/lib/channels/qq/tools.js']);
-// The only packages the shipped code may import. OpenClaw is not one of them.
+// The only packages the shipped code may import.
 export const SDK = '@tencent-connect/qqbot-nodejs';
 const externalAllowed = (spec) => spec.startsWith('node:') || spec === SDK || spec.startsWith(`${SDK}/`);
 // Copied as they are. persona/ and policy/ go whole (tracked files only, no dotfiles).
@@ -139,12 +137,12 @@ export function importClosure(repo, entries = ENTRIES) {
         if (next.startsWith('../')) throw new ReleaseError(`${rel} 引用了项目之外的 ${spec}。`);
         queue.push(next);
       } else {
-        if (!externalAllowed(spec)) throw new ReleaseError(`${rel} 引用了 ${spec}。服务器版只能用 node: 模块和 ${SDK}（不带 OpenClaw）。`);
+        if (!externalAllowed(spec)) throw new ReleaseError(`${rel} 引用了 ${spec}。服务器版只能用 node: 模块和 ${SDK}。`);
         externals.add(spec);
       }
     }
   }
-  const outside = [...files].filter((f) => !CLOSURE_ALLOW.test(f) || HOST_ONLY.includes(f));
+  const outside = [...files].filter((f) => !CLOSURE_ALLOW.test(f));
   if (outside.length) throw new ReleaseError(`own 运行时引用了不该发布的文件：${outside.join('、')}。`);
   return { files: [...files].sort(), externals: [...externals].sort() };
 }

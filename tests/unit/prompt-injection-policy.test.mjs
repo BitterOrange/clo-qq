@@ -33,7 +33,6 @@ test('real @ with injection text: config, control and owner list unchanged, clas
     assert.equal(t.cls, 'at', text);
     assert.equal(t.required, true);
     assert.equal(t.tier, 'addressed');
-    assert.equal(t.authorizedCommand, null);
     assert.equal(t.text, text, 'passed as data, unaltered');
   }
   assert.deepEqual(snapshot(h, eff), before);

@@ -1,8 +1,8 @@
 // Money arithmetic for model calls: pure, no I/O, no pause, no log. Adapters only normalise usage; this prices it.
-// usageMicros below is a byte copy of gate.js's: reported cost first, tokens at the locked price as the fallback.
+// usageMicros: reported cost first, tokens at the locked price as the fallback.
 // computeMicros prices tokens only and says, in flags, what it could not price at the standard rate.
-// settleMicros keeps usageMicros for the OpenClaw runtime; the own runtime on OpenRouter settles at the reported cost,
-// prices the tokens only when none was reported, and compares the two for an alert.
+// settleMicros: a reply on OpenRouter (runtime 'own') settles at the reported cost, prices the tokens only when none was
+// reported, and compares the two for an alert; a caller that names no runtime (the decision call) keeps usageMicros.
 
 import { searchCapsOf } from './searchRegistry.js';
 
@@ -14,7 +14,7 @@ export const FAST_MULTIPLIER = 2;
 const CACHE_WRITE_5M_FACTOR = 1.25;
 const CACHE_WRITE_1H_FACTOR = 2;
 
-// Costs come from the host's figure. Tokens at the locked price are the fallback. Zero is never free.
+// Costs come from the reported figure. Tokens at the locked price are the fallback. Zero is never free.
 export function usageMicros(usage, price) {
   if (!usage) return null;
   if (typeof usage.costUsd === 'number' && usage.costUsd > 0) return { micros: Math.ceil(usage.costUsd * 1e6), source: 'model.usage' };
@@ -107,7 +107,7 @@ export function computeMicros(usage, price) {
   return total > 0 ? { micros: total, source: 'computed', flags, ...(notes.length ? { notes } : {}) } : null;
 }
 
-// The alert an own-runtime OpenRouter settlement raises when the reported cost is above the computed one by more than
+// The alert an OpenRouter reply settlement raises when the reported cost is above the computed one by more than
 // this margin: the route was dearer than the lock. The reported figure already settles; the alert is for a look.
 export const COST_ABOVE_COMPUTED_ALERT = 'cost_above_computed';
 export const REPORTED_ABOVE_COMPUTED_MARGIN = 1.1;
@@ -115,7 +115,7 @@ export const REPORTED_ABOVE_COMPUTED_MARGIN = 1.1;
 // The reported cost in micros, rounded up as usageMicros rounds it, or null when none above 0 was reported.
 const reportedMicros = (usage) => (typeof usage?.costUsd === 'number' && usage.costUsd > 0 ? Math.ceil(usage.costUsd * 1e6) : null);
 
-// OpenRouter on the own runtime: the reported cost settles whenever there is one, above or below the tokens at the
+// A reply on OpenRouter: the reported cost settles whenever there is one, above or below the tokens at the
 // locked price. It is what the Key is charged, and the ledger reconciles the Key against the settled figures: a figure
 // above the bill would read as spend the Key explains, hide later charges that were billed, and clear a lost row at 0.
 // So a dearer route settles at its bill and a cheaper one does not over-count. The tokens at the lock settle only when
@@ -133,11 +133,12 @@ function openrouterOwnMicros(usage, price) {
 }
 
 // What one settled call costs.
-//   OpenRouter on the OpenClaw runtime (or no runtime named): today's order, reported cost first, exactly usageMicros.
-//   OpenRouter on the own runtime: the reported cost, else the tokens at the lock (computeMicros, not usageMicros),
-//     with alerts ['cost_above_computed'] when reported is above 1.1x computed. alerts is a separate field from flags,
-//     which pause paid work; an alert does not. The settlement sites in gate.js record each one as an alert row.
-//   Anthropic: tokens at the locked price, on either runtime.
+//   OpenRouter with no runtime named (the decision call, decision.js): reported cost first, exactly usageMicros.
+//   OpenRouter with runtime 'own' (a reply, gate.js): the reported cost, else the tokens at the lock (computeMicros,
+//     not usageMicros), with alerts ['cost_above_computed'] when reported is above 1.1x computed. alerts is a separate
+//     field from flags, which pause paid work; an alert does not. The settlement sites in gate.js record each one as
+//     an alert row.
+//   Anthropic: tokens at the locked price, either way.
 // An unknown kind settles nothing, which leaves the row unsettled and counted at its hold.
 export function settleMicros(usage, price, { kind, runtime } = {}) {
   if (kind === 'openrouter') {

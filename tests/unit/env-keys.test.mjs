@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { makeContext } from '../../src/cli/common.mjs';
 import { formatDoctor, FULL_LEVEL, runDoctor } from '../../src/cli/doctor.mjs';
-import { ensureGatewayEnvClean, gatewayEnv, gatewayEnvForCheck, ownEnv, ownEnvForCheck, parseEnvFile, readPidRecord } from '../../src/cli/lifecycle.mjs';
+import { ensureOwnEnvClean, ownEnv, ownEnvForCheck, parseEnvFile, readPidRecord } from '../../src/cli/lifecycle.mjs';
 import { endRecordedTree } from '../../src/cli/platform.mjs';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
 import { IS_WINDOWS } from '../harness/platform.mjs';
@@ -79,37 +79,22 @@ test('the env builders: the chat key passes, the probe key never does, from the 
 
   // Test mode and normal mode: test mode passes a few CLO_TEST_* names, and this one shares the prefix.
   for (const parent of [{ ...ctx.env, [TEST_KEY]: PARENT_VALUE }, { SystemRoot: ctx.env.SystemRoot, [TEST_KEY]: PARENT_VALUE }]) {
-    const host = gatewayEnv(ctx.paths, parent, { secrets, token: 'T' });
     const own = ownEnv(ctx.paths, parent, { secrets });
-    for (const [label, env] of [['gateway', host], ['bot', own]]) {
-      assert.equal(env.OPENROUTER_API_KEY, FAKE_KEY, `${label}: positive control, the chat key arrives`);
-      assert.deepEqual(leaks(env), [], label);
-    }
-    if (parent.CLO_TEST_ROOT) assert.equal(host.CLO_TEST_CRASH_AT, 'x', 'positive control: test mode does pass its own names');
-    // Even a caller that hands the probe key in as a secret gets nothing: only the three known names map.
-    assert.deepEqual(leaks(gatewayEnv(ctx.paths, parent, { secrets: { ...secrets, [TEST_KEY]: FILE_VALUE } })), []);
+    assert.equal(own.OPENROUTER_API_KEY, FAKE_KEY, 'positive control, the chat key arrives');
+    assert.deepEqual(leaks(own), []);
+    if (parent.CLO_TEST_ROOT) assert.equal(own.CLO_TEST_CRASH_AT, 'x', 'positive control: test mode does pass its own names');
+    // Even a caller that hands the probe key in as a secret gets nothing: only the known names map.
+    assert.deepEqual(leaks(ownEnv(ctx.paths, parent, { secrets: { ...secrets, [TEST_KEY]: FILE_VALUE } })), []);
   }
-  assert.deepEqual(leaks(gatewayEnvForCheck(ctx.paths, { ...ctx.env, [TEST_KEY]: PARENT_VALUE })), []);
   assert.deepEqual(leaks(ownEnvForCheck(ctx.paths, { ...ctx.env, [TEST_KEY]: PARENT_VALUE })), []);
 
-  // Doctor's denylist names it, so a later allowlist change that let it through would fail gateway_env and bot_env.
-  assert.deepEqual(ensureGatewayEnvClean({ [TEST_KEY]: 'x', OPENROUTER_API_KEY: 'x', CLO_TEST_ROOT: 'x' }), [TEST_KEY]);
+  // Doctor's denylist names it, so a later allowlist change that let it through would fail bot_env.
+  assert.deepEqual(ensureOwnEnvClean({ [TEST_KEY]: 'x', OPENROUTER_API_KEY: 'x', CLO_TEST_ROOT: 'x' }), [TEST_KEY]);
   assert.deepEqual(leaks({ [TEST_KEY]: 'x' }), [`name ${TEST_KEY}`], 'positive control: the leak check sees a name');
   assert.deepEqual(leaks({ X: `a${FILE_VALUE}b` }), ['value under X'], 'positive control: and a value');
 });
 
-// Stand-ins for the Gateway and the bot: each reports the env it was started with, then stays up.
-const FAKE_HOST = `
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-const args = process.argv.slice(2);
-if (args[0] === 'plugins') {
-  console.log(JSON.stringify({ plugin: { status: 'loaded' }, typedHooks: [{ name: 'before_agent_run' }, { name: 'before_prompt_build' }, { name: 'before_tool_call' }], policy: { allowConversationAccess: true } }));
-  process.exit(0);
-}
-writeFileSync(join(process.env.CLO_TEST_ROOT, 'fake-child.json'), JSON.stringify({ pid: process.pid, env: process.env }));
-setInterval(() => {}, 1000);
-`;
+// A stand-in for the bot: it reports the env it was started with, then stays up.
 const FAKE_BOT = `
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -117,19 +102,16 @@ writeFileSync(join(process.env.CLO_TEST_ROOT, 'fake-child.json'), JSON.stringify
 setInterval(() => {}, 1000);
 `;
 
-async function stack(label, runtime) {
+async function stack(label) {
   const root = rootWithProbeKey(label);
   const entries = join(root, 'entries');
   mkdirSync(entries, { recursive: true });
-  writeFileSync(join(entries, 'host.mjs'), FAKE_HOST);
   writeFileSync(join(entries, 'bot.mjs'), FAKE_BOT);
   const cfg = configOf(root);
   cfg.gatewayPort = await freePort();
-  cfg.runtime = runtime;
   writeFileSync(join(root, 'config.json'), JSON.stringify(cfg, null, 2));
   const env = {
     CLO_TEST_NODE_IMPORT: NET_GUARD,
-    CLO_TEST_GATEWAY_ENTRY: join(entries, 'host.mjs'),
     CLO_TEST_BOT_ENTRY: join(entries, 'bot.mjs'),
     CLO_NET_GUARD_LOG: join(root, 'net-guard.jsonl'),
     [TEST_KEY]: PARENT_VALUE,
@@ -145,9 +127,9 @@ async function stack(label, runtime) {
   return { root, run };
 }
 
-for (const runtime of ['openclaw', 'own']) {
-  test(`clo start (${runtime}): the started process gets the chat key and not the probe key`, { timeout: 120000 }, async () => {
-    const s = await stack(`start-${runtime}`, runtime);
+{
+  test('clo start: the started process gets the chat key and not the probe key', { timeout: 120000 }, async () => {
+    const s = await stack('start-own');
     const started = await s.run(['start']);
     assert.equal(started.code, 0, `${started.out}${started.err}`);
     const printed = `${started.out}${started.err}`;
@@ -162,17 +144,15 @@ for (const runtime of ['openclaw', 'own']) {
   });
 }
 
-const HOOKS_ANSWER = () => ({ status: 0, stdout: JSON.stringify({ plugin: { status: 'loaded' }, typedHooks: [{ name: 'before_agent_run' }, { name: 'before_prompt_build' }, { name: 'before_tool_call' }], policy: { allowConversationAccess: true } }) });
-const ENV_CHECKS = ['env_file', 'env_old_names', 'env_duplicates', 'gateway_env', 'bot_env'];
+const ENV_CHECKS = ['env_file', 'env_old_names', 'env_duplicates', 'bot_env'];
 
-for (const runtime of ['openclaw', 'own']) {
-  test(`doctor (${runtime}) takes the probe key in .env and in the shell without a warning or its value`, async () => {
+{
+  test('doctor takes the probe key in .env and in the shell without a warning or its value', async () => {
     const cfg = enabledConfig();
-    cfg.runtime = runtime;
-    const root = rootWithProbeKey(`doctor-${runtime}`, cfg);
+    const root = rootWithProbeKey('doctor-own', cfg);
     assert.equal((await clo(root, ['model', 'refresh'], { fetch: fakeProvider().fetch })).code, 0);
     const ctx = makeContext({ env: testEnv(root, { CLO_TEST_NODE_IMPORT: NET_GUARD, [TEST_KEY]: PARENT_VALUE }), fetch: () => { throw new Error('no network'); }, stdout: { write() {} }, stderr: { write() {} } });
-    const doctor = () => runDoctor(ctx, { level: FULL_LEVEL, run: HOOKS_ANSWER });
+    const doctor = () => runDoctor(ctx, { level: FULL_LEVEL });
     assert.match(readFileSync(ctx.paths.envFile, 'utf8'), new RegExp(`^${TEST_KEY}=`, 'm'), 'positive control: the line is in the .env doctor reads');
 
     const report = doctor();
@@ -181,7 +161,7 @@ for (const runtime of ['openclaw', 'own']) {
     const notOk = report.checks.filter((c) => !c.ok).map((c) => c.id);
     for (const id of ENV_CHECKS) {
       const check = report.checks.find((c) => c.id === id);
-      if (check) assert.equal(check.ok, true, `${id}: ${check.detail}`);
+      assert.equal(check?.ok, true, `${id}: ${check?.detail}`);
     }
     assert.ok(report.checks.some((c) => c.id === 'env_file'), 'positive control: the .env checks ran');
     assert.ok(!notOk.some((id) => /^env_/.test(id)), `an .env warning: ${notOk.join(', ')}`);

@@ -1,7 +1,7 @@
-// Inbound gate: everything between normalize and the host turn, in the order of design section 5.1.
+// Inbound gate: everything between normalize and the model turn, in the order of design section 5.1.
 // Non-admitted traffic leaves before any write or buffer. Writes commit before the effect they allow.
 import { randomUUID } from 'node:crypto';
-import { commandRoute, forwardAck, listedCommand, parseCommand, runLocalCommand } from './commands.js';
+import { commandAck, commandRoute, listedCommand, runLocalCommand } from './commands.js';
 import { createContextBuffer } from './context.js';
 import { namePattern, routeDecision, shapeCurrentText } from './decision.js';
 import { checkDisplayName, speakerLabel } from './displayName.js';
@@ -14,15 +14,11 @@ import { CRISIS_ELIGIBLE, evaluateOrdinary, extractUrls, pickRepresentative, sel
 import { searchRequestOf } from './search.js';
 import { createGroupQueues } from './window.js';
 
-// Costs come from the host's figure. Tokens at the locked price are the fallback. Zero is never free. The one
-// definition now lives with the other money arithmetic; hooks.js still imports it from here.
-export { usageMicros } from './providers/cost.js';
-
 const HOUR = 3600000;
 const PASSIVE_WINDOW_MS = 285000;
 const INTERJECT_LEASE_MS = 120000;
 export const STOP_GRACE_MS = 5000;
-// Own runtime: how long an aborted run gets to end before its group's queue moves on without it.
+// How long an aborted run gets to end before its group's queue moves on without it.
 export const ABORT_GRACE_MS = 5000;
 const ABANDONED = Symbol('abandoned');
 const abortReason = (why) => new DOMException(why, 'AbortError');
@@ -52,10 +48,6 @@ const OWN_TURN_CLASSES = ['at', 'reply_bot', 'name', 'name_addressed'];
 // One shared reason, so a row or log line cannot be counted as a content hit (plan: no hit record).
 const STORED_REASON = { prerule: 'rule', noise: 'rule', flood: 'rule' };
 const storedReason = (reason) => STORED_REASON[reason] ?? reason;
-// A slash text is a command only if its first word looks like a command name, with or without an @bot or :value end.
-// The host hands any other slash text to the model as plain text, and a person's words can start that way.
-const COMMAND_WORD = /^\/[a-z][a-z0-9_-]*(?:[@:]\S*)?(?:\s|$)/iu;
-const commandShaped = (text) => COMMAND_WORD.test(String(text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').trim());
 // Reasons a message in danger can leave its own path for the crisis route, which pays and counts apart.
 const CRISIS_FALLBACK = new Set(['budget', 'decision_cap']);
 const WOULD = { at: 'would_at', reply_bot: 'would_reply_bot', name: 'would_name', crisis: 'would_window', name_addressed: 'would_name', interject: 'would_window' };
@@ -132,11 +124,9 @@ function decisionCap(trigger, cap) {
 const hourExpiry = (at) => (hourBucket(at) + 2) * HOUR;
 const dayExpiry = (at) => at + 2 * 24 * HOUR;
 
-// search: the own runtime's search step (search.js createSearchStep). The OpenClaw runtime has no search in this build:
-// a step given to it is ignored, its decisions never ask about search, and need_search means nothing there.
-export function createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log = () => {}, now = Date.now, timers = {}, runtime = 'own', search = null }) {
-  if (runtime !== 'openclaw' && runtime !== 'own') throw new TypeError('createGate: runtime must be openclaw or own');
-  const searchStep = runtime === 'own' && search && typeof search.run === 'function' ? search : null;
+// search: the search step (search.js createSearchStep), or null for a gate that never searches.
+export function createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log = () => {}, now = Date.now, timers = {}, search = null }) {
+  const searchStep = search && typeof search.run === 'function' ? search : null;
   const setTimer = timers.setTimer ?? setTimeout;
   const clearTimer = timers.clearTimer ?? clearTimeout;
   let exit = null;
@@ -156,16 +146,14 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   const crisisSenders = new Map();
   const bypassSenders = new Map();
   const abort = new AbortController();
-  // Which runtime this process is, fixed when it is built: the plugin is 'openclaw', the bot is 'own'. The effective
-  // file can change under a running process (clo apply), and must never switch its behaviour halfway. A file that names
-  // the other runtime is logged once per change; the process goes on as what it is.
-  const runtimeOf = () => runtime;
-  let fileRuntimeSeen = runtime;
+  // The effective file can change under a running process (clo apply). One that names a runtime other than own was not
+  // written for this build: it is logged once per change, and the process goes on as what it is.
+  let fileRuntimeSeen = 'own';
   function noteFileRuntime(eff) {
     const named = eff?.runtime ?? 'own';
     if (named === fileRuntimeSeen) return;
     fileRuntimeSeen = named;
-    if (named !== runtime) log('runtime_mismatch', { process: runtime, file: named });
+    if (named !== 'own') log('runtime_mismatch', { process: 'own', file: named });
   }
 
   const contextCaps = (eff) => ({
@@ -205,10 +193,9 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     }
   }
 
-  // The kind whose rules price a reply. The host process is always on OpenRouter, whatever a file written under it
-  // names, so its settlement is exactly what it was. The bot prices by the provider its effective file names; none
-  // named prices nothing, which leaves the hold counted.
-  const settleKind = (eff) => (runtime === 'own' ? providerOfEffective(eff)?.kind ?? null : 'openrouter');
+  // The kind whose rules price a reply: the provider the effective file names. None named prices nothing, which leaves
+  // the hold counted.
+  const settleKind = (eff) => providerOfEffective(eff)?.kind ?? null;
 
   // A figure the price could not take at an accepted rate (fast mode, an unknown inference geo, a one-hour or unsplit
   // cache write) still settles as computed, which only over-counts, and pauses paid work until the owner has looked.
@@ -223,7 +210,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     });
   }
 
-  // Alerts a settlement carries apart from its flags: on the own runtime on OpenRouter, `cost_above_computed` for a
+  // Alerts a settlement carries apart from its flags: on OpenRouter, `cost_above_computed` for a
   // reported cost above 1.10x the tokens at the lock. Each is recorded for status; nothing pauses, the figure settled.
   function costAlerts(known, eventKey) {
     if (!Array.isArray(known?.alerts) || known.alerts.length === 0) return;
@@ -232,9 +219,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     });
   }
 
-  // {micros, source, flags} for a reply's usage, or null. The price is the primary's of the effective file given. On
-  // OpenRouter this is usageMicros with no flags.
-  const replyCost = (usage, eff) => settleMicros(usage, eff?.models?.primary?.price, { kind: settleKind(eff), runtime });
+  // {micros, source, flags} for a reply's usage, or null. The price is the primary's of the effective file given.
+  const replyCost = (usage, eff) => settleMicros(usage, eff?.models?.primary?.price, { kind: settleKind(eff), runtime: 'own' });
 
   function armSweep() {
     if (sweepTimer || stopped) return;
@@ -250,7 +236,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     sweepTimer?.unref?.();
   }
 
-  // Own runtime: her own lines leave the moment a group has been idle for OWN_IDLE_MS, not at the next hourly sweep.
+  // Her own lines leave the moment a group has been idle for OWN_IDLE_MS, not at the next hourly sweep.
   // One timer, set for the earliest such deadline. A turn that moved a deadline later finds it early, and it sets
   // itself again.
   function armOwnSweep() {
@@ -320,7 +306,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
 
   const stopControl = (groupKey) => `owner_stop:${groupKey}`;
 
-  // The host keeps its cutoff across a restart, so the gate has to as well, or a late message older than /stop reaches it.
+  // The cutoff is kept across a restart, or a late message older than /stop would be answered after one.
   function stopOf(groupKey) {
     if (ownerStops.has(groupKey)) return ownerStops.get(groupKey);
     const msgTs = Number(store.getControl(stopControl(groupKey)));
@@ -330,25 +316,20 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   }
 
   // A text in danger is never taken for a command: no exact owner command matches the list, and a slash word
-  // in front of those words must not cost the person their answer. The worst the host does with it is leave the failure line.
-  // With the own runtime there is no host parser to guess at: only a listed owner command is a command.
+  // in front of those words must not cost the person their answer. Only a listed owner command is a command.
   function commandIn(rec) {
-    if (runtimeOf() === 'own') {
-      const listed = listedCommand(rec.evt.text);
-      return listed && !isCrisis(rec) ? listed : null;
-    }
-    const cmd = parseCommand(rec.evt.text);
-    return cmd && commandShaped(rec.evt.text) && !isCrisis(rec) ? cmd : null;
+    const listed = listedCommand(rec.evt.text);
+    return listed && !isCrisis(rec) ? listed : null;
   }
 
-  // /stop marks every running turn of the group. With the own runtime it also aborts the run, except where a reply
-  // for a person in danger has already been handed over: that one still goes out.
-  function stopFlights(groupKey, own) {
+  // /stop marks every running turn of the group and aborts the run, except where a reply for a person in danger has
+  // already been handed over: that one still goes out.
+  function stopFlights(groupKey) {
     for (const flight of flights.get(groupKey) ?? []) {
       flight.aborted = true;
-      // A reply the host already handed over was written before this /stop. For a person in danger it still goes out.
+      // A reply already handed over was written before this /stop. For a person in danger it still goes out.
       flight.replyBeforeStop = exit?.hasReply?.(flight.turnId) === true;
-      if (own && !(flight.replyBeforeStop && inDanger(flight.rec, flight.cls))) flight.controller.abort(abortReason('owner_stop'));
+      if (!(flight.replyBeforeStop && inDanger(flight.rec, flight.cls))) flight.controller.abort(abortReason('owner_stop'));
     }
   }
 
@@ -357,14 +338,14 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     ownerStops.set(rec.groupKey, { arrival: rec.arrival, msgTs: rec.evt.timestampMs });
   }
 
-  // Own runtime: /new, /reset and /stop never leave the gate. The ack is the same fixed line the host path sends.
-  async function runOwnCommand(rec, cmd) {
+  // /new, /reset and /stop never leave the gate. The ack is a fixed line.
+  async function runGateCommand(rec, cmd) {
     if (cmd.name === 'new' || cmd.name === 'reset') context.clear(rec.groupKey);
     if (cmd.name === 'stop') {
-      stopFlights(rec.groupKey, true);
+      stopFlights(rec.groupKey);
       recordStop(rec);
     }
-    const ack = await exit.commandAck(refOf(rec), forwardAck(`/${cmd.name}`));
+    const ack = await exit.commandAck(refOf(rec), commandAck(`/${cmd.name}`));
     log('command_ack', { eventKey: rec.eventKey, reason: ack?.reason ?? null });
     return end(rec, 'received', 'completed', 'cmd_owner');
   }
@@ -382,19 +363,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       log('command_ack', { eventKey: rec.eventKey, reason: ack?.reason ?? null });
       return end(rec, 'received', 'completed', 'cmd_owner');
     }
-    if (runtimeOf() === 'own') return runOwnCommand(rec, cmd);
-    const authorizedCommand = `/${cmd.name}`;
-    // The buffer is uploaded with the next turn, so a reset has to reach it as well as the host session.
-    if (cmd.name === 'new' || cmd.name === 'reset') context.clear(rec.groupKey);
-    if (cmd.name === 'stop') {
-      stopFlights(rec.groupKey, false);
-      recordStop(rec);
-    }
-    if (!store.transition(rec.eventKey, 'received', 'dispatching')) return undefined;
-    crashpoint('dispatching');
-    const turn = buildTurn(rec, { cls: 'command', tier: 'none', required: true, authorizedCommand, history: [], holdId: null });
-    turn.ackText = forwardAck(authorizedCommand);
-    return runTurn(rec, turn, null, eff);
+    return runGateCommand(rec, cmd);
   }
 
   // ---- turns ----
@@ -407,7 +376,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     return name;
   }
 
-  function buildTurn(rec, { cls, tier, required, authorizedCommand = null, history, holdId, speaker = null }) {
+  function buildTurn(rec, { cls, tier, required, history, holdId, speaker = null }) {
     const { evt } = rec;
     return {
       turnId: randomUUID(),
@@ -416,15 +385,14 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       groupId: evt.conversationId,
       messageId: evt.messageId,
       senderId: evt.senderId,
-      senderLabel: authorizedCommand ? null : context.pseudonym(rec.groupKey, rec.senderKey),
+      senderLabel: context.pseudonym(rec.groupKey, rec.senderKey),
       speakerLabel: speaker,
       cls,
       tier,
       required,
-      authorizedCommand,
-      text: authorizedCommand ?? evt.text,
+      text: evt.text,
       history,
-      inboundUrls: authorizedCommand ? [] : extractUrls(evt.text),
+      inboundUrls: extractUrls(evt.text),
       replyReservationId: holdId,
       interjectLogId: rec.claimId ?? null,
       receivedAt: rec.receivedAt,
@@ -437,15 +405,6 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // leaves its hold unsettled, and only the failure streak pauses paid work (plan: repeated failures).
   // An abort after a part went out is not that case: a reply reached the group and its cost is unknown.
   function settleReply(turn, holdId, result, eff, fin) {
-    if (!holdId) {
-      const known = replyCost(result.usage, eff);
-      if (known) {
-        ledger.applyLateUsage(turn.eventKey, { actualMicros: known.micros, source: known.source, model: result.usage.model });
-        priceUnexpected(known.flags);
-        costAlerts(known, turn.eventKey);
-      }
-      return;
-    }
     if (result.started === false) {
       ledger.release(holdId);
       return;
@@ -467,14 +426,11 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
 
   async function runTurn(rec, turn, holdId, eff) {
     const started = now();
-    const own = runtime === 'own';
-    // The signal belongs to the gate: /stop, gate.stop() and, with the own runtime, the turn's deadline abort it.
-    const flight = { aborted: false, replyBeforeStop: false, turnId: turn.turnId, rec, cls: turn.cls, droppedOnStop: false, own, controller: new AbortController() };
-    if (turn.cls !== 'command') {
-      if (!flights.has(rec.groupKey)) flights.set(rec.groupKey, new Set());
-      flights.get(rec.groupKey).add(flight);
-      if (own) context.touch(rec.groupKey, started);
-    }
+    // The signal belongs to the gate: /stop, gate.stop() and the turn's deadline abort it.
+    const flight = { aborted: false, replyBeforeStop: false, turnId: turn.turnId, rec, cls: turn.cls, droppedOnStop: false, controller: new AbortController() };
+    if (!flights.has(rec.groupKey)) flights.set(rec.groupKey, new Set());
+    flights.get(rec.groupKey).add(flight);
+    context.touch(rec.groupKey, started);
     if (stopped) flight.controller.abort(abortReason('shutdown'));
     running.add(flight);
     try {
@@ -491,22 +447,21 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     // For a reply already being delivered: read while it waits for send-rate room, before each part, on a connect retry
     // and before it says it failed. One written for a person in danger still goes out.
     const ownerStopped = () => flight.aborted && !inDanger(rec, turn.cls);
-    // The host may have ended its run with the whole reply while dispatchTurn still drains usage. A /stop in that gap
+    // The run may have handed over the whole reply while dispatchTurn has not returned yet. A /stop in that gap
     // aborts nothing for a person in danger: their reply goes out as it would once delivery had begun.
     const stopAborts = () => flight.aborted && !(flight.replyBeforeStop && inDanger(rec, turn.cls));
     let refusal = null;
     try {
-      // Own runtime, a search asked for: before the primary call, under the turn's own signal. The search may take a
+      // A search asked for: before the primary call, under the turn's own signal. The search may take a
       // while, so what approveAndRun checked is checked again before the primary call is paid for.
-      if (flight.own && rec.search && turn.cls !== 'command') {
+      if (rec.search) {
         await runSearch(rec, turn, flight);
         if (!flight.aborted) refusal = refusalNow(rec, turn.cls);
       }
       if (!refusal) {
         exit.beginTurn(turn);
         try {
-          // The host path calls straight through, at the same moment it always has.
-          result = flight.own ? await callDispatch(turn, flight) : await dispatchTurn(turn, { signal: flight.controller.signal });
+          result = await callDispatch(turn, flight);
         } catch {
           // Whether the model ran is unknown, so settlement treats it as having run.
           log('dispatch_error', { eventKey: rec.eventKey });
@@ -516,7 +471,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         try {
           fin = await exit.finishTurn(turn.turnId, {
             hostError: !hostRefused && result?.hostError === true,
-            // A turn the host refused has nothing to send. This also clears it from the exit.
+            // A turn that was refused before it started has nothing to send. This also clears it from the exit.
             aborted: hostRefused || result?.aborted === true || stopAborts(),
             ownerStopped,
           });
@@ -538,7 +493,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const reason = fin?.reason ?? (TERMINAL.has(fin?.state) ? fin.state : 'exit_refused');
     store.transition(rec.eventKey, ['dispatching', 'delivering'], state, { reason });
     log('turn_end', { eventKey: rec.eventKey, groupKey: rec.groupKey, state, reason, tier: turn.tier, durationMs: now() - started });
-    if (flight.own) noteOwnTurn(rec, result, fin);
+    noteOwnTurn(rec, result, fin);
     if (hostRefused) {
       if (await noteHostRefused(rec, turn, reason, ownerStopped())) rec.spoke = true;
     } else if (inDanger(rec, turn.cls) && !flight.droppedOnStop && await noteDangerLost(rec, turn, reason, stopAborts())) {
@@ -613,7 +568,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     if (typeof out.provider === 'string') turn.searchProvider = out.provider;
   }
 
-  // Own runtime only; the host has its own watchdog and ignores the signal. Here the gate's deadline aborts the run, and
+  // The gate's deadline aborts the run, and
   // a run that has not ended within the grace after any abort is left behind: its hold stays unsettled, any late text
   // finds the turn closed at the exit, and late usage still settles the hold.
   async function callDispatch(turn, flight) {
@@ -656,11 +611,10 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     }
   }
 
-  // Own runtime, after the turn's row is closed. The provider streak is counted here, as the host's model_call_ended
-  // hook counts it on the host path: an abort says nothing about the model, and a refused start ran nothing. Only a
-  // failure the runner blamed on the provider (it carries info) counts against it. A refusal, a tool call, an odd ending
-  // or empty text is a failed turn the provider still answered (it reports usage), which counts as a good call, as a
-  // completed call does on the host path. A failed turn with neither, such as a call cut early to keep the passive
+  // After the turn's row is closed. The provider streak is counted here: an abort says nothing about the model, and a
+  // refused start ran nothing. Only a failure the runner blamed on the provider (it carries info) counts against it. A
+  // refusal, a tool call, an odd ending or empty text is a failed turn the provider still answered (it reports usage),
+  // which counts as a good call. A failed turn with neither, such as a call cut early to keep the passive
   // window, says nothing about the provider and leaves the streak alone. Then her
   // posted words join the group's memory ring. Only parts the exit reports as sent or possibly out are kept: a reply
   // dropped for its content, one QQ refused, a fixed line and provider text never get there.
@@ -697,12 +651,12 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       return false;
     }
     const why = ownerAborted ? 'owner_stop' : 'aborted';
-    // With the own runtime gate.stop() aborts the run itself, so an abort that was not a /stop may be the shutdown.
-    if (!ownerAborted && runtime === 'own') {
+    // gate.stop() aborts the run itself, so an abort that was not a /stop may be the shutdown.
+    if (!ownerAborted) {
       alertMissed(rec, why);
       return false;
     }
-    if (!ownerAborted || !turn.required || wentOut(rec.eventKey)) {
+    if (!turn.required || wentOut(rec.eventKey)) {
       alertRefused(rec, why);
       return false;
     }
@@ -729,11 +683,11 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   }
 
   // Nothing ran and nothing was said. The hold is released, and anything already spent stays spent: giving it back
-  // would buy a decision for every message while the host keeps refusing. Returns whether a line went out after all.
+  // would buy a decision for every message while turns keep being refused. Returns whether a line went out after all.
   async function noteHostRefused(rec, turn, reason, ownerStopped) {
     const kind = reason === 'expired_before_dispatch' ? reason : 'host_refused';
     store.addAlert(kind, { eventKey: rec.eventKey, groupKey: rec.groupKey, reason });
-    if (!turn.required || turn.cls === 'command' || ownerStopped) return false;
+    if (!turn.required || ownerStopped) return false;
     const fixed = await exit.sendFixed(refOf(rec), 'modelFailed');
     log('fixed_line', { eventKey: rec.eventKey, kind: 'modelFailed', reason: fixed?.reason ?? null });
     return fixed?.sent === true;
@@ -865,9 +819,9 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     });
   }
 
-  // ---- search (own runtime only) ----
+  // ---- search ----
 
-  // Whether a decision may ask about search for this message: the own runtime with its step, search on in this group,
+  // Whether a decision may ask about search for this message: a search step, search on in this group,
   // live, and a search that could be claimed now. Not for a person in danger: their answer is not held up for it.
   // cls: the class the reply will have. Its hold and the decision's are taken before the search is claimed, so the
   // search tier is read with both in it.
@@ -1146,9 +1100,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // A turn on the crisis route, a line the model called danger past the caps, or a line on the list.
   const inDanger = (rec, cls) => cls === 'crisis' || rec.modelCrisis === true || isCrisis(rec);
 
-  // The host refuses any turn older than /stop, and the exit would then post the failure line. A person in danger
-  // still gets that line, which says where to find help; anyone else has been told the replying stopped, or the
-  // operator has been told that they were not.
+  // A message older than the owner's /stop gets no turn. A person in danger still goes on (stoppedByOwner).
   const olderThanStop = (rec) => {
     const stop = stopOf(rec.groupKey);
     if (!stop) return false;
@@ -1157,17 +1109,14 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     return stop.arrival === null ? rec.evt.timestampMs < stop.msgTs : rec.arrival < stop.arrival;
   };
 
-  // An interjection has no such line, and a refused one would only pause paid work, so it stops either way. The host
-  // compares timestamps, and QQ's are whole seconds: arriving after /stop does not save one from the same second, or one
-  // sent before it and delivered late. Nobody is owed an interjection, so this drops no question.
-  const interjectionRefused = (rec) => olderThanStop(rec) || rec.evt.timestampMs <= stopOf(rec.groupKey)?.msgTs;
+  // Timestamps are compared too, and QQ's are whole seconds: arriving after /stop does not save a message from the same
+  // second, or one sent before it and delivered late.
+  const notNewerThanStop = (rec) => olderThanStop(rec) || rec.evt.timestampMs <= stopOf(rec.groupKey)?.msgTs;
+  // Nobody is owed an interjection, so this drops no question.
+  const interjectionRefused = notNewerThanStop;
 
-  // With the host, a message from the same second as /stop reaches it and meets its cutoff. The own runtime has no host,
-  // so the gate applies the same rule itself: the same second is not newer, and is skipped. Words of danger still go on.
-  function stoppedByOwner(rec) {
-    const notNewer = runtimeOf() === 'own' ? interjectionRefused(rec) : olderThanStop(rec);
-    return notNewer && !isCrisis(rec);
-  }
+  // A message from the same second as /stop is not newer, and is skipped. Words of danger still go on.
+  const stoppedByOwner = (rec) => notNewerThanStop(rec) && !isCrisis(rec);
 
   // Everything is read here and now: queued work may have waited behind several turns. Null means the event has ended.
   function readyToJudge(rec, wouldReason) {

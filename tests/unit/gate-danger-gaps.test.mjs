@@ -56,7 +56,7 @@ function stack({ decide, effective, hold = false, text = REPLY, usage = USAGE, a
     },
   };
   const dispatch = async (turn) => {
-    if (turn.authorizedCommand) return { started: true, hostError: false, aborted: false, usage: null };
+    if (turn.cls === 'command') return { started: true, hostError: false, aborted: false, usage: null };
     ran.push(turn.messageId);
     if (hold) await gateHold.promise;
     h.exit.collect(turn.turnId, { text }, { kind: 'final' });

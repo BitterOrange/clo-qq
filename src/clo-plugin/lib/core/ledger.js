@@ -1,7 +1,6 @@
 // Budget ledger. Money is integer micro-USD. Every reservation commits before the money is spent.
 import { randomUUID } from 'node:crypto';
 import { shanghaiDay, shanghaiDayStart, utcDay } from './ids.js';
-import { callWorstMicros } from './models.js';
 import {
   ANTHROPIC_LIMIT_SOURCES, HARD_CAP_PAUSE, LIVE_CODES, OPENROUTER_LIMIT_SOURCES, OWNER_CLEARED_PROVIDER_PAUSES,
   PROVIDER_KINDS, hardCapControlKey, hardCapPauseKey, providerOfEffective,
@@ -55,7 +54,7 @@ const UNSETTLED_CLEAR_READS = 3;
 // as \uXXXX, which the body escapes twice: about 10240. Nothing strips them on the way in. fix2-decision.test.mjs holds this
 // to it. What a model really spends on them has not been measured; settling counts the real cost.
 export const DECISION_INPUT_TOKENS = 10500;
-// The same measure for the search request (own runtime, search on in the group): the base prompt with the search
+// The same measure for the search request (search on in the group): the base prompt with the search
 // addendum, and the larger schema. search-decision.test.mjs holds this to it.
 export const SEARCH_DECISION_INPUT_TOKENS = 11500;
 
@@ -85,12 +84,11 @@ class SearchRefused extends Error {
   }
 }
 
-// One primary call at its worst. The own runtime marks the system block for caching, and which part of the input that
-// is goes unmeasured here, so all of it is priced at the dearer of the input and cache-write rates. It makes no hidden
-// second call, so a required turn holds one call. With the host a required turn holds two: it calls again on NO_REPLY.
-export function replyHoldMicros(kind, primary, runtime = 'own') {
-  if (kind !== 'reply_required' && kind !== 'reply_optional' && kind !== 'tool_round') throw new TypeError(`ledger.holdMicros: unknown kind ${kind}`);
-  if (runtime !== 'own') return (kind === 'reply_required' ? 2 : 1) * callWorstMicros(primary.price, primary);
+// One primary call at its worst. The system block is marked for caching, and which part of the input that is goes
+// unmeasured here, so all of it is priced at the dearer of the input and cache-write rates. There is no hidden second
+// call, so a required turn holds one call.
+export function replyHoldMicros(kind, primary) {
+  if (kind !== 'reply_required' && kind !== 'reply_optional') throw new TypeError(`ledger.holdMicros: unknown kind ${kind}`);
   const { price } = primary;
   if (!price) throw new Error('callWorstMicros: price is not locked');
   const inputPerM = Math.max(price.inputPerM, price.cacheWritePerM ?? price.inputPerM);
@@ -105,14 +103,13 @@ function microsOf(v) {
 
 // getProvider(eff) gives the provider entry that spends under that effective file (registry shape), or null when none
 // can be named. Its caps decide whether the Key can be read at all: an Anthropic Key is never sent to OpenRouter's /key.
-// Each call resolves the provider once, from the very eff it uses, so one call never mixes two reads of the file. On the
-// own runtime an unreadable file names no provider: the implicit OpenRouter entry would read and pause on the wrong Key.
-// getSearchKey: the search Key, on the own runtime with search on only. It is never the chat Key, and it is read only
+// Each call resolves the provider once, from the very eff it uses, so one call never mixes two reads of the file. An
+// unreadable file names no provider: the implicit OpenRouter entry would read and pause on the wrong Key.
+// getSearchKey: the search Key, with search on only. It is never the chat Key, and it is read only
 // against the search block's own base, and only on a search provider whose Key can be read: no /key request ever goes
 // to another one.
 // searchRules: whether live with search is recorded as allowed for a provider. Only a test passes another.
-export function createLedger({ store, getEffective, fetch = globalThis.fetch, getKey, getSearchKey = () => null, log = () => {}, now = Date.now, setTimer = setInterval, clearTimer = clearInterval, runtime = 'own', getProvider = (eff) => (eff == null && runtime === 'own' ? null : providerOfEffective(eff)), searchRules = searchRulesRecorded }) {
-  if (runtime !== 'openclaw' && runtime !== 'own') throw new TypeError('createLedger: runtime must be openclaw or own');
+export function createLedger({ store, getEffective, fetch = globalThis.fetch, getKey, getSearchKey = () => null, log = () => {}, now = Date.now, setTimer = setInterval, clearTimer = clearInterval, getProvider = (eff) => (eff == null ? null : providerOfEffective(eff)), searchRules = searchRulesRecorded }) {
   const { q } = store;
   const provider = (eff) => {
     try {
@@ -234,8 +231,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       } else if (tier === 'addressed') {
         if (after > usdToMicros(b.addressedUsd)) return { ok: false, reason: 'total' };
       } else if (tier === SEARCH_TIER) {
-        // Search is never on under the OpenClaw runtime, whatever the file says.
-        if (runtime !== 'own' || !searchOfEffective(eff)) return { ok: false, reason: 'search_off' };
+        if (!searchOfEffective(eff)) return { ok: false, reason: 'search_off' };
         if (!searchAdmitted) {
           const blocked = searchBlockReason(eff);
           if (blocked !== null) return { ok: false, reason: blocked === SEARCH_CAP_PAUSE ? SEARCH_CAP_PAUSE : 'search_paused' };
@@ -272,9 +268,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       const input = kind === 'decision' ? DECISION_INPUT_TOKENS : SEARCH_DECISION_INPUT_TOKENS;
       return geo(Math.ceil(input * decision.price.inputPerM + decision.maxTokens * decision.price.outputPerM));
     }
-    // The process's own runtime, fixed when it was built: the host process can still make its hidden second call
-    // whatever a later clo apply wrote to the file.
-    return geo(replyHoldMicros(kind, primary, runtime));
+    return geo(replyHoldMicros(kind, primary));
   }
 
   const setSettled = (id, actualMicros, source, model) => q(`UPDATE reservations SET status='settled', actual_micros=?, source=?, model=COALESCE(?, model), settled_at=?
@@ -550,7 +544,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       store.setControl(RESIDUAL_COUNT, overCount, 'ledger');
       if (overCount >= 2) pausePaid('residual');
 
-      // The host never says why a primary call failed, so this read is what names an exhausted Key.
+      // A failed primary call does not always say why, so this read is what names an exhausted Key.
       const exhausted = k.remainingMicros !== null && k.remainingMicros <= 0;
       if (exhausted) pausePaid('openrouter_key_limit');
 
@@ -627,7 +621,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   function searchBlockReason(eff = getEffective()) {
     const paused = store.getControl(SEARCH_PAUSE_KEY);
     if (paused !== null) return paused;
-    const search = runtime === 'own' ? searchOfEffective(eff) : null;
+    const search = searchOfEffective(eff);
     return searchCapPauseOf(search) !== null ? SEARCH_CAP_PAUSE : null;
   }
 
@@ -706,7 +700,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   function claimSearch({ eventKey, model = null } = {}) {
     if (typeof eventKey !== 'string' || !eventKey) throw new TypeError('ledger.claimSearch: eventKey');
     const eff = getEffective();
-    const search = runtime === 'own' ? searchOfEffective(eff) : null;
+    const search = searchOfEffective(eff);
     if (!search) return { ok: false, reason: 'search_off' };
     let heldMicros;
     try {
@@ -753,7 +747,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     if (!Number.isInteger(extraMicros) || extraMicros < 0) return 'error';
     try {
       const eff = getEffective();
-      const search = runtime === 'own' ? searchOfEffective(eff) : null;
+      const search = searchOfEffective(eff);
       if (!search || !search.price) return 'search_off';
       if (store.getControl('paid_paused') !== null) return 'paid_paused';
       const reason = store.getControl(SEARCH_PAUSE_KEY);
@@ -793,8 +787,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   // when the answer comes back: `clo search disable` may land while a request is in flight, and a Perplexity 402 must
   // still pause as credits, which the owner can clear. Without it, the provider the file names now.
   function noteSearchError({ httpStatus = null, limitSource = null, provider = null } = {}) {
-    const search = runtime !== 'own' ? null
-      : (typeof provider === 'string' && searchCapsOf(provider) ? { provider } : searchOfEffective(getEffective()));
+    const search = typeof provider === 'string' && searchCapsOf(provider) ? { provider } : searchOfEffective(getEffective());
     if (search && !searchKeyReadable(search)) {
       if (httpStatus === 402) {
         pauseSearch('credits');
@@ -834,7 +827,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   function clearSearchPause(by = 'cli') {
     return store.tx(() => {
       const reason = store.getControl(SEARCH_PAUSE_KEY);
-      const inUse = runtime === 'own' ? searchOfEffective(getEffective()) : null;
+      const inUse = searchOfEffective(getEffective());
       const noRead = inUse !== null && !searchKeyReadable(inUse) && SEARCH_LIFTED_BY_READ.has(reason);
       if (!SEARCH_OWNER_CLEARS.includes(reason) && !noRead) return { cleared: false, reason };
       liftSearch(reason);
@@ -863,7 +856,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   async function readSearchKey(eff) {
     const search = searchOfEffective(eff);
     // Before the Key is even fetched: a Key this provider cannot read with must never reach a /key endpoint.
-    if (runtime !== 'own' || !search || !searchKeyReadable(search)) throw new Error('search key read unsupported');
+    if (!search || !searchKeyReadable(search)) throw new Error('search key read unsupported');
     const key = getSearchKey();
     if (!key) throw new Error('search key read failed: no key');
     const res = await fetch(`${search.baseUrl}/key`, {
@@ -916,7 +909,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   async function reconcileSearch(at = now(), { atStart = false } = {}) {
     const startEff = getEffective();
     // Nothing to read on a provider whose Key cannot be read: the local count is all there is. The Key is not fetched.
-    if (runtime !== 'own' || !searchKeyReadable(searchOfEffective(startEff))) return { ok: false, unsupported: true };
+    if (!searchKeyReadable(searchOfEffective(startEff))) return { ok: false, unsupported: true };
     if (!getSearchKey()) return { ok: false, unsupported: true };
     const readStartedAt = now();
     let k;
@@ -959,7 +952,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     const at = now();
     settleExpiredSearch(at);
     const eff = getEffective();
-    if (!eff || eff.mode !== 'live' || runtime !== 'own' || !searchKeyReadable(searchOfEffective(eff))) return;
+    if (!eff || eff.mode !== 'live' || !searchKeyReadable(searchOfEffective(eff))) return;
     if (!getSearchKey()) return;
     if (!searchStarted) {
       searchStarted = true;
@@ -1024,9 +1017,9 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   function searchSnapshot(at = now()) {
     const eff = getEffective();
     const search = searchOfEffective(eff);
-    const attested = runtime === 'own' && searchCapAttested(search);
+    const attested = searchCapAttested(search);
     return {
-      on: runtime === 'own' ? search !== null : false,
+      on: search !== null,
       provider: search?.provider ?? null,
       keyReadable: search ? searchKeyReadable(search) : null,
       capUsd: attested && typeof search.hardCap?.usd === 'number' ? search.hardCap.usd : null,
@@ -1052,7 +1045,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   // The Key is shared, so a limit error from either path stops all paid work. A bare 402 still means no money.
   // Each kind's limit names count only while that kind spends: a stray one from the other kind pauses nothing under
   // its name, so no pause can appear that only the other kind's Key read could lift.
-  // p: the provider spending now, resolved once by the caller. With none named (an unreadable file on the own runtime)
+  // p: the provider spending now, resolved once by the caller. With none named (an unreadable file)
   // no limit pause is taken under either kind's names: the error still counts in the streak.
   function pauseOnLimit(httpStatus, limitSource, p) {
     if (!p) return false;
@@ -1195,7 +1188,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     rebaseKey,
     resetForProviderSwitch,
 
-    // Search (own runtime only).
+    // Search.
     claimSearch,
     searchRoom,
     searchRoomReason,

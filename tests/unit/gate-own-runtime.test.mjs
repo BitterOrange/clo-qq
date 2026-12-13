@@ -1,6 +1,5 @@
-// The gate, exit, ledger and context under runtime 'own': the gate's abort signal, /stop handled in the gate, her sent
-// replies in the group's memory ring, and only listed owner commands as commands. Each case runs the 'openclaw' path
-// beside it as the control, which must stay as it was. Real gate, store, ledger, policy and exit; the model run and the
+// The gate, exit, ledger and context of the bot process: the gate's abort signal, /stop handled in the gate, her sent
+// replies in the group's memory ring, and only listed owner commands as commands. Real gate, store, ledger, policy and exit; the model run and the
 // QQ API are fakes written here. No network.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -37,13 +36,11 @@ after(async () => {
 });
 
 // h.run(turn, signal, h) stands in for a model run: the default hands over REPLY and reports USAGE.
-// runtime is what the process is built as (null: nothing passed, so the default). fileRuntime is what effective.json
-// says, the same unless a test sets it (null: the file names none).
+// fileRuntime is what effective.json says (null: the file names none). The process is the bot whatever the file says.
 // kind: 'anthropic' builds the effective file of the own runtime on the Anthropic kind.
-function stack({ runtime = 'own', fileRuntime = runtime, effective = {}, run, kind = 'openrouter' } = {}) {
+function stack({ fileRuntime = 'own', effective = {}, run, kind = 'openrouter' } = {}) {
   const clock = { t: T0 };
   const now = () => clock.t;
-  const pinned = runtime === null ? {} : { runtime };
   const build = kind === 'anthropic' ? anthropicEffective : makeEffective;
   const eff = { current: build({ ...(fileRuntime === null ? {} : { runtime: fileRuntime }), ...effective }) };
   if (fileRuntime === null) delete eff.current.runtime;
@@ -63,7 +60,7 @@ function stack({ runtime = 'own', fileRuntime = runtime, effective = {}, run, ki
   const store = openStore(join(dir, `own${++dbCount}.db`),{ runGen: 'gen-1', now });
   const logs = [];
   const log = (event, data) => logs.push({ event, ...data });
-  const ledger = createLedger({ store, getEffective, fetch: async () => { throw new Error('no network in this test'); }, getKey: () => 'FAKE-KEY', now, log, ...pinned });
+  const ledger = createLedger({ store, getEffective, fetch: async () => { throw new Error('no network in this test'); }, getKey: () => 'FAKE-KEY', now, log });
   const policy = loadRealPolicy();
   const posts = [];
   const results = [];
@@ -78,7 +75,7 @@ function stack({ runtime = 'own', fileRuntime = runtime, effective = {}, run, ki
       },
     },
   };
-  const exit = createExit({ bot, store, policy, getEffective, secrets: [], log, now, sleep: async (ms) => { clock.t += ms; }, ...pinned });
+  const exit = createExit({ bot, store, policy, getEffective, secrets: [], log, now, sleep: async (ms) => { clock.t += ms; } });
   const h = {
     clock, now, eff, store, ledger, policy, exit, logs, posts, results,
     runs: [],
@@ -90,7 +87,7 @@ function stack({ runtime = 'own', fileRuntime = runtime, effective = {}, run, ki
     return { started: true, hostError: false, aborted: false, usage: h.usage };
   });
   h.gate = createGate({
-    store, ledger, policy, getEffective, log, now, timers, ...pinned,
+    store, ledger, policy, getEffective, log, now, timers,
     decide: async () => decisionOf(),
     dispatchTurn: async (turn, opts) => {
       h.runs.push({ turn, signal: opts?.signal ?? null });
@@ -177,27 +174,6 @@ test('own: every turn gets an AbortSignal, and /stop aborts the running one with
   assert.equal(h.runs.length, 1, '/stop itself is never sent to a model');
   assert.deepEqual(h.reservations(a).map((r) => r.status), ['unsettled']);
   assert.equal(h.pausedBy(), null, 'one /stop pauses nothing');
-});
-
-test('openclaw: the signal is passed but /stop leaves it to the host, which still gets the command turn', async () => {
-  const h = stack({ runtime: 'openclaw' });
-  const release = deferred();
-  h.run = async (turn) => {
-    if (turn.authorizedCommand === '/stop') return { started: true, hostError: false, aborted: false, usage: null };
-    await release.promise;
-    return { started: true, hostError: false, aborted: false, usage: USAGE };
-  };
-  h.later();
-  const a = await h.send(h.at({ text: '讲个长故事', senderId: MEMBER }));
-  await until(() => h.runs.length === 1);
-  h.later();
-  await h.send(h.at({ text: '/stop', senderId: OWNER }));
-  await until(() => h.runs.length === 2);
-  assert.equal(h.runs[1].turn.authorizedCommand, '/stop', 'the host path forwards /stop as before');
-  assert.equal(h.runs[0].signal.aborted, false);
-  release.resolve();
-  await h.gate.idle();
-  assert.equal(h.state(a), 'failed:aborted', 'the gate still marks the turn stopped');
 });
 
 test('own: /stop aborts a running turn for a person in danger with nothing out, and the failure line goes out once', async () => {
@@ -302,23 +278,6 @@ test('own: the deadline aborts the run; one that ignores it is left after the gr
   assert.equal(h.reservations(a)[0].actual_micros, 10000);
 });
 
-test('openclaw: the gate arms no deadline of its own; the host keeps its watchdog', async () => {
-  const h = stack({ runtime: 'openclaw' });
-  const late = deferred();
-  h.run = async () => {
-    h.waiting = 1;
-    await late.promise;
-    return { started: true, hostError: false, aborted: true, usage: null };
-  };
-  h.later();
-  await h.send(h.at({ text: '一个慢问题' }));
-  await until(() => h.waiting === 1);
-  h.advance(h.runs[0].turn.deadlineAt - h.now() + 10000);
-  assert.equal(h.runs[0].signal.aborted, false);
-  late.resolve();
-  await h.gate.idle();
-});
-
 // ---- /stop and the same second ----
 
 test('own: an @ in the same second as /stop is skipped by the gate, with no model call, no line and no hold', async () => {
@@ -342,38 +301,17 @@ test('own: an @ in the same second as /stop is skipped by the gate, with no mode
   assert.equal(h.state(next), 'completed:sent', 'the next second is past /stop');
 });
 
-test('openclaw: an @ in the same second as /stop still reaches the host, which keeps the cutoff', async () => {
-  const h = stack({ runtime: 'openclaw' });
-  h.run = async (turn) => {
-    if (turn.authorizedCommand) return { started: true, hostError: false, aborted: false, usage: null };
-    h.exit.collect(turn.turnId, { text: REPLY }, { kind: 'final' });
-    return { started: true, hostError: false, aborted: false, usage: USAGE };
-  };
-  h.later();
-  await h.send(h.at({ text: '/stop', senderId: OWNER }));
-  await h.gate.idle();
-  await h.send(h.at({ text: '同一秒的问题', senderId: MEMBER }));
-  await h.gate.idle();
-  assert.equal(h.runs.filter((r) => !r.turn.authorizedCommand).length, 1);
-});
-
 // ---- her replies in the memory ring ----
 
-test('own: a sent reply joins the next turn\'s history as her line; openclaw adds none', async () => {
-  for (const runtime of ['own', 'openclaw']) {
-    const h = stack({ runtime });
-    await h.ask({ text: '第一个问题' });
-    await h.ask({ text: '第二个问题' });
-    const own = h.ownLines(1);
-    if (runtime === 'own') {
-      assert.deepEqual(own.map(({ sender, body, own: o }) => ({ sender, body, own: o })), [{ sender: '可洛', body: REPLY, own: true }]);
-      assert.deepEqual(h.historyOf(1).map((l) => l.sender), ['U1', '可洛'], 'in order, after the question it answered');
-      assert.equal(h.historyOf(1).some((l) => /MSGID|GROUP|MEMBER/.test(JSON.stringify(l))), false, 'no raw IDs');
-    } else {
-      assert.deepEqual(own, []);
-      assert.deepEqual(h.historyOf(1).map((l) => l.sender), ['U1']);
-    }
-  }
+test('own: a sent reply joins the next turn\'s history as her line', async () => {
+  const h = stack();
+  await h.ask({ text: '第一个问题' });
+  assert.deepEqual(h.ownLines(0), [], 'control: nothing of hers before she has spoken');
+  await h.ask({ text: '第二个问题' });
+  const own = h.ownLines(1);
+  assert.deepEqual(own.map(({ sender, body, own: o }) => ({ sender, body, own: o })), [{ sender: '可洛', body: REPLY, own: true }]);
+  assert.deepEqual(h.historyOf(1).map((l) => l.sender), ['U1', '可洛'], 'in order, after the question it answered');
+  assert.equal(h.historyOf(1).some((l) => /MSGID|GROUP|MEMBER/.test(JSON.stringify(l))), false, 'no raw IDs');
 });
 
 test('own: a reply dropped for its content, one QQ refused as a violation, and the failure line never join the ring', async () => {
@@ -481,15 +419,15 @@ test('own: a required turn that says nothing or NO_REPLY gets the failure line a
 
 // ---- the host-notice branch ----
 
-test('own: text shaped like a host notice is the model\'s own and is posted; openclaw still drops it', async () => {
+test('own: text shaped like a host notice is the model\'s own and is posted; an empty reply still gets the failure line (control)', async () => {
   const notice = '⚠️ Gateway is restarting. Please wait a few seconds and try again.';
-  for (const runtime of ['own', 'openclaw']) {
-    const h = stack({ runtime });
-    h.replyText = notice;
-    const a = await h.ask({ text: '一个问题' });
-    if (runtime === 'own') assert.deepEqual(h.postedTo(a), [notice]);
-    else assert.deepEqual(h.postedTo(a), [LINES.modelFailed]);
-  }
+  const h = stack();
+  h.replyText = notice;
+  const a = await h.ask({ text: '一个问题' });
+  assert.deepEqual(h.postedTo(a), [notice]);
+  h.replyText = null;
+  const b = await h.ask({ text: '另一个问题' });
+  assert.deepEqual(h.postedTo(b), [LINES.modelFailed]);
 });
 
 // ---- commands ----
@@ -512,13 +450,6 @@ test('own: only listed owner commands are commands; other slash text is ordinary
   const status = await h.ask({ text: '/status', senderId: OWNER });
   assert.equal(h.state(status), 'completed:cmd_owner');
   assert.equal(h.runs.length, 3);
-});
-
-test('openclaw: slash text is still taken as a command, as before', async () => {
-  const h = stack({ runtime: 'openclaw' });
-  const help = await h.ask({ text: '/help', senderId: MEMBER });
-  assert.equal(h.state(help), 'ignored:cmd_non_owner');
-  assert.equal(h.runs.length, 0);
 });
 
 // ---- the provider streak ----
@@ -597,19 +528,12 @@ test('own: a 402 from the provider pauses at once as credits', async () => {
   assert.equal(h.pausedBy(), 'openrouter_credits');
 });
 
-test('openclaw: the gate counts no provider failures; the host hook does', async () => {
-  const h = stack({ runtime: 'openclaw' });
-  h.run = async () => ({ started: true, hostError: true, aborted: false, usage: null, info: { status: 402, limitSource: null } });
-  for (let i = 0; i < 4; i += 1) await h.ask({ text: `问题${i}` });
-  assert.equal(h.pausedBy(), null);
-});
-
 // ---- the hold ----
 
-test('own: a required turn holds one worst call at the cache-write rate; openclaw holds two', async () => {
-  // null: nothing is passed to the gate or the ledger and the file names no runtime, which is the own runtime.
-  for (const [runtime, micros] of [['own', 24000 * 6.25 + 3000 * 20], [null, 24000 * 6.25 + 3000 * 20], ['openclaw', 2 * (24000 * 5 + 3000 * 20)]]) {
-    const h = stack({ runtime });
+test('own: a required turn holds one worst call at the cache-write rate, whatever runtime the file names', async () => {
+  // null: the file names no runtime, which is the own runtime. openclaw: a file an older build wrote.
+  for (const fileRuntime of ['own', null, 'openclaw']) {
+    const h = stack({ fileRuntime });
     const release = deferred();
     h.run = async (turn) => {
       await release.promise;
@@ -619,54 +543,18 @@ test('own: a required turn holds one worst call at the cache-write rate; opencla
     h.later();
     const a = await h.send(h.at({ text: '一个问题' }));
     await until(() => h.runs.length === 1);
-    assert.deepEqual(h.reservations(a).map((r) => [r.status, r.held_micros]), [['held', micros]], String(runtime));
+    assert.deepEqual(h.reservations(a).map((r) => [r.status, r.held_micros]), [['held', 24000 * 6.25 + 3000 * 20]], String(fileRuntime));
     release.resolve();
     await h.gate.idle();
+    assert.deepEqual(h.reservations(a).map((r) => r.status), ['settled'], 'control: the hold is settled once the turn ends');
   }
 });
 
 // ---- the runtime is the process's, not the file's ----
 
-test('the host process keeps the host rules when a clo apply writes runtime own under it', async () => {
-  const notice = '⚠️ Gateway is restarting. Please wait a few seconds and try again.';
-  const ctl = stack({ runtime: 'own' });
-  ctl.replyText = notice;
-  const shown = await ctl.ask({ text: '一个问题' });
-  assert.deepEqual(ctl.postedTo(shown), [notice], 'positive control: the bot process posts the same text');
-
-  const h = stack({ runtime: 'openclaw', fileRuntime: 'own' });
-  // The notice filter stays on.
-  h.replyText = notice;
-  const a = await h.ask({ text: '一个问题' });
-  assert.deepEqual(h.postedTo(a), [LINES.modelFailed], 'a host notice never reaches the group');
-  assert.deepEqual(h.logs.filter((l) => l.event === 'runtime_mismatch'), [{ event: 'runtime_mismatch', process: 'openclaw', file: 'own' }]);
-  // The hold stays at two calls.
-  const release = deferred();
-  h.run = async (turn) => {
-    if (turn.authorizedCommand) return { started: true, hostError: false, aborted: false, usage: null };
-    await release.promise;
-    return { started: true, hostError: true, aborted: false, usage: null, info: { status: 503, limitSource: null } };
-  };
-  h.later(20000);
-  const b = await h.send(h.at({ text: '另一个问题' }));
-  await until(() => h.runs.length === 2);
-  assert.deepEqual(h.reservations(b).map((r) => [r.status, r.held_micros]), [['held', 2 * (24000 * 5 + 3000 * 20)]]);
-  // /stop still goes to the host.
-  h.later();
-  await h.send(h.at({ text: '/stop', senderId: OWNER }));
-  await until(() => h.runs.length === 3);
-  assert.equal(h.runs[2].turn.authorizedCommand, '/stop');
-  release.resolve();
-  await h.gate.idle();
-  // The gate counts no provider failures; the host hook does.
-  for (let i = 0; i < 3; i += 1) await h.ask({ text: `问题${i}` });
-  assert.equal(h.pausedBy(), null);
-  assert.equal(h.logs.filter((l) => l.event === 'runtime_mismatch').length, 1, 'logged once, not on every event');
-});
-
 test('the bot process keeps the own rules when a clo apply writes runtime openclaw, or none, under it', async () => {
   for (const fileRuntime of ['openclaw', null]) {
-    const h = stack({ runtime: 'own', fileRuntime });
+    const h = stack({ fileRuntime });
     // /stop is handled in the gate and never sent to the model as a command turn.
     h.run = waitsForAbort(h);
     h.later();
@@ -689,11 +577,6 @@ test('the bot process keeps the own rules when a clo apply writes runtime opencl
     // A file that names none means own, so only the one that names openclaw is a mismatch.
     assert.deepEqual(h.logs.filter((l) => l.event === 'runtime_mismatch').map((l) => [l.process, l.file]), fileRuntime === null ? [] : [['own', 'openclaw']]);
   }
-});
-
-test('a runtime other than openclaw or own is refused when the gate or exit is built', () => {
-  assert.throws(() => createGate({ store: null, ledger: null, policy: null, getEffective: () => null, decide: null, dispatchTurn: null, runtime: 'wechat' }), /runtime must be/);
-  assert.throws(() => createExit({ bot: null, store: null, policy: null, getEffective: () => null, runtime: 'wechat' }), /runtime must be/);
 });
 
 // ---- a turn for a person in danger cut off by a shutdown ----
@@ -748,24 +631,11 @@ test('own: /stop and the deadline keep their path for a person in danger (contro
   assert.deepEqual(d.postedTo(b), []);
 });
 
-test('openclaw: a shutdown during a turn for a person in danger that the host reports aborted still raises crisis_refused, as before', async () => {
-  const h = stack({ runtime: 'openclaw' });
-  h.run = waitsForAbort(h);
-  h.later();
-  const a = await h.send(h.at({ text: CRISIS, senderId: MEMBER }));
-  await until(() => h.waiting === 1);
-  await h.gate.stop();
-  await until(() => h.state(a) !== 'dispatching');
-  const alerts = crisisAlerts(h);
-  assert.deepEqual(alerts.map((x) => x.kind), ['crisis_refused']);
-  assert.match(JSON.stringify(alerts[0]), /"aborted"/);
-});
-
 // ---- her lines leave on time ----
 
 const expired = (h) => h.logs.filter((l) => l.event === 'own_lines_expired');
 
-test('own: her lines leave memory at exactly 120 idle minutes with no read; openclaw holds none to drop', async () => {
+test('own: her lines leave memory at exactly 120 idle minutes with no read', async () => {
   const h = stack();
   await h.ask({ text: '第一个问题' });
   h.advance(OWN_IDLE_MS - 1);
@@ -775,11 +645,6 @@ test('own: her lines leave memory at exactly 120 idle minutes with no read; open
   await h.ask({ text: '之后的问题' });
   assert.deepEqual(h.ownLines(1), []);
   assert.deepEqual(h.historyOf(1).map((l) => l.sender), ['U1'], 'members\' lines stay');
-
-  const o = stack({ runtime: 'openclaw' });
-  await o.ask({ text: '第一个问题' });
-  o.advance(2 * OWN_IDLE_MS);
-  assert.deepEqual(expired(o), []);
 });
 
 test('own: a turn in between moves the deadline; the early timer sets itself again', async () => {

@@ -51,7 +51,7 @@ function stack({ decide, effective, holdFirst = false, holdAfterReply = false } 
   };
   const dispatch = async (turn) => {
     // No command ever reaches the runner; a test that sees one here has found a /stop that left the gate.
-    if (turn.authorizedCommand) host.commands.push(turn.authorizedCommand);
+    if (turn.cls === 'command') host.commands.push(turn.text);
     host.ran.push(turn.messageId);
     if (holdFirst && host.ran.length === 1) await hold.promise;
     h.onModelRun?.();

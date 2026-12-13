@@ -224,7 +224,7 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
 
   let exitRef = null;
   const dispatchTurn = services.createDispatch(() => exitRef);
-  const gate = createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log, runtime: 'own', search: services.searchStep ?? null });
+  const gate = createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log, search: services.searchStep ?? null });
   const controls = startControls({ store, ledger, getEffective, log, onBeat: () => leaseCheck(true) });
 
   const onSignal = () => stopOn('signal');
@@ -247,7 +247,7 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
     account,
     abortSignal: run.signal,
     gate,
-    exitDeps: { store, policy, getEffective, secrets: services.secrets, log, runtime: 'own' },
+    exitDeps: { store, policy, getEffective, secrets: services.secrets, log },
     onExit: (exit) => {
       exitRef = exit;
     },

@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { assertNoEnvProxy, envProxyMessage, makeContext } from '../../src/cli/common.mjs';
 import { CONFIG_LEVEL, formatDoctor, releaseManifestProblems, runDoctor } from '../../src/cli/doctor.mjs';
 import { layoutOf, NODE_ENGINES, nodeGateMessage, nodeInEngines, SERVER_MARKER } from '../../src/cli/layout.mjs';
-import { assertRuntimeSwitchAllowed, gatewayEnv, ownEnv, privateNode, processInfo, runtimeNode, startRuntime, digestOf } from '../../src/cli/lifecycle.mjs';
+import { assertNoRecordedGateway, ownEnv, privateNode, processInfo, runtimeNode, digestOf } from '../../src/cli/lifecycle.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT } from '../../src/cli/run.mjs';
 import { STOP_TIMEOUT_SEC, stopCommandFor, supervisorOf, SYSTEMCTL_STOP, UNIT_MARKER, UNIT_NAME, unitRootOf } from '../../src/cli/service.mjs';
 import { ABORT_GRACE_MS, STOP_GRACE_MS } from '../../src/clo-plugin/lib/core/gate.js';
@@ -85,12 +85,12 @@ test('runtimeNode: the system Node (this process) in the server layout, the priv
   assert.equal(runtimeNode(dev.paths, dev.env), privateNode(dev.paths));
   assert.notEqual(privateNode(dev.paths), '', 'control: the private path is a path');
   if (process.platform !== 'win32') {
-    assert.equal(gatewayEnv(server.paths, server.env).PATH, join(process.execPath, '..'), 'the child PATH follows the Node it runs on');
-    assert.equal(gatewayEnv(dev.paths, dev.env).PATH, join(privateNode(dev.paths), '..'));
+    assert.equal(ownEnv(server.paths, server.env).PATH, join(process.execPath, '..'), 'the child PATH follows the Node it runs on');
+    assert.equal(ownEnv(dev.paths, dev.env).PATH, join(privateNode(dev.paths), '..'));
   }
 });
 
-test('server layout: apply refuses the openclaw runtime, doctor fails server_runtime, and startRuntime refuses it', async () => {
+test('server layout: a config that names another runtime is refused; own, named or not, applies and doctor passes', async () => {
   const r = makeRoot('host', enabledConfig());
   roots.push(r);
   const env = { CLO_TEST_NODE_IMPORT: NET_GUARD, ...SERVER };
@@ -101,25 +101,19 @@ test('server layout: apply refuses the openclaw runtime, doctor fails server_run
   cfg.runtime = 'openclaw';
   writeFileSync(join(r.root, 'config.json'), JSON.stringify(cfg, null, 2));
   const refused = await clo(r.root, ['model', 'refresh'], { fetch: fakeProvider().fetch, env });
-  assert.notEqual(refused.code, 0, 'a config write in the server layout refuses the openclaw runtime too');
+  assert.notEqual(refused.code, 0, 'a config write refuses a runtime this build does not have');
   const applied = await clo(r.root, ['apply'], { env });
   assert.notEqual(applied.code, 0);
-  assert.match(applied.err, /服务器版只支持 own 运行时/);
+  assert.match(applied.err, /runtime/);
   const devApplied = await clo(r.root, ['apply'], { env: { CLO_TEST_NODE_IMPORT: NET_GUARD } });
-  assert.equal(devApplied.code, 0, `control: the dev layout still applies openclaw: ${devApplied.err}`);
-
-  const report = runDoctor(ctxOf(r.root, SERVER), { level: CONFIG_LEVEL });
-  assert.equal(report.layout, 'server');
-  assert.ok(report.failed.includes('server_runtime'), formatDoctor(report));
-  // Refused before any spawn, by the second guard at the spawn itself.
-  assert.throws(() => startRuntime(ctxOf(r.root, SERVER), cfg, { secrets: {} }), /服务器版只支持 own 运行时/);
+  assert.notEqual(devApplied.code, 0, 'the dev layout refuses it the same way');
 
   cfg.runtime = 'own';
   writeFileSync(join(r.root, 'config.json'), JSON.stringify(cfg, null, 2));
   const own = await clo(r.root, ['apply'], { env });
   assert.equal(own.code, 0, `control: own applies in the server layout: ${own.err}`);
   const ownReport = runDoctor(ctxOf(r.root, SERVER), { level: CONFIG_LEVEL });
-  assert.ok(!ownReport.failed.includes('server_runtime'), formatDoctor(ownReport));
+  assert.equal(ownReport.layout, 'server');
   assert.deepEqual(ownReport.failed, [], formatDoctor(ownReport));
 });
 
@@ -134,7 +128,7 @@ test('doctor in the server layout: node_engines instead of private_node; CLAUDE.
     assert.ok(dev.includes(id), `control: dev runs ${id}`);
     assert.ok(!server.includes(id), `server skips ${id}`);
   }
-  for (const id of ['node_engines', 'server_runtime', 'release_manifest']) {
+  for (const id of ['node_engines', 'release_manifest']) {
     assert.ok(server.includes(id), `server runs ${id}`);
     assert.ok(!dev.includes(id), `dev does not run ${id}`);
   }
@@ -235,15 +229,17 @@ test('stop hints name systemctl for a bot the service runs, clo stop otherwise',
   assert.equal(stopCommandFor(null, { installed: true, active: 'inactive', root: '/srv/a' }, '/srv/a'), 'clo stop');
   assert.equal(stopCommandFor(null, { installed: true, active: 'active', root: '/srv/b' }, '/srv/a'), 'clo stop', 'another directory\'s unit does not run this bot');
 
-  // Through a real refusal: a runtime switch under a running bot.
+  // Through a real refusal: a process an older build recorded (no runtime field) still runs.
   const r = makeRoot('hint', null);
   roots.push(r);
   const ctx = ctxOf(r.root);
   const info = processInfo(process.pid);
   mkdirSync(join(r.root, '.runtime', 'pids'), { recursive: true });
-  const record = (extra) => writeFileSync(join(r.root, '.runtime', 'pids', 'gateway.json'), JSON.stringify({ pid: process.pid, startTime: info.startTime, commandDigest: digestOf(info.commandLine), runtime: 'own', ...extra }));
+  const record = (extra) => writeFileSync(join(r.root, '.runtime', 'pids', 'gateway.json'), JSON.stringify({ pid: process.pid, startTime: info.startTime, commandDigest: digestOf(info.commandLine), ...extra }));
   record({ supervisor: 'systemd' });
-  assert.throws(() => assertRuntimeSwitchAllowed(ctx, 'openclaw'), (e) => e.message.includes(SYSTEMCTL_STOP));
+  assert.throws(() => assertNoRecordedGateway(ctx), (e) => e.message.includes(SYSTEMCTL_STOP));
   record({});
-  assert.throws(() => assertRuntimeSwitchAllowed(ctx, 'openclaw'), (e) => e.message.includes('先 clo stop') && !e.message.includes('systemctl'));
+  assert.throws(() => assertNoRecordedGateway(ctx), (e) => e.message.includes('先 clo stop') && !e.message.includes('systemctl'));
+  record({ runtime: 'own' });
+  assert.doesNotThrow(() => assertNoRecordedGateway(ctx), 'control: the bot\'s own record is not such a process');
 });

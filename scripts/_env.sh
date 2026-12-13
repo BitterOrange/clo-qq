@@ -14,22 +14,15 @@ if [ -n "${CLO_TEST_ROOT:-}" ]; then CLO_RT="$CLO_TEST_ROOT/.runtime"; else CLO_
 CLO_NODE_DIR="$CLO_REPO_RT/node"
 CLO_NODE="$CLO_NODE_DIR/bin/node"
 CLO_NPM_CLI="$CLO_NODE_DIR/lib/node_modules/npm/bin/npm-cli.js"
-CLO_PKG_DIR="$CLO_REPO_RT/pkg"
 CLO_CLI_MJS="$CLO_ROOT/src/cli/clo.mjs"
 
 # No proxy may reach any request made by this project.
 # NODE_OPTIONS too: --use-env-proxy there turns Node's env proxy on at startup, and --require could load anything.
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy NPM_CONFIG_PROXY NPM_CONFIG_HTTPS_PROXY NODE_USE_ENV_PROXY NODE_OPTIONS
 
-# State isolation: never read or write the user's default OpenClaw directories.
-export OPENCLAW_HOME="$CLO_RT/home"
-export OPENCLAW_STATE_DIR="$CLO_RT/state"
-export OPENCLAW_CONFIG_PATH="$CLO_RT/state/openclaw.json"
-export OPENCLAW_WORKSPACE_DIR="$CLO_RT/workspace"
-
 clo_exec() {
   # Replaces this shell with the console on the private Node, so its output and exit code are the caller's.
-  # start returns once the Gateway is up: the Gateway writes to its own log and holds none of this shell's output.
+  # start returns once the bot is up: the bot writes to its own log and holds none of this shell's output.
   if [ ! -x "$CLO_NODE" ]; then
     echo 'Private Node is missing. Run scripts/setup.sh first.' >&2
     exit 1

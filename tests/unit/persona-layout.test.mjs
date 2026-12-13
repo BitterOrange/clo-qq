@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { frameBody } from '../../src/clo-plugin/lib/channels/qq/dispatch.js';
 import { checkSentinels, POLICY_V1_SHA256 } from '../../src/clo-plugin/lib/core/contentPolicy.js';
 import { speakerLabel } from '../../src/clo-plugin/lib/core/displayName.js';
 import { renderWorkspace } from '../../src/clo-plugin/lib/core/render.js';
@@ -54,7 +53,6 @@ test('the documented frame line is the one both runtimes send first', () => {
   const turn = { cls: 'at', msgTs: Date.UTC(2026, 10, 3, 4, 0), text: '正文', history: [] };
   assert.equal(shape(frameLine(turn)), shape(example));
   assert.equal(renderUserMessage(turn).split('\n')[0], frameLine(turn), 'own runtime: line 1 is the frame');
-  assert.equal(frameBody(turn).split('\n')[0], frameLine(turn), 'host path: the same frame line');
   assert.match(agents, /只有第一行算数/);
 });
 

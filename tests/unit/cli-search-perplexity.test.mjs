@@ -151,7 +151,7 @@ test('search enable --provider perplexity-search: each refusal writes nothing; t
   assert.equal(live.code, 1);
   assert.match(live.err, /live 下不能打开搜索/);
   writeCfg(r, { ...ready(), runtime: 'openclaw' });
-  assert.match((await clo(r, ENABLE_PX)).err, /只在 own 运行时/);
+  assert.match((await clo(r, ENABLE_PX)).err, /配置无效：\n\s+runtime: /, 'a config naming the removed runtime is refused');
   writeCfg(r, ready());
   withDb(r, (store) => store.setControl(CONSUMER_LEASE_KEY, `${process.pid}:test`, 'bot'));
   const running = await clo(r, ENABLE_PX);

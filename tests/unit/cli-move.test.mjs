@@ -262,10 +262,15 @@ test('cancel: wrong id, no --confirm refuse; the right one removes both copies a
 });
 
 test('import: only into a fresh server release; a tampered, newer or dirty bundle is refused; a good one lands in dry-run', async () => {
-  const r = devRoot('imp', { mutate: (cfg) => { cfg.runtime = 'openclaw'; } });
+  // A config that still names the removed runtime is not a valid config, so nothing is exported from it.
+  const old = devRoot('imp-old', { mutate: (cfg) => { cfg.runtime = 'openclaw'; } });
+  const refused = await clo(old.root, ['move', 'export', '--out', outDir(old)]);
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /配置无效：\n\s+runtime: /);
+  assert.equal(existsSync(outDir(old)), false, 'nothing was written');
+  const r = devRoot('imp');
   const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
   assert.equal(ex.code, 0, ex.err);
-  assert.match(ex.out, /运行时从 openclaw 改成了 own/);
   const id = /已导出迁移包 ([0-9a-f]{16})/.exec(ex.out)[1];
   const b = outDir(r);
   assert.deepEqual(readdirSync(b).sort(), ['SHA256SUMS', 'clo.db', 'config.json', 'models.json', 'move.json']);

@@ -266,9 +266,9 @@ test('a required turn holds one worst call, its input at the cache-write rate, w
   assert.equal(ledger.holdMicros('reply_required'), 180000, 'the bot process keeps its own hold whatever the file says');
   eff.runtime = 'own';
   assert.equal(ledger.holdMicros('reply_required'), 180000, 'and the same with the runtime named');
-  assert.throws(() => createLedger({ store, getEffective: () => eff, getKey: () => null, runtime: 'other' }), /runtime must be/);
   store.close();
-  assert.equal(replyHoldMicros('reply_required', PRIMARY, 'own'), 210000);
-  assert.throws(() => replyHoldMicros('reply_required', { ...PRIMARY, price: null }, 'own'), /not locked/);
-  assert.throws(() => replyHoldMicros('other', PRIMARY, 'own'), /unknown kind/);
+  assert.equal(replyHoldMicros('reply_required', PRIMARY), 210000);
+  assert.throws(() => replyHoldMicros('reply_required', { ...PRIMARY, price: null }), /not locked/);
+  assert.throws(() => replyHoldMicros('other', PRIMARY), /unknown kind/);
+  assert.throws(() => replyHoldMicros('tool_round', PRIMARY), /unknown kind/, 'there are no tool rounds to hold for');
 });

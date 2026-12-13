@@ -1,2 +1,2 @@
-// expect: fetch as: q5-net-guard.mjs in: tools
+// expect: fetch as: qq-shape.mjs in: tools
 export const f = (u) => fetch(u);

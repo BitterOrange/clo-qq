@@ -1,5 +1,5 @@
 // The server release: what it ships and what it never does, the manifest, modes, a deterministic tarball, the import
-// walk that keeps OpenClaw out, and the built console refusing the host runtime. Built from a temp git copy of this
+// walk that keeps OpenClaw out, and the built console refusing a runtime it does not have. Built from a temp git copy of this
 // working tree; nothing is sent anywhere and no .env is read (the copy takes no ignored file). Linux only.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -67,9 +67,9 @@ after(() => {
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
-test('the release holds the own runtime, persona, policy and the templates, and not the host, tests or local files', { skip: LINUX_ONLY }, () => {
+test('the release holds the own runtime, persona, policy and the templates, and not tests, tools or local files', { skip: LINUX_ONLY }, () => {
   const files = walk(built.dir);
-  for (const f of ['src/cli/clo.mjs', 'src/cli/run.mjs', 'src/cli/service.mjs', 'src/cli/layout.mjs', 'src/cli/host-output-filter.mjs', 'src/bot/main.mjs', 'src/bot/services.mjs',
+  for (const f of ['src/cli/clo.mjs', 'src/cli/run.mjs', 'src/cli/service.mjs', 'src/cli/layout.mjs', 'src/bot/main.mjs', 'src/bot/services.mjs',
     'src/clo-plugin/lib/channels/qq/connection.js', 'src/clo-plugin/lib/channels/qq/exit.js', 'src/clo-plugin/lib/channels/qq/lease.js', 'src/clo-plugin/lib/channels/qq/startup.js',
     'persona/CONTENT-POLICY.md', 'persona/decision-prompt.zh.md', 'persona/search-notes.zh.md', 'policy/rules.json', 'policy/self-test-ok.zh.txt',
     'config.example.json', '.env.example', 'package.json', 'package-lock.json', 'versions.lock.json', 'LICENSE', 'README.md', 'bin/clo', SERVER_MARKER, MANIFEST_FILE]) {
@@ -91,11 +91,11 @@ test('the release holds the own runtime, persona, policy and the templates, and 
   assert.ok(!files.some((f) => f.endsWith('.log')), '*.log');
   assert.ok(!files.some((f) => f.startsWith('dist/')), 'dist/');
   assert.doesNotMatch(readFileSync(join(built.dir, SERVER_MARKER), 'utf8'), /planted/, 'the repository clo-server.json is not copied; the tool writes its own');
-  for (const dir of ['runtime-lock/', 'tests/', 'docs/', 'scripts/', 'src/tools/', 'server/', '.runtime/', 'captures/', '.private/', 'node_modules/', '.github/', '.claude/']) {
+  for (const dir of ['tests/', 'docs/', 'scripts/', 'src/tools/', 'server/', '.runtime/', 'captures/', '.private/', 'node_modules/', '.github/', '.claude/']) {
     assert.ok(!files.some((f) => f.startsWith(dir)), dir);
   }
-  assert.ok(existsSync(join(repo, 'runtime-lock')) && existsSync(join(repo, 'tests')) && existsSync(join(repo, 'docs')), 'control: the repository has them');
-  for (const f of ['CLAUDE.md', 'DECISIONS.md', 'src/clo-plugin/index.js', 'src/clo-plugin/openclaw.plugin.json', 'src/clo-plugin/lib/channels/qq/dispatch.js', 'src/clo-plugin/lib/channels/qq/hooks.js', 'src/clo-plugin/lib/channels/qq/services.js', 'src/clo-plugin/lib/channels/qq/tools.js']) {
+  assert.ok(existsSync(join(repo, 'tests')) && existsSync(join(repo, 'docs')) && existsSync(join(repo, 'src', 'tools')), 'control: the repository has them');
+  for (const f of ['CLAUDE.md', 'DECISIONS.md', 'src/tools/q5-probe.mjs', 'tests/tooling/package.json', 'scripts/setup.sh']) {
     assert.ok(existsSync(join(repo, f)), `control: ${f} exists`);
     assert.ok(!files.includes(f), `not shipped: ${f}`);
   }
@@ -384,9 +384,6 @@ test('the import walk follows every form of import, and fails on OpenClaw, a com
     assert.throws(() => importClosure(tree), /openclaw/);
     put('src/bot/main.mjs', 'const name = "x"; await import(name);\n');
     assert.throws(() => importClosure(tree), /动态 import/);
-    put('src/bot/main.mjs', "import '../clo-plugin/lib/channels/qq/services.js';\n");
-    put('src/clo-plugin/lib/channels/qq/services.js', 'export {};\n');
-    assert.throws(() => importClosure(tree), /services\.js/, 'the host side of the channel');
     put('src/bot/main.mjs', "import '../tools/helper.mjs';\n");
     put('src/tools/helper.mjs', 'export {};\n');
     assert.throws(() => importClosure(tree), /tools\/helper\.mjs/, 'a tool');
@@ -398,21 +395,24 @@ test('the import walk follows every form of import, and fails on OpenClaw, a com
   assert.deepEqual(specifiersOf("export { a, b } from './x.js';\nimport {\n  c,\n} from './y.js';"), ['./x.js', './y.js'], 'multi-line imports');
 });
 
-test("the real own runtime's walk: no OpenClaw import, and the host files stay outside it", () => {
+test("the real own runtime's walk: the channel and the core, no OpenClaw import, nothing outside the own runtime", () => {
   const c = importClosure(ROOT);
   assert.ok(c.files.includes('src/clo-plugin/lib/channels/qq/connection.js'), 'positive control: the walk reaches the channel');
-  assert.ok(c.files.includes('src/cli/host-output-filter.mjs'), 'reached through new URL');
-  assert.ok(!c.files.some((f) => /channels\/qq\/(dispatch|hooks|services|tools)\.js$|clo-plugin\/index\.js$/.test(f)));
+  assert.ok(c.files.includes('src/clo-plugin/lib/core/gate.js'), 'positive control: and the core');
+  assert.ok(!c.files.some((f) => f.startsWith('src/tools/') || f.startsWith('tests/')));
   assert.ok(c.externals.every((e) => e.startsWith('node:') || e === '@tencent-connect/qqbot-nodejs'), c.externals.join(','));
-  // services.js does import OpenClaw, so the walk would catch it if the own runtime reached it.
-  assert.match(readFileSync(join(ROOT, 'src', 'clo-plugin', 'lib', 'channels', 'qq', 'services.js'), 'utf8'), /import\(\s*['"]openclaw\//, 'positive control');
+  // No source file of the project names the OpenClaw package in an import. A tree that does fails the walk (the
+  // test above plants one: control).
+  const all = [...walk(join(ROOT, 'src'))].filter((f) => /\.m?js$/.test(f));
+  assert.ok(all.length > 40, 'positive control: the source tree was read');
+  for (const f of all) assert.doesNotMatch(readFileSync(join(ROOT, 'src', f), 'utf8'), /(?:from|import\()\s*['"]openclaw(?:\/|['"])/, f);
 });
 
 // Files the shipped code names by path rather than by import. Each one either ships or sits on a path the server
-// layout skips (doctor.mjs: claude_md_baseline, gitignore and the host lock; layout.mjs only asks whether scripts
+// layout skips (doctor.mjs: claude_md_baseline and gitignore; layout.mjs only asks whether scripts
 // exists). The skips themselves are tested in server-layout.test.mjs.
 const SKIPPED_IN_SERVER = new Set([
-  'src/cli/doctor.mjs:runtime-lock', 'src/cli/doctor.mjs:CLAUDE.md', 'src/cli/doctor.mjs:tests', 'src/cli/doctor.mjs:.gitignore', 'src/cli/layout.mjs:scripts',
+  'src/cli/doctor.mjs:CLAUDE.md', 'src/cli/doctor.mjs:tests', 'src/cli/doctor.mjs:.gitignore', 'src/cli/layout.mjs:scripts',
 ]);
 test('no shipped file reads a file the release lacks, outside the paths the server layout skips', { skip: LINUX_ONLY }, () => {
   const shipped = new Set(walk(built.dir));
@@ -451,7 +451,7 @@ test('the package lock holds the SDK and ws only, matching versions.lock.json', 
   assert.throws(() => checkPackageLock(lock, pkg, moved), /不一致/);
 });
 
-test('the built console runs in the server layout and refuses openclaw, with and without the marker', { timeout: 120000, skip: LINUX_ONLY }, () => {
+test('the built console runs in the server layout and refuses a config that names openclaw, with and without the marker', { timeout: 120000, skip: LINUX_ONLY }, () => {
   const rel = join(base, 'run-copy');
   cpSync(built.dir, rel, { recursive: true });
   // The SDK, as npm ci --omit=dev would put it there; only the console's imports need it here.
@@ -469,16 +469,16 @@ test('the built console runs in the server layout and refuses openclaw, with and
   writeFileSync(join(troot, 'config.json'), JSON.stringify({ ...cfg, runtime: 'own' }, null, 2));
   const own = doctor();
   assert.equal(own.layout, 'server');
-  assert.equal(check(own, 'server_runtime').ok, true, 'control: own passes');
+  assert.equal(check(own, 'config_valid').ok, true, 'control: own passes');
 
   writeFileSync(join(troot, 'config.json'), JSON.stringify({ ...cfg, runtime: 'openclaw' }, null, 2));
   const host = doctor();
   assert.equal(host.layout, 'server');
-  assert.equal(check(host, 'server_runtime').ok, false);
+  assert.equal(check(host, 'config_valid').ok, false);
   assert.equal(host.ok, false);
 
   rmSync(join(rel, SERVER_MARKER));
   const unmarked = doctor();
   assert.equal(unmarked.layout, 'server', 'no scripts/: still the server layout');
-  assert.equal(check(unmarked, 'server_runtime').ok, false);
+  assert.equal(check(unmarked, 'config_valid').ok, false);
 });

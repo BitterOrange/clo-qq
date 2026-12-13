@@ -40,7 +40,7 @@ function turnOf(over = {}) {
   const at = Date.now();
   return {
     turnId: 'turn-1', eventKey: 'ek-1', groupKey: 'gk-1', groupId: RAW_GROUP, messageId: RAW_MSG, senderId: RAW_SENDER,
-    senderLabel: 'U1', speakerLabel: null, cls: 'addressed', tier: 'at', required: true, authorizedCommand: null,
+    senderLabel: 'U1', speakerLabel: null, cls: 'addressed', tier: 'at', required: true,
     text: '可洛，今天怎么样？', history: [], inboundUrls: [], receivedAt: at, msgTs: at, deadlineAt: at + 285000,
     ...over,
   };
@@ -283,7 +283,7 @@ test('abort: only the gate signal ends the turn as aborted; the runner\'s own de
 test('refused before any request: commands, an expired window, a bad model id, an oversized input, no Key', async () => {
   const at = Date.now();
   const cases = [
-    ['command', turnOf({ cls: 'command', authorizedCommand: '/new' }), { started: true, hostError: false, aborted: false, usage: null }],
+    ['command', turnOf({ cls: 'command', text: '/new' }), { started: true, hostError: false, aborted: false, usage: null }],
     ['expired required', turnOf({ deadlineAt: at - 1 }), { started: false, reason: 'expired_before_dispatch' }],
     ['optional too close', turnOf({ required: false, cls: 'interject', deadlineAt: at + 10000 }), { started: false, reason: 'expired_before_dispatch' }],
     ['input bound', turnOf({ text: '长'.repeat(20000) }), { started: false, reason: 'input_bound' }],

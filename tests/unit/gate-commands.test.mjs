@@ -1,7 +1,7 @@
 // G4 and design section 5.4. Admin rights are checked by stable ID, separately from chat rights.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { commandRoute, forwardAck, listedCommand, parseCommand } from '../../src/clo-plugin/lib/core/commands.js';
+import { commandRoute, commandAck, listedCommand, parseCommand } from '../../src/clo-plugin/lib/core/commands.js';
 import { deferred, makeEffective, makeHarness, MEMBER, OWNER, USAGE } from '../fixtures/inbound.mjs';
 
 const cmd = (h, text, senderId = OWNER) => h.event({ text, senderId, isRealAt: true });
@@ -27,7 +27,7 @@ test('parseCommand: prefix after normalize, names, args, standalone', () => {
 test('commandRoute: only the listed shapes do anything', () => {
   const route = (t) => commandRoute(parseCommand(t));
   for (const t of ['/status', '/clo status', '/clo pause', '/clo pause all', '/clo resume', '/clo resume all', '/clo resume interject', '/CLO PAUSE']) assert.equal(route(t), 'local', t);
-  for (const t of ['/new', '/reset', '/stop']) assert.equal(route(t), 'forward', t);
+  for (const t of ['/new', '/reset', '/stop']) assert.equal(route(t), 'gate', t);
   for (const t of ['/new x', '/reset x', '/stop x', '/status x', '/clo', '/clo model set x', '/clo status x', '/clo pause foo', '/clo pause all x', '/clo resume foo', '/model', '/think', '/help']) assert.equal(route(t), 'unknown', t);
 });
 
@@ -54,7 +54,7 @@ test('a non-owner running a listed command is ignored: no effect, no reply, not 
     assert.equal(h.row(e).cls, 'at', t);
     assert.equal(h.dispatched.length, n + 1, t);
     assert.equal(h.dispatched.at(-1).text, t);
-    assert.equal(h.dispatched.at(-1).authorizedCommand, null, t);
+    assert.notEqual(h.dispatched.at(-1).cls, 'command', t);
   }
   assert.equal(h.exit.acks.length, 0);
   await h.close();
@@ -64,7 +64,7 @@ test('a non-owner can still chat', async () => {
   const h = makeHarness();
   await h.sendAndFlush(h.at({ senderId: MEMBER }));
   assert.equal(h.dispatched.length, 1);
-  assert.equal(h.dispatched[0].authorizedCommand, null);
+  assert.notEqual(h.dispatched[0].cls, 'command');
   await h.close();
 });
 
@@ -87,8 +87,8 @@ test('owner /status and /clo status: fixed one line, local only, no figures', as
 test('every fixed ack passes the content rules', () => {
   const h = makeHarness();
   for (const c of ['/new', '/reset', '/stop']) {
-    assert.ok(forwardAck(c));
-    assert.equal(h.policy.check(forwardAck(c)).hit, false);
+    assert.ok(commandAck(c));
+    assert.equal(h.policy.check(commandAck(c)).hit, false);
   }
   return h.close();
 });
@@ -143,7 +143,7 @@ test('an owner\'s slash text that is not a listed command is ordinary text: no e
     assert.equal(h.state(last), 'completed:sent', t);
     assert.equal(h.dispatched.length, n + 1, t);
     assert.equal(h.dispatched.at(-1).text, t);
-    assert.equal(h.dispatched.at(-1).authorizedCommand, null, t);
+    assert.notEqual(h.dispatched.at(-1).cls, 'command', t);
   }
   assert.equal(h.exit.acks.length, 0);
   assert.equal(h.exit.finished.every((f) => f.aborted === false), true, 'nothing was stopped');
@@ -251,7 +251,7 @@ test('mid-text commands and bare stop words are plain text, from anyone', async 
       await h.sendAndFlush(h.at({ text, senderId }));
       const t = h.dispatched.at(-1);
       assert.equal(t.cls, 'at', text);
-      assert.equal(t.authorizedCommand, null, text);
+      assert.notEqual(t.cls, 'command', text);
     }
   }
   assert.equal(h.exit.finished.every((f) => f.aborted === false), true);
@@ -288,7 +288,7 @@ test('slash text whose first word is not shaped like a command is plain text, fr
       assert.equal(h.dispatched.length, n + 1, text);
       const t = h.dispatched.at(-1);
       assert.equal(t.cls, 'at', text);
-      assert.equal(t.authorizedCommand, null, text);
+      assert.notEqual(t.cls, 'command', text);
       assert.equal(t.text, text);
       assert.equal(h.row(e).cls, 'at', text);
     }
@@ -305,7 +305,7 @@ test('a first word shaped like a command but not listed is plain text too, from 
       const e = await h.sendAndFlush(cmd(h, text, senderId));
       assert.equal(h.dispatched.length, n + 1, text);
       assert.equal(h.dispatched.at(-1).cls, 'at', text);
-      assert.equal(h.dispatched.at(-1).authorizedCommand, null, text);
+      assert.notEqual(h.dispatched.at(-1).cls, 'command', text);
       assert.equal(h.dispatched.at(-1).text, text);
       assert.equal(h.row(e).cls, 'at', text);
     }
@@ -343,7 +343,7 @@ test('danger words after a slash word are never a command, whoever says them and
       const n = h.dispatched.length;
       await h.sendAndFlush(h.at({ text, senderId }));
       assert.equal(h.dispatched.length, n + 1, text);
-      assert.equal(h.dispatched.at(-1).authorizedCommand, null, text);
+      assert.notEqual(h.dispatched.at(-1).cls, 'command', text);
       assert.equal(h.dispatched.at(-1).cls, 'at', text);
     }
   }
@@ -359,7 +359,7 @@ test('positive control: the same words of danger with no slash, and the owner\'s
   const stop = await h.send(cmd(h, '/stop'));
   await h.gate.idle();
   assert.equal(h.state(stop), 'completed:cmd_owner');
-  assert.equal(h.exit.acks.at(-1).ackText, forwardAck('/stop'));
+  assert.equal(h.exit.acks.at(-1).ackText, commandAck('/stop'));
   assert.equal(h.dispatched.length, 1, 'the command itself is no model turn');
   await h.close();
 });

@@ -99,7 +99,7 @@ const ANTHROPIC_CFG = {
 };
 const ANTHROPIC_EFF = { runtime: 'own', apiProvider: { name: 'direct', kind: 'anthropic', baseUrl: 'https://api.anthropic.com' } };
 
-test('provider readers: a block selects Anthropic with the runtime named own or left out; openclaw stays on OpenRouter', () => {
+test('provider readers: a block selects Anthropic with the runtime named own or left out', () => {
   const own = providerOfConfig(ANTHROPIC_CFG);
   assert.equal(own.kind, 'anthropic');
   assert.equal(own.name, 'direct');
@@ -111,13 +111,6 @@ test('provider readers: a block selects Anthropic with the runtime named own or 
   assert.equal(providerOfEffective(ANTHROPIC_EFF).kind, 'anthropic');
   assert.equal(providerOfConfig({ ...ANTHROPIC_CFG, runtime: undefined }).kind, 'anthropic', 'no runtime named means own');
   assert.equal(providerOfEffective({ ...ANTHROPIC_EFF, runtime: undefined }).kind, 'anthropic', 'no runtime named means own');
-  for (const runtime of ['openclaw']) {
-    const p = providerOfConfig({ ...ANTHROPIC_CFG, runtime });
-    assert.equal(p.kind, 'openrouter', String(runtime));
-    assert.equal(p.implicit, true);
-    assert.equal(providerOfEffective({ ...ANTHROPIC_EFF, runtime }).kind, 'openrouter', `${runtime}: effective`);
-    assert.equal(providerOfConfig({ ...ANTHROPIC_CFG, runtime, apiProvider: { name: 'x', kind: 'anthropic' } }).kind, 'openrouter');
-  }
 });
 
 test('providerOfEffective reads apiProvider', () => {

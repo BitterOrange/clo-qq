@@ -159,7 +159,7 @@ test('before publishing: the offline tests on a tag, the build from a clean comm
   const build = jobText(WORKFLOW, 'build');
   assert.deepEqual(stepNames(build), ['Read and check the tag', 'Install the private Node and the locked packages', 'Run the offline tests (tag only)', 'Build the release assets', 'Smoke test in a Debian 12 container']);
   assert.match(build, /- name: Run the offline tests \(tag only\)\n {8}if: steps\.tag\.outputs\.version != ''\n {8}run: \|\n {10}set -u\n {10}\.runtime\/node\/bin\/node tests\/run-files\.mjs tests\/e2e-own tests\/seam tests\/unit\n {10}\.runtime\/node\/bin\/node tests\/run-files\.mjs --provider anthropic tests\/e2e-own\n/);
-  assert.ok(build.includes('bash scripts/setup.sh --runtime'));
+  assert.ok(build.includes('bash scripts/setup.sh --tests'));
   // With a version the release tool refuses a dirty tree (release-server.test.mjs), so the tag build is a commit.
   assert.ok(build.includes('bash scripts/release-server.sh --out "$RUNNER_TEMP/assets" --assets "$REPO" --version "$VERSION"'));
   assert.ok(build.includes(`sha256sum -c ${ASSET_TARBALL}.sha256`));

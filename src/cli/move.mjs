@@ -480,7 +480,6 @@ async function cmdExport(ctx, flags, deps, hooks) {
 
     ctx.out(`已导出迁移包 ${bundleId} 到 ${out}。`);
     ctx.out('包里有：clo.db（账本、去重、计数、锁存、声明的指纹）、config.json（含真实 ID，模式 dry-run，运行时 own）、models.json（模型和搜索价格的锁定记录）。');
-    if (runtimeOf(cfg) !== 'own') ctx.out('运行时从 openclaw 改成了 own（服务器版只有 own）。');
     if (carried !== null) ctx.out(`clo.db 里锁存着关闭码 ${carried}。到了服务器也不会连接：先处理完平台那边的事，再在服务器上 clo ack terminal。`);
     ctx.out('包里没有 .env。到服务器上照这里的键名自己填写；Key 和这里相同时，hard-cap 和 search-cap 的声明还对得上，换了 Key 就要在 dry-run 下重新声明。');
     ctx.out('导入时会清除每个群的“已告知”、D3 记录和机器人身份确认：换了运行的机器，这三样要你本人在服务器上重新做。');

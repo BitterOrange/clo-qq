@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { makeContext } from '../../src/cli/common.mjs';
-import { botEntry, ensureGatewayEnvClean, ensureOwnEnvClean, forbiddenOwnArgs, gatewayEnv, GATEWAY_NODE_FLAGS, modelKeyNames, ownArgs, ownEnv, processInfo, readPidRecord, scopeWarning, startLockFile } from '../../src/cli/lifecycle.mjs';
+import { BOT_NODE_FLAGS, botEntry, digestOf, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, ownArgs, ownEnv, processInfo, readPidRecord, scopeWarning, startLockFile } from '../../src/cli/lifecycle.mjs';
 import { CONSUMER_LEASE_KEY, STOP_REQUEST_KEY } from '../../src/clo-plugin/lib/channels/qq/lease.js';
 import { endRecordedTree } from '../../src/cli/platform.mjs';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
@@ -44,19 +44,6 @@ import { join } from 'node:path';
 writeFileSync(join(process.env.CLO_TEST_ROOT, 'fake-bot.json'), JSON.stringify({ pid: process.pid, cwd: process.cwd(), args: process.argv.slice(2), execArgv: process.execArgv, execPath: process.execPath, env: process.env }));
 setInterval(() => {}, 1000);
 `;
-// Stands in for the Gateway, for the cross-runtime refusals: answers plugins inspect, otherwise stays up.
-const FAKE_HOST = `
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-const args = process.argv.slice(2);
-if (args[0] === 'plugins') {
-  console.log(JSON.stringify({ plugin: { status: 'loaded' }, typedHooks: [{ name: 'before_agent_run' }, { name: 'before_prompt_build' }, { name: 'before_tool_call' }], policy: { allowConversationAccess: true } }));
-  process.exit(0);
-}
-writeFileSync(join(process.env.CLO_TEST_ROOT, 'fake-gateway.json'), JSON.stringify({ pid: process.pid, args }));
-setInterval(() => {}, 1000);
-`;
-
 async function freePort() {
   return new Promise((res) => {
     const s = createServer();
@@ -70,22 +57,28 @@ async function freePort() {
 const pidFileOf = (root) => join(root, '.runtime', 'pids', 'gateway.json');
 const openclawJsonOf = (root) => join(root, '.runtime', 'state', 'openclaw.json');
 const setRuntime = (root, runtime) => writeFileSync(join(root, 'config.json'), JSON.stringify({ ...configOf(root), runtime }, null, 2));
+// What a build that still ran the OpenClaw Gateway left behind: a PID record with no runtime field, for a live process.
+function recordOldGateway(root, pid) {
+  const info = processInfo(pid);
+  mkdirSync(dirname(pidFileOf(root)), { recursive: true });
+  const record = { pid, startTime: info.startTime, commandDigest: digestOf(info.commandLine) };
+  writeFileSync(pidFileOf(root), JSON.stringify(record));
+  return record;
+}
 
-async function stack(label, { runtime = 'own' } = {}) {
+async function stack(label) {
   const r = makeRoot(label, enabledConfig());
   roots.push(r);
   const botDir = join(r.root, 'bot');
   mkdirSync(botDir, { recursive: true });
   writeFileSync(join(botDir, 'main.mjs'), FAKE_BOT);
-  writeFileSync(join(r.root, 'fake-host.mjs'), FAKE_HOST);
   const cfg = configOf(r.root);
   cfg.gatewayPort = await freePort();
-  cfg.runtime = runtime;
+  cfg.runtime = 'own';
   writeFileSync(join(r.root, 'config.json'), JSON.stringify(cfg, null, 2));
   const env = {
     CLO_TEST_NODE_IMPORT: NET_GUARD,
     CLO_TEST_BOT_ENTRY: join(botDir, 'main.mjs'),
-    CLO_TEST_GATEWAY_ENTRY: join(r.root, 'fake-host.mjs'),
     CLO_NET_GUARD_LOG: join(r.root, 'net-guard.jsonl'),
     // A hostile parent: none of these may reach the child.
     HTTP_PROXY: 'http://127.0.0.1:1',
@@ -116,36 +109,31 @@ function bystander() {
   return child;
 }
 
-test('the bot env is the Gateway allowlist without the host settings, plus the effective path', () => {
+test('the bot env is an allowlist: the secrets from .env under their child names, the effective path, no host setting', () => {
   const r = makeRoot('ownenv', null);
   roots.push(r);
   const ctx = makeContext({ env: testEnv(r.root, { CLO_TEST_CRASH_AT: 'x', CLO_NET_GUARD_LOG: 'g' }), stdout: { write() {} }, stderr: { write() {} } });
-  const parent = { ...ctx.env, HTTP_PROXY: 'x', NODE_OPTIONS: '--require=x', OPENROUTER_API_KEY: 'PARENT', CLO_CHAT_API_KEY: 'PARENT', CLO_SEARCH_API_KEY: 'PARENT', CLO_QQ_APP_SECRET: 'PARENT', PERPLEXITY_API_KEY: 'x', OPENCLAW_HOME: 'x', USERNAME: 'someone' };
+  const parent = { ...ctx.env, HTTP_PROXY: 'x', NODE_OPTIONS: '--require=x', OPENROUTER_API_KEY: 'PARENT', CLO_CHAT_API_KEY: 'PARENT', CLO_SEARCH_API_KEY: 'PARENT', CLO_QQ_APP_SECRET: 'PARENT', PERPLEXITY_API_KEY: 'x', OPENCLAW_HOME: 'x', OPENCLAW_GATEWAY_TOKEN: 'x', USERNAME: 'someone' };
   const secrets = { CLO_CHAT_API_KEY: 'FROMFILE', CLO_QQ_APP_ID: 'APP', CLO_QQ_APP_SECRET: 'SECRET' };
-  const host = gatewayEnv(ctx.paths, parent, { secrets, token: 'T' });
   const own = ownEnv(ctx.paths, parent, { secrets });
-  assert.ok(Object.keys(host).some((k) => k.startsWith('OPENCLAW_')), 'positive control: the Gateway env has host settings');
-  assert.equal(host.OPENCLAW_GATEWAY_TOKEN, 'T', 'positive control: and the token');
   assert.deepEqual(Object.keys(own).filter((k) => k.startsWith('OPENCLAW_')), [], 'no host setting and no token');
-  assert.equal(own.OPENROUTER_API_KEY, 'FROMFILE', 'the key keeps the name the Gateway gets');
+  assert.equal(own.OPENROUTER_API_KEY, 'FROMFILE', 'the chat Key under its child name');
   assert.equal(own.CLO_QQ_APP_ID, 'APP');
   assert.equal(own.CLO_QQ_APP_SECRET, 'SECRET');
   assert.equal(own.CLO_EFFECTIVE_PATH, ctx.paths.effectiveJson);
   for (const k of ['CLO_TEST_ROOT', 'CLO_TEST_CRASH_AT', 'CLO_NET_GUARD_LOG']) assert.equal(own[k], parent[k], k);
   for (const k of ['HTTP_PROXY', 'NODE_OPTIONS', 'CLO_CHAT_API_KEY', 'CLO_SEARCH_API_KEY', 'PERPLEXITY_API_KEY', 'USERNAME']) assert.equal(own[k], undefined, k);
-  // Everything else is exactly what the Gateway gets.
-  const { OPENROUTER_API_KEY: _a, CLO_EFFECTIVE_PATH: _b, ...rest } = own;
-  const hostRest = Object.fromEntries(Object.entries(host).filter(([k]) => !k.startsWith('OPENCLAW_') && k !== 'OPENROUTER_API_KEY'));
-  assert.deepEqual(rest, hostRest);
+  assert.ok(!Object.values(own).includes('PARENT'), 'no value of the parent');
+  assert.deepEqual(ensureOwnEnvClean(own), []);
   assert.equal(ownEnv(ctx.paths, parent).OPENROUTER_API_KEY, undefined, 'nothing from the parent stands in for the file');
 });
 
-test('the bot args: the Gateway node flags, the net guard in test mode, the entry, and nothing that listens', () => {
+test('the bot args: the node flags, the net guard in test mode, the entry, and nothing that listens', () => {
   const r = makeRoot('ownargs', null);
   roots.push(r);
   const ctx = makeContext({ env: testEnv(r.root), stdout: { write() {} }, stderr: { write() {} } });
   const real = ownArgs(ctx.paths, {});
-  assert.deepEqual(real, [...GATEWAY_NODE_FLAGS, botEntry(ctx.paths)]);
+  assert.deepEqual(real, [...BOT_NODE_FLAGS, botEntry(ctx.paths)]);
   assert.match(botEntry(ctx.paths), /[\\/]src[\\/]bot[\\/]main\.mjs$/);
   const guarded = ownArgs(ctx.paths, { ...ctx.env, CLO_TEST_NODE_IMPORT: NET_GUARD, CLO_TEST_BOT_ENTRY: join(r.root, 'x.mjs') });
   assert.ok(guarded.some((a) => /net-guard\.mjs$/.test(a)), 'test mode loads the net guard');
@@ -155,26 +143,34 @@ test('the bot args: the Gateway node flags, the net guard in test mode, the entr
   assert.deepEqual(forbiddenOwnArgs(['--inspect=0', '--use-env-proxy', '--port', '--max-semi-space-size=8']), ['--inspect=0', '--use-env-proxy', '--port'], 'positive control: the check finds them');
 });
 
-test('apply under own writes effective.json and the system prompt, and no host file; openclaw still writes them', async () => {
+test('apply writes effective.json and the system prompt, and no host file; a config that names openclaw is refused and nothing is rewritten', async () => {
   const s = await stack('apply');
   assert.equal((await s.run(['apply'])).code, 0);
   assert.equal(effectiveOf(s.root).runtime, 'own');
   assert.ok(readFileSync(join(s.root, '.runtime', 'clo', 'system-prompt.md'), 'utf8').includes('<!-- clo-policy:1 -->'));
   assert.equal(existsSync(openclawJsonOf(s.root)), false, 'no openclaw.json');
-  assert.equal(existsSync(join(s.root, '.runtime', 'workspace', 'AGENTS.md')), false, 'no host workspace file');
+  assert.equal(existsSync(join(s.root, '.runtime', 'workspace')), false, 'no host workspace');
 
+  // What an older build left under .runtime is not touched (R4): apply neither reads nor removes it.
+  mkdirSync(dirname(openclawJsonOf(s.root)), { recursive: true });
+  writeFileSync(openclawJsonOf(s.root), '{"left":"over"}');
+  const before = readFileSync(join(s.root, '.runtime', 'clo', 'effective.json'), 'utf8');
   setRuntime(s.root, 'openclaw');
   const back = await s.run(['apply']);
-  assert.equal(back.code, 0, back.err);
-  assert.equal(effectiveOf(s.root).runtime, 'openclaw');
-  assert.equal(existsSync(openclawJsonOf(s.root)), true, 'positive control: the host runtime renders its config');
-  assert.equal(existsSync(join(s.root, '.runtime', 'workspace', 'AGENTS.md')), true);
+  assert.equal(back.code, 1);
+  assert.match(back.err, /配置无效：\n\s+runtime: /);
+  assert.equal(readFileSync(join(s.root, '.runtime', 'clo', 'effective.json'), 'utf8'), before, 'effective.json is untouched');
+  const started = await s.run(['start']);
+  assert.equal(started.code, 1, 'and nothing starts on it');
+  assert.equal(existsSync(join(s.root, 'fake-bot.json')), false);
 
-  const before = readFileSync(openclawJsonOf(s.root), 'utf8');
-  setRuntime(s.root, 'own');
+  // No runtime field at all is own.
+  const { runtime: _named, ...unnamed } = configOf(s.root);
+  writeFileSync(join(s.root, 'config.json'), JSON.stringify(unnamed, null, 2));
   const own = await s.run(['apply']);
-  assert.match(own.out, /不生成 openclaw\.json/);
-  assert.equal(readFileSync(openclawJsonOf(s.root), 'utf8'), before, 'a switch to own leaves the host file as it was');
+  assert.equal(own.code, 0, own.err);
+  assert.equal(effectiveOf(s.root).runtime, 'own');
+  assert.equal(readFileSync(openclawJsonOf(s.root), 'utf8'), '{"left":"over"}', 'the leftover host file is as it was');
 });
 
 test('search: start gives the bot the search Key as CLO_SEARCH_KEY only while search is on', { timeout: 120000 }, async () => {
@@ -346,61 +342,53 @@ test('scope warning: start and status print it in a desktop app scope, not in ou
   assert.equal((await inOwn(['stop'])).code, 0);
 });
 
-test('one consumer: a recorded Gateway blocks an own start, and a recorded bot blocks a Gateway start', { timeout: 180000 }, async () => {
-  const s = await stack('cross', { runtime: 'openclaw' });
-  const gw = await s.run(['start']);
-  assert.equal(gw.code, 0, `${gw.out}${gw.err}`);
-  const gwRec = readJson(pidFileOf(s.root));
-  assert.equal(gwRec.runtime, 'openclaw', 'positive control: the Gateway is recorded');
+test('one consumer: a Gateway an older build recorded (no runtime field) blocks start and every apply; clo stop ends it; then the bot starts, and blocks a second start', { timeout: 180000 }, async () => {
+  const s = await stack('cross');
+  assert.equal((await s.run(['apply'])).code, 0, 'control: with nothing recorded, apply goes through');
+  const old = bystander();
+  await until(() => alive(old.pid), 'the stand-in Gateway');
+  const gwRec = recordOldGateway(s.root, old.pid);
+  assert.equal(gwRec.runtime, undefined, 'the record is the old shape');
 
-  setRuntime(s.root, 'own');
   const blocked = await s.run(['start']);
   assert.equal(blocked.code, 1);
   assert.match(blocked.err, /Gateway（openclaw 运行时，进程 \d+）还在运行/);
   assert.match(blocked.err, /只能有一个消费者/);
   assert.equal(existsSync(join(s.root, 'fake-bot.json')), false, 'no bot was spawned');
   assert.deepEqual(readJson(pidFileOf(s.root)), gwRec, 'the record is unchanged');
-  assert.equal(alive(gwRec.pid), true, 'the Gateway is left running');
+  assert.equal(alive(old.pid), true, 'the Gateway is left running');
   const st = (await s.run(['status'])).out;
   assert.match(st, /记录的进程是 openclaw/);
-  // The running Gateway reads effective.json for each event, so the switch must not reach it.
+  // A running Gateway reads effective.json for each event, so no write may reach it.
   const effBefore = readFileSync(join(s.root, '.runtime', 'clo', 'effective.json'), 'utf8');
   const applyBlocked = await s.run(['apply']);
   assert.equal(applyBlocked.code, 1);
-  assert.match(applyBlocked.err, /不能在它运行时把运行时换成 own/);
+  assert.match(applyBlocked.err, /Gateway（openclaw 运行时，进程 \d+）还在运行/);
   assert.equal(readFileSync(join(s.root, '.runtime', 'clo', 'effective.json'), 'utf8'), effBefore, 'effective.json is untouched');
-  assert.equal(effectiveOf(s.root).runtime, 'openclaw');
   const cfgBefore = readFileSync(join(s.root, 'config.json'), 'utf8');
   const groupBlocked = await s.run(['group', 'set', '测试群', '--interject', 'on']);
   assert.equal(groupBlocked.code, 1, 'every apply path is guarded, not only clo apply');
   assert.equal(readFileSync(join(s.root, 'config.json'), 'utf8'), cfgBefore, 'refused before config.json was written');
-  assert.equal(effectiveOf(s.root).runtime, 'openclaw');
 
-  // stop ends whichever runtime is recorded, then the other one starts.
-  assert.equal((await s.run(['stop'])).code, 0);
-  assert.equal(alive(gwRec.pid), false);
+  // clo stop ends the recorded process, whatever wrote the record; then the bot starts.
+  const stopped = await s.run(['stop']);
+  assert.equal(stopped.code, 0, stopped.err);
+  assert.match(stopped.out, /已停止 Gateway/);
+  await until(() => !alive(old.pid), 'the stand-in Gateway to end');
   const own = await s.run(['start']);
   assert.equal(own.code, 0, `${own.out}${own.err}`);
   const botRec = readJson(pidFileOf(s.root));
   assert.equal(botRec.runtime, 'own');
+  assert.doesNotMatch((await s.run(['status'])).out, /记录的进程是 openclaw/);
 
-  setRuntime(s.root, 'openclaw');
-  const applied = await s.run(['apply']);
-  assert.equal(applied.code, 1);
-  assert.match(applied.err, /可洛进程（own 运行时，进程 \d+）还在运行，不能在它运行时把运行时换成 openclaw/);
-  assert.equal(effectiveOf(s.root).runtime, 'own');
-  assert.equal((await s.run(['mode', 'dry-run'])).code, 1, 'mode dry-run still stops replies first, then reports the refusal');
-  assert.equal(effectiveOf(s.root).mode, 'dry-run');
-  assert.equal(effectiveOf(s.root).runtime, 'own');
   const blocked2 = await s.run(['start']);
   assert.equal(blocked2.code, 1);
-  assert.match(blocked2.err, /可洛进程（own 运行时，进程 \d+）还在运行/);
+  assert.match(blocked2.err, /可洛进程 已在运行（进程 \d+）/);
   assert.equal(readJson(pidFileOf(s.root)).pid, botRec.pid);
   assert.equal(alive(botRec.pid), true);
-  assert.equal((await s.run(['stop'])).code, 0);
-  // Positive control: with nothing running, the switch applies.
+  // Under the bot's own record an apply goes through: the guard is for the old Gateway only.
   assert.equal((await s.run(['apply'])).code, 0);
-  assert.equal(effectiveOf(s.root).runtime, 'openclaw');
+  assert.equal((await s.run(['stop'])).code, 0);
 });
 
 test('an own start is refused while another clo start holds the shared lock', { timeout: 60000 }, async () => {
@@ -453,8 +441,8 @@ test('a bot that dies at once is reported under its own name, and leaves no PID 
   assert.equal(existsSync(pidFileOf(s.root)), false);
 });
 
-test('one consumer: an untracked bot (fresh lease, live PID, no record) blocks a Gateway start; clo stop asks it to stop; once its lease is gone the Gateway starts (control)', { timeout: 120000 }, async () => {
-  const s = await stack('untracked', { runtime: 'openclaw' });
+test('one consumer: an untracked bot (fresh lease, live PID, no record) blocks a start; clo stop asks it to stop; once its lease is gone the bot starts (control)', { timeout: 120000 }, async () => {
+  const s = await stack('untracked');
   const orphan = bystander();
   await until(() => alive(orphan.pid), 'the stand-in bot');
   mkdirSync(dirname(dbOf(s.root)), { recursive: true });
@@ -464,7 +452,7 @@ test('one consumer: an untracked bot (fresh lease, live PID, no record) blocks a
   assert.equal(blocked.code, 1);
   assert.match(blocked.err, new RegExp(`可洛进程（进程 ${orphan.pid}）还连着这个 AppID，PID 文件里没有它`));
   assert.match(blocked.err, /只能有一个消费者/);
-  assert.equal(existsSync(join(s.root, 'fake-gateway.json')), false, 'no Gateway was spawned');
+  assert.equal(existsSync(join(s.root, 'fake-bot.json')), false, 'no bot was spawned');
   assert.equal(existsSync(pidFileOf(s.root)), false);
 
   const stopped = await s.run(['stop']);
@@ -475,12 +463,12 @@ test('one consumer: an untracked bot (fresh lease, live PID, no record) blocks a
 
   // The bot's own stop drops its lease. Then the same start goes through.
   withDb(s.root, (store) => store.delControl(CONSUMER_LEASE_KEY));
-  const gw = await s.run(['start']);
-  assert.equal(gw.code, 0, `${gw.out}${gw.err}`);
-  await until(() => existsSync(join(s.root, 'fake-gateway.json')), 'the Gateway to start');
+  const up = await s.run(['start']);
+  assert.equal(up.code, 0, `${up.out}${up.err}`);
+  await fakeBot(s.root);
   const plain = await s.run(['stop']);
   assert.equal(plain.code, 0, plain.err);
-  assert.match(plain.out, /已停止 Gateway/);
+  assert.match(plain.out, /已停止 可洛进程/);
 });
 
 test('clo stop drops the consumer lease of the bot it stopped, and leaves a lease naming another live process alone (control)', { timeout: 120000 }, async () => {
@@ -537,13 +525,7 @@ test('ownEnv by kind: anthropic gets CLO_PROVIDER_API_KEY and no OpenRouter Key;
   assert.deepEqual(ownEnv(ctx.paths, parent, { secrets }), or, 'the default kind is openrouter, as before');
   assert.deepEqual(modelKeyNames(ownEnv(ctx.paths, parent, { secrets, kind: 'nobody' })), [], 'an unknown kind gets no Key');
   assert.deepEqual(modelKeyNames(ownEnv(ctx.paths, parent, { secrets: { CLO_CHAT_API_KEY: FAKE_KEY }, kind: 'anthropic' })), [], 'nothing stands in for a missing Anthropic Key');
-  // The Gateway: even handed the Anthropic Key as a secret, it gets no Anthropic name.
-  const host = gatewayEnv(ctx.paths, parent, { secrets, token: 'T' });
-  assert.equal(host.OPENROUTER_API_KEY, FAKE_KEY, 'positive control: the Gateway still gets its Key');
-  for (const k of Object.keys(ANTHROPIC_PARENT)) assert.equal(host[k], undefined, k);
-  assert.ok(!Object.values(host).includes(FAKE_ANTHROPIC_KEY), 'the Anthropic Key value is nowhere in the Gateway env');
-  assert.deepEqual(ensureGatewayEnvClean({ CLO_PROVIDER_API_KEY: 'x', OPENROUTER_API_KEY: 'x' }), ['CLO_PROVIDER_API_KEY'], 'the Gateway may not hold the bot-only name');
-  assert.deepEqual(ensureOwnEnvClean({ CLO_PROVIDER_API_KEY: 'x', OPENROUTER_API_KEY: 'x' }), [], 'the bot may');
+  assert.deepEqual(ensureOwnEnvClean({ CLO_PROVIDER_API_KEY: 'x', OPENROUTER_API_KEY: 'x' }), [], 'the child names are allowed');
   assert.deepEqual(ensureOwnEnvClean(ANTHROPIC_PARENT).sort(), ['ANTHROPIC_API_KEY', 'CLO_ANTHROPIC_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY'], 'no child may hold the .env names or the SDK name');
 });
 

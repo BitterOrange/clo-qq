@@ -59,11 +59,11 @@ function fakeRepo(label, { sha } = {}) {
   bases.push(base);
   const repo = join(base, 'my repo (copy)');
   const state = join(base, 'state root');
-  for (const d of ['scripts', 'runtime-lock', join(state, '.runtime'), join(base, 'pack', NAME, 'bin')]) mkdirSync(join(d.startsWith(base) ? '' : repo, d), { recursive: true });
+  for (const d of ['scripts', join('tests', 'tooling'), join(state, '.runtime'), join(base, 'pack', NAME, 'bin')]) mkdirSync(join(d.startsWith(base) ? '' : repo, d), { recursive: true });
   for (const f of ['_env.sh', 'setup.sh']) cpSync(join(ROOT, 'scripts', f), join(repo, 'scripts', f));
   for (const f of ['.env.example', 'config.example.json']) cpSync(join(ROOT, f), join(repo, f));
   cpSync(join(ROOT, 'package-lock.json'), join(repo, 'package-lock.json'));
-  for (const f of ['package.json', 'package-lock.json']) cpSync(join(ROOT, 'runtime-lock', f), join(repo, 'runtime-lock', f));
+  for (const f of ['package.json', 'package-lock.json']) cpSync(join(ROOT, 'tests', 'tooling', f), join(repo, 'tests', 'tooling', f));
   const node = join(base, 'pack', NAME, 'bin', 'node');
   writeFileSync(node, '#!/bin/bash\ncase "$1" in\n  --version) echo v24.22.2 ;;\n  -e) exec "$FAKE_REAL_NODE" "$@" ;;\n  *) printf \'%s\\n\' "$*" >> "$FAKE_NODE_LOG" ;;\nesac\n');
   chmodSync(node, 0o755);
@@ -104,7 +104,7 @@ test('setup.sh removes a tarball whose checksum differs and installs nothing; on
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /Private Node: v24\.22\.2/);
   assert.match(ok.stdout, /QQ SDK: locked version and integrity verified/);
-  assert.doesNotMatch(ok.stdout, /OpenClaw/, 'the host packages only with --runtime');
+  assert.doesNotMatch(ok.stdout, /Test tooling/, 'the test packages only with --tests');
   assert.ok(existsSync(installedNode(good)));
   assert.equal(existsSync(parked(good)), false, 'the tarball is removed after extraction');
   const calls = good.npmCalls();
@@ -113,35 +113,44 @@ test('setup.sh removes a tarball whose checksum differs and installs nothing; on
   assert.ok(calls[0].startsWith(join(good.repo, '.runtime', 'node', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')), 'the private npm');
 });
 
-test('setup.sh is repeatable, and --runtime installs the host packages from runtime-lock', { timeout: 120000, skip: LINUX_ONLY }, () => {
+test('setup.sh is repeatable, and --tests installs the test tooling from its lockfile', { timeout: 120000, skip: LINUX_ONLY }, () => {
   const r = fakeRepo('again');
   r.placeTarball();
   assert.equal(r.run().status, 0);
   // Second run: no tarball, no curl. A Node that already reports the version is kept, so nothing is fetched.
-  const again = r.run(['--runtime']);
+  const again = r.run(['--tests']);
   assert.equal(again.status, 0, again.stdout + again.stderr);
   assert.doesNotMatch(again.stdout, /Downloading/);
-  assert.match(again.stdout, /OpenClaw and search plugin: locked versions and integrity verified/);
+  assert.match(again.stdout, /Test tooling: installed from its lockfile/);
   const calls = r.npmCalls();
   assert.equal(calls.length, 3);
-  assert.match(calls[2], /npm-cli\.js ci --no-audit --no-fund$/);
-  assert.deepEqual(readFileSync(join(r.repo, '.runtime', 'pkg', 'package-lock.json')), readFileSync(join(ROOT, 'runtime-lock', 'package-lock.json')));
-  const unknown = r.run(['--runtme']);
-  assert.equal(unknown.status, 2);
-  assert.match(unknown.stderr, /Unknown argument: --runtme/);
+  assert.match(calls[2], /npm-cli\.js ci --ignore-scripts --no-audit --no-fund$/);
+  // No host folder is made, and the flag of the removed host install is not known any more.
+  assert.equal(existsSync(join(r.repo, '.runtime', 'pkg')), false);
+  assert.equal(existsSync(join(r.state, '.runtime', 'pkg')), false);
+  for (const flag of ['--runtime', '--tets']) {
+    const unknown = r.run([flag]);
+    assert.equal(unknown.status, 2);
+    assert.match(unknown.stderr, new RegExp(`Unknown argument: ${flag}`));
+  }
+  // Without its lockfile the tooling is not installed, and the run says so.
+  rmSync(join(r.repo, 'tests', 'tooling', 'package-lock.json'));
+  const missing = r.run(['--tests']);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /tests\/tooling\/package-lock\.json is missing/);
 });
 
 test('setup.sh stops when an installed lockfile entry differs from versions.lock.json', { timeout: 120000, skip: LINUX_ONLY }, () => {
   const r = fakeRepo('integrity');
   r.placeTarball();
-  assert.equal(r.run(['--runtime']).status, 0, 'positive control: the untouched lockfiles pass');
-  const file = join(r.repo, 'runtime-lock', 'package-lock.json');
+  assert.equal(r.run().status, 0, 'positive control: the untouched lockfile passes');
+  const file = join(r.repo, 'package-lock.json');
   const l = JSON.parse(readFileSync(file, 'utf8'));
-  l.packages['node_modules/openclaw'].integrity = 'sha512-TAMPERED';
+  l.packages['node_modules/@tencent-connect/qqbot-nodejs'].integrity = 'sha512-TAMPERED';
   writeFileSync(file, JSON.stringify(l, null, 2));
-  const res = r.run(['--runtime']);
+  const res = r.run();
   assert.equal(res.status, 1);
-  assert.match(res.stderr, /openclaw integrity in the lockfile differs from versions\.lock\.json/);
+  assert.match(res.stderr, /@tencent-connect\/qqbot-nodejs integrity in the lockfile differs from versions\.lock\.json/);
   assert.doesNotMatch(res.stdout, /Setup finished/);
 });
 

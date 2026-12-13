@@ -619,7 +619,7 @@ test('clo budget clear-pause with nothing else in the way still says it is lifte
   });
   const unavailable = await clo(r, ['budget', 'clear-pause']);
   assert.match(unavailable.out, /还没有恢复/);
-  assert.match(unavailable.out, /需要重启 Gateway/);
+  assert.match(unavailable.out, /需要重启可洛进程/);
 });
 
 // --- the probe keeps exactly the life it had ---

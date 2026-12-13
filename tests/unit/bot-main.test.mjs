@@ -32,14 +32,6 @@ registerHooks({
     }
   },
 });
-// The plugin entry takes the host SDK from the pinned install, as the Gateway's loader would give it.
-const PKG_PARENT = pathToFileURL(join(ROOT, '.runtime', 'pkg', 'package.json')).href;
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith('openclaw/')) return nextResolve(specifier, { ...context, parentURL: PKG_PARENT });
-    return nextResolve(specifier, context);
-  },
-});
 
 const { EXIT, STOP_REQUEST_KEY, errorClass, installProcessHandlers, runBot, searchStartCheckOf, startCheck } = await import('../../src/bot/main.mjs');
 const { CONSUMER_LEASE_KEY, LEASE_STALE_MS, stopRun } = await import('../../src/clo-plugin/lib/channels/qq/startup.js');
@@ -521,45 +513,6 @@ for (const mode of ['throw', 'reject']) {
   });
 }
 
-test('the OpenClaw plugin refuses to connect while the own runtime is configured; runtime openclaw connects (control)', async () => {
-  const { startAccount } = await import('../../src/clo-plugin/index.js');
-  const { stopServices } = await import('../../src/clo-plugin/lib/channels/qq/services.js');
-  const qq = await mockQq();
-  const makeCtx = (s) => {
-    const ctl = new AbortController();
-    live.push(ctl);
-    let status = {};
-    return {
-      ctl,
-      account: { accountId: 'default', enabled: true, appId: s.eff.qq.appId, clientSecret: 'SECRET-FAKE', apiBaseUrl: qq.base, tokenBaseUrl: qq.base },
-      cfg: { plugins: { entries: { clo: { config: { effectivePath: s.effectivePath } } } } },
-      channelRuntime: {},
-      abortSignal: ctl.signal,
-      getStatus: () => status,
-      setStatus: (next) => { status = next; },
-    };
-  };
-  try {
-    const own = site(qq, { runtime: 'own' });
-    const ctx = makeCtx(own);
-    await ends(startAccount(ctx), 'a refused plugin start', 5000);
-    assert.equal(ctx.getStatus().terminalDisconnect, true);
-    assert.equal(ctx.getStatus().lastError, 'another runtime is configured');
-    assert.equal(qq.opened(), 0);
-    stopServices();
-
-    const oc = site(qq, { runtime: 'openclaw' });
-    const ctx2 = makeCtx(oc);
-    const running = startAccount(ctx2);
-    runs.push(running);
-    await until(() => ctx2.getStatus().connected === true, 'the OpenClaw runtime connects');
-    ctx2.ctl.abort();
-    await ends(running, 'an aborted plugin run');
-  } finally {
-    stopServices();
-  }
-});
-
 // A PID that was alive a moment ago and is not now: a bot that died.
 async function deadPid() {
   const child = spawn(process.execPath, ['-e', ''], { env: baseChildEnv(), windowsHide: true, stdio: 'ignore' });
@@ -818,8 +771,8 @@ test('own wiring: a started 402 at the Key limit pauses paid work at once, the @
   peek(s, (store) => {
     assert.equal(store.getControl('paid_paused'), 'openrouter_key_limit', 'the gate counted the started failure');
     const held = store.q('SELECT held_micros FROM reservations WHERE event_key=?').get(store.key('MSGOWN0101'))?.held_micros;
-    const own = replyHoldMicros('reply_required', s.eff.models.primary, 'own');
-    assert.notEqual(own, replyHoldMicros('reply_required', s.eff.models.primary, 'openclaw'), 'positive control: the two holds differ');
+    const own = replyHoldMicros('reply_required', s.eff.models.primary);
+    assert.ok(own > 0, 'positive control: the hold is a real amount');
     assert.equal(held, own);
   });
   const names = events(s).map((e) => e.event);
@@ -905,65 +858,6 @@ test('one consumer: a bot stops itself once effective.json names another runtime
   });
 });
 
-test('one consumer: the OpenClaw plugin refuses to connect while a live bot holds a fresh lease; a dead or stale holder does not block it (control)', async () => {
-  const { startAccount } = await import('../../src/clo-plugin/index.js');
-  const { stopServices } = await import('../../src/clo-plugin/lib/channels/qq/services.js');
-  const qq = await mockQq();
-  const makeCtx = (st) => {
-    const ctl = new AbortController();
-    live.push(ctl);
-    let status = {};
-    return {
-      ctl,
-      account: { accountId: 'default', enabled: true, appId: st.eff.qq.appId, clientSecret: 'SECRET-FAKE', apiBaseUrl: qq.base, tokenBaseUrl: qq.base },
-      cfg: { plugins: { entries: { clo: { config: { effectivePath: st.effectivePath } } } } },
-      channelRuntime: {},
-      abortSignal: ctl.signal,
-      getStatus: () => status,
-      setStatus: (next) => { status = next; },
-    };
-  };
-  const gone = await deadPid();
-  try {
-    const s = site(qq, { runtime: 'openclaw' });
-    // This test process stands in for a bot clo has no record of: alive, and its lease just renewed.
-    peek(s, (store) => store.setControl(CONSUMER_LEASE_KEY, `${process.pid}:orphan-run`, 'bot'));
-    const ctx = makeCtx(s);
-    await ends(startAccount(ctx), 'a refused plugin start', 5000);
-    assert.equal(ctx.getStatus().terminalDisconnect, true);
-    assert.equal(ctx.getStatus().lastError, 'another consumer holds the account');
-    assert.equal(qq.opened(), 0, 'no second consumer');
-    assert.ok(events(s).some((e) => e.event === 'start_refused' && e.reason === 'running' && e.kind === 'bot'));
-    stopServices();
-
-    // The same lease, but from a process that is gone.
-    const d = site(qq, { runtime: 'openclaw' });
-    peek(d, (store) => store.setControl(CONSUMER_LEASE_KEY, `${gone}:dead-run`, 'bot'));
-    const ctx2 = makeCtx(d);
-    const running = startAccount(ctx2);
-    runs.push(running);
-    await until(() => ctx2.getStatus().connected === true, 'a dead holder does not block the Gateway');
-    ctx2.ctl.abort();
-    await ends(running, 'an aborted plugin run');
-    stopServices();
-
-    // An alive PID whose lease was not renewed for longer than LEASE_STALE_MS.
-    const t = site(qq, { runtime: 'openclaw' });
-    peek(t, (store) => {
-      store.setControl(CONSUMER_LEASE_KEY, `${process.pid}:stale-run`, 'bot');
-      store.q('UPDATE control SET updated_at=? WHERE key=?').run(Date.now() - LEASE_STALE_MS - 1000, CONSUMER_LEASE_KEY);
-    });
-    const ctx3 = makeCtx(t);
-    const running3 = startAccount(ctx3);
-    runs.push(running3);
-    await until(() => ctx3.getStatus().connected === true, 'a stale lease does not block the Gateway');
-    ctx3.ctl.abort();
-    await ends(running3, 'an aborted plugin run');
-  } finally {
-    stopServices();
-  }
-});
-
 // ---- the provider the bot opens with ----
 
 const D2_ACK = Object.freeze({ kind: 'workspace_monthly', usd: 20, prepaidNoReload: true, at: '2026-01-01T00:00:00.000Z' });
@@ -975,6 +869,7 @@ function rewrite(s, mutate) {
   mutate(eff);
   writeFileSync(s.effectivePath, JSON.stringify(eff));
 }
+
 
 test('services on anthropic: the Anthropic adapter on CLO_PROVIDER_API_KEY; the OpenRouter name is never read for it (control: openrouter reads its own)', async () => {
   const qq = await mockQq();

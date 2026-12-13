@@ -2,7 +2,7 @@
 import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { activeKindOf, ConfigError, livePreconditions, OPENROUTER_BASE_URL, providerOfConfig, runtimeOf } from '../clo-plugin/lib/core/config.js';
+import { activeKindOf, ConfigError, livePreconditions, OPENROUTER_BASE_URL, providerOfConfig } from '../clo-plugin/lib/core/config.js';
 import { checkSentinels, loadPolicy, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.js';
 import { shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { createLedger, SEARCH_LAST_READ } from '../clo-plugin/lib/core/ledger.js';
@@ -10,7 +10,7 @@ import { anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatal
 import { searchHoldMicros } from '../clo-plugin/lib/core/providers/cost.js';
 import {
   SEARCH_CAP_CODES, SEARCH_CAP_PAUSE, SEARCH_CAPS, SEARCH_CHILD_KEY, SEARCH_DEFAULTS, SEARCH_ENABLED_CONTROL, SEARCH_HOLD_INPUT_TOKENS, SEARCH_KEY_CONTROL, SEARCH_KEY_ENVS,
-  SEARCH_LAST_PROVIDER, SEARCH_LOCK_ID, SEARCH_OFF, SEARCH_PAUSE_KEY, SEARCH_PERPLEXITY, SEARCH_PROBE_KEY_ENV, SEARCH_RUNTIMES, SEARCH_SONAR,
+  SEARCH_LAST_PROVIDER, SEARCH_LOCK_ID, SEARCH_OFF, SEARCH_PAUSE_KEY, SEARCH_PERPLEXITY, SEARCH_PROBE_KEY_ENV, SEARCH_SONAR,
   searchCapAckProblems, searchCapAckRefusal, searchCapControlKey, searchCapPauseKey, searchCapsOf, searchDayCounter, searchLastProviderOf,
   searchOnInConfig, searchProviderOf, searchRulesRecorded,
 } from '../clo-plugin/lib/core/providers/searchRegistry.js';
@@ -18,7 +18,7 @@ import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCap
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { apply as applyRender, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
-import { assertRuntimeSwitchAllowed, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, startRuntime, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
+import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
 import { foreignUnitRefusal, installService, ownUnitRefusal, startHint, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
@@ -100,15 +100,15 @@ function onOff(value, name) {
   throw new CliError(`${name} 只能是 on 或 off。`);
 }
 
-// Every check before a config write, and every apply, in this console go through these two: a runtime switch never
-// lands under a running process of the other runtime, and a refused one leaves config.json as it was.
+// Every check before a config write, and every apply, in this console go through these two: nothing is written under
+// a Gateway an older build recorded and that may still run, and a refused write leaves config.json as it was.
 function assertApplicable(ctx, cfg, opts) {
-  assertRuntimeSwitchAllowed(ctx, runtimeOf(cfg));
+  assertNoRecordedGateway(ctx);
   return checkApplicable(ctx, cfg, opts);
 }
 
 function apply(ctx, cfg, opts) {
-  assertRuntimeSwitchAllowed(ctx, runtimeOf(cfg));
+  assertNoRecordedGateway(ctx);
   return applyRender(ctx, cfg, opts);
 }
 
@@ -129,9 +129,7 @@ function cmdApply(ctx) {
   const cfg = readConfig(ctx);
   printWarnings(ctx, cfg);
   const r = apply(ctx, cfg);
-  const runtime = runtimeOf(r.effective);
-  if (runtime === 'own') ctx.out(`已生成运行配置。模式：${r.effective.mode}。运行时：own，不生成 openclaw.json。`);
-  else ctx.out(`已生成运行配置。模式：${r.effective.mode}。${r.openclawChanged ? 'openclaw.json 有变化。' : 'openclaw.json 没有变化。'}`);
+  ctx.out(`已生成运行配置。模式：${r.effective.mode}。`);
   return 0;
 }
 
@@ -143,14 +141,13 @@ const LIVE_HINTS = {
   key_readable: '读取这个 Key 的信息失败（D3 没有记录时不会去读），或这个 Key 没有每日限额（limit 不能为空，limit_reset 必须是 daily）',
   key_limit: 'config.json 的 budget.keyDailyLimitUsd 和 OpenRouter 上这个 Key 的每日限额不一样。限额低于本地预算没有问题，但两边要写同一个数：改 OpenRouter 上的限额，或改配置后 clo apply',
   reconciled: '对账没有成功',
-  heartbeat: 'Gateway 没有在运行，或还没收到过 READY（先在 dry-run 下 clo start）',
-  gateway_key: '运行中的 Gateway 还没有记录 .env 里这个 CLO_CHAT_API_KEY。刚启动的 Gateway 要先连接完成，等 clo status 显示已连接再试。如果已经连上，它用的就不是这个 Key：Gateway 的环境在启动时固定，改过 .env 要先 clo stop 再 clo start',
+  heartbeat: '可洛进程没有在运行，或还没收到过 READY（先在 dry-run 下 clo start）',
+  gateway_key: '运行中的可洛进程还没有记录 .env 里这个 CLO_CHAT_API_KEY。刚启动的进程要先连接完成，等 clo status 显示已连接再试。如果已经连上，它用的就不是这个 Key：进程的环境在启动时固定，改过 .env 要先 clo stop 再 clo start',
   provider: 'config.json 没有指定能用的模型接口（providers、activeProvider）',
   hard_cap: '这个接口读不到 Key 的花费和限额，要有你本人对硬上限的声明（clo ack hard-cap）：专用、非默认工作区的月度花费上限，加上关闭自动充值的预付费额度，金额至少够一次必答回复的预留，而且声明绑定的就是 .env 里现在这个 Key，也是运行中进程用的 Key。换过 Key 要先停进程，再重新声明',
   key_valid: '用这个 Key 读不到锁定的两个模型，或模型不支持这里要用的设置（D3 没有记录时不会去读）',
   provider_rules: '这个接口进入 live 的项目规则还没有记录：CLAUDE.md §8.2 和 DECISIONS.md 要先写进你同意的规则。在那之前只能 dry-run',
   search_rules: '这个版本没有记录搜索进入 live 的项目规则（真实探测和用户的决定，见 DECISIONS.md），搜索打开时不能 live。要 live，先 clo search disable，或者换成记录了规则的版本',
-  search_runtime: '搜索只在 own 运行时可用（clo search disable，或把 runtime 改成 own）',
   search_ack: 'config.json 的搜索记录和 clo.db 里 clo search enable 留下的记录对不上。搜索只能用 clo search enable 打开，不能手改',
   search_lock: '搜索模型的价格没有锁定（clo search lock）',
   search_key: '.env 里没有 CLO_SEARCH_API_KEY，或它和 CLO_CHAT_API_KEY、CLO_TEST_API_KEY 是同一个 Key。搜索要单独一个 Key，费用才能分开核算',
@@ -182,21 +179,19 @@ const searchLiveHints = (provider) => {
 };
 
 // keyName: the .env name of the active kind's Key. facts: what gatherLiveFacts found, for short codes only.
-// runtime: config.json's. The own runtime has no Gateway, so its Key hints name the bot process instead.
 // searchProvider: config.json's; a provider on an attested cap has its own wording for the search codes.
 // start: the command that starts the bot here (startHint), for the heartbeat code.
-function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}, runtime = 'own', searchProvider = SEARCH_OFF, start = 'clo start') {
-  const own = runtime === 'own';
+function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}, searchProvider = SEARCH_OFF, start = 'clo start') {
   if (searchAttested(searchProvider)) {
     const hint = searchLiveHints(searchProvider)[code];
     if (hint) return hint;
   }
   if ((code === 'key_readable' || code === 'key_valid') && !hasKey) return `.env 里没有 ${keyName}`;
   if (code === 'reconciled' && failed.includes('gateway_key')) {
-    return own ? '这次没有对账：可洛进程用的 Key 和 .env 对不上时不对账，先解决 gateway_key' : '这次没有对账：Gateway 用的 Key 和 .env 对不上时不对账，先解决 gateway_key';
+    return '这次没有对账：可洛进程用的 Key 和 .env 对不上时不对账，先解决 gateway_key';
   }
-  if (code === 'gateway_key' && (own || keyName !== KEY_ENV.openrouter)) return `运行中的可洛进程还没有记录 .env 里这个 ${keyName}。刚启动的进程要先连接完成，等 clo status 显示已连接再试。如果已经连上，它用的就不是这个 Key：进程的环境在启动时固定，改过 .env 要先 clo stop 再 clo start`;
-  if (code === 'heartbeat' && own) return `可洛进程没有在运行，或还没收到过 READY（先在 dry-run 下 ${start}）`;
+  if (code === 'gateway_key') return `运行中的可洛进程还没有记录 .env 里这个 ${keyName}。刚启动的进程要先连接完成，等 clo status 显示已连接再试。如果已经连上，它用的就不是这个 Key：进程的环境在启动时固定，改过 .env 要先 clo stop 再 clo start`;
+  if (code === 'heartbeat') return `可洛进程没有在运行，或还没收到过 READY（先在 dry-run 下 ${start}）`;
   // The checker's problems are short codes it made itself, never provider text.
   if (code === 'key_valid' && facts.providerRulesRecorded === false) return '没有检查：这个接口进入 live 的项目规则还没有记录，记录之前不把 Key 发给接口';
   if (code === 'key_valid' && facts.keyProblems?.length) return `${LIVE_HINTS.key_valid}（${facts.keyProblems.join('、')}）`;
@@ -268,7 +263,7 @@ async function gatherSearchFacts(ctx, cfg, store, facts, secrets, searchRules) {
   }
   facts.searchKeyRead = 'skipped';
   if (searchRules(provider) !== true || !cfg.acks?.d3 || !facts.searchKeyOk) return;
-  const ledger = createLedger({ store, getEffective: () => eff, fetch: ctx.fetch, getKey: () => null, getSearchKey: () => key, log: ctx.log, now: ctx.now, runtime: 'own' });
+  const ledger = createLedger({ store, getEffective: () => eff, fetch: ctx.fetch, getKey: () => null, getSearchKey: () => key, log: ctx.log, now: ctx.now });
   try {
     facts.searchKey = await ledger.readSearchKey();
     facts.searchKeyRead = 'ok';
@@ -326,7 +321,7 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
   facts.modelsLocked = Boolean(kind && usableLock(cfg, readModelsLock(ctx.paths, kind), kind));
   // From the registry by kind, never from a file.
   facts.providerRulesRecorded = Boolean(kind) && rulesRecorded(kind) === true;
-  // ledger.holdMicros('reply_required') itself, on the effective file just rendered, so the runtime's own hold rule
+  // ledger.holdMicros('reply_required') itself, on the effective file just rendered, so the ledger's own hold rule
   // applies. Without a price it is null, and 'models' or the ledger refuses anyway.
   facts.requiredHoldMicros = requiredHoldMicros(readEffective(ctx));
   const secrets = parseEnvFile(ctx.paths.envFile, ALL_KEY_ENVS);
@@ -387,7 +382,7 @@ export async function tryEnterLive(ctx, { source = null, notes = (line) => ctx.o
   assertNoEnvProxy(ctx);
   const dry = { ...cfg, mode: 'dry-run' };
   assertValid(ctx, dry);
-  assertRuntimeSwitchAllowed(ctx, runtimeOf(dry));
+  assertNoRecordedGateway(ctx);
   // A hand-edited 'live' goes first, or a refusal below would leave a config that apply and start both refuse.
   if (cfg.mode !== 'dry-run') writeConfig(ctx, dry);
   // Fresh render first, so doctor and the ledger read this config and not a stale one.
@@ -401,7 +396,7 @@ export async function tryEnterLive(ctx, { source = null, notes = (line) => ctx.o
     const hasKey = Boolean(parseEnvFile(ctx.paths.envFile)[keyName]);
     const pending = upgradePendingOf(ctx);
     for (const code of result.failed) {
-      let hint = liveHint(code, result.failed, hasKey, keyName, facts, runtimeOf(cfg), searchProviderOf(cfg), startHint(ctx));
+      let hint = liveHint(code, result.failed, hasKey, keyName, facts, searchProviderOf(cfg), startHint(ctx));
       if (code === 'identity' && pending) hint = `${hint}。升级后身份还没核对：bin/clo upgrade --continue`;
       lines.push(`  ${code}：${hint}`);
     }
@@ -783,7 +778,7 @@ function cmdBudget(ctx, { positional }) {
         ctx.out(`付费暂停 ${reason} 会由${readable ? ' Key 读取或' : ''}结算解除，这个命令不动它。${way}${residualBehind(reason, store.getControl('residual_over'))}`);
         return 1;
       }
-      const restart = reason === 'usage_unavailable' ? '需要重启 Gateway 重新加载。' : '';
+      const restart = reason === 'usage_unavailable' ? '需要重启可洛进程重新加载。' : '';
       const still = store.getControl('paid_paused');
       if (still !== null) {
         const next = still === 'residual'
@@ -841,7 +836,7 @@ function cmdPolicy(ctx, { positional, flags }) {
     Object.assign(rule, { status: 'disabled', disabledReason: reason, disabledAt: new Date(ctx.now()).toISOString(), disabledBy: 'cli' });
     writeAtomic(cp.rulesFile, `${JSON.stringify(parsed, null, 2)}\n`);
     ctx.log('cli_policy_rule_disabled', { ruleId: id });
-    ctx.out(`已停用 ${id} 并记录原因。运行中的 Gateway 重启后才读到新规则。`);
+    ctx.out(`已停用 ${id} 并记录原因。运行中的可洛进程重启后才读到新规则。`);
     return 0;
   }
   if (sub === 'hash') {
@@ -849,12 +844,12 @@ function cmdPolicy(ctx, { positional, flags }) {
     const actual = sha256Hex(readFileSync(cp.policyFile));
     ctx.out(`CONTENT-POLICY.md：${actual}`);
     ctx.out(`配置要求：${cp.sha256}${actual === cp.sha256 ? '（一致）' : '（不一致）'}`);
-    const agentsFile = join(ctx.paths.workspace, 'AGENTS.md');
-    if (existsSync(agentsFile)) {
-      const section = extractPolicySection(readFileSync(agentsFile, 'utf8'), cp.version);
-      ctx.out(`工作区 AGENTS.md 策略段：${section === null ? '缺失' : sha256Hex(section)}`);
+    const promptFile = ctx.paths.systemPromptFile;
+    if (existsSync(promptFile)) {
+      const section = extractPolicySection(readFileSync(promptFile, 'utf8'), cp.version);
+      ctx.out(`system-prompt.md 策略段：${section === null ? '缺失' : sha256Hex(section)}`);
     } else {
-      ctx.out('工作区 AGENTS.md：还没生成（clo apply）');
+      ctx.out('system-prompt.md：还没生成（clo apply）');
     }
     return actual === cp.sha256 ? 0 : 1;
   }
@@ -1077,7 +1072,6 @@ function searchShow(ctx, cfg, flags) {
   const recorded = runningSearchRecord(ctx);
   ctx.out(`搜索：${on ? `开（${searchLabel(configured)}）` : '关'}${recorded === configured ? '' : `。注意：这套安装记录的是 ${recorded}，和 config.json 不一致，apply 和 start 会拒绝`}`);
   if (provider !== configured && on) ctx.out(`下面是 ${provider} 的情况，它现在没在用。`);
-  if (!SEARCH_RUNTIMES.includes(runtimeOf(cfg))) ctx.out('运行时：openclaw。这一版只有 own 运行时能搜索。');
   const perRequest = searchCapsOf(provider).billing === 'per_request';
   const lock = readSearchLock(ctx.paths, provider);
   if (!searchLockUsable(lock, SEARCH_LOCK_ID[provider], provider)) {
@@ -1092,11 +1086,11 @@ function searchShow(ctx, cfg, flags) {
   const key = secrets[keyName];
   const shared = sharedSecretNames(secrets, keyName);
   if (provider === SEARCH_SONAR) {
-    ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? `已填，但和 ${shared.join('、')} 是同一个，不能用` : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}，Gateway 拿不到。`);
+    ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? `已填，但和 ${shared.join('、')} 是同一个，不能用` : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}。`);
     const limit = cfg.budget?.searchKeyDailyLimitUsd;
     ctx.out(`搜索 Key 日限额：${limit === undefined ? '还没写（budget.searchKeyDailyLimitUsd）。金额由你定：先在 OpenRouter 上给这个 Key 设每日限额，再把同一个数写进 config.json' : `$${limit}，要和 OpenRouter 上的一样。这是搜索唯一的硬上限`}。`);
   } else {
-    ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? `已填，但和 ${shared.join('、')} 是同一个，不能用` : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}，只在这个搜索接口打开时交给它，Gateway 拿不到。`);
+    ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? `已填，但和 ${shared.join('、')} 是同一个，不能用` : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}，只在这个搜索接口打开时交给它。`);
     searchCapShow(ctx, cfg, provider, key);
   }
   ctx.out(`次数：每次回答最多 ${cfg.search?.perAnswer ?? SEARCH_DEFAULTS.perAnswer} 次，每天（上海日）最多 ${cfg.search?.perDay ?? SEARCH_DEFAULTS.perDay} 次。插话不搜索。`);
@@ -1135,7 +1129,6 @@ function enableSearch(ctx, cfg, flags) {
   if (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live') throw new CliError(`live 下不能${what}。先 clo mode dry-run，再 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
   const proc = processState(ctx);
   if (proc.running) throw new CliError(`${proc.why}。进程运行时不能${what}：搜索 Key 只在启动时交给进程。先 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
-  if (!SEARCH_RUNTIMES.includes(runtimeOf(cfg))) throw new CliError('搜索只在 own 运行时可用，OpenClaw 运行时这一版没有搜索。要用搜索，先把 runtime 改成 own。');
   if (!searchLockUsable(readSearchLock(ctx.paths, provider), SEARCH_LOCK_ID[provider], provider)) {
     throw new CliError(perRequest ? `搜索接口 ${provider} 的价格还没锁定。先 clo search lock --provider ${provider} --confirm-price。` : '搜索模型的价格还没锁定。先 clo search lock --confirm-price。');
   }
@@ -1160,7 +1153,7 @@ function enableSearch(ctx, cfg, flags) {
   const reset = withStore(ctx, (store) => store.tx(() => {
     const moved = searchLastProviderOf(store.getControl(SEARCH_LAST_PROVIDER)) !== provider;
     if (moved) {
-      const ledger = createLedger({ store, getEffective: () => readEffective(ctx), fetch: ctx.fetch, getKey: () => null, log: ctx.log, now: ctx.now, runtime: 'own' });
+      const ledger = createLedger({ store, getEffective: () => readEffective(ctx), fetch: ctx.fetch, getKey: () => null, log: ctx.log, now: ctx.now });
       const out = ledger.resetSearchForSwitch(provider, 'cli');
       if (!out.ok) return { ok: false, moved };
     }
@@ -1341,7 +1334,7 @@ function cmdAck(ctx, { positional, flags }) {
 // The registry entry of providers[name], active or not: what that entry would be if it were the one in use.
 function entryProvider(cfg, name) {
   if (!cfg.providers || !Object.hasOwn(cfg.providers, name)) return null;
-  return providerOfConfig({ ...cfg, runtime: 'own', activeProvider: name });
+  return providerOfConfig({ ...cfg, activeProvider: name });
 }
 
 const HARD_CAP_REFUSALS = {
@@ -1417,7 +1410,7 @@ function ackSearchCap(ctx, cfg, positional, flags) {
   next.acks.searchCap = { ...next.acks.searchCap, [provider]: { kind: ack.kind, usd: ack.usd, prepaidNoReload: true, at: new Date(ctx.now()).toISOString() } };
   saveAndApply(ctx, next);
   // After the config: a binding with no ack, or an ack with no binding, both still refuse live.
-  withStore(ctx, (store) => createLedger({ store, getEffective: () => readEffective(ctx), fetch: ctx.fetch, getKey: () => null, log: ctx.log, now: ctx.now, runtime: 'own' }).attestSearchCap(provider, key, 'cli'));
+  withStore(ctx, (store) => createLedger({ store, getEffective: () => readEffective(ctx), fetch: ctx.fetch, getKey: () => null, log: ctx.log, now: ctx.now }).attestSearchCap(provider, key, 'cli'));
   ctx.log('cli_ack_search_cap', { kind: provider });
   ctx.out(`已记录 ${provider} 的搜索硬上限声明：预付余额 $${ack.usd}，自动充值已关闭。声明绑定 .env 里现在这个 ${keyName}；换了 Key 就不再搜索（回答照常），要停下进程重新声明。`);
   ctx.out('这只是你本人的声明（声明当天的余额，不是读数），程序读不到余额也核实不了。余额是整个 Perplexity 项目共用的，同一项目下的其他 Key（包括探测 Key）也会花它。出错时最多可能把余额花完。充值后要按新的余额重新声明。打开了自动充值，这个声明就不成立了，余额不再是上限：关掉自动充值再声明，否则不要用这个搜索接口。');
@@ -1565,7 +1558,6 @@ function useProvider(ctx, cfg, name, flags) {
   if (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live') throw new CliError(`live 下不能换接口。先 clo mode dry-run，再 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
   const proc = processState(ctx);
   if (proc.running) throw new CliError(`${proc.why}。进程运行时不能换接口，先 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
-  if (runtimeOf(cfg) !== 'own' && kind !== 'openrouter') throw new CliError('OpenClaw 运行时只能用 OpenRouter。要用这个接口，先把 runtime 改成 own。');
   if (!lockState(ctx, cfg, name, kind)) {
     throw new CliError(kind === 'openrouter' ? '没有和配置一致的 OpenRouter 模型锁定。先 clo model refresh。' : `${name} 还没有和配置一致的价格锁定。先 clo model lock --provider ${name}。`);
   }
@@ -1642,13 +1634,13 @@ export function prepareStart(ctx) {
   assertNotMovedOut(ctx, movedOutMessage);
   const cfg = readConfig(ctx);
   assertTestModeWired(cfg, ctx.env);
-  const runtime = runtimeOf(cfg);
   const current = inspectGateway(ctx.paths, ctx.env);
-  // One PID record for both runtimes, so whichever is recorded and alive blocks the other: one consumer per AppID.
+  // One PID record, whoever wrote it: a Gateway an older build recorded and that is still alive blocks the bot, as a
+  // running bot does. One consumer per AppID.
   if (current.state === 'running') {
     const was = recordRuntime(current.record);
-    if (was !== runtime) {
-      throw new CliError(`${RUNTIME_LABEL[was]}（${was} 运行时，进程 ${current.record.pid}）还在运行。同一个 AppID 只能有一个消费者，不启动 ${runtime} 运行时。先 ${stopHint(ctx, current.record)}，再 clo start。`);
+    if (was !== 'own') {
+      throw new CliError(`${RUNTIME_LABEL[was]}（${was} 运行时，进程 ${current.record.pid}）还在运行。同一个 AppID 只能有一个消费者，不启动 own 运行时。先 ${stopHint(ctx, current.record)}，再 clo start。`);
     }
     throw new CliError(`${RUNTIME_LABEL[was]} 已在运行（进程 ${current.record.pid}）。`);
   }
@@ -1658,7 +1650,7 @@ export function prepareStart(ctx) {
       : `查不到进程 ${current.record.pid} 的状态，可能还在运行。PID 文件保留，请稍后再试。`);
   }
   if (current.state !== 'none') rmSync(ctx.paths.pidFile, { force: true });
-  // Before apply: a runtime switch written now would not stop it, and the other runtime would connect beside it.
+  // Before apply: a file written now would not stop it, and a second process would connect beside it.
   // Transient for clo run: a hard-killed bot's lease stays fresh for a while, and its PID may since have been reused.
   const untracked = untrackedBot(ctx);
   if (untracked) {
@@ -1694,17 +1686,16 @@ async function startLocked(ctx) {
   const blocked = serviceRefusal(ctx);
   if (blocked) throw new CliError(blocked.message);
   const { cfg, secrets } = prepareStart(ctx);
-  const { pid, port } = await startRuntime(ctx, cfg, { secrets });
-  if (runtimeOf(cfg) === 'own') ctx.out(`可洛进程已启动（own 运行时）：进程 ${pid}，不监听端口，模式 ${cfg.mode}。`);
-  else ctx.out(`Gateway 已启动：进程 ${pid}，端口 ${port}（仅 loopback），模式 ${cfg.mode}。`);
+  const { pid } = await startOwn(ctx, cfg, { secrets });
+  ctx.out(`可洛进程已启动（own 运行时）：进程 ${pid}，不监听端口，模式 ${cfg.mode}。`);
   ctx.out('连上 QQ 要等一会儿，用 clo status 确认“心跳新鲜”和“已连接”。');
   // The child's own cgroup, read after the spawn: the unit it will live and die with. A warning only.
-  const scope = scopeWarningOf(ctx, pid, runtimeOf(cfg));
+  const scope = scopeWarningOf(ctx, pid, 'own');
   if (scope) ctx.out(scope);
   return 0;
 }
 
-// The check for a running Gateway is inside the lock: two starts must not both find none.
+// The check for a running process is inside the lock: two starts must not both find none.
 const cmdStart = (ctx) => withStartLock(ctx, () => startLocked(ctx));
 
 // Server layout: a bot the service runs is stopped by systemd, never here. A signal from here would read to clo run as
@@ -1723,7 +1714,7 @@ function cmdStop(ctx) {
     ctx.out(`由 systemd 用户服务管理，用 ${SYSTEMCTL_STOP} 停止。没有动任何进程。`);
     return 1;
   }
-  // A start that is under way has a Gateway the PID file may not show yet, and a stop now would miss it.
+  // A start that is under way has a process the PID file may not show yet, and a stop now would miss it.
   const lock = inspectStartLock(ctx);
   if (lock.state === 'held') {
     ctx.out(lock.cause === 'unreadable'

@@ -54,7 +54,7 @@
 
 ```powershell
 cd <项目目录>
-.\scripts\setup.ps1 -Runtime
+.\scripts\setup.ps1
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 if (-not (Test-Path config.json)) { Copy-Item config.example.json config.json }
 ```
@@ -69,7 +69,7 @@ if (-not (Test-Path config.json)) { Copy-Item config.example.json config.json }
 
 ```bash
 cd <项目目录>
-bash scripts/setup.sh --runtime
+bash scripts/setup.sh
 ```
 
 `.env` 或 `config.json` 不存在时，`setup.sh` 从 `.env.example`、`config.example.json` 复制一份，只有自己能读写（0600），然后自己填写。已有的不覆盖，权限也不改；以前自己复制的，用 `chmod 600 .env config.json` 收紧（git 只记可执行位，模板本身带不了 0600，所以由脚本复制时设）。`.env` 必须只有自己能读写：组或其他用户能访问它时，`start` 的 doctor 报 `secret_modes` 失败，不启动。`.runtime/clo/gateway.token` 和 `clo.db` 同样算在这一项里，但它们是项目建的，项目自己建成 0600，`clo apply` 和 `clo start` 也会把旧版本留下的收紧。`config.json` 不是密钥，组或其他用户能读时 doctor 只提醒（`file_modes`）。在 Linux 上，项目在 `.runtime/` 下建的文件夹是 0700，写的状态文件、日志、`clo.db`、Q0 的盐和采集文件、Q0b 和 Q5 的结果文件是 0600，和 umask 无关，旧版本留下的更宽的结果文件在下一次写入前收紧；Gateway 自己写的文件模式不归项目管，靠所在文件夹是 0700 挡住别人。Windows 上不改任何权限。这些只在离线测试里验证过。

@@ -11,7 +11,7 @@ import {
   groupSearchOn, SEARCH_CEILINGS, SEARCH_CHILD_KEY, SEARCH_DEFAULTS, SEARCH_KEY_ENV, SEARCH_KEY_TAG, SEARCH_MODEL, SEARCH_RULES_RECORDED, searchOfEffective,
 } from '../../src/clo-plugin/lib/core/providers/searchRegistry.js';
 import { CliError } from '../../src/cli/common.mjs';
-import { ensureGatewayEnvClean, ensureOwnEnvClean, gatewayEnv, gatewayEnvForCheck, modelKeyNames, ownEnv, ownEnvForCheck, requireSecrets } from '../../src/cli/lifecycle.mjs';
+import { ensureOwnEnvClean, modelKeyNames, ownEnv, ownEnvForCheck, requireSecrets } from '../../src/cli/lifecycle.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'clo-search-config-'));
@@ -32,13 +32,12 @@ function searchOn(cfg = ownCfg()) {
   return cfg;
 }
 
-test('search on is valid with its record and Key limit, with the runtime named own or left out; openclaw is refused', () => {
+test('search on is valid with its record and Key limit, with the runtime named own or left out; another runtime is refused', () => {
   assert.deepEqual(errorsOf(ownCfg()), [], 'control: off');
   assert.deepEqual(errorsOf(searchOn()), [], 'control: on, complete');
   const host = searchOn({ ...sample(), runtime: 'openclaw' });
   const v = validateBusinessConfig(host, { env: {} });
-  assert.deepEqual(v.errors.map((e) => e.path), ['searchProvider']);
-  assert.match(v.errors[0].message, /own runtime only; the OpenClaw runtime has no search in this build/);
+  assert.deepEqual(v.errors.map((e) => e.path), ['runtime'], 'a runtime this build does not have');
   const implicit = searchOn(sample());
   assert.deepEqual(errorsOf(implicit), [], 'a config with no runtime field runs on own');
 });
@@ -227,7 +226,7 @@ test('the effective reader refuses a search block it does not know, or one on th
   write({ ...good, search: { ...good.search, provider: 'none' } });
   assert.equal(read(), null, 'a block that says off is not a shape this build writes');
   write({ ...good, runtime: 'openclaw' });
-  assert.equal(read(), null, 'search on the OpenClaw runtime');
+  assert.equal(read(), null, 'search in a file an older runtime wrote');
   write({ ...good, search: 'on' });
   assert.equal(read(), null, 'not an object');
   write({ ...good, search: { ...good.search, price: { inputPerM: 3, outputPerM: 15, requestUsd: 0.005 } } });
@@ -293,8 +292,6 @@ test('live with search on: each search fact alone refuses with its own code; all
   for (const [code, over] of cases) assert.deepEqual(livePreconditions(on, facts(over), rules).failed, [code], JSON.stringify(over));
   // The same facts with search off are not looked at.
   assert.deepEqual(livePreconditions(liveReady(ownCfg()), { ...goodFacts(), searchAckMatches: false, searchKey: null }).failed, []);
-  // On the OpenClaw runtime validation refuses search already; the live check says so too.
-  assert.deepEqual(livePreconditions({ ...on, runtime: 'openclaw' }, facts({}), rules).failed, ['search_runtime']);
 });
 
 // --- The env: the search Key reaches the bot alone, under its child name, and only with search on. ---
@@ -372,12 +369,8 @@ test('ownEnv hands over only the Key of the search provider named, with its name
   const check = ownEnvForCheck(envPaths, parent, { search: 'perplexity-search' });
   assert.equal(check[SEARCH_CHILD_KEY], 'check-only:CLO_SEARCH_PERPLEXITY_API_KEY');
   assert.equal(check[SEARCH_KEY_TAG], 'perplexity-search');
-  // Neither new .env name may sit in a child env; the Gateway also refuses the provider name.
+  // Neither new .env name may sit in a child env.
   assert.deepEqual(ensureOwnEnvClean({ CLO_SEARCH_PERPLEXITY_API_KEY: 'x', CLO_TEST_PERPLEXITY_API_KEY: 'x', PATH: 'x' }).sort(), ['CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY']);
-  assert.deepEqual(ensureGatewayEnvClean({ CLO_SEARCH_PERPLEXITY_API_KEY: 'x', CLO_TEST_PERPLEXITY_API_KEY: 'x', [SEARCH_KEY_TAG]: 'perplexity-search', PATH: 'x' }).sort(), ['CLO_SEARCH_KEY_PROVIDER', 'CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY']);
-  const host = gatewayEnv(envPaths, parent, { secrets: both, token: 'T' });
-  assert.equal(host.OPENROUTER_API_KEY, 'FAKE-CHAT-KEY', 'control: the chat Key passes to the Gateway');
-  assert.ok(!Object.values(host).includes('FAKE-PPLX-KEY'), 'the Gateway never gets the Perplexity Key');
 });
 
 test('requireSecrets in live asks only for the Key of the search provider in use, and refuses one shared with another Key', () => {
@@ -404,16 +397,12 @@ test('requireSecrets in live asks only for the Key of the search provider in use
   assert.doesNotThrow(() => requireSecrets({ ...px, mode: 'dry-run' }, base));
 });
 
-test('the Gateway never gets the search Key under any name, and its check refuses the child name', () => {
-  const host = gatewayEnv(envPaths, parent, { secrets: SECRETS, token: 'T' });
-  assert.equal(host.OPENROUTER_API_KEY, 'FAKE-CHAT-KEY', 'control: the chat Key passes');
-  for (const k of ['CLO_SEARCH_API_KEY', SEARCH_CHILD_KEY, 'PERPLEXITY_API_KEY']) assert.equal(host[k], undefined, k);
-  assert.ok(!Object.values(host).includes('FAKE-SEARCH-KEY'));
-  assert.deepEqual(ensureGatewayEnvClean(gatewayEnvForCheck(envPaths, parent)), [], 'control: the real Gateway env is clean');
-  assert.deepEqual(ensureGatewayEnvClean({ ...host, [SEARCH_CHILD_KEY]: 'x' }), [SEARCH_CHILD_KEY]);
-  assert.deepEqual(ensureGatewayEnvClean({ ...host, [SEARCH_KEY_TAG]: 'openrouter-sonar' }), [SEARCH_KEY_TAG], 'nor the name that goes with it');
-  assert.deepEqual(ensureGatewayEnvClean({ ...host, CLO_SEARCH_API_KEY: 'x' }), ['CLO_SEARCH_API_KEY']);
-  assert.deepEqual(ensureOwnEnvClean({ CLO_SEARCH_API_KEY: 'x' }), ['CLO_SEARCH_API_KEY'], 'the .env name never reaches the bot either');
+test('the .env name of the search Key never reaches the bot; the child name does when search is on', () => {
+  const on = ownEnv(envPaths, parent, { secrets: { ...SECRETS, CLO_SEARCH_API_KEY: 'FAKE-SEARCH-KEY' }, search: 'openrouter-sonar' });
+  assert.equal(on[SEARCH_CHILD_KEY], 'FAKE-SEARCH-KEY', 'control: the child name carries it');
+  assert.equal(on.CLO_SEARCH_API_KEY, undefined);
+  assert.deepEqual(ensureOwnEnvClean(on), [], 'control: the real env is clean');
+  assert.deepEqual(ensureOwnEnvClean({ CLO_SEARCH_API_KEY: 'x' }), ['CLO_SEARCH_API_KEY'], 'the .env name never reaches the bot');
 });
 
 test('requireSecrets in live with search on asks for a search Key of its own', () => {
@@ -464,7 +453,7 @@ test('perplexity-search: valid with its record and no Key limit; the base is its
   const reverse = searchOn();
   reverse.acks.search = { provider: PX, at: ACK.at };
   assert.deepEqual(errorsOf(reverse), ['acks.search']);
-  assert.deepEqual(errorsOf({ ...pxOn(), runtime: 'openclaw' }), ['searchProvider'], 'the own runtime only');
+  assert.deepEqual(errorsOf({ ...pxOn(), runtime: 'openclaw' }), ['runtime'], 'the own runtime only');
   // The base.
   const own = pxOn();
   own.search = { baseUrl: PX_HOST };
@@ -583,7 +572,7 @@ test('the effective reader takes a perplexity-search block, and refuses one whos
     assert.equal(read(), null, label);
   }
   write({ ...good, runtime: 'openclaw' });
-  assert.equal(read(), null, 'on the OpenClaw runtime');
+  assert.equal(read(), null, 'in a file an older runtime wrote');
   // The Sonar block: reads, but never on the other provider's host, where its Key would go to Perplexity.
   write(sonar);
   assert.equal(read()?.search?.provider, 'openrouter-sonar', 'control');

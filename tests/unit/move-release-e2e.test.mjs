@@ -52,11 +52,11 @@ before(() => {
   built = buildRelease({ repo, out: join(base, 'out'), env: { PATH: SYS_PATH, HOME: home } });
 });
 
-// A dev checkout that has run: the OpenClaw runtime on OpenRouter, an Anthropic entry with its hard cap declared and
+// A dev checkout that has run: a config that names no runtime, on OpenRouter, an Anthropic entry with its hard cap declared and
 // bound to its Key, and a ledger row.
 async function devFixture(label) {
   const cfg = withProviders(enabledConfig(), { active: 'openrouter' });
-  cfg.runtime = 'openclaw';
+  delete cfg.runtime;
   // No loopback overrides: the release below runs in its real mode, which refuses them.
   cfg.qq.apiBaseUrl = '';
   cfg.qq.tokenBaseUrl = '';
@@ -78,7 +78,7 @@ test('dev checkout -> bundle -> built release: import, apply, doctor and status 
   const bundle = join(dev.base, 'bundle');
   const ex = await clo(dev.root, ['move', 'export', '--out', bundle]);
   assert.equal(ex.code, 0, ex.err);
-  assert.match(ex.out, /运行时从 openclaw 改成了 own/);
+  assert.equal(configOf(dev.root).runtime, undefined, 'control: the dev config names no runtime');
 
   // The unpacked release, with the SDK where npm ci would put it.
   const rel = join(base, 'release');
@@ -108,7 +108,7 @@ test('dev checkout -> bundle -> built release: import, apply, doctor and status 
   const doctor = bin('doctor', '--json');
   const report = JSON.parse(doctor.stdout);
   assert.equal(report.layout, 'server');
-  for (const id of ['server_runtime', 'release_manifest', 'moved_out', 'config_valid']) {
+  for (const id of ['release_manifest', 'moved_out', 'config_valid']) {
     const c = report.checks.find((x) => x.id === id);
     assert.ok(c?.ok, `${id}: ${c?.detail}`);
   }
@@ -140,6 +140,7 @@ test('dev checkout -> bundle -> built release: import, apply, doctor and status 
   const otherStart = await clo(other.root, ['start']);
   assert.doesNotMatch(otherStart.err, /迁出/);
   assert.match(otherStart.err, /CLO_TEST_NODE_IMPORT/, 'it stopped at the next check instead');
-  assert.equal(configOf(dev.root).runtime, 'openclaw', 'the old config is left as it was');
+  assert.equal(configOf(dev.root).runtime, undefined, 'the old config is left as it was');
+  assert.equal(configOf(dev.root).mode, 'dry-run');
   assert.ok(existsSync(dbOf(dev.root)), 'and so is its database');
 });

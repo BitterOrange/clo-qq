@@ -191,7 +191,7 @@ test('the chat Key\'s figure stands for chat rows only: the day\'s search rows a
   h.store.close();
 });
 
-test('search is off without the block, on the OpenClaw runtime, and under the global and hard-cap pauses', () => {
+test('search is off without the block, and under the global and hard-cap pauses', () => {
   const on = setup();
   assert.equal(on.ledger.claimSearch({ eventKey: 'E' }).ok, true, 'control');
   on.store.setControl('paid_paused', 'provider_fail', 'test');
@@ -206,11 +206,6 @@ test('search is off without the block, on the OpenClaw runtime, and under the gl
   assert.deepEqual(off.ledger.claimSearch({ eventKey: 'E' }), { ok: false, reason: 'search_off' });
   assert.deepEqual(off.ledger.reserve({ tier: 'search', category: 'search', heldMicros: HOLD, eventKey: 'E', provider: 'search' }), { ok: false, reason: 'search_off' });
   off.store.close();
-
-  const host = setup({ runtime: 'openclaw' });
-  assert.deepEqual(host.ledger.claimSearch({ eventKey: 'E' }), { ok: false, reason: 'search_off' });
-  assert.deepEqual(host.ledger.reserve({ tier: 'search', category: 'search', heldMicros: HOLD, eventKey: 'E', provider: 'search' }), { ok: false, reason: 'search_off' });
-  host.store.close();
 
   const unpriced = setup({ search: searchBlock({ price: null }) });
   assert.deepEqual(unpriced.ledger.claimSearch({ eventKey: 'E' }), { ok: false, reason: 'price' });

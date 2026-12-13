@@ -18,7 +18,7 @@ const clock = (ms) => (ms === null || ms === undefined ? '无' : new Date(ms + 8
 export function collectStatus(ctx) {
   const { paths, env, now } = ctx;
   const at = now();
-  // A broken config must not hide whether the Gateway is up.
+  // A broken config must not hide whether the process is up.
   let cfg = null;
   let configError = false;
   try {
@@ -104,7 +104,7 @@ export function collectStatus(ctx) {
   report.heartbeatFresh = heartbeatAt !== null && at - heartbeatAt <= HEARTBEAT_FRESH_MS;
   report.alive = report.pidState === 'running' && report.heartbeatFresh;
   report.budget = effective?.budget ?? null;
-  // Search as the running process reads it: on only when the effective file carries the block (own runtime only).
+  // Search as the running process reads it: on only when the effective file carries the block.
   const search = effective?.search ?? null;
   // attested: the provider's Key cannot be read, so the cap is the owner's declared prepaid balance (capUsd, null while
   // undeclared) and the spend is a local count. capPaused: that provider's cap pause.
@@ -189,7 +189,8 @@ export function formatStatus(s) {
       : '启动时声明的硬上限和进程用的 Key 对不上，或声明不完整';
     lines.push(`硬上限未核实：${p.name ?? p.kind} 的付费工作已暂停（${p.hardCapPaused}）。${why}。只有在 dry-run、进程停止时重新 clo ack hard-cap ${p.name ?? p.kind} 才解除。`);
   }
-  if (s.runtime === 'own' || s.pidRuntime === 'own') lines.push(`运行时：配置为 ${s.runtime}${s.pidRuntime && s.pidRuntime !== s.runtime ? `，记录的进程是 ${s.pidRuntime}，clo stop 再 clo start 才会切换` : ''}`);
+  // Only for a record an older build left: its Gateway is not what this build starts.
+  if (s.pidRuntime && s.pidRuntime !== 'own') lines.push(`运行时：配置为 ${s.runtime}，记录的进程是 ${s.pidRuntime}，clo stop 再 clo start 才会切换`);
   if (s.groups.length === 0) lines.push('群：无（空列表表示全部关闭）');
   for (const g of s.groups) {
     lines.push(`群 ${g.label}（${g.idMasked}）：暂停 ${yn(g.paused)}，插话 ${yn(g.interject)}，点名 ${yn(g.nameMention)}，显示名 ${yn(g.displayNames)}，已告知 ${yn(g.noticeGiven)}，owner ${g.owners} 人`);
@@ -203,7 +204,7 @@ export function formatStatus(s) {
   lines.push(`暂停：全局 ${yn(d.paused.global)}，插话 ${yn(d.paused.interject)}，付费 ${d.paidPaused ?? '否'}，判定 ${d.decisionPausedAt === null ? '否' : `熔断中（最近失败或试探：${clock(d.decisionPausedAt)}）`}`);
   if (d.paidPaused === 'openrouter_credits') lines.push('付费暂停 openrouter_credits：充值后可用 clo budget clear-pause 解除（还有未结算记录时转为 usage_missing），否则等待后自动重试。');
   if (d.paidPaused === 'usage_missing') lines.push('付费暂停 usage_missing：未结算记录结清后自动解除，也可以用 clo budget accept-unsettled 按预留额结清。');
-  if (d.paidPaused === 'usage_unavailable') lines.push('付费暂停 usage_unavailable：不会自动解除。排查后用 clo budget clear-pause 解除并重启 Gateway。');
+  if (d.paidPaused === 'usage_unavailable') lines.push('付费暂停 usage_unavailable：不会自动解除。排查后用 clo budget clear-pause 解除并重启可洛进程。');
   if (d.paidPaused === 'residual') lines.push(`付费暂停 residual：${RESIDUAL_EXIT}`);
   const behind = residualBehind(d.paidPaused, d.residualOver);
   if (behind) lines.push(`付费暂停 ${d.paidPaused}：${behind}`);

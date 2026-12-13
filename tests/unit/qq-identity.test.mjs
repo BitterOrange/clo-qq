@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildEffective, validateBusinessConfig } from '../../src/clo-plugin/lib/core/config.js';
-import { CRASH_POINTS, hmacKey, hourBucket, isQuietHours, sessionPeerId, shanghaiDay, shanghaiDayStart, utcDay } from '../../src/clo-plugin/lib/core/ids.js';
+import { CRASH_POINTS, hmacKey, hourBucket, isQuietHours, shanghaiDay, shanghaiDayStart, utcDay } from '../../src/clo-plugin/lib/core/ids.js';
 import { openStore } from '../../src/clo-plugin/lib/core/store.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -20,37 +20,7 @@ const paths = { repoRoot: ROOT, db: 'db', eventLog: 'log', systemPromptFile: 'sp
 const UPPER = 'AB12CD34EF56AB12CD34EF56AB12CD34';
 const LOWER = UPPER.toLowerCase();
 
-test('peer IDs differ for IDs that differ only by case, and survive host lowercasing', () => {
-  const a = sessionPeerId('g', UPPER);
-  const b = sessionPeerId('g', LOWER);
-  assert.notEqual(a, b);
-  assert.equal(a, a.toLowerCase(), 'the host lowercases session keys, so nothing may change');
-  assert.equal(b, b.toLowerCase());
-  assert.notEqual(a.toLowerCase(), b.toLowerCase(), 'still distinct after the host lowercases');
-});
-
-test('control: lowercasing the raw IDs is what collides', () => {
-  assert.equal(UPPER.toLowerCase(), LOWER.toLowerCase());
-});
-
-test('peer IDs hide the raw ID, are stable, and have the documented form', () => {
-  const g = sessionPeerId('g', UPPER);
-  assert.match(g, /^g[0-9a-f]{32}$/);
-  assert.ok(!g.includes(LOWER) && !g.includes(UPPER));
-  assert.equal(sessionPeerId('group', UPPER), g);
-  assert.equal(sessionPeerId('g', UPPER), g);
-  assert.match(sessionPeerId('u', UPPER), /^u[0-9a-f]{32}$/);
-  assert.equal(sessionPeerId('direct', UPPER), sessionPeerId('u', UPPER));
-});
-
-test('a group and a user with the same raw ID do not share a session peer', () => {
-  assert.notEqual(sessionPeerId('g', UPPER), sessionPeerId('u', UPPER));
-});
-
 test('bad input is refused, not silently keyed', () => {
-  assert.throws(() => sessionPeerId('x', UPPER), /unknown kind/);
-  assert.throws(() => sessionPeerId('g', ''), /rawId/);
-  assert.throws(() => sessionPeerId('g', null), /rawId/);
   assert.throws(() => hmacKey('', UPPER), /salt/);
   assert.throws(() => hmacKey('s', ''), /value/);
 });

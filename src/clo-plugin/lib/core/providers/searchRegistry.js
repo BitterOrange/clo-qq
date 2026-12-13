@@ -1,10 +1,10 @@
 // The web search this build knows: pure, frozen data and readers. No I/O, no config import.
-// docs/search-contract.md is the contract. Search runs only on the own runtime: the gate calls the one search provider
+// docs/search-contract.md is the contract. The gate calls the one search provider
 // config.json names, directly, with that provider's own Key, before the primary model, and the primary model still
 // gets no tools. Two providers: OpenRouter's Sonar (a model that answers with sources) and Perplexity's Search API
 // (ranked results, no model on their side). Never both at once, and no failover between them.
 
-// searchProvider in config.json. 'none' is the default and the only value the OpenClaw runtime accepts.
+// searchProvider in config.json. 'none' is the default.
 export const SEARCH_OFF = 'none';
 export const SEARCH_SONAR = 'openrouter-sonar';
 export const SEARCH_PERPLEXITY = 'perplexity-search';
@@ -29,17 +29,15 @@ export const SEARCH_CAPS = Object.freeze({
   [SEARCH_PERPLEXITY]: Object.freeze({ keyReadable: false, hardCap: 'attested', billing: 'per_request' }),
 });
 export const searchCapsOf = (provider) => SEARCH_CAPS[provider] ?? null;
-// The runtimes that may turn search on. The OpenClaw runtime has no search in this build.
-export const SEARCH_RUNTIMES = Object.freeze(['own']);
 
-// The .env name of each provider's search Key, and the one name the Key in use has in the bot's environment. The
-// Gateway never gets any of them. Only the Key of the provider config.json names is handed over, with the tag beside it
+// The .env name of each provider's search Key, and the one name the Key in use has in the bot's environment.
+// Only the Key of the provider config.json names is handed over, with the tag beside it
 // naming that provider, so a Key is never sent to the other provider's host after the file changes.
 export const SEARCH_KEY_ENV = 'CLO_SEARCH_API_KEY';
 export const SEARCH_KEY_ENVS = Object.freeze({ [SEARCH_SONAR]: SEARCH_KEY_ENV, [SEARCH_PERPLEXITY]: 'CLO_SEARCH_PERPLEXITY_API_KEY' });
 export const SEARCH_CHILD_KEY = 'CLO_SEARCH_KEY';
 export const SEARCH_KEY_TAG = 'CLO_SEARCH_KEY_PROVIDER';
-// The paid probes' own Keys. Never passed to the Gateway or the bot.
+// The paid probes' own Keys. Never passed to the bot.
 export const SEARCH_PROBE_KEY_ENV = Object.freeze({ [SEARCH_PERPLEXITY]: 'CLO_TEST_PERPLEXITY_API_KEY' });
 
 // CLAUDE.md section 6: at most 2 calls per answer and 10 per day. Config may lower these, never raise them. The other

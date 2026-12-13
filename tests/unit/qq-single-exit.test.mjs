@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..', '..');
 // Installed with OpenClaw. Not a project dependency.
-const { parse } = await import(pathToFileURL(join(ROOT, '.runtime', 'pkg', 'node_modules', 'acorn', 'dist', 'acorn.mjs')).href);
+const { parse } = await import(pathToFileURL(join(ROOT, 'tests', 'tooling', 'node_modules', 'acorn', 'dist', 'acorn.mjs')).href);
 
 const SDK = '@tencent-connect/qqbot-nodejs';
 const SEND_SURFACE = new Set(['api', 'apiClient', 'messageApi', 'mediaApi', 'chunkedMediaApi', 'tokenManager', 'getCredentials',
@@ -24,14 +24,14 @@ const isModelSdk = (source) => typeof source === 'string'
   && (source === '@anthropic-ai/sdk' || source.startsWith('@anthropic-ai/') || source === 'openai' || source.startsWith('openai/'));
 // Allowlists hold paths relative to their tree, never bare file names: a new file that shares a name with an allowed
 // one somewhere else in the tree gets no rights from it.
-// models.js only takes an injected fetch for the console's catalog read. The Gateway never calls it.
+// models.js only takes an injected fetch for the console's catalog read. The bot never calls it.
 // modelChat.js is the one chat transport for every provider; decision.js only hands an injected fetch to it.
 const FETCH_FILES = new Set(['lib/core/decision.js', 'lib/core/ledger.js', 'lib/core/models.js', 'lib/core/providers/modelChat.js']);
 // Of those, the files that may call fetch. The others may only pass an injected one on (see passOnlyUse).
 const FETCH_CALL_FILES = new Set(['lib/core/ledger.js', 'lib/core/models.js', 'lib/core/providers/modelChat.js']);
 // The own runtime builds its clients from an injected fetch and never calls it.
 const BOT_FETCH_FILES = new Set(['main.mjs', 'services.mjs']);
-// The probe tools. They run alone, never beside the Gateway or the bot, and are the only tools that reach a network.
+// The probe tools. They run alone, never beside the bot, and are the only tools that reach a network.
 const TOOL_PROBE_FILES = new Set(['q5-probe.mjs', 'perplexity-probe.mjs', 'q5-anthropic.mjs', 'qq-listener.mjs', 'qq-send-probe.mjs', 'search-probe.mjs']);
 const EXIT_FILE = 'lib/channels/qq/exit.js';
 const CONNECTION_FILE = 'lib/channels/qq/connection.js';
@@ -40,7 +40,7 @@ const CONNECTION_FILE = 'lib/channels/qq/connection.js';
 const SCOPES = {
   plugin: { fetchFiles: FETCH_FILES, fetchCallFiles: FETCH_CALL_FILES, qqSdkFiles: new Set([CONNECTION_FILE]), netFiles: new Set(), channel: true },
   bot: { fetchFiles: BOT_FETCH_FILES, fetchCallFiles: new Set(), qqSdkFiles: new Set(), netFiles: new Set(), channel: false },
-  tools: { fetchFiles: TOOL_PROBE_FILES, fetchCallFiles: TOOL_PROBE_FILES, qqSdkFiles: new Set(['qq-listener.mjs', 'qq-send-probe.mjs']), netFiles: new Set(['q5-net-guard.mjs', 'q5-probe.mjs']), channel: false },
+  tools: { fetchFiles: TOOL_PROBE_FILES, fetchCallFiles: TOOL_PROBE_FILES, qqSdkFiles: new Set(['qq-listener.mjs', 'qq-send-probe.mjs']), netFiles: new Set(), channel: false },
 };
 const PLUGIN = join(ROOT, 'src', 'clo-plugin');
 const TREES = { plugin: PLUGIN, bot: join(ROOT, 'src', 'bot'), tools: join(ROOT, 'src', 'tools') };
@@ -214,7 +214,7 @@ const OFFENDERS = join(HERE, '..', 'fixtures', 'single-exit-offenders');
 
 test('the scan really reads the whole plugin', () => {
   const files = jsFiles(PLUGIN).map((f) => relative(PLUGIN, f).replaceAll('\\', '/'));
-  for (const expected of ['index.js', 'lib/channels/qq/connection.js', 'lib/channels/qq/exit.js', 'lib/channels/qq/dispatch.js', 'lib/channels/qq/hooks.js', 'lib/channels/qq/services.js', 'lib/core/gate.js']) {
+  for (const expected of ['lib/channels/qq/connection.js', 'lib/channels/qq/exit.js', 'lib/channels/qq/startup.js', 'lib/channels/qq/normalize.js', 'lib/core/gate.js', 'lib/core/turn.js']) {
     assert.ok(files.includes(expected), expected);
   }
 });
@@ -230,7 +230,7 @@ test('the real plugin has no violation', () => {
 test('the scan reads the own runtime and the tools too', () => {
   const names = (tree) => jsFiles(TREES[tree]).map((f) => relative(TREES[tree], f).replaceAll('\\', '/'));
   for (const expected of ['main.mjs', 'services.mjs']) assert.ok(names('bot').includes(expected), expected);
-  for (const expected of ['q5-probe.mjs', 'q5-net-guard.mjs', 'qq-listener.mjs', 'qq-send-probe.mjs', 'qq-shape.mjs', 'release-server.mjs']) assert.ok(names('tools').includes(expected), expected);
+  for (const expected of ['q5-probe.mjs', 'qq-listener.mjs', 'qq-send-probe.mjs', 'qq-shape.mjs', 'release-server.mjs']) assert.ok(names('tools').includes(expected), expected);
 });
 
 test('the real own runtime and tools have no violation', () => {
@@ -252,8 +252,8 @@ test('the real own runtime and tools have no violation', () => {
   const listener = readFileSync(join(TREES.tools, 'qq-listener.mjs'), 'utf8');
   assert.ok(scanSource('qq-shape.mjs', listener, 'tools').some((p) => p.rule === 'sdk-import'));
   assert.ok(scanSource('qq-shape.mjs', listener, 'tools').some((p) => p.rule === 'fetch'));
-  const guard = readFileSync(join(TREES.tools, 'q5-net-guard.mjs'), 'utf8');
-  assert.ok(scanSource('qq-shape.mjs', guard, 'tools').some((p) => p.rule === 'net-module'));
+  // No tool imports a network module; one that did would be flagged, under any name.
+  for (const name of ['qq-shape.mjs', 'q5-probe.mjs']) assert.ok(scanSource(name, "import http from 'node:http';\nexport const x = http;\n", 'tools').some((p) => p.rule === 'net-module'), name);
 });
 
 test('an unknown tree is refused, not scanned with no rules', () => {

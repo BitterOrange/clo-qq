@@ -40,10 +40,9 @@ test('resolvePaths: real mode sits under the repo and .runtime', () => {
   assert.equal(p.envFile, join(ROOT, '.env'));
   assert.equal(p.configJson, join(ROOT, 'config.json'));
   assert.equal(p.db, join(ROOT, '.runtime', 'clo', 'clo.db'));
-  assert.equal(p.openclawJson, join(ROOT, '.runtime', 'state', 'openclaw.json'));
   assert.equal(p.effectiveJson, join(ROOT, '.runtime', 'clo', 'effective.json'));
   assert.notEqual(p.gatewayCwd, ROOT, 'the Gateway never runs in the project root');
-  for (const k of ['repoRoot', 'root', 'runtime', 'configJson', 'envFile', 'versionsLock', 'stateDir', 'openclawJson', 'home', 'workspace', 'gatewayCwd', 'cloDir', 'effectiveJson', 'db', 'logsDir', 'eventLog', 'gatewayLog', 'pidFile', 'systemPromptFile']) {
+  for (const k of ['repoRoot', 'root', 'runtime', 'configJson', 'envFile', 'versionsLock', 'stateDir', 'home', 'gatewayCwd', 'cloDir', 'effectiveJson', 'db', 'logsDir', 'eventLog', 'gatewayLog', 'pidFile', 'systemPromptFile']) {
     assert.equal(typeof p[k], 'string', k);
   }
 });
@@ -482,13 +481,13 @@ test('live: base_urls covers every provider entry', () => {
   assert.deepEqual(livePreconditions(c, { ...anthropicFacts(), env: { CLO_TEST_ROOT: dir } }, flipped).failed, [], 'test mode');
 });
 
-test('runtime: openclaw or own, and left out it means own', () => {
-  for (const bad of ['gateway', 'OWN', '', 1, null, true]) {
+test('runtime: own only, and left out it means own', () => {
+  for (const bad of ['openclaw', 'gateway', 'OWN', '', 1, null, true]) {
     const c = sample();
     c.runtime = bad;
     assert.ok(errorsOf(c).includes('runtime'), String(bad));
   }
-  for (const good of ['openclaw', 'own', undefined]) {
+  for (const good of ['own', undefined]) {
     const c = sample();
     if (good === undefined) delete c.runtime;
     else c.runtime = good;
@@ -498,7 +497,7 @@ test('runtime: openclaw or own, and left out it means own', () => {
   delete plain.runtime;
   assert.equal(buildEffective(plain, { paths, env: {} }).runtime, 'own');
   assert.equal(buildEffective({ ...sample(), runtime: 'own' }, { paths, env: {} }).runtime, 'own');
-  assert.equal(buildEffective({ ...sample(), runtime: 'openclaw' }, { paths, env: {} }).runtime, 'openclaw');
+  assert.throws(() => buildEffective({ ...sample(), runtime: 'openclaw' }, { paths, env: {} }), /runtime/);
   assert.equal(runtimeOf(null), 'own');
   assert.equal(runtimeOf({}), 'own');
   assert.equal(runtimeOf({ runtime: 'own' }), 'own');

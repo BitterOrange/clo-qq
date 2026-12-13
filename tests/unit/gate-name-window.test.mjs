@@ -636,7 +636,7 @@ test('/stop while a name is being answered: the names queued behind it buy nothi
   }
   assert.deepEqual(texts(h), [NAME_A]);
   assert.equal(h.exit.fixed.length, 0);
-  assert.deepEqual(h.dispatched.map((t) => t.authorizedCommand ?? t.messageId), [a.messageId], 'the one turn that had started; /stop itself is no turn');
+  assert.deepEqual(h.dispatched.map((t) => (t.cls === 'command' ? t.text : t.messageId)), [a.messageId], 'the one turn that had started; /stop itself is no turn');
   assert.equal(h.exit.acks.length, 1, 'positive control: the /stop was taken and acknowledged');
   await h.close();
 });

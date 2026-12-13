@@ -1,4 +1,4 @@
-// Local cost arithmetic: the byte copy of gate.usageMicros, token pricing with its flags, settlement by kind and runtime
+// Local cost arithmetic: usageMicros, token pricing with its flags, settlement by kind and runtime
 // (own-runtime OpenRouter at the reported cost, tokens only without one) and the static bound a probe uses. The
 // arithmetic is pure. One case runs the real ledger on a temp database with a mock Key read, to show why an
 // OpenRouter settlement must not exceed the reported cost. No network.
@@ -10,7 +10,6 @@ import { after, test } from 'node:test';
 import {
   COST_ABOVE_COMPUTED_ALERT, computeMicros, FAST_MULTIPLIER, GEO_US_MULTIPLIER, REPORTED_ABOVE_COMPUTED_MARGIN, searchHoldMicros, searchMicros, searchRequestMicros, searchWorstMicros, settleMicros, usageMicros, worstCaseMicros,
 } from '../../src/clo-plugin/lib/core/providers/cost.js';
-import { usageMicros as gateUsageMicros } from '../../src/clo-plugin/lib/core/gate.js';
 import { createLedger } from '../../src/clo-plugin/lib/core/ledger.js';
 import { createLog } from '../../src/clo-plugin/lib/core/log.js';
 import { openStore } from '../../src/clo-plugin/lib/core/store.js';
@@ -26,27 +25,23 @@ const HAIKU = {
 const OR_PRICE = { inputPerM: 4, outputPerM: 20, cacheReadPerM: 0.2, cacheWritePerM: 5 };
 const std = (over = {}) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, geo: 'global', speed: 'standard', ...over });
 
-test('usageMicros is the gate function, byte for byte and on every input', () => {
-  assert.equal(usageMicros.toString(), gateUsageMicros.toString());
-  const prices = [OR_PRICE, OPUS, { inputPerM: 4, outputPerM: 20 }, null, undefined];
-  const usages = [
-    null, undefined, {}, { costUsd: 0.0123 }, { costUsd: 0, input: 100 }, { costUsd: -1, output: 5 }, { costUsd: 'x', input: 3 },
-    { costUsd: 0.0000001 }, { input: 50, output: 40, cacheRead: 1000, cacheWrite: 150, costUsd: null },
-    { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, { input: 1, output: 1 }, { cacheRead: 7 }, { cacheWrite: 9 },
-    { input: 1000, output: 500, cacheRead: 2000, cacheWrite: 4000, cacheWrite1h: 3000, geo: 'us', speed: 'fast' },
-  ];
-  let computed = 0;
-  let reported = 0;
-  for (const p of prices) {
-    for (const u of usages) {
-      const got = usageMicros(u, p);
-      assert.deepEqual(got, gateUsageMicros(u, p), JSON.stringify([u, p]));
-      if (got?.source === 'computed') computed += 1;
-      if (got?.source === 'model.usage') reported += 1;
-    }
+test('usageMicros: reported cost first, tokens at the locked price as the fallback, on every input', () => {
+  const bare = { inputPerM: 4, outputPerM: 20 };
+  const mixed = { input: 50, output: 40, cacheRead: 1000, cacheWrite: 150, costUsd: null };
+  for (const p of [OR_PRICE, bare, null, undefined]) {
+    for (const u of [null, undefined, {}, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, { costUsd: 'x' }]) assert.equal(usageMicros(u, p), null, JSON.stringify([u, p]));
+    // A reported cost needs no price, and rounds up.
+    assert.deepEqual(usageMicros({ costUsd: 0.0123 }, p), { micros: 12300, source: 'model.usage' });
+    assert.deepEqual(usageMicros({ costUsd: 0.0000001 }, p), { micros: 1, source: 'model.usage' });
   }
-  // Both branches ran, so the equality covered both.
-  assert.ok(computed > 0 && reported > 0);
+  // Zero, negative or unreadable is not a reported cost: the tokens are priced, and with no price there is no figure.
+  assert.deepEqual(usageMicros({ costUsd: 0, input: 100 }, OR_PRICE), { micros: 400, source: 'computed' });
+  assert.deepEqual(usageMicros({ costUsd: -1, output: 5 }, OR_PRICE), { micros: 100, source: 'computed' });
+  assert.deepEqual(usageMicros({ costUsd: 'x', input: 3 }, OR_PRICE), { micros: 12, source: 'computed' });
+  assert.equal(usageMicros({ costUsd: 0, input: 100 }, null), null);
+  assert.deepEqual(usageMicros(mixed, OR_PRICE), { micros: 50 * 4 + 40 * 20 + 1000 * 0.2 + 150 * 5, source: 'computed' });
+  // Without cache rates the cached parts are priced as input.
+  assert.deepEqual(usageMicros(mixed, bare), { micros: 50 * 4 + 40 * 20 + 1000 * 4 + 150 * 4, source: 'computed' });
   // Reported first: it ignores geo, speed and 1h writes.
   assert.deepEqual(usageMicros({ costUsd: 0.0123, input: 9e9, geo: 'us' }, OPUS), { micros: 12300, source: 'model.usage' });
 });
@@ -138,7 +133,7 @@ test('settleMicros, no runtime named: OpenRouter is today\'s reported-first orde
   const reported = { input: 50, output: 40, cacheRead: 1000, cacheWrite: 150, costUsd: 0.0123, model: 'anthropic/claude-opus-5.5' };
   assert.deepEqual(settleMicros(reported, OR_PRICE, { kind: 'openrouter' }), { micros: 12300, source: 'model.usage', flags: [] });
   const tokensOnly = { ...reported, costUsd: null };
-  assert.deepEqual(settleMicros(tokensOnly, OR_PRICE, { kind: 'openrouter' }), { ...gateUsageMicros(tokensOnly, OR_PRICE), flags: [] });
+  assert.deepEqual(settleMicros(tokensOnly, OR_PRICE, { kind: 'openrouter' }), { ...usageMicros(tokensOnly, OR_PRICE), flags: [] });
   assert.equal(settleMicros({ ...reported, costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, OR_PRICE, { kind: 'openrouter' }), null);
   // Anthropic reports no cost; a costUsd that turned up anyway is not trusted over the tokens.
   const an = std({ input: 1000, output: 100, geo: 'us' });
@@ -244,7 +239,7 @@ test('settleMicros, own runtime on OpenRouter: reported above 1.1x computed rais
   for (const costUsd of [null, 0.001, 0.016, 0.0176, 0.017601, 0.05]) assert.deepEqual(own({ ...OR_USAGE, costUsd }).flags, [], String(costUsd));
 });
 
-test('settleMicros on OpenRouter: the OpenClaw runtime, or no runtime named, is exactly usageMicros (control: own differs)', () => {
+test('settleMicros on OpenRouter with no runtime named (the decision call) is exactly usageMicros (control: own differs)', () => {
   const usages = [
     { ...OR_USAGE, costUsd: 0.012 }, { ...OR_USAGE, costUsd: 0.05 }, { ...OR_USAGE, costUsd: null }, { costUsd: 0.0123 }, null, {},
     { input: 1000, output: 500, cacheRead: 2000, cacheWrite: 4000, cacheWrite1h: 3000, geo: 'us', speed: 'fast', costUsd: 0.001 },
@@ -255,15 +250,14 @@ test('settleMicros on OpenRouter: the OpenClaw runtime, or no runtime named, is 
   for (const u of usages) {
     const today = usageMicros(u, OR_PRICE);
     const want = today ? { ...today, flags: [] } : null;
-    assert.deepEqual(settleMicros(u, OR_PRICE, { kind: 'openrouter', runtime: 'openclaw' }), want, JSON.stringify(u));
     assert.deepEqual(settleMicros(u, OR_PRICE, { kind: 'openrouter' }), want, JSON.stringify(u));
     if (JSON.stringify(own(u)) !== JSON.stringify(want)) differs += 1;
   }
   // The same inputs give a different figure on the own runtime, so the equality above is not vacuous.
   assert.ok(differs >= 2);
-  // Anthropic is priced the same way on either runtime.
+  // Anthropic is priced the same way with or without the runtime named.
   const an = std({ input: 1000, output: 100, geo: 'us' });
-  assert.deepEqual(settleMicros(an, OPUS, { kind: 'anthropic', runtime: 'own' }), settleMicros(an, OPUS, { kind: 'anthropic', runtime: 'openclaw' }));
+  assert.deepEqual(settleMicros(an, OPUS, { kind: 'anthropic', runtime: 'own' }), settleMicros(an, OPUS, { kind: 'anthropic' }));
   assert.equal(settleMicros({ ...OR_USAGE, costUsd: 0.05 }, OR_PRICE, { kind: 'openai', runtime: 'own' }), null);
 });
 

@@ -1,7 +1,7 @@
 # Installs the private Node and locked packages. Safe to run repeatedly.
 #   setup.ps1            private Node and the QQ SDK (enough for Q0)
-#   setup.ps1 -Runtime   also OpenClaw and the search plugin
-param([switch]$Runtime)
+#   setup.ps1 -Tests     also the packages only the offline tests need (tests\tooling)
+param([switch]$Tests)
 . (Join-Path $PSScriptRoot '_env.ps1')
 
 $lock = Get-Content -LiteralPath (Join-Path $Root 'versions.lock.json') -Raw | ConvertFrom-Json
@@ -49,22 +49,12 @@ if (Test-Path -LiteralPath $rootLock) {
 Assert-LockIntegrity $rootLock '@tencent-connect/qqbot-nodejs' $lock.npm.'@tencent-connect/qqbot-nodejs'
 Write-Host 'QQ SDK: locked version and integrity verified'
 
-# 3. OpenClaw and the search plugin, kept in .runtime\pkg.
-if ($Runtime) {
-  New-Item -ItemType Directory -Force -Path $PkgDir | Out-Null
-  $src = Join-Path $Root 'runtime-lock'
-  Copy-Item -LiteralPath (Join-Path $src 'package.json') -Destination $PkgDir -Force
-  $srcLock = Join-Path $src 'package-lock.json'
-  if (Test-Path -LiteralPath $srcLock) {
-    Copy-Item -LiteralPath $srcLock -Destination $PkgDir -Force
-    Invoke-PrivateNpm -WorkDir $PkgDir -NpmArgs @('ci','--no-audit','--no-fund')
-  } else {
-    Invoke-PrivateNpm -WorkDir $PkgDir -NpmArgs @('install','--no-audit','--no-fund','--save-exact')
-    Copy-Item -LiteralPath (Join-Path $PkgDir 'package-lock.json') -Destination $srcLock -Force
-  }
-  foreach ($n in 'openclaw','@openclaw/perplexity-plugin') {
-    Assert-LockIntegrity (Join-Path $PkgDir 'package-lock.json') $n $lock.npm.$n
-  }
-  Write-Host 'OpenClaw and search plugin: locked versions and integrity verified'
+# 3. Test tooling, installed in place in tests\tooling. npm ci enforces its lockfile, integrity included. The bot never
+# loads it and no release carries it.
+if ($Tests) {
+  $tooling = Join-Path $Root 'tests\tooling'
+  if (-not (Test-Path -LiteralPath (Join-Path $tooling 'package-lock.json'))) { throw 'tests\tooling\package-lock.json is missing. Nothing more was installed.' }
+  Invoke-PrivateNpm -WorkDir $tooling -NpmArgs @('ci','--ignore-scripts','--no-audit','--no-fund')
+  Write-Host 'Test tooling: installed from its lockfile'
 }
 Write-Host 'Setup finished. System Node and PATH were not changed.'

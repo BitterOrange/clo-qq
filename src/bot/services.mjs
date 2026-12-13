@@ -263,7 +263,7 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
     return key !== null && searchKeyUseAllowed({ getEffective, store, ledger, key, opened: searchProvider, rulesRecorded: searchRules }) ? key : null;
   };
   try {
-    ledger = createLedger({ store, getEffective, fetch, getKey, getSearchKey, log, now, runtime: 'own', searchRules });
+    ledger = createLedger({ store, getEffective, fetch, getKey, getSearchKey, log, now, searchRules });
     const searchClient = makeClient({
       adapter: searchAdapterFor(searchOfEffective(eff)), fetch, getKey: getSearchKeyToSend, getBaseUrl: getSearchBaseUrl, log, now,
     });

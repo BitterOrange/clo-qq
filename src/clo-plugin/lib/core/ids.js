@@ -1,5 +1,5 @@
 // Identifiers and time buckets. Pure, except crashpoint.
-import { createHash, createHmac } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 
 const SHANGHAI_OFFSET_MS = 8 * 3600000;
 
@@ -7,16 +7,6 @@ export function hmacKey(salt, value) {
   if (typeof salt !== 'string' || !salt) throw new TypeError('hmacKey: salt required');
   if (typeof value !== 'string' || !value) throw new TypeError('hmacKey: value required');
   return createHmac('sha256', salt).update(value, 'utf8').digest('hex').slice(0, 32);
-}
-
-const PEER_PREFIX = { g: 'g', group: 'g', u: 'u', user: 'u', direct: 'u' };
-
-// The host lowercases session keys, so a peer id must be lowercase by construction (TQ15).
-export function sessionPeerId(kind, rawId) {
-  const prefix = PEER_PREFIX[kind];
-  if (!prefix) throw new TypeError(`sessionPeerId: unknown kind ${kind}`);
-  if (typeof rawId !== 'string' || !rawId) throw new TypeError('sessionPeerId: rawId required');
-  return prefix + createHash('sha256').update(`clo-peer\0${rawId}`, 'utf8').digest('hex').slice(0, 32);
 }
 
 export function utcDay(ms) {

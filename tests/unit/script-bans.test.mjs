@@ -85,10 +85,12 @@ test('the README never tells anyone to copy over an existing .env or config.json
   assert.doesNotMatch(readFileSync(join(ROOT, 'README.md'), 'utf8'), unguarded);
 });
 
-test('secrets reach the Gateway by environment, never by a command-line argument', () => {
+test('secrets reach the bot by environment, never by a command-line argument', () => {
   const life = readFileSync(join(ROOT, 'src', 'cli', 'lifecycle.mjs'), 'utf8');
-  const args = /export function gatewayArgs[\s\S]*?\n}/.exec(life)[0];
-  assert.ok(!/secret|token|key/i.test(args), 'gatewayArgs holds no secret');
+  const args = /export function ownArgs[\s\S]*?\n}/.exec(life)[0];
+  assert.ok(!/secret|token|key/i.test(args), 'ownArgs holds no secret');
+  // Positive control: the env builder next to it is where the Keys are named.
+  assert.match(/export function ownEnv[\s\S]*?\n}/.exec(life)[0], /secret|key/i);
 });
 
 test('stop signals a PID, not a name, and only after checking it', () => {
@@ -153,7 +155,9 @@ test('bash wrappers stay thin, source _env.sh and use the private Node', () => {
   assert.ok(psNames.length >= 10, 'positive control: the Windows list was read');
   const unset = /^unset (.+)$/m.exec(env)[1].split(/\s+/);
   assert.deepEqual([...unset].sort(), [...psNames, 'NODE_OPTIONS'].sort());
-  for (const k of ['OPENCLAW_HOME', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH', 'OPENCLAW_WORKSPACE_DIR']) assert.match(env, new RegExp(`^export ${k}="\\$CLO_RT/`, 'm'), k);
+  // Nothing is exported for a host: the only export is the PATH inside the npm subshell.
+  assert.deepEqual(env.split('\n').filter((l) => /^\s*export\b/.test(l)).map((l) => l.trim()), ['export PATH="$CLO_NODE_DIR/bin:$PATH"']);
+  assert.doesNotMatch(env, /OPENCLAW_/);
 
   const bareNode = /(^|[;&|(]\s*|\bexec\s+)node\b/m;
   assert.match('node src/cli/clo.mjs', bareNode, 'positive control');
@@ -183,7 +187,9 @@ test('setup.sh installs the Linux Node it names, checked before extraction, and 
   assert.match(text.slice(check, text.indexOf('\n  fi\n', check)), /rm -f -- "\$tarball"/, 'a mismatching file is removed');
   assert.match(text, /curl -q --fail/, 'no curlrc');
   assert.match(text, /clo_npm "\$CLO_ROOT" ci --ignore-scripts --no-audit --no-fund/);
-  assert.match(text, /clo_npm "\$CLO_PKG_DIR" ci --no-audit --no-fund/);
+  assert.match(text, /^  tooling="\$CLO_ROOT\/tests\/tooling"$/m);
+  assert.match(text, /clo_npm "\$tooling" ci --ignore-scripts --no-audit --no-fund/);
+  assert.deepEqual(text.match(/clo_npm "[^"]*" \w+/g), ['clo_npm "$CLO_ROOT" ci', 'clo_npm "$tooling" ci'], 'two installs, both from a lockfile');
   assert.doesNotMatch(text, /clo_npm [^\n]*\binstall\b/, 'never resolves versions anew');
   assert.ok(!/python/i.test(text), 'no Python for glue');
 });

@@ -2,16 +2,16 @@
 # Installs the private Node and locked packages on Linux x64, as the current user. Safe to run repeatedly.
 # Needs no root rights and never changes the system Node or PATH.
 #   setup.sh             private Node and the QQ SDK (enough for Q0)
-#   setup.sh --runtime   also OpenClaw and the search plugin
+#   setup.sh --tests     also the packages only the offline tests need (tests/tooling)
 set -euo pipefail
 case "${BASH_SOURCE[0]}" in */*) clo_here="${BASH_SOURCE[0]%/*}" ;; *) clo_here=. ;; esac
 [ -f "$clo_here/_env.sh" ] || { echo "No _env.sh next to ${BASH_SOURCE[0]}. Link the project folder, not the script file." >&2; exit 2; }
 . "$clo_here/_env.sh"
 
-runtime=0
+tests=0
 for arg in "$@"; do
   case "$arg" in
-    --runtime) runtime=1 ;;
+    --tests) tests=1 ;;
     *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -45,7 +45,7 @@ if ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || [ "$file" != "node-v$ver-linux-x64.tar.xz
   exit 1
 fi
 
-# The runtime folder holds the ledger, the Gateway token and logs: owner-only, whatever the umask. Ubuntu's default
+# The runtime folder holds the ledger and logs: owner-only, whatever the umask. Ubuntu's default
 # umask 002 would leave it group-writable. Only this folder is narrowed; what is inside is the console's to narrow.
 ( umask 077 && mkdir -p -- "$CLO_RT" "$CLO_REPO_RT" )
 chmod go-rwx -- "$CLO_RT" "$CLO_REPO_RT"
@@ -126,20 +126,16 @@ clo_npm "$CLO_ROOT" ci --ignore-scripts --no-audit --no-fund
 assert_lock "$CLO_ROOT/package-lock.json" '@tencent-connect/qqbot-nodejs'
 echo 'QQ SDK: locked version and integrity verified'
 
-# 3. OpenClaw and the search plugin, kept in .runtime/pkg.
-if [ "$runtime" = 1 ]; then
-  src="$CLO_ROOT/runtime-lock"
-  if [ ! -f "$src/package-lock.json" ]; then
-    echo 'runtime-lock/package-lock.json is missing. Nothing more was installed.' >&2
+# 3. Test tooling, installed in place in tests/tooling. npm ci enforces its lockfile, integrity included. The bot never
+# loads it and no release carries it.
+if [ "$tests" = 1 ]; then
+  tooling="$CLO_ROOT/tests/tooling"
+  if [ ! -f "$tooling/package-lock.json" ]; then
+    echo 'tests/tooling/package-lock.json is missing. Nothing more was installed.' >&2
     exit 1
   fi
-  mkdir -p -- "$CLO_PKG_DIR"
-  cp -f -- "$src/package.json" "$src/package-lock.json" "$CLO_PKG_DIR/"
-  clo_npm "$CLO_PKG_DIR" ci --no-audit --no-fund
-  for name in openclaw '@openclaw/perplexity-plugin'; do
-    assert_lock "$CLO_PKG_DIR/package-lock.json" "$name"
-  done
-  echo 'OpenClaw and search plugin: locked versions and integrity verified'
+  clo_npm "$tooling" ci --ignore-scripts --no-audit --no-fund
+  echo 'Test tooling: installed from its lockfile'
 fi
 # 4. .env and config.json from their templates, only where missing, readable by this user alone. git keeps no mode
 # but the executable bit, so the templates cannot carry 0600; umask 077 makes the copy 0600. An existing file is

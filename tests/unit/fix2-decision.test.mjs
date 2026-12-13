@@ -9,7 +9,6 @@ import { estimateTokens } from '../../src/clo-plugin/lib/core/context.js';
 import { buildRequest, shapeCurrentText } from '../../src/clo-plugin/lib/core/decision.js';
 import { classify } from '../../src/clo-plugin/lib/core/gate.js';
 import { DECISION_INPUT_TOKENS } from '../../src/clo-plugin/lib/core/ledger.js';
-import { buildPlan, FIXED, suggestConfig } from '../../src/tools/q5-probe.mjs';
 import { decisionOf, inbound, makeHarness, ROOT } from '../fixtures/inbound.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'clo-fix2-decision-'));
@@ -70,22 +69,6 @@ test('through the gate: control characters reach the request and the reservation
   assert.ok(input > 9000, 'positive control: above the old hold');
   assert.ok(row.held >= Math.ceil(input * price.inputPerM + maxTokens * price.outputPerM), `${row.held} micros held for ${input} tokens`);
   await h.close();
-});
-
-test('the probe scales its hold suggestion to the same worst input', () => {
-  const plan = buildPlan(ROOT);
-  const base = { plan, turns: [], lag: null, prices: null };
-  const observed = 2000;
-  const calls = [{ id: 'decision_with_prompt', class: 'ok', role: 'decision', promptTokens: observed, completionTokens: 10, finishReason: 'stop' }];
-  const hold = suggestConfig({ ...base, calls }).find((s) => s.name === 'ledger.decisionHoldInputTokens');
-  const short = estimateTokens(JSON.stringify(buildRequest(REQUEST_EFF, plan.texts.decisionPrompt, FIXED.decisionInput).messages));
-  const estimate = (fill) => estimateTokens(JSON.stringify(buildRequest(REQUEST_EFF, plan.texts.decisionPrompt, {
-    trigger: 'crisis_route',
-    lines: Array.from({ length: 15 }, (_, i) => ({ sender: `U${1000 + i}`, text: fill.repeat(200) })),
-    current: { sender: 'U9999', text: fill.repeat(800) },
-  }).messages));
-  assert.equal(hold.basis, 'largest_input_above_hold');
-  assert.equal(hold.suggested, Math.ceil(observed * estimate(worstFill()) / short));
 });
 
 const NAMES = ['可洛', '可洛小姐', 'Clo'];

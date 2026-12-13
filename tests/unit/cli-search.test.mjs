@@ -212,11 +212,11 @@ test('search enable: each refusal writes nothing; then it turns search on as a m
   const limit = await clo(r, ['search', 'enable', '--confirm', '--qq-platform-notified']);
   assert.equal(limit.code, 1);
   assert.match(limit.err, /budget\.searchKeyDailyLimitUsd/);
-  // The OpenClaw runtime has no search in this build.
+  // A config naming the removed runtime is not valid, so nothing is enabled on it.
   writeCfg(r, { ...readyToEnable(), runtime: 'openclaw' });
   const claw = await clo(r, ['search', 'enable', '--confirm', '--qq-platform-notified']);
   assert.equal(claw.code, 1);
-  assert.match(claw.err, /只在 own 运行时/);
+  assert.match(claw.err, /配置无效：\n\s+runtime: /);
   writeCfg(r, { ...readyToEnable(), mode: 'live' });
   const live = await clo(r, ['search', 'enable', '--confirm', '--qq-platform-notified']);
   assert.equal(live.code, 1);

@@ -50,8 +50,11 @@ test('a required reply holds exactly one worst-case call, priced at the cache-wr
   await s.waitRow(id);
   const [hold] = s.reservations(id);
   const primary = s.eff.models.primary;
-  assert.equal(hold.held_micros, replyHoldMicros('reply_required', primary, 'own'));
-  assert.ok(hold.held_micros < replyHoldMicros('reply_required', primary, 'openclaw'), 'less than the two calls the host path holds');
+  assert.equal(hold.held_micros, replyHoldMicros('reply_required', primary));
+  // One call: the worst input at the cache-write rate plus the worst output. Twice that would be two calls.
+  const one = Math.ceil(primary.contextTokens * Math.max(primary.price.inputPerM, primary.price.cacheWritePerM) + primary.maxTokens * primary.price.outputPerM);
+  assert.equal(hold.held_micros, one, 'exactly one worst call');
+  assert.ok(one > 0, 'positive control: a real amount');
 });
 
 test('a provider cost above the token price settles at the provider cost, and pauses nothing', async () => {

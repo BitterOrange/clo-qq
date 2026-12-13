@@ -7,7 +7,7 @@ import { SEARCH_CAPS, SEARCH_ENABLED_CONTROL, SEARCH_LOCK_ID, SEARCH_LOCK_KEYS, 
 import { createLedger } from '../clo-plugin/lib/core/ledger.js';
 import { createLog } from '../clo-plugin/lib/core/log.js';
 import { ensurePrivateDirs, tryNarrowMode } from '../clo-plugin/lib/core/private-fs.js';
-import { renderOpenclaw, renderWorkspace, writeAtomic } from '../clo-plugin/lib/core/render.js';
+import { renderWorkspace, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { backupFileOf, openStore } from '../clo-plugin/lib/core/store.js';
 import { layoutOf } from './layout.mjs';
 import { IS_WINDOWS } from './platform.mjs';
@@ -92,12 +92,8 @@ export function readConfig(ctx) {
   return loadBusinessConfig(ctx.paths.configJson);
 }
 
-export const SERVER_OWN_ONLY = '服务器版只支持 own 运行时：config.json 的 "runtime" 要写 "own"。';
-
 export function assertValid(ctx, cfg, env = ctx.env) {
-  // The server layout ships no host (no runtime-lock, no OpenClaw), so the host runtime is refused before anything else.
   // Every path that writes or uses config.json comes through here: apply, mode, start, writeConfig.
-  if (layoutOf(ctx.paths.repoRoot, ctx.env) === 'server' && runtimeOf(cfg) !== 'own') throw new CliError(SERVER_OWN_ONLY);
   const v = validateBusinessConfig(cfg, { env });
   if (!v.ok) {
     throw new CliError(`配置无效：\n${v.errors.map((e) => `  ${e.path}: ${e.message}`).join('\n')}`);
@@ -220,20 +216,19 @@ function assertLockFits(cfg, lock) {
   }
 }
 
-// Under the own runtime there is no host config: openclaw is null, and of the workspace only the system prompt is used.
+// Of the rendered persona files only the system prompt is used.
 function renderWith(ctx, cfg, lock, env) {
   const searchLock = searchOnInConfig(cfg) ? readSearchLock(ctx.paths, searchProviderOf(cfg)) : null;
   const effective = buildEffective(cfg, { paths: ctx.paths, modelsLock: lock, searchLock, env, now: ctx.now });
-  const openclaw = runtimeOf(effective) === 'openclaw' ? renderOpenclaw(cfg, effective, ctx.paths, { testMode: isTestMode(env) }) : null;
   const workspace = renderWorkspace(ctx.paths.repoRoot, effective);
-  return { effective, openclaw, workspace };
+  return { effective, workspace };
 }
 
-// The hold of one required reply, in micros, exactly as the ledger of the runtime this effective config names computes
+// The hold of one required reply, in micros, exactly as the ledger computes
 // it. Null when it cannot be priced yet. holdMicros reads only the effective config, so no database is opened for it.
 export function requiredHoldMicros(effective) {
   try {
-    const ledger = createLedger({ store: { q: null }, getEffective: () => effective, fetch: null, getKey: () => null, setTimer: () => null, clearTimer: () => {}, runtime: runtimeOf(effective) });
+    const ledger = createLedger({ store: { q: null }, getEffective: () => effective, fetch: null, getKey: () => null, setTimer: () => null, clearTimer: () => {} });
     return ledger.holdMicros('reply_required');
   } catch {
     return null;
@@ -355,7 +350,7 @@ export function assertApplicable(ctx, cfg, { allowLive = false, lock, lockKind =
   return renderWith(ctx, cfg, usableLock(cfg, active, kind), ctx.env);
 }
 
-// Stops replies and spending on its own, before config.json is even read: the Gateway reads this file for each event.
+// Stops replies and spending on its own, before config.json is even read: the bot reads this file for each event.
 // Returns true when it changed the mode. A file that is missing or unreadable is not live to any reader, so it stays.
 export function forceEffectiveDryRun(ctx) {
   let effective;
@@ -386,10 +381,9 @@ export function privateFiles(paths) {
 }
 
 export function apply(ctx, cfg, { allowLive = false } = {}) {
-  const { effective, openclaw, workspace } = assertApplicable(ctx, cfg, { allowLive });
+  const { effective, workspace } = assertApplicable(ctx, cfg, { allowLive });
   const { paths } = ctx;
-  // doctor runs before start and needs TEMP to exist: the host's plugin inspect makes a temp folder there.
-  const dirs = [paths.stateDir, paths.home, paths.workspace, paths.cloDir, paths.logsDir, paths.gatewayCwd, dirname(paths.pidFile), join(paths.runtime, 'temp')];
+  const dirs = [paths.home, paths.cloDir, paths.logsDir, paths.gatewayCwd, dirname(paths.pidFile), join(paths.runtime, 'temp')];
   if (IS_WINDOWS) {
     for (const d of dirs) {
       mkdirSync(d, { recursive: true });
@@ -401,17 +395,12 @@ export function apply(ctx, cfg, { allowLive = false } = {}) {
       if (f !== paths.envFile && f !== paths.configJson) tryNarrowMode(f);
     }
   }
-  // The own runtime reads only the system prompt and effective.json. The host's workspace files and openclaw.json are
-  // left as they are: a switch back to openclaw renders them again, and nothing that runs reads them meanwhile.
-  if (openclaw) {
-    for (const [name, text] of Object.entries(workspace.files)) writeIfChanged(join(paths.workspace, name), text);
-  }
+  // The bot reads only the system prompt and effective.json. Whatever an older build left in .runtime (state,
+  // workspace, openclaw.json) is never written or removed here.
   writeIfChanged(paths.systemPromptFile, workspace.systemPrompt);
   writeAtomic(paths.effectiveJson, `${JSON.stringify(effective, null, 2)}\n`);
-  // Last, and only on a real change: the Gateway watches this file and reloads on a write.
-  const changed = openclaw ? writeIfChanged(paths.openclawJson, `${JSON.stringify(openclaw, null, 2)}\n`) : false;
-  ctx.log('cli_apply', { state: effective.mode, count: changed ? 1 : 0, kind: runtimeOf(effective) });
-  return { effective, openclaw, workspace, openclawChanged: changed };
+  ctx.log('cli_apply', { state: effective.mode, count: 0, kind: runtimeOf(effective) });
+  return { effective, workspace };
 }
 
 export function withStore(ctx, fn) {

@@ -5,9 +5,9 @@
 # built from an allowlist. Setup reaches nodejs.org (the private Node, checked against versions.lock.json) and the npm
 # registry (npm ci from the lockfiles); the tests themselves refuse any connection that is not loopback.
 # The tests here run the project's own runtime. The OpenClaw e2e suite (tests/e2e) and its jobs are gone (the owner's
-# decision of 2026-12-12; the last commit that had them is tagged openclaw-last). Setup still passes --runtime: the
-# single-exit tests parse the source with acorn, which so far is installed only with the host packages, and a few unit
-# tests still load host code that has not been deleted yet. Linux is the primary verdict; Windows runs the same files
+# decision of 2026-12-12; the last commit that had them is tagged openclaw-last). Setup passes --tests: the
+# single-exit tests parse the source with acorn, which is installed from tests/tooling and from nowhere else.
+# Linux is the primary verdict; Windows runs the same files
 # as a separate job. Green here is offline only; it is not real QQ acceptance.
 name: tests
 
@@ -43,7 +43,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the private Node and the locked packages
-        run: bash scripts/setup.sh --runtime
+        run: bash scripts/setup.sh --tests
       - name: Run the test files one at a time
         run: .runtime/node/bin/node tests/run-files.mjs --provider ${{ matrix.provider }} --shard ${{ matrix.shard }}/${{ matrix.of }} ${{ matrix.paths }}
 
@@ -73,7 +73,7 @@ jobs:
           git config --show-origin --get-all core.autocrlf
           git ls-files --eol CLAUDE.md persona scripts/setup.sh
       - name: Install the private Node and the locked packages
-        run: ./scripts/setup.ps1 -Runtime
+        run: ./scripts/setup.ps1 -Tests
       - name: Run the test files one at a time
         # The checkout is on D: and the image's temp folder on C:. Some tests hard-link the private Node into a temp
         # folder, which cannot cross volumes, so temp goes on the same volume, as it usually is on a user's machine.

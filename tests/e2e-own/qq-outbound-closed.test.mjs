@@ -10,7 +10,7 @@ import { fullAt, nextId, push } from '../fixtures/qq-events.mjs';
 import { assertEveryPostLegal, listeningPids, netAttempts, ROOT, startOwnStack } from '../harness/own.mjs';
 
 // Installed with OpenClaw, read-only here, as unit/qq-single-exit uses it.
-const { parse } = await import(pathToFileURL(join(ROOT, '.runtime', 'pkg', 'node_modules', 'acorn', 'dist', 'acorn.mjs')).href);
+const { parse } = await import(pathToFileURL(join(ROOT, 'tests', 'tooling', 'node_modules', 'acorn', 'dist', 'acorn.mjs')).href);
 
 const ENTRY = join(ROOT, 'src', 'bot', 'main.mjs');
 const PLUGIN_ENTRY = join(ROOT, 'src', 'clo-plugin', 'index.js');
@@ -81,7 +81,8 @@ test('the bot loads no host and no plugin entry, so there is no outbound.sendTex
   for (const f of ['src/bot/services.mjs', 'src/clo-plugin/lib/channels/qq/connection.js', 'src/clo-plugin/lib/channels/qq/exit.js', 'src/clo-plugin/lib/core/turn.js']) {
     assert.ok(g.files.includes(f), `the graph reaches ${f}`);
   }
-  assert.ok(!g.files.includes(rel(PLUGIN_ENTRY)), 'the plugin entry with the host channel is not loaded');
+  assert.equal(existsSync(PLUGIN_ENTRY), false, 'the plugin entry with the host channel is gone');
+  assert.ok(!g.files.some((f) => /channels\/qq\/(dispatch|hooks|services|tools|hostNotices)\.js$/.test(f)), 'and nothing of the host channel is reached');
   assert.deepEqual(g.bare.filter((b) => b === 'openclaw' || b.startsWith('openclaw/') || b.startsWith('@openclaw/') || b.startsWith('@tencent-connect/openclaw')), [], 'no host package');
   assert.deepEqual(g.bare.filter((b) => !b.startsWith('node:')), ['@tencent-connect/qqbot-nodejs'], 'the official SDK is the one package it loads');
   assert.deepEqual(g.computed, [], 'no import whose target cannot be read here');

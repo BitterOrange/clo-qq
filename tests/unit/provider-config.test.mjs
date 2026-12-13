@@ -54,7 +54,7 @@ const ORLOCK = { primary: { id: 'anthropic/claude-opus-5.5', selector: 'opus-lat
 const eff = (cfg, lock = null, env = {}) => buildEffective(cfg, { paths, modelsLock: lock, env, now: () => 0 });
 
 test('without a providers block nothing is new: the implicit OpenRouter entry, and no apiProvider in the effective file', () => {
-  for (const runtime of [undefined, 'openclaw', 'own']) {
+  for (const runtime of [undefined, 'own']) {
     const c = sample();
     if (runtime) c.runtime = runtime;
     valid(c);
@@ -178,7 +178,7 @@ test('keyEnv is the fixed name for the kind, so a Key value or a second entry of
   assert.equal(JSON.stringify(eff(withBlock('anthropic'))).includes('keyEnv'), false);
 });
 
-test('an entry baseUrl: loopback in test mode only, on the own runtime only, and not beside openrouter.baseUrl', () => {
+test('an entry baseUrl: loopback in test mode only, and not beside openrouter.baseUrl', () => {
   const at = (name, url, over) => {
     const c = withBlock('openrouter', { runtime: 'own', ...over });
     c.providers[name].baseUrl = url;
@@ -186,7 +186,6 @@ test('an entry baseUrl: loopback in test mode only, on the own runtime only, and
   };
   assert.ok(errorsOf(at('anthropic', 'http://127.0.0.1:9')).includes('providers.anthropic.baseUrl'), 'not in test mode');
   assert.ok(errorsOf(at('anthropic', 'https://api.anthropic.com', {}), TEST).includes('providers.anthropic.baseUrl'), 'not loopback');
-  assert.ok(errorsOf(at('anthropic', 'http://127.0.0.1:9', { runtime: 'openclaw' }), TEST).includes('providers.anthropic.baseUrl'), 'not own');
   assert.ok(errorsOf(at('openrouter', 'http://127.0.0.1:9/api/v1', { openrouter: { baseUrl: 'http://127.0.0.1:8/api/v1' } }), TEST).includes('providers.openrouter.baseUrl'), 'both');
   valid(at('anthropic', 'http://127.0.0.1:9'), TEST);
   valid(at('openrouter', 'http://127.0.0.1:9/api/v1'), TEST);
