@@ -21,6 +21,9 @@ async function prepared(label, cfg = enabledConfig()) {
   return r.root;
 }
 after(() => roots.forEach((r) => r.cleanup()));
+// An install whose config names the OpenClaw runtime, for the checks of the host config that are still in doctor. A
+// config that names no runtime runs on own, where none of those checks run (see the own section below).
+const preparedHost = (label) => prepared(label, { ...enabledConfig(), runtime: 'openclaw' });
 
 const ctxOf = (root, env = {}) => makeContext({ env: testEnv(root, { CLO_TEST_NODE_IMPORT: NET_GUARD, ...env }), fetch: () => { throw new Error('no network'); }, stdout: { write() {} }, stderr: { write() {} } });
 const doctor = (root, opts = {}, env = {}) => runDoctor(ctxOf(root, env), { level: CONFIG_LEVEL, ...opts });
@@ -74,7 +77,7 @@ const RENDER_CASES = [
 
 for (const [id, what, edit] of RENDER_CASES) {
   test(`doctor ${id}: ${what}`, async () => {
-    const root = await prepared(`r-${id}`);
+    const root = await preparedHost(`r-${id}`);
     editOpenclaw(root, edit);
     const report = doctor(root);
     assert.ok(failedIds(report).includes(id), formatDoctor(report));
@@ -83,7 +86,7 @@ for (const [id, what, edit] of RENDER_CASES) {
 }
 
 test('the rendered host log passes both log checks; host_log_file wants .runtime/logs/host, not just .runtime', async () => {
-  const root = await prepared('hostlog');
+  const root = await preparedHost('hostlog');
   const clean = doctor(root);
   for (const id of ['host_log_level', 'host_log_file']) {
     assert.ok(clean.checks.some((c) => c.id === id && c.ok), `${id} ran and passed: ${formatDoctor(clean)}`);
@@ -119,7 +122,7 @@ test('insideDir: strictly inside, by resolved path; without case only where aske
 });
 
 test('doctor catches an edited workspace: policy section, persona and system prompt', async () => {
-  const root = await prepared('workspace');
+  const root = await preparedHost('workspace');
   const agents = join(root, '.runtime', 'workspace', 'AGENTS.md');
   const soul = join(root, '.runtime', 'workspace', 'SOUL.md');
   const prompt = join(root, '.runtime', 'clo', 'system-prompt.md');
@@ -157,7 +160,7 @@ test('doctor catches a mismatch in effective mode, versions, the DB and the list
   const lockFile = join(root, 'versions.lock.json');
   const lock = JSON.parse(readFileSync(lockFile, 'utf8'));
   const good = JSON.stringify(lock);
-  lock.npm.openclaw.version = '2026.1.1';
+  lock.npm['@tencent-connect/qqbot-nodejs'].version = '0.0.1';
   writeFileSync(lockFile, JSON.stringify(lock));
   assert.ok(failedIds(doctor(root)).includes('lock_versions'), 'package version');
   const lock2 = JSON.parse(good);
@@ -178,7 +181,7 @@ test('doctor catches a mismatch in effective mode, versions, the DB and the list
   assert.ok(failedIds(doctor(root)).includes('db_version'));
 });
 
-test('a config with DM or search on fails config_valid', async () => {
+test('a config with DM on, or a search provider this build does not know, fails config_valid', async () => {
   const root = await prepared('dmsearch');
   const file = join(root, 'config.json');
   const cfg = JSON.parse(readFileSync(file, 'utf8'));
@@ -192,7 +195,8 @@ test('a config with DM or search on fails config_valid', async () => {
   bad2.searchProvider = 'perplexity';
   writeFileSync(file, JSON.stringify(bad2));
   const r2 = doctor(root);
-  assert.ok(failedIds(r2).includes('search_off'), formatDoctor(r2));
+  assert.ok(failedIds(r2).includes('config_valid'), formatDoctor(r2));
+  assert.ok(!failedIds(r2).includes('dm_closed'), 'control: each bad config fails for its own reason');
 });
 
 test('a live config with no D3 fails doctor', async () => {
@@ -259,7 +263,7 @@ test('the host log level seam: only test mode raises it, only from its own name,
 });
 
 test('the full level asks the host about hooks, and each bad answer fails', async () => {
-  const root = await prepared('hooks');
+  const root = await preparedHost('hooks');
   const good = { plugin: { status: 'loaded' }, typedHooks: [{ name: 'before_agent_run' }, { name: 'before_prompt_build' }, { name: 'before_tool_call' }], policy: { allowConversationAccess: true } };
   const answer = (obj, status = 0) => () => ({ status, stdout: JSON.stringify(obj) });
   const ctx = ctxOf(root);
@@ -384,15 +388,15 @@ test('the console doctor command exits non-zero on failure', async () => {
   const root = await prepared('exit');
   const pass = await clo(root, ['doctor', '--config-only']);
   assert.equal(pass.code, 0, pass.out);
-  editOpenclaw(root, (o) => { delete o.plugins.entries.clo.hooks; });
+  writeFileSync(join(root, '.runtime', 'clo', 'system-prompt.md'), 'no markers here');
   const fail = await clo(root, ['doctor', '--config-only']);
   assert.equal(fail.code, 1);
-  assert.match(fail.out, /conversation_access/);
+  assert.match(fail.out, /system_prompt/);
 });
 
 // TQ27 on the real host. Needs the plugin's real hooks, so it only proves anything once the CHANNEL files are in.
 test('real host: with allowConversationAccess the hooks are registered; without it they are blocked', { timeout: 300000 }, async () => {
-  const root = await prepared('realhost');
+  const root = await preparedHost('realhost');
   const ctx = ctxOf(root);
   const withAccess = inspectHooks(ctx, { run: spawnSync });
   assert.equal(withAccess.ok, true, withAccess.detail);
@@ -489,7 +493,7 @@ test('own: search_config agrees with config.json on and off, and the bot env hol
 });
 
 test('openclaw: search on fails config_valid and search_off, and says search is only on the own runtime', async () => {
-  const root = await prepared('host-search');
+  const root = await preparedHost('host-search');
   assert.deepEqual(doctor(root).failed, [], 'control: the same install with search off');
   editConfig(root, searchOn);
   const r = doctor(root);

@@ -110,7 +110,7 @@ const INVENTORY = [
   ['tests/unit/server-launcher.test.mjs', 'the console gets no test hook, proxy or Node option from the caller; PATH and HOME pass', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'the release holds the own runtime, persona, policy and the templates, and not the host, tests or local files', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'the manifest names every file but itself, with the right sha256, in sha256sum -c format', 'LINUX_ONLY'],
-  ['tests/unit/release-server.test.mjs', 'config.example.json changes in its one runtime line only', 'LINUX_ONLY'],
+  ['tests/unit/release-server.test.mjs', 'config.example.json ships byte for byte, names no runtime, and a template naming another runtime stops the build', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'modes: files 0644, bin/clo 0755, directories 0755; the tarball lists exactly the directory', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'two builds of one commit give the same tarball; an existing target is refused', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'an untracked or ignored file in persona/ or policy/ stops the build; a clean tree builds', 'LINUX_ONLY'],

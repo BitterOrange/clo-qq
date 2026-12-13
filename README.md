@@ -14,7 +14,7 @@
 
 **分支：** 这里是 `native-runtime`，原生运行时在真实 QQ 验收通过、合并之前只在这个分支上。没有原生运行时、只走 OpenClaw 路线的版本在 [`master`](https://github.com/BitterOrange/clo-qq/tree/master)。
 
-**过渡期：两套运行时。** 用户已决定去掉 OpenClaw，之后的实现和测试都优先用项目自己的运行时（配置项 `runtime: "own"`）。配置的默认值仍是 `openclaw`。2026-11-17 在用户的 Ubuntu 机器上，own 运行时在测试群里走过了 Q3、Q4、Q6、Q7，Q5 探测工具又跑了一次（不接 QQ，不算 own 的 Q5 阶段；每种情况只看了一两条消息，见 `DECISIONS.md`）；更早的 Windows 上的真实记录是在 OpenClaw 上得到的。这份 README 写的都是 openclaw 路线，另有说明的除外。怎么切换、怎么回退、改了什么，见 [docs/own-runtime.md](docs/own-runtime.md)。
+**过渡期：两套运行时。** 用户已决定去掉 OpenClaw，之后的实现和测试都优先用项目自己的运行时（配置项 `runtime: "own"`）。配置的默认值现在是 `own`：`config.example.json` 不写 `runtime`，没写这一项就按 `own` 算（2026-12-12 起）。`"runtime": "openclaw"` 暂时还能写，宿主的代码删掉时一起去掉。宿主的 e2e（`tests/e2e/`）已经删除，删除前的代码在标签 `openclaw-last` 上。2026-11-17 在用户的 Ubuntu 机器上，own 运行时在测试群里走过了 Q3、Q4、Q6、Q7，Q5 探测工具又跑了一次（不接 QQ，不算 own 的 Q5 阶段；每种情况只看了一两条消息，见 `DECISIONS.md`）；更早的 Windows 上的真实记录是在 OpenClaw 上得到的。这份 README 的大部分还是按 openclaw 路线写的，还没有按 own 改写，另有说明的除外。怎么切换、怎么回退、改了什么，见 [docs/own-runtime.md](docs/own-runtime.md)。
 
 **服务器版（只做了离线测试）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24，只有 own 运行时）上长期运行。打包、启动入口和装服务的命令已经写好，**没有在真实服务器上跑过**。用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本，推不推第一个版本标签仍由用户决定：两样都已经写好，只做了离线测试，**还没有发布过任何一版**，流程也没有在 GitHub 上跑过。见下面“在 Linux 服务器上运行”。
 
@@ -810,19 +810,18 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 ```powershell
 .\.runtime\node\node.exe --test --test-concurrency=1 tests/unit/*.test.mjs
 .\.runtime\node\node.exe --test --test-concurrency=1 tests/seam/*.test.mjs
-.\.runtime\node\node.exe --test --test-concurrency=1 tests/e2e/*.test.mjs   # 真实 Gateway，一个文件一个文件跑
 .\.runtime\node\node.exe --test --test-concurrency=1 tests/e2e-own/<文件>.test.mjs   # 自己的运行时，一个文件一个文件跑
 ```
 
-真实 Gateway 的测试要一个文件一个文件跑。离线测试里、机器负载高时量过一次：4 个文件并发时，插件换代从单独跑的约 11 秒变成约 87 秒，超过测试的等待时间。
+真实 Gateway 的测试（`tests/e2e/`）已经删除；它们要一个文件一个文件跑，下面是那时的记录。离线测试里、机器负载高时量过一次：4 个文件并发时，插件换代从单独跑的约 11 秒变成约 87 秒，超过测试的等待时间。
 
-`tests/e2e-own/` 启动真实的 `src/bot/main.mjs`，QQ 和模型同样是 mock。默认用 mock OpenRouter；设 `CLO_TEST_PROVIDER=anthropic` 时，和接口有关的文件改用 mock Anthropic，`provider-anthropic.test.mjs` 总是用 mock Anthropic。它和 `tests/e2e/` 怎么一一对应，见 [docs/own-runtime.md](docs/own-runtime.md) 的“测试对照”。
+`tests/e2e-own/` 启动真实的 `src/bot/main.mjs`，QQ 和模型同样是 mock。默认用 mock OpenRouter；设 `CLO_TEST_PROVIDER=anthropic` 时，和接口有关的文件改用 mock Anthropic，`provider-anthropic.test.mjs` 总是用 mock Anthropic。它和已经删除的 `tests/e2e/` 怎么对应，见 [docs/own-runtime.md](docs/own-runtime.md) 的“测试对照”。
 
-单元和接缝要几分钟，机器忙时更久，没有可靠的时长记录。e2e 串行有记录的一次约 88 分钟。这些测试证明的是接线，不是平台行为。最近的结果和没跑的部分见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+单元和接缝要几分钟，机器忙时更久，没有可靠的时长记录。已经删除的宿主 e2e 串行有记录的一次约 88 分钟；`tests/e2e-own/` 没有可靠的时长记录。这些测试证明的是接线，不是平台行为。最近的结果和没跑的部分见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
-这些离线测试也可以在 Linux x64 上跑，命令相同，Node 换成 `.runtime/node/bin/node`，一个文件一个文件跑。那里因为平台不同跳过 8 个测试：7 个要用 `powershell.exe` 运行 `.ps1` 包装脚本的（`lifecycle.test.mjs` 4 个，`q5-probe.test.mjs` 2 个，`q5-anthropic.test.mjs` 1 个），和 1 个检查 Windows 环境变量形状的（`test-spawn-env.test.mjs`）。在 Windows 上则跳过只在 Linux 上跑的测试：4 个读 `/proc` 的，10 个用 bash 运行 `.sh` 脚本的（`lifecycle.test.mjs` 4 个，`setup-sh.test.mjs` 6 个），再加服务器版的各组（`clo run`、启动脚本、打包、安装脚本、`clo install`、`clo move` 进发布目录等）；总数以 `tests/unit/platform-skips.test.mjs` 里的计数为准。`entry-symlink.test.mjs` 里经由符号链接运行 `clo.mjs` 的一组测试、`private-modes.test.mjs` 里检查文件模式的一组测试和 `qq-send-probe.test.mjs` 里检查结果文件模式的 1 个测试、`env-proxy.test.mjs` 里直接启动控制台的一组测试在 Windows 上也跳过。两个 Q5 包装脚本的文本检查（ASCII、换行、用私有 Node）拆成了单独的测试，在 Linux 上照样跑。另有几个测试在运行时看机器条件决定跳不跳（比如用 root 跑时有一个跳过）。反过来，`tests/e2e/qq-first-run.test.mjs` 在 Linux 上要以 root 跑：它要读每个进程打开的文件，确认只有记录里的 Gateway 在听端口，普通用户读不了别人的进程，会失败。每一处跳过和它的条件都列在 `tests/unit/platform-skips.test.mjs` 里。**这不等于支持在 Linux 上部署：** Linux 的安装脚本和 shell 包装脚本只用离线测试验证过；`versions.lock.json` 里 Linux Node 的校验值和 nodejs.org 的 `SHASUMS256.txt` 对过，压缩包本身还没有下载核对过；一个 `.runtime` 只能给一个系统、一个容器用，不能在 Windows 和 WSL 之间或两个容器之间共用；内存和时长在 Linux 上没有量过；Linux 上的真实 QQ 测试只在一个测试群里做过（Q3、Q4、Q6、Q7），真实群验收没有做。
+这些离线测试也可以在 Linux x64 上跑，命令相同，Node 换成 `.runtime/node/bin/node`，一个文件一个文件跑。那里因为平台不同跳过 8 个测试：7 个要用 `powershell.exe` 运行 `.ps1` 包装脚本的（`lifecycle.test.mjs` 4 个，`q5-probe.test.mjs` 2 个，`q5-anthropic.test.mjs` 1 个），和 1 个检查 Windows 环境变量形状的（`test-spawn-env.test.mjs`）。在 Windows 上则跳过只在 Linux 上跑的测试：4 个读 `/proc` 的，10 个用 bash 运行 `.sh` 脚本的（`lifecycle.test.mjs` 4 个，`setup-sh.test.mjs` 6 个），再加服务器版的各组（`clo run`、启动脚本、打包、安装脚本、`clo install`、`clo move` 进发布目录等）；总数以 `tests/unit/platform-skips.test.mjs` 里的计数为准。`entry-symlink.test.mjs` 里经由符号链接运行 `clo.mjs` 的一组测试、`private-modes.test.mjs` 里检查文件模式的一组测试和 `qq-send-probe.test.mjs` 里检查结果文件模式的 1 个测试、`env-proxy.test.mjs` 里直接启动控制台的一组测试在 Windows 上也跳过。两个 Q5 包装脚本的文本检查（ASCII、换行、用私有 Node）拆成了单独的测试，在 Linux 上照样跑。另有几个测试在运行时看机器条件决定跳不跳（比如用 root 跑时有一个跳过）。每一处跳过和它的条件都列在 `tests/unit/platform-skips.test.mjs` 里。**这不等于支持在 Linux 上部署：** Linux 的安装脚本和 shell 包装脚本只用离线测试验证过；`versions.lock.json` 里 Linux Node 的校验值和 nodejs.org 的 `SHASUMS256.txt` 对过，压缩包本身还没有下载核对过；一个 `.runtime` 只能给一个系统、一个容器用，不能在 Windows 和 WSL 之间或两个容器之间共用；内存和时长在 Linux 上没有量过；Linux 上的真实 QQ 测试只在一个测试群里做过（Q3、Q4、Q6、Q7），真实群验收没有做。
 
-**CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。先看 own 运行时：Linux 上的单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；OpenClaw 的 `tests/e2e/` 和 Windows 是单独的任务。`qq-first-run.test.mjs` 在 CI 里用 `sudo` 以 root 跑，其余以普通用户跑。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。这个工作流不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
+**CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。Linux 上跑单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；Windows 是单独的任务。OpenClaw 的 `tests/e2e/` 和它的 CI 任务已经删除，剩下的都以普通用户跑。安装步骤暂时还装宿主的包，因为还有单元测试要加载宿主代码，单一出口测试用的 `acorn` 也只跟着宿主的包安装。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。这个工作流不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
 
 **发布：** 另一个工作流 `.github/workflows/release.yml` 只在推送 `v1.0.0`（正式发布）或 `v1.0.0-rc1`（预发布）这样的标签时把服务器版发布到 GitHub Release（先跑 own 运行时的离线测试，再打包，再在 Debian 12 容器里做安装检查）；推送到工作分支、改到发布相关文件的 PR 和手动触发时只打包和做容器检查，不发布。它只用运行时自带的令牌，只有发布那一个任务有写权限。**它还没有在 GitHub 上跑过，也没有发布过任何一版。** 见上面“从 GitHub Release 安装”和 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”。
 

@@ -1,6 +1,6 @@
 // What /stop does to work that has not started, what a changed account does before money is spent, and qq.enabled=false
-// at the exit. The fake host here refuses what the real one refuses: any turn no newer than /stop until a later turn
-// clears the cutoff (shouldSkipMessageByAbortCutoff, seen on the real Gateway), and it still reports a clean run.
+// at the exit. /stop never leaves the gate: it aborts the running turn, and the gate itself skips what is no newer than
+// it. The model runner here is fake and answers every turn it is given.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,15 +28,14 @@ after(async () => {
   for (const h of open) await h.close();
 });
 
-// Real gate, store, ledger, policy and exit. Only the host and the QQ API are fake. holdFirst keeps the first model turn
-// running until it is released, the way a slow reply does.
-// holdAfterReply: the first run hands over its whole reply, then dispatchTurn waits on h.hold, as it does while the
-// usage stream drains after the host run has ended.
+// Real gate, store, ledger, policy and exit. Only the model runner and the QQ API are fake. holdFirst keeps the first
+// model turn running until it is released, the way a slow reply does.
+// holdAfterReply: the first run hands over its whole reply, then dispatchTurn waits on h.hold before it returns.
 function stack({ decide, effective, holdFirst = false, holdAfterReply = false } = {}) {
   const posts = [];
   const results = [];
   const hold = deferred();
-  const host = { cutoff: null, ran: [] };
+  const host = { ran: [], commands: [] };
   let h;
   const bot = {
     appId: 'FAKE-APP',
@@ -51,12 +50,8 @@ function stack({ decide, effective, holdFirst = false, holdAfterReply = false } 
     },
   };
   const dispatch = async (turn) => {
-    if (turn.authorizedCommand === '/stop') {
-      host.cutoff = turn.msgTs;
-      return { started: true, hostError: false, aborted: false, usage: null };
-    }
-    if (host.cutoff !== null && turn.msgTs <= host.cutoff) return { started: true, hostError: false, aborted: false, usage: null };
-    host.cutoff = null;
+    // No command ever reaches the runner; a test that sees one here has found a /stop that left the gate.
+    if (turn.authorizedCommand) host.commands.push(turn.authorizedCommand);
     host.ran.push(turn.messageId);
     if (holdFirst && host.ran.length === 1) await hold.promise;
     h.onModelRun?.();
@@ -129,17 +124,19 @@ test('reply-to-bot queued behind /stop ends the same way', async () => {
   assert.equal(h.reservations(b).length, 0);
 });
 
-test('a person in danger queued behind /stop still goes on, and gets the line that says where to find help', async () => {
+test('a person in danger queued behind /stop still goes on, and is answered', async () => {
   const h = stack({ holdFirst: true });
   await h.send(h.at({ text: '讲个长故事', senderId: MEMBER }));
   await until(() => h.host.ran.length === 1);
   h.later();
   const b = await h.send(h.at({ text: CRISIS, senderId: MEMBER2 }));
-  await h.stop();
+  const stop = await h.stop();
   h.hold.resolve();
   await h.gate.idle();
-  assert.equal(h.state(b), 'failed:required_no_text');
-  assert.deepEqual(h.postedTo(b), [LINES.modelFailed]);
+  assert.equal(h.state(stop), 'completed:cmd_owner', 'control: the /stop was taken');
+  assert.deepEqual(h.host.commands, [], 'and never reached the model');
+  assert.equal(h.state(b), 'completed:sent');
+  assert.deepEqual(h.postedTo(b), [REPLY]);
 });
 
 test('/stop leaves alone an @ said after it, and an @ queued in another group', async () => {
@@ -230,8 +227,8 @@ test('an ordinary decision out at /stop that the model flags as danger still goe
   await h.stop();
   hold.resolve();
   await h.gate.idle();
-  assert.equal(h.state(e), 'failed:required_no_text', 'past the gate, and the host refuses it');
-  assert.deepEqual(h.postedTo(e), [LINES.modelFailed]);
+  assert.equal(h.state(e), 'completed:sent', 'past the /stop, and answered');
+  assert.deepEqual(h.postedTo(e), [REPLY]);
 });
 
 test('a window that would stay quiet anyway keeps its own reason', async () => {
@@ -262,15 +259,15 @@ test('a window holding both sides of /stop speaks for what was said after it', a
   assert.equal(h.decideCalls.length, 1);
 });
 
-test('words of danger in a window open at /stop are still looked at, and get the line that says where to find help', async () => {
+test('words of danger in a window open at /stop are still looked at, and are answered', async () => {
   const h = stack({ decide: async () => decisionOf({ crisis: true }) });
   const e = await h.send(h.event({ text: CRISIS, senderId: MEMBER }));
   await h.stop();
   h.advance(4000);
   await h.gate.idle();
   assert.equal(h.decideCalls.length, 1);
-  assert.equal(h.state(e), 'failed:required_no_text', 'past the gate, and the host refuses it');
-  assert.deepEqual(h.postedTo(e), [LINES.modelFailed]);
+  assert.equal(h.state(e), 'completed:sent', 'past the /stop, and answered');
+  assert.deepEqual(h.postedTo(e), [REPLY]);
 });
 
 test('a name from before /stop does not take with it what was said after the stop', async () => {
@@ -299,11 +296,11 @@ test('a name from before /stop alone in its window just ends, once', async () =>
   assert.equal(h.logs.filter((l) => l.event === 'gate_end' && l.eventKey === h.row(name).event_key).length, 1);
 });
 
-// ---- the same second as /stop: the host compares timestamps, and QQ's are whole seconds ----
+// ---- the same second as /stop: the gate compares timestamps, and QQ's are whole seconds ----
 
 const ownerStopNow = (h) => h.send(h.at({ text: '/stop', senderId: OWNER }));
 
-test('an ordinary message in the same second as /stop is not sent to the host, and pauses nothing', async () => {
+test('an ordinary message in the same second as /stop is not sent to the model, and pauses nothing', async () => {
   const h = stack();
   await ownerStopNow(h);
   await tick();
@@ -393,7 +390,7 @@ test('rate still full after the wait: the operator hears the ack was lost, and i
   h.hold.resolve();
   await h.gate.idle();
   assert.equal(h.state(b), 'skipped:owner_stop');
-  assert.equal(h.state(stop), 'completed:cmd_owner', 'the host did stop');
+  assert.equal(h.state(stop), 'completed:cmd_owner', 'the /stop was taken');
   assert.deepEqual(h.postedTo(stop), []);
   assert.equal(waits, 1);
   assert.equal(h.alertKinds().filter((k) => k === 'command_ack_refused').length, 1);
@@ -459,7 +456,7 @@ test('positive control: with no /stop the waiting reply posts', async () => {
   assert.deepEqual(h.postedTo(e), [REPLY]);
 });
 
-// ---- /stop after the host run has ended, before the turn reaches the exit ----
+// ---- /stop after the model run has ended, before the turn reaches the exit ----
 
 async function stopAfterReply(text) {
   const h = stack({ holdAfterReply: true });
@@ -664,7 +661,8 @@ async function stoppedThenRestarted(over = {}) {
   const first = makeHarness();
   const stop = await first.send(first.at({ text: '/stop', senderId: OWNER }));
   await first.gate.idle();
-  assert.equal(first.dispatched.at(-1).authorizedCommand, '/stop', 'the premise');
+  assert.equal(first.state(stop), 'completed:cmd_owner', 'the premise: the /stop was taken');
+  assert.equal(first.dispatched.length, 0, 'in the gate, with no turn');
   const stopTs = stop.timestampMs;
   const { file } = first;
   await first.close();
@@ -673,7 +671,7 @@ async function stoppedThenRestarted(over = {}) {
   return { h, stopTs };
 }
 
-test('after a restart, an @ older than /stop does not reach the host: it would meet the cutoff the host kept', async () => {
+test('after a restart, an @ older than /stop is still skipped: the cutoff is kept in the database', async () => {
   const { h, stopTs } = await stoppedThenRestarted();
   const e = await h.send(h.at({ text: '迟到的问题', timestampMs: stopTs - 1000 }));
   await h.gate.idle();
@@ -700,13 +698,17 @@ test('after a restart, words of danger older than /stop still go on', async () =
   assert.equal(h.dispatched.length, 1);
 });
 
-test('after a restart, an @ in the same second or later is answered: arrival order is gone, and it may be newer', async () => {
+test('after a restart, an @ in the same second as /stop is skipped with no line, and a later one is answered', async () => {
   const { h, stopTs } = await stoppedThenRestarted();
   const same = await h.send(h.at({ text: '同一秒的问题', timestampMs: stopTs }));
   const after2 = await h.send(h.at({ text: '之后的问题', timestampMs: stopTs + 1000 }));
   await h.gate.idle();
-  assert.equal(h.state(same), 'completed:sent');
+  // QQ's times are whole seconds, so the same second is not newer (the owner's rule for the own runtime, 2026-11-06).
+  assert.equal(h.state(same), 'skipped:owner_stop');
+  assert.equal(h.reservations(same).length, 0);
+  assert.equal(h.exit.fixed.length, 0, 'no failure line');
   assert.equal(h.state(after2), 'completed:sent');
+  assert.equal(h.dispatched.length, 1);
 });
 
 test('after a restart, another group knows nothing of this /stop', async () => {

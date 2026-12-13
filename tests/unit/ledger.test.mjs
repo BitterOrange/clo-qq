@@ -43,11 +43,11 @@ test('the decision hold covers the largest input the request can carry, with the
   store.close();
 });
 
-test('holds use the locked price: worst call is $0.18, required turns hold two', () => {
+test('holds use the locked price: one worst call is $0.21, and a required turn holds one', () => {
   const { ledger, store, eff } = setup();
-  assert.equal(ledger.holdMicros('reply_optional'), 180000);
-  assert.equal(ledger.holdMicros('tool_round'), 180000);
-  assert.equal(ledger.holdMicros('reply_required'), 360000);
+  // 24000 tokens in at max(5, 6.25) per million, 3000 out at 20.
+  assert.equal(ledger.holdMicros('reply_optional'), 210000);
+  assert.equal(ledger.holdMicros('reply_required'), 210000);
   assert.equal(ledger.holdMicros('decision'), 10500 + 1000);
   eff.models = { primary: { ...PRIMARY, price: null }, decision: { ...DECISION, price: null } };
   assert.throws(() => ledger.holdMicros('reply_required'), /not locked/);
@@ -253,9 +253,9 @@ test('a 402 with no recognised limit source is a credits pause, not a step in th
   store.close();
 });
 
-test('own runtime: a required turn holds one worst call, its input at the cache-write rate', () => {
-  const { ledger, store, eff } = setup({}, { runtime: 'own' });
-  eff.runtime = 'own';
+test('a required turn holds one worst call, its input at the cache-write rate, whatever the file says', () => {
+  const { ledger, store, eff } = setup();
+  assert.equal(eff.runtime, undefined, 'control: this file names no runtime');
   // 24000 tokens in at max(5, 6.25) per million, 3000 out at 20.
   assert.equal(ledger.holdMicros('reply_required'), 210000);
   assert.equal(ledger.holdMicros('reply_optional'), 210000);
@@ -264,15 +264,10 @@ test('own runtime: a required turn holds one worst call, its input at the cache-
   assert.equal(ledger.holdMicros('reply_required'), 180000, 'a cache write cheaper than input is priced at input');
   eff.runtime = 'openclaw';
   assert.equal(ledger.holdMicros('reply_required'), 180000, 'the bot process keeps its own hold whatever the file says');
+  eff.runtime = 'own';
+  assert.equal(ledger.holdMicros('reply_required'), 180000, 'and the same with the runtime named');
+  assert.throws(() => createLedger({ store, getEffective: () => eff, getKey: () => null, runtime: 'other' }), /runtime must be/);
   store.close();
-  const host = setup();
-  assert.equal(host.ledger.holdMicros('reply_required'), 360000, 'positive control: the host path still holds two');
-  host.eff.runtime = 'own';
-  assert.equal(host.ledger.holdMicros('reply_required'), 360000, 'a file saying own does not shrink the hold of the host process');
-  delete host.eff.runtime;
-  assert.equal(host.ledger.holdMicros('reply_required'), 360000, 'no runtime means openclaw');
-  assert.throws(() => createLedger({ store: host.store, getEffective: () => host.eff, getKey: () => null, runtime: 'other' }), /runtime must be/);
-  host.store.close();
   assert.equal(replyHoldMicros('reply_required', PRIMARY, 'own'), 210000);
   assert.throws(() => replyHoldMicros('reply_required', { ...PRIMARY, price: null }, 'own'), /not locked/);
   assert.throws(() => replyHoldMicros('other', PRIMARY, 'own'), /unknown kind/);

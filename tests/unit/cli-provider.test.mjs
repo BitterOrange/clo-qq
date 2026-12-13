@@ -77,13 +77,13 @@ function insertRow(store, status) {
     VALUES (?, ?, ?, 'addressed', 'reply_required', 180000, ?, NULL, NULL, ?, ?, NULL)`).run(`row-${status}`, shanghaiDay(at), utcDay(at), status, store.runGen, at);
 }
 
-test('provider add anthropic: the implicit entry becomes explicit and stays in use; the OpenClaw files do not change', async () => {
+test('provider add anthropic: the implicit entry becomes explicit and stays in use', async () => {
   const cfg = enabledConfig();
   const r = makeRoot('add', cfg);
   roots.push(r);
   const run = (argv, opts = {}) => clo(r.root, argv, opts);
   assert.equal((await run(['model', 'refresh'], { fetch: fakeProvider().fetch })).code, 0);
-  const openclawBefore = readFileSync(join(r.root, '.runtime', 'state', 'openclaw.json'), 'utf8');
+  assert.equal(effectiveOf(r.root).apiProvider, undefined, 'control: no providers block, so the effective file names no provider');
   const listed = await run(['provider', 'list']);
   assert.match(listed.out, /openrouter\topenrouter\t在用（默认/);
 
@@ -95,9 +95,9 @@ test('provider add anthropic: the implicit entry becomes explicit and stays in u
   assert.equal(after1.providers.anthropic.kind, 'anthropic');
   assert.equal(after1.activeProvider, 'openrouter');
   assert.equal(after1.acks.provider.name, 'openrouter');
-  // OpenClaw runtime: the effective file and the host config are as before.
-  assert.equal(effectiveOf(r.root).apiProvider, undefined);
-  assert.equal(readFileSync(join(r.root, '.runtime', 'state', 'openclaw.json'), 'utf8'), openclawBefore, 'openclaw.json unchanged');
+  // With a providers block the effective file names the entry in use: still OpenRouter.
+  assert.equal(effectiveOf(r.root).apiProvider.name, 'openrouter');
+  assert.equal(effectiveOf(r.root).apiProvider.kind, 'openrouter');
   const list2 = await run(['provider', 'list']);
   assert.match(list2.out, /^openrouter\topenrouter\t在用/m);
   assert.match(list2.out, /^anthropic\tanthropic\t未用\t价格未锁定\tKey 读不到（对账不可用）\t硬上限未声明/m);

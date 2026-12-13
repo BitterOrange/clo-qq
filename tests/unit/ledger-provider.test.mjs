@@ -21,8 +21,8 @@ const T0 = Date.UTC(2026, 10, 3, 4, 0, 0); // 12:00 Asia/Shanghai
 const MIN = 60000;
 const BUDGET = { dailyUsd: 2.5, interjectUsd: 0.75, searchUsd: 2.1, namedUsd: 2.25, addressedUsd: 2.5, residualMinUsd: 0.25, residualPct: 0.15, providerFailStreakPause: 3 };
 
-// Effective files of the three shapes: the implicit OpenRouter entry (no runtime, as on the OpenClaw path), an
-// OpenRouter entry under another name, and Anthropic. All on the own runtime but the first.
+// Effective files of the three shapes: the implicit OpenRouter entry (no provider block, no runtime named), an
+// OpenRouter entry under another name, and Anthropic.
 const EFF = {
   implicit: () => ({ mode: 'live', budget: { ...BUDGET }, openrouter: { baseUrl: 'http://mock/api/v1' } }),
   named: () => ({ runtime: 'own', mode: 'live', budget: { ...BUDGET }, openrouter: { baseUrl: 'http://mock/api/v1' }, apiProvider: { name: 'or-main', kind: 'openrouter', baseUrl: 'http://mock/api/v1' } }),
@@ -61,16 +61,15 @@ const logText = (h) => {
 };
 const streak = (store) => store.peekCounter('provider_fail_streak');
 
-test('the default provider is read from the effective file, and on the OpenClaw path an apiProvider block changes nothing', async () => {
-  const openclaw = setup('implicit');
-  // A stray block in a file without runtime own: the implicit OpenRouter entry still spends, so the Key is read.
-  openclaw.eff.apiProvider = { name: 'anthropic', kind: 'anthropic' };
-  assert.equal(providerOfEffective(openclaw.eff).kind, 'openrouter');
-  const k = await openclaw.ledger.readKey();
+test('the provider is read from the effective file: no block is the implicit OpenRouter entry, whose Key is read', async () => {
+  const implicit = setup('implicit');
+  assert.equal(implicit.eff.apiProvider, undefined, 'control: no block in this file');
+  assert.equal(providerOfEffective(implicit.eff).kind, 'openrouter');
+  const k = await implicit.ledger.readKey();
   assert.equal(k.usageMicros, 0);
-  assert.equal(openclaw.calls.length, 1, 'positive control: the OpenRouter path reads the Key');
-  assert.equal(openclaw.calls[0].url, 'http://mock/api/v1/key');
-  openclaw.store.close();
+  assert.equal(implicit.calls.length, 1, 'positive control: the OpenRouter path reads the Key');
+  assert.equal(implicit.calls[0].url, 'http://mock/api/v1/key');
+  implicit.store.close();
 
   const own = setup('anthropic');
   await assert.rejects(own.ledger.readKey(), (e) => e.message === 'key read unsupported');
@@ -610,19 +609,24 @@ test('reconcile drops a figure when the file names another kind by the end of th
   }
 });
 
-test('on the own runtime an unreadable file names no provider; on the OpenClaw path it is still the implicit entry', () => {
-  for (const runtime of ['own', 'openclaw']) {
+test('an unreadable file names no provider, with the runtime named or left to the default', () => {
+  for (const runtime of ['own', undefined]) {
     const h = setup('anthropic');
-    const l = createLedger({ store: h.store, getEffective: () => null, fetch: h.fetch, getKey: h.getKey, now: () => h.clock.t, runtime });
+    const l = createLedger({ store: h.store, getEffective: () => null, fetch: h.fetch, getKey: h.getKey, now: () => h.clock.t, ...(runtime ? { runtime } : {}) });
     const s = l.snapshot();
-    if (runtime === 'own') assert.deepEqual([s.provider, s.keyReadable], [null, false]);
-    else assert.deepEqual([s.provider, s.keyReadable], ['openrouter', true], 'control: the OpenClaw path keeps its implicit entry');
-    // A bare 402 then pauses nothing under OpenRouter's name on the own runtime; it still counts in the streak.
+    assert.deepEqual([s.provider, s.keyReadable], [null, false]);
+    // A bare 402 then pauses nothing under OpenRouter's name; it still counts in the streak.
     l.noteProviderError({ httpStatus: 402 });
-    assert.equal(paused(h), runtime === 'own' ? null : 'openrouter_credits');
-    assert.equal(streak(h.store), runtime === 'own' ? 1 : 0);
+    assert.equal(paused(h), null);
+    assert.equal(streak(h.store), 1);
     h.store.close();
   }
+  // Positive control: with an OpenRouter file read, the same 402 pauses under OpenRouter's name and stays out of the streak.
+  const o = setup('implicit');
+  o.ledger.noteProviderError({ httpStatus: 402 });
+  assert.equal(paused(o), 'openrouter_credits');
+  assert.equal(streak(o.store), 0);
+  o.store.close();
   // Positive control: with the Anthropic file read, the same 402 pauses under Anthropic's name.
   const a = setup('anthropic');
   a.ledger.noteProviderError({ httpStatus: 402 });

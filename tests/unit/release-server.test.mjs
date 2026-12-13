@@ -129,14 +129,16 @@ test('the manifest names every file but itself, with the right sha256, in sha256
   assert.equal(manifestText([{ path: 'b', bytes: Buffer.from('2') }, { path: 'a', bytes: Buffer.from('1') }]), `${sha('1')}  a\n${sha('2')}  b\n`);
 });
 
-test('config.example.json changes in its one runtime line only', { skip: LINUX_ONLY }, () => {
+test('config.example.json ships byte for byte, names no runtime, and a template naming another runtime stops the build', { skip: LINUX_ONLY }, () => {
   const src = readFileSync(join(repo, 'config.example.json'), 'utf8');
   const out = readFileSync(join(built.dir, 'config.example.json'), 'utf8');
-  assert.match(src, /"runtime": "openclaw"/, 'control: the template defaults to openclaw');
-  assert.equal(out, src.replace('"runtime": "openclaw"', '"runtime": "own"'));
-  assert.equal(JSON.parse(out).runtime, 'own');
-  assert.throws(() => serverConfigTemplate('{"runtime": "own"}'), ReleaseError, 'none to rewrite');
-  assert.throws(() => serverConfigTemplate('{"runtime": "openclaw", "x": {"runtime": "openclaw"}}'), ReleaseError, 'two');
+  assert.equal(out, src);
+  assert.equal(JSON.parse(out).runtime, undefined, 'the template names no runtime: the one there is runs');
+  assert.equal(serverConfigTemplate('{"runtime": "own"}'), '{"runtime": "own"}', 'control: own passes as it is');
+  assert.equal(serverConfigTemplate('{"x": {"runtime": "openclaw"}}'), '{"x": {"runtime": "openclaw"}}', 'control: only the top-level key is the runtime');
+  assert.throws(() => serverConfigTemplate('{"runtime": "openclaw"}'), ReleaseError);
+  assert.throws(() => serverConfigTemplate('{"runtime": "other"}'), ReleaseError);
+  assert.throws(() => serverConfigTemplate('not json'), ReleaseError);
 });
 
 test('modes: files 0644, bin/clo 0755, directories 0755; the tarball lists exactly the directory', { skip: LINUX_ONLY }, () => {

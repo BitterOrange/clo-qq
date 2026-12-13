@@ -80,29 +80,18 @@ test('the account changing while a decision is out: no model call for the reply 
   assert.deepEqual(posts, []);
 });
 
-test('a forwarded command the host failed: no success ack, an alert, and the row says so', async () => {
-  const posts = [];
-  const h = makeHarness({ attach: false, dispatch: async (turn) => {
-    h.exit.collect(turn.turnId, { text: 'HOST-ERROR-TEXT', isError: true }, { kind: 'final' });
-    return { started: true, hostError: false, aborted: false, usage: null };
-  } });
-  open.push(h);
-  h.exit = createExit({ bot: { appId: 'FAKE-APP', api: { post: async (path, body) => { posts.push(body.content); return { id: 'S' }; } } }, store: h.store, policy: h.policy, getEffective: () => h.eff.current, log: h.log, now: h.now });
-  h.gate.attachExit(h.exit);
-  const e = await h.sendAndFlush(h.at({ text: '/reset', senderId: OWNER }));
-  assert.equal(h.state(e), 'failed:host_error');
-  assert.deepEqual(posts, []);
-  assert.ok(h.store.listAlerts().some((a) => a.kind === 'command_failed'));
-
-  // Positive control: a clean command does ack.
-  const ok = makeHarness({ attach: false, dispatch: async () => ({ started: true, hostError: false, aborted: false, usage: null }) });
+test('an owner command is acknowledged once through the exit, with no model turn', async () => {
+  const ok = makeHarness({ attach: false });
   open.push(ok);
   const okPosts = [];
-  ok.exit = createExit({ bot: { appId: 'FAKE-APP', api: { post: async (path, body) => { okPosts.push(body.content); return { id: 'S' }; } } }, store: ok.store, policy: ok.policy, getEffective: () => ok.eff.current, log: ok.log, now: ok.now });
+  ok.exit = createExit({ bot: { appId: 'FAKE-APP', api: { post: async (path, body) => { okPosts.push(body); return { id: 'S' }; } } }, store: ok.store, policy: ok.policy, getEffective: () => ok.eff.current, log: ok.log, now: ok.now });
   ok.gate.attachExit(ok.exit);
   const fine = await ok.sendAndFlush(ok.at({ text: '/reset', senderId: OWNER }));
   assert.equal(ok.state(fine), 'completed:cmd_owner');
   assert.equal(okPosts.length, 1);
+  assert.equal(okPosts[0].msg_id, fine.messageId, 'a passive reply to the command itself');
+  assert.equal(ok.dispatched.length, 0);
+  assert.equal(ok.store.listAlerts().some((a) => a.kind === 'command_failed'), false);
 });
 
 test('a rule hit on the model text: dropped, fixed line once with msg_id, counted by rule and path only', async () => {

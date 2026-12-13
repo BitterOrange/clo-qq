@@ -5,7 +5,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, r
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { activeKindOf } from '../clo-plugin/lib/core/config.js';
+import { activeKindOf, runtimeOf } from '../clo-plugin/lib/core/config.js';
 import { CHILD_KEY, DEFAULT_BASE, KEY_ENV } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CHILD_KEY, SEARCH_KEY_ENVS, SEARCH_KEY_TAG, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ensurePrivateDirs, openAppendPrivate, tryNarrowMode } from '../clo-plugin/lib/core/private-fs.js';
@@ -481,7 +481,7 @@ export async function startOwn(ctx, cfg, { secrets, lookup = processInfo, foregr
 }
 
 export function startRuntime(ctx, cfg, opts) {
-  if ((cfg.runtime ?? 'openclaw') === 'own') return startOwn(ctx, cfg, opts);
+  if (runtimeOf(cfg) === 'own') return startOwn(ctx, cfg, opts);
   // Config validation refuses it first; this is the second guard, at the spawn.
   if (isServerLayout(ctx)) throw new CliError(SERVER_OWN_ONLY);
   return startGateway(ctx, cfg, opts);

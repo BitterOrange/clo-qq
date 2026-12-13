@@ -27,7 +27,8 @@ test('a good interjection: one decision, one optional turn, quota consumed', asy
   assert.equal(h.claims()[0].status, 'consumed');
   const holds = h.reservations(e);
   assert.deepEqual(holds.map((r) => [r.category, r.tier, r.status]).sort(), [['decision', 'interject', 'settled'], ['reply', 'interject', 'settled']]);
-  assert.equal(holds.find((r) => r.category === 'reply').held_micros, 180000);
+  // One worst call: 24000 tokens in at the dearer of the input and cache-write rates, 3000 out.
+  assert.equal(holds.find((r) => r.category === 'reply').held_micros, 24000 * 6.25 + 3000 * 20);
   await h.close();
 });
 
@@ -277,7 +278,7 @@ test('name mention on: decision judges it, addressed turns are required and name
   assert.equal(t.required, true);
   assert.equal(h.row(e).cls, 'name_addressed');
   assert.equal(h.claims().length, 0, 'no interject claim');
-  assert.equal(h.reservations(e).find((r) => r.category === 'reply').held_micros, 360000);
+  assert.equal(h.reservations(e).find((r) => r.category === 'reply').held_micros, 24000 * 6.25 + 3000 * 20, 'a required turn holds one call, as an optional one does');
   await h.close();
 });
 
@@ -566,7 +567,7 @@ test('settlement: usage settles, tokens alone compute, nothing seen pauses paid 
   assert.equal(reply.status, 'settled');
   assert.equal(reply.actual_micros, 10000);
   assert.equal(reply.source, 'model.usage');
-  assert.equal(reply.held_micros, 360000);
+  assert.equal(reply.held_micros, 24000 * 6.25 + 3000 * 20);
 
   usage.value = { costUsd: 0, input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, model: 'm' };
   const b = await h.sendAndFlush(h.at());
@@ -628,16 +629,6 @@ test('an interjection the host refused: the alert only, no failure line, and the
   const next = await h.sendAndFlush(h.event({ text: '又来一个问题了' }));
   assert.equal(h.state(next), 'skipped:cooldown');
   assert.equal(h.decideCalls.length, 1);
-  await h.close();
-});
-
-test('a command the host refused: the alert only, no failure line', async () => {
-  const h = makeHarness({ dispatch: refusedByHost() });
-  const e = await h.send(h.at({ text: '/new', senderId: OWNER }));
-  await h.gate.idle();
-  assert.equal(h.state(e), 'skipped:ingress');
-  assert.equal(alertsOf(h, 'host_refused').length, 1);
-  assert.deepEqual(h.exit.fixed, []);
   await h.close();
 });
 

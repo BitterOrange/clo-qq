@@ -94,13 +94,14 @@ test('server layout: apply refuses the openclaw runtime, doctor fails server_run
   const r = makeRoot('host', enabledConfig());
   roots.push(r);
   const env = { CLO_TEST_NODE_IMPORT: NET_GUARD, ...SERVER };
-  // In the dev layout: the template's runtime is openclaw, which the server layout refuses for every write.
-  assert.equal((await clo(r.root, ['model', 'refresh'], { fetch: fakeProvider().fetch, env: { CLO_TEST_NODE_IMPORT: NET_GUARD } })).code, 0);
-  const refused = await clo(r.root, ['model', 'refresh'], { fetch: fakeProvider().fetch, env });
-  assert.notEqual(refused.code, 0, 'a config write in the server layout refuses the openclaw runtime too');
+  // A config that names no runtime runs on own, so the server layout takes its writes.
+  assert.equal(configOf(r.root).runtime, undefined, 'control: no runtime named');
+  assert.equal((await clo(r.root, ['model', 'refresh'], { fetch: fakeProvider().fetch, env })).code, 0);
   const cfg = configOf(r.root);
   cfg.runtime = 'openclaw';
   writeFileSync(join(r.root, 'config.json'), JSON.stringify(cfg, null, 2));
+  const refused = await clo(r.root, ['model', 'refresh'], { fetch: fakeProvider().fetch, env });
+  assert.notEqual(refused.code, 0, 'a config write in the server layout refuses the openclaw runtime too');
   const applied = await clo(r.root, ['apply'], { env });
   assert.notEqual(applied.code, 0);
   assert.match(applied.err, /服务器版只支持 own 运行时/);

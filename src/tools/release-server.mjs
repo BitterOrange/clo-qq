@@ -149,12 +149,18 @@ export function importClosure(repo, entries = ENTRIES) {
   return { files: [...files].sort(), externals: [...externals].sort() };
 }
 
-// config.example.json with its one "runtime": "openclaw" turned into own; every other byte stays.
+// config.example.json goes out byte for byte. There is one runtime, and a template that names none runs on it; a
+// template that names any other would ship a config the release refuses, so the build stops.
 export function serverConfigTemplate(text) {
-  const re = /"runtime": "openclaw"/g;
-  const n = [...text.matchAll(re)].length;
-  if (n !== 1) throw new ReleaseError(`${CONFIG_TEMPLATE} 里 "runtime": "openclaw" 出现了 ${n} 次，应该正好 1 次。`);
-  return text.replace(re, '"runtime": "own"');
+  let cfg;
+  try {
+    cfg = JSON.parse(text);
+  } catch {
+    throw new ReleaseError(`${CONFIG_TEMPLATE} 不是合法的 JSON。`);
+  }
+  if (cfg === null || typeof cfg !== 'object' || Array.isArray(cfg)) throw new ReleaseError(`${CONFIG_TEMPLATE} 不是一个 JSON 对象。`);
+  if (cfg.runtime !== undefined && cfg.runtime !== 'own') throw new ReleaseError(`${CONFIG_TEMPLATE} 的 "runtime" 写着 ${JSON.stringify(cfg.runtime)}。这一版只有 own 运行时：删掉这一行，或写 "own"。`);
+  return text;
 }
 
 // The lock must install the SDK and ws only, as runtime dependencies, at the versions versions.lock.json names.

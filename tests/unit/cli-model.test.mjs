@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { baseConfig, CATALOG, catalogRow, clo, configOf, effectiveOf, enabledConfig, fakeProvider, makeRoot, openclawOf, readJson, readyForLive, recordProvider, TEST_ANTHROPIC_BOOK, withProviders, writePriceBook } from './_cli-helper.mjs';
+import { baseConfig, CATALOG, catalogRow, clo, configOf, effectiveOf, enabledConfig, fakeProvider, makeRoot, readJson, readyForLive, recordProvider, TEST_ANTHROPIC_BOOK, withProviders, writePriceBook } from './_cli-helper.mjs';
 
 const roots = [];
 const root = (label, cfg) => {
@@ -37,8 +37,6 @@ test('refresh resolves opus-latest to a concrete id, locks prices, and renders t
   assert.equal(lockOf(r).primaryResolved, 'anthropic/claude-opus-5.5');
   assert.equal(effectiveOf(r).models.primary.id, 'anthropic/claude-opus-5.5');
   assert.equal(effectiveOf(r).models.primary.price.inputPerM, 5);
-  assert.equal(openclawOf(r).agents.defaults.model.primary, 'openrouter/anthropic/claude-opus-5.5');
-  assert.deepEqual(openclawOf(r).agents.defaults.model.fallbacks, []);
   assert.equal(p.calls.every((c) => c.url.startsWith('http://127.0.0.1:9')), true);
   assert.equal(p.calls.every((c) => c.auth === null), true, 'the catalog read sends no key');
   const show = await clo(r, ['model', 'show']);

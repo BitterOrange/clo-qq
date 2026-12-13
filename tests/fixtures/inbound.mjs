@@ -196,7 +196,9 @@ export function deferred() {
   return { promise, resolve, reject };
 }
 
-export const USAGE = { costUsd: 0.01, input: 100, output: 50, cacheRead: 0, cacheWrite: 0, model: 'anthropic/fake-opus' };
+// The cost is the tokens at the primary's locked price (1000 x $5/M + 250 x $20/M), so a settlement on OpenRouter finds
+// the reported cost and the computed one equal and raises no cost_above_computed.
+export const USAGE = { costUsd: 0.01, input: 1000, output: 250, cacheRead: 0, cacheWrite: 0, model: 'anthropic/fake-opus' };
 
 export function fakeExit(over = {}) {
   const exit = {
@@ -226,7 +228,7 @@ export function fakeExit(over = {}) {
   return exit;
 }
 
-// runtime: the process's own runtime for the gate and the ledger; left out, their default (openclaw), as before.
+// runtime: the process's own runtime for the gate and the ledger; left out, their default (own).
 // searchClient: with runtime 'own', the gate gets the real search step (search.js) over this client, the harness's
 // ledger and the real policy. searchSecrets: what the step treats as the process's secrets.
 // searchRules and getSearchKey go to the ledger: what a provider with an attested cap is checked against at each claim.
@@ -273,9 +275,9 @@ export function makeHarness({ effective, decide, dispatch, exit, dbFile, start =
       decideCalls.push(req);
       return decideFn(req);
     },
-    dispatchTurn: async (turn) => {
+    dispatchTurn: async (turn, opts) => {
       dispatched.push(turn);
-      return dispatchFn(turn);
+      return dispatchFn(turn, opts);
     },
     log: logFn,
     now,
@@ -380,9 +382,9 @@ export async function seamStack(opts = {}) {
   h = makeHarness({
     ...opts,
     attach: false,
-    dispatch: async (turn) => {
+    dispatch: async (turn, opts) => {
       h.seen.push(turn);
-      return h.script(turn);
+      return h.script(turn, opts);
     },
   });
   const exit = createExit({ bot, store: h.store, policy: h.policy, getEffective: () => h.eff.current, secrets: [FAKE_SECRET], log: h.log, now: h.now, sleep: async (ms) => h.advance(ms) });

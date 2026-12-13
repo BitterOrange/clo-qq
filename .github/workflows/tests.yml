@@ -4,8 +4,11 @@
 # secret is used: the tests run on mock QQ and mock models, and tests/run-files.mjs gives each test file an environment
 # built from an allowlist. Setup reaches nodejs.org (the private Node, checked against versions.lock.json) and the npm
 # registry (npm ci from the lockfiles); the tests themselves refuse any connection that is not loopback.
-# The own runtime comes first (the owner's decision, 2026-11-17): its job is the primary verdict. The OpenClaw
-# runtime and Windows run as separate jobs. Green here is offline only; it is not real QQ acceptance.
+# The tests here run the project's own runtime. The OpenClaw e2e suite (tests/e2e) and its jobs are gone (the owner's
+# decision of 2026-12-12; the last commit that had them is tagged openclaw-last). Setup still passes --runtime: the
+# single-exit tests parse the source with acorn, which so far is installed only with the host packages, and a few unit
+# tests still load host code that has not been deleted yet. Linux is the primary verdict; Windows runs the same files
+# as a separate job. Green here is offline only; it is not real QQ acceptance.
 name: tests
 
 on:
@@ -44,37 +47,6 @@ jobs:
       - name: Run the test files one at a time
         run: .runtime/node/bin/node tests/run-files.mjs --provider ${{ matrix.provider }} --shard ${{ matrix.shard }}/${{ matrix.of }} ${{ matrix.paths }}
 
-  openclaw-linux:
-    name: OpenClaw runtime e2e, Linux (${{ matrix.shard }}/4)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the private Node and the locked packages
-        id: setup
-        run: bash scripts/setup.sh --runtime
-      # The slowest e2e files took about 10 minutes each on a 4-core container, so these get 30 minutes per file.
-      - name: Run the test files one at a time
-        run: .runtime/node/bin/node tests/run-files.mjs --timeout 1800 --shard ${{ matrix.shard }}/4 --exclude tests/e2e/qq-first-run.test.mjs tests/e2e
-      # qq-first-run reads every process's open files to confirm that only the recorded Gateway listens. Another
-      # user's processes are unreadable to the runner account, so this one file runs as root, with an environment
-      # that holds only PATH, HOME and the locale. OpenClaw refuses to load a plugin whose files belong to a user other
-      # than the one running it or root, and the checkout belongs to the runner account, so root runs it from a copy
-      # that root owns. It runs last, so nothing root-owned is left for a later step. It still runs when another file
-      # in this shard failed, but not after a failed install or a cancelled run.
-      - name: Run qq-first-run as root
-        if: ${{ !cancelled() && matrix.shard == 1 && steps.setup.outcome == 'success' }}
-        run: |
-          sudo rm -rf /opt/clo-root
-          sudo cp -r "$GITHUB_WORKSPACE" /opt/clo-root
-          sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 /opt/clo-root/.runtime/node/bin/node /opt/clo-root/tests/run-files.mjs --timeout 1800 --out "$RUNNER_TEMP/root-results" tests/e2e/qq-first-run.test.mjs
-
   windows:
     name: Windows (${{ matrix.suite }} ${{ matrix.shard }}/3)
     runs-on: windows-latest
@@ -86,9 +58,6 @@ jobs:
           - { suite: own, shard: 1, paths: tests/e2e-own tests/seam tests/unit }
           - { suite: own, shard: 2, paths: tests/e2e-own tests/seam tests/unit }
           - { suite: own, shard: 3, paths: tests/e2e-own tests/seam tests/unit }
-          - { suite: openclaw, shard: 1, paths: tests/e2e }
-          - { suite: openclaw, shard: 2, paths: tests/e2e }
-          - { suite: openclaw, shard: 3, paths: tests/e2e }
     defaults:
       run:
         shell: pwsh
@@ -111,5 +80,5 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        # Windows has never been timed under this runner; 30 minutes per file, as for the e2e shards on Linux.
+        # Windows has never been timed under this runner; 30 minutes per file.
         run: .\.runtime\node\node.exe tests/run-files.mjs --timeout 1800 --shard ${{ matrix.shard }}/3 ${{ matrix.paths }}

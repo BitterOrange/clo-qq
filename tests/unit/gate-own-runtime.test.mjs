@@ -180,7 +180,7 @@ test('own: every turn gets an AbortSignal, and /stop aborts the running one with
 });
 
 test('openclaw: the signal is passed but /stop leaves it to the host, which still gets the command turn', async () => {
-  const h = stack({ runtime: null });
+  const h = stack({ runtime: 'openclaw' });
   const release = deferred();
   h.run = async (turn) => {
     if (turn.authorizedCommand === '/stop') return { started: true, hostError: false, aborted: false, usage: null };
@@ -607,7 +607,8 @@ test('openclaw: the gate counts no provider failures; the host hook does', async
 // ---- the hold ----
 
 test('own: a required turn holds one worst call at the cache-write rate; openclaw holds two', async () => {
-  for (const [runtime, micros] of [['own', 24000 * 6.25 + 3000 * 20], ['openclaw', 2 * (24000 * 5 + 3000 * 20)]]) {
+  // null: nothing is passed to the gate or the ledger and the file names no runtime, which is the own runtime.
+  for (const [runtime, micros] of [['own', 24000 * 6.25 + 3000 * 20], [null, 24000 * 6.25 + 3000 * 20], ['openclaw', 2 * (24000 * 5 + 3000 * 20)]]) {
     const h = stack({ runtime });
     const release = deferred();
     h.run = async (turn) => {
@@ -618,7 +619,7 @@ test('own: a required turn holds one worst call at the cache-write rate; opencla
     h.later();
     const a = await h.send(h.at({ text: '一个问题' }));
     await until(() => h.runs.length === 1);
-    assert.deepEqual(h.reservations(a).map((r) => [r.status, r.held_micros]), [['held', micros]], runtime);
+    assert.deepEqual(h.reservations(a).map((r) => [r.status, r.held_micros]), [['held', micros]], String(runtime));
     release.resolve();
     await h.gate.idle();
   }
@@ -633,7 +634,7 @@ test('the host process keeps the host rules when a clo apply writes runtime own 
   const shown = await ctl.ask({ text: '一个问题' });
   assert.deepEqual(ctl.postedTo(shown), [notice], 'positive control: the bot process posts the same text');
 
-  const h = stack({ runtime: null, fileRuntime: 'own' });
+  const h = stack({ runtime: 'openclaw', fileRuntime: 'own' });
   // The notice filter stays on.
   h.replyText = notice;
   const a = await h.ask({ text: '一个问题' });
@@ -685,7 +686,8 @@ test('the bot process keeps the own rules when a clo apply writes runtime opencl
     h.run = async () => ({ started: true, hostError: true, aborted: false, usage: null, info: { status: 503, limitSource: null } });
     for (let i = 0; i < 3; i += 1) await h.ask({ text: `问题${i}` });
     assert.equal(h.pausedBy(), 'provider_fail', String(fileRuntime));
-    assert.deepEqual(h.logs.filter((l) => l.event === 'runtime_mismatch').map((l) => [l.process, l.file]), [['own', 'openclaw']]);
+    // A file that names none means own, so only the one that names openclaw is a mismatch.
+    assert.deepEqual(h.logs.filter((l) => l.event === 'runtime_mismatch').map((l) => [l.process, l.file]), fileRuntime === null ? [] : [['own', 'openclaw']]);
   }
 });
 
@@ -747,7 +749,7 @@ test('own: /stop and the deadline keep their path for a person in danger (contro
 });
 
 test('openclaw: a shutdown during a turn for a person in danger that the host reports aborted still raises crisis_refused, as before', async () => {
-  const h = stack({ runtime: null });
+  const h = stack({ runtime: 'openclaw' });
   h.run = waitsForAbort(h);
   h.later();
   const a = await h.send(h.at({ text: CRISIS, senderId: MEMBER }));
@@ -774,7 +776,7 @@ test('own: her lines leave memory at exactly 120 idle minutes with no read; open
   assert.deepEqual(h.ownLines(1), []);
   assert.deepEqual(h.historyOf(1).map((l) => l.sender), ['U1'], 'members\' lines stay');
 
-  const o = stack({ runtime: null });
+  const o = stack({ runtime: 'openclaw' });
   await o.ask({ text: '第一个问题' });
   o.advance(2 * OWN_IDLE_MS);
   assert.deepEqual(expired(o), []);

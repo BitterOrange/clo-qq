@@ -185,7 +185,7 @@ const searchLiveHints = (provider) => {
 // runtime: config.json's. The own runtime has no Gateway, so its Key hints name the bot process instead.
 // searchProvider: config.json's; a provider on an attested cap has its own wording for the search codes.
 // start: the command that starts the bot here (startHint), for the heartbeat code.
-function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}, runtime = 'openclaw', searchProvider = SEARCH_OFF, start = 'clo start') {
+function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}, runtime = 'own', searchProvider = SEARCH_OFF, start = 'clo start') {
   const own = runtime === 'own';
   if (searchAttested(searchProvider)) {
     const hint = searchLiveHints(searchProvider)[code];

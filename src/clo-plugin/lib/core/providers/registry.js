@@ -4,7 +4,7 @@
 
 export const PROVIDER_KINDS = Object.freeze(['openrouter', 'anthropic']);
 
-const own = (x) => (x?.runtime ?? 'openclaw') === 'own';
+const own = (x) => (x?.runtime ?? 'own') === 'own';
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const nonEmpty = (v) => typeof v === 'string' && v !== '';
 
@@ -130,12 +130,12 @@ function implicitOf(x) {
 
 // Each reader takes one shape only, so a field of the other shape can never pick the provider. Both give
 // {name, kind, baseUrl, keyEnv, childKey, caps, implicit}, frozen, or null, which callers treat as nothing to send to.
-// On a runtime other than own both give the implicit OpenRouter entry, on openrouter.baseUrl.
+// Given no object at all, or a runtime other than own, both give the implicit OpenRouter entry, on openrouter.baseUrl.
 
 // config.json: providers[activeProvider]; without providers, the implicit entry. A top-level apiProvider, the effective
 // file's field, gives null: validation refuses it, and live checks must not run for a kind the bot would not use.
 export function providerOfConfig(cfg) {
-  if (!own(cfg)) return implicitOf(cfg);
+  if (!isObj(cfg) || !own(cfg)) return implicitOf(cfg);
   if (cfg.apiProvider !== undefined) return null;
   if (cfg.providers === undefined) return implicitOf(cfg);
   const providers = cfg.providers;
@@ -150,7 +150,7 @@ export function providerOfConfig(cfg) {
 // The effective file: apiProvider {name, kind, baseUrl}; without it, the implicit entry. The config's providers or
 // activeProvider in an effective file give null: the generator never writes them there.
 export function providerOfEffective(eff) {
-  if (!own(eff)) return implicitOf(eff);
+  if (!isObj(eff) || !own(eff)) return implicitOf(eff);
   if (eff.providers !== undefined || eff.activeProvider !== undefined) return null;
   if (eff.apiProvider === undefined) return implicitOf(eff);
   const a = eff.apiProvider;

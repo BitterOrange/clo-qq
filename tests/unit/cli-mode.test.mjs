@@ -7,7 +7,7 @@ import { processInfo } from '../../src/cli/lifecycle.mjs';
 import { gatherLiveFacts } from '../../src/cli/clo.mjs';
 import { UNIT_MARKER, UNIT_NAME } from '../../src/cli/service.mjs';
 import { makeContext, readConfig } from '../../src/cli/common.mjs';
-import { createEffectiveReader, livePreconditions, validateBusinessConfig } from '../../src/clo-plugin/lib/core/config.js';
+import { createEffectiveReader, livePreconditions, runtimeOf, validateBusinessConfig } from '../../src/clo-plugin/lib/core/config.js';
 import { createLedger } from '../../src/clo-plugin/lib/core/ledger.js';
 import { FAKE_ANTHROPIC_KEY } from '../harness/fake-keys.mjs';
 import { IS_WINDOWS, withheldCmdlinePid } from '../harness/platform.mjs';
@@ -63,17 +63,24 @@ test('config.example.json has the example Key limit', () => {
   assert.equal(JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8')).budget.keyDailyLimitUsd, 1.6);
 });
 
-test('apply generates every file, and a second apply leaves openclaw.json untouched', async () => {
+test('apply generates the files the bot reads, no host config, and a second apply renders the same', async () => {
   const r = root('apply');
   const first = await clo(r, ['apply']);
   assert.equal(first.code, 0, first.err);
-  assert.match(first.out, /有变化/);
-  for (const p of ['.runtime/clo/effective.json', '.runtime/state/openclaw.json', '.runtime/workspace/AGENTS.md', '.runtime/workspace/SOUL.md', '.runtime/workspace/IDENTITY.md', '.runtime/clo/system-prompt.md', '.runtime/temp']) {
+  assert.match(first.out, /已生成运行配置。模式：dry-run。运行时：own/);
+  for (const p of ['.runtime/clo/effective.json', '.runtime/clo/system-prompt.md', '.runtime/temp']) {
     assert.ok(existsSync(join(r, p)), p);
   }
+  for (const p of ['.runtime/state/openclaw.json', '.runtime/workspace/AGENTS.md', '.runtime/workspace/SOUL.md', '.runtime/workspace/IDENTITY.md']) {
+    assert.ok(!existsSync(join(r, p)), `${p} is a host file and is not written`);
+  }
+  const rendered = () => ({ prompt: readFileSync(join(r, '.runtime/clo/system-prompt.md'), 'utf8'), effective: { ...effectiveOf(r), generatedAt: null } });
+  const before = rendered();
   const second = await clo(r, ['apply']);
-  assert.match(second.out, /没有变化/);
+  assert.equal(second.code, 0, second.err);
+  assert.deepEqual(rendered(), before, 'the same but for the time it was generated');
   assert.equal(effectiveOf(r).mode, 'dry-run');
+  assert.equal(effectiveOf(r).runtime, 'own', 'a config that names no runtime runs on own');
 });
 
 test('a missing config gives directions and no stack trace', async () => {
@@ -156,7 +163,7 @@ test('live is refused while doctor fails, and config-level doctor runs on a fres
   await readyForLive(r, provider);
   const file = join(r, 'versions.lock.json');
   const lock = readJson(file);
-  lock.npm.openclaw.version = '2026.1.1';
+  lock.npm['@tencent-connect/qqbot-nodejs'].version = '0.0.1';
   writeFileSync(file, JSON.stringify(lock));
   const res = await clo(r, ['mode', 'live'], { fetch: provider.fetch });
   assert.equal(res.code, 1);
@@ -281,7 +288,7 @@ test('status still reports liveness when config.json is broken', async () => {
   const res = await clo(r, ['status']);
   assert.equal(res.code, 0, res.err);
   assert.match(res.out, /读不了/);
-  assert.match(res.out, /Gateway：没有 PID 文件/);
+  assert.match(res.out, /可洛进程：没有 PID 文件/);
 });
 
 test('status --ack clears the listed alerts; ack terminal clears the latch', async () => {
@@ -691,7 +698,7 @@ test('a non-empty localNumbers is refused before any write', async () => {
   assert.equal(effectiveOf(r).mode, 'dry-run');
 });
 
-test('with another Key in the Gateway, mode live reads the Key but does not reconcile, so the baseline is not flipped', async () => {
+test('with another Key in the bot process, mode live reads the Key but does not reconcile, so the baseline is not flipped', async () => {
   const r = root('skipreconcile');
   const provider = fakeProvider();
   await readyForLive(r, provider);
@@ -708,7 +715,7 @@ test('with another Key in the Gateway, mode live reads the Key but does not reco
   assert.equal(res.code, 1);
   assert.deepEqual(failedCodes(res.out), ['reconciled', 'gateway_key']);
   assert.match(res.out, /reconciled：这次没有对账/);
-  assert.match(res.out, /gateway_key：[^\n]*刚启动的 Gateway 要先连接完成/);
+  assert.match(res.out, /gateway_key：[^\n]*刚启动的进程要先连接完成/);
   assert.equal(keyReads(), reads + 1, 'one read for the limit');
   withDb(r, (store) => {
     assert.equal(store.getMeta('key_baseline'), baseline);
@@ -721,17 +728,18 @@ test('with another Key in the Gateway, mode live reads the Key but does not reco
   assert.ok(keyReads() > matched + 1, 'positive control: with the same Key it does reconcile');
 });
 
-test('under own, the gateway_key and reconciled hints name the bot process, not a Gateway; openclaw keeps its words', async () => {
+test('the gateway_key and reconciled hints name the bot process, not a Gateway, with the runtime named or left out', async () => {
   const r = root('ownkeyhint');
   const provider = fakeProvider();
   await readyForLive(r, provider);
   withDb(r, (store) => store.setControl('gateway_key', store.key('sk-or-v1-SOME-OTHER-KEY'), 'start'));
 
-  const gw = await clo(r, ['mode', 'live'], { fetch: provider.fetch });
-  assert.equal(gw.code, 1);
-  assert.deepEqual(failedCodes(gw.out), ['reconciled', 'gateway_key'], 'positive control: openclaw refuses on both');
-  assert.match(gw.out, /reconciled：这次没有对账：Gateway 用的 Key/);
-  assert.match(gw.out, /gateway_key：运行中的 Gateway 还没有记录 \.env 里这个 CLO_CHAT_API_KEY/);
+  assert.equal(configOf(r).runtime, undefined, 'control: this config names no runtime');
+  const unnamed = await clo(r, ['mode', 'live'], { fetch: provider.fetch });
+  assert.equal(unnamed.code, 1);
+  assert.deepEqual(failedCodes(unnamed.out), ['reconciled', 'gateway_key']);
+  assert.match(unnamed.out, /reconciled：这次没有对账：可洛进程用的 Key/);
+  assert.match(unnamed.out, /gateway_key：运行中的可洛进程还没有记录 \.env 里这个 CLO_CHAT_API_KEY/);
 
   editConfig(r, (c) => { c.runtime = 'own'; });
   const own = await clo(r, ['mode', 'live'], { fetch: provider.fetch, env: ownEntryEnv(r) });
@@ -745,14 +753,11 @@ test('under own, the gateway_key and reconciled hints name the bot process, not 
   assert.equal(effectiveOf(r).mode, 'dry-run');
 });
 
-test('under own, the heartbeat hint names the bot process; openclaw keeps the Gateway words', async () => {
+test('the heartbeat hint names the bot process and the command that starts it here', async () => {
   const r = spacelessRoot('ownheartbeat');
   const provider = fakeProvider();
   await readyForLive(r, provider);
   markRunning(r, Date.now() - 91000);
-  const gw = await clo(r, ['mode', 'live'], { fetch: provider.fetch });
-  assert.equal(gw.code, 1);
-  assert.match(gw.out, /heartbeat：Gateway 没有在运行/, 'positive control: openclaw names the Gateway');
   editConfig(r, (c) => { c.runtime = 'own'; });
   const own = await clo(r, ['mode', 'live'], { fetch: provider.fetch, env: ownEntryEnv(r) });
   assert.equal(own.code, 1, `${own.out}${own.err}`);
@@ -959,8 +964,11 @@ test('ack terminal names the start command of the layout', async () => {
 
 // --- The own runtime ---
 
-test('config.example.json names the runtime, and it is the host until the switch', () => {
-  assert.equal(JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8')).runtime, 'openclaw');
+test('config.example.json names no runtime, which means own', () => {
+  const template = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
+  assert.equal(template.runtime, undefined);
+  assert.equal(runtimeOf(template), 'own');
+  assert.equal(runtimeOf({ runtime: 'openclaw' }), 'openclaw', 'control: a named runtime is read as named');
 });
 
 // A stand-in for src/bot/main.mjs, which doctor needs to see under own.
@@ -1021,29 +1029,6 @@ test('under own the daily budget is checked against the hold the ledger computes
   const exact = await clo(r, ['mode', 'live'], { fetch: provider.fetch, env });
   assert.equal(exact.code, 0, `${exact.out}${exact.err}`);
   assert.doesNotMatch(exact.out, /永远得不到额度/, 'no budget warning at the own hold');
-});
-
-test('a daily budget between the own and the host hold is refused under openclaw and passes under own (control)', async () => {
-  const r = root('betweenholds');
-  const provider = fakeProvider();
-  await readyForLive(r, provider);
-  assert.equal(effectiveOf(r).runtime ?? 'openclaw', 'openclaw');
-  const own = holdOf(r, provider, 'own');
-  const host = holdOf(r, provider, 'openclaw');
-  const between = Math.round(((own + host) / 2) * 1e6) / 1e6;
-  assert.ok(between > own && between < host);
-  setBudget(r, between);
-  const hostRun = await clo(r, ['mode', 'live'], { fetch: provider.fetch });
-  assert.equal(hostRun.code, 1);
-  assert.deepEqual(failedCodes(hostRun.out), ['daily_hold']);
-  assert.equal(effectiveOf(r).mode, 'dry-run');
-
-  editConfig(r, (c) => { c.runtime = 'own'; });
-  const env = ownEntryEnv(r);
-  assert.equal((await clo(r, ['apply'], { env })).code, 0);
-  const ownRun = await clo(r, ['mode', 'live'], { fetch: provider.fetch, env });
-  assert.equal(ownRun.code, 0, `${ownRun.out}${ownRun.err}`);
-  assert.equal(effectiveOf(r).mode, 'live');
 });
 
 // --- A provider whose Key cannot be read: Anthropic, on the own runtime. Mock only; nothing leaves loopback. ---

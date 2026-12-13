@@ -13,7 +13,7 @@ import { worstCaseMicros } from '../../src/clo-plugin/lib/core/providers/cost.js
 import { lockFromPriceBook } from '../../src/clo-plugin/lib/core/models.js';
 import { CAPABILITIES, DEFAULT_BASE } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { FAKE_ANTHROPIC_KEY, FAKE_OPENROUTER_KEY } from '../harness/fake-keys.mjs';
-import { baseConfig, CATALOG, clo, configOf, effectiveOf, fakeProvider, makeRoot, openclawOf, readJson, recordProvider, TEST_ANTHROPIC_BOOK, testEnv, withProviders, writePriceBook } from './_cli-helper.mjs';
+import { baseConfig, CATALOG, clo, configOf, effectiveOf, fakeProvider, makeRoot, readJson, recordProvider, TEST_ANTHROPIC_BOOK, testEnv, withProviders, writePriceBook } from './_cli-helper.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'clo-provider-config-'));
@@ -69,8 +69,8 @@ test('without a providers block nothing is new: the implicit OpenRouter entry, a
   }
 });
 
-test('a providers block on the OpenClaw runtime changes no byte of the effective file', () => {
-  for (const runtime of [undefined, 'openclaw']) {
+test('a providers block that keeps OpenRouter in use adds apiProvider to the effective file and changes nothing else', () => {
+  for (const runtime of [undefined, 'own']) {
     const plain = sample();
     const block = withBlock('openrouter');
     if (runtime) {
@@ -82,10 +82,13 @@ test('a providers block on the OpenClaw runtime changes no byte of the effective
     delete rest.acks.provider;
     assert.deepEqual(rest, plain, 'the two configs differ only in the block');
     valid(block);
-    for (const lock of [null, ORLOCK]) assert.equal(JSON.stringify(eff(block, lock)), JSON.stringify(eff(plain, lock)), String(runtime));
+    for (const lock of [null, ORLOCK]) {
+      const { apiProvider, ...others } = eff(block, lock);
+      assert.deepEqual(apiProvider, { name: 'openrouter', kind: 'openrouter', baseUrl: DEFAULT_BASE.openrouter, hardCap: null }, String(runtime));
+      assert.equal(JSON.stringify(others), JSON.stringify(eff(plain, lock)), String(runtime));
+      assert.equal('apiProvider' in eff(plain, lock), false, 'control: without the block the field is not there');
+    }
   }
-  // Positive control: on the own runtime the same block adds apiProvider.
-  assert.deepEqual(eff(withBlock('openrouter', { runtime: 'own' })).apiProvider, { name: 'openrouter', kind: 'openrouter', baseUrl: DEFAULT_BASE.openrouter, hardCap: null });
 });
 
 test('a top-level apiProvider is refused by name, with or without providers', () => {
@@ -189,17 +192,16 @@ test('an entry baseUrl: loopback in test mode only, on the own runtime only, and
   valid(at('openrouter', 'http://127.0.0.1:9/api/v1'), TEST);
 });
 
-test('the OpenClaw runtime runs on OpenRouter only; an inactive Anthropic entry is fine there', () => {
-  for (const runtime of [undefined, 'openclaw']) {
-    const c = withBlock('anthropic');
-    if (runtime) c.runtime = runtime;
-    else delete c.runtime;
-    assert.ok(errorsOf(c).includes('activeProvider'), String(runtime));
-    // The reader never gives Anthropic there, whatever the file says.
-    assert.equal(providerOfConfig(c).kind, 'openrouter');
-  }
+test('Anthropic can be active with the runtime named own or left out', () => {
+  const unnamed = withBlock('anthropic');
+  delete unnamed.runtime;
+  valid(unnamed);
+  assert.equal(providerOfConfig(unnamed).kind, 'anthropic');
   valid(withBlock('openrouter'));
   valid(withBlock('anthropic'));
+  assert.equal(providerOfConfig(withBlock('anthropic')).kind, 'anthropic');
+  // Control: the validator does look at activeProvider.
+  assert.ok(errorsOf(withBlock('anthropic', { activeProvider: 'nobody' })).includes('activeProvider'));
 });
 
 test('OpenRouter entries take no models; Anthropic entries need concrete Opus, Sonnet or Haiku ids', () => {
@@ -416,7 +418,7 @@ test('a lock whose long-prompt rates begin below the input bound is refused, so 
 
 const NOW = () => Date.parse('2026-01-02T03:04:05.000Z');
 
-test('clo apply: with a providers block on the OpenClaw runtime, openclaw.json and effective.json are byte-identical', async () => {
+test('clo apply: a providers block that keeps OpenRouter in use adds apiProvider to effective.json and nothing else', async () => {
   const plain = root('provider-apply-plain');
   const block = root('provider-apply-block', withProviders(baseConfig()));
   for (const r of [plain, block]) {
@@ -424,13 +426,12 @@ test('clo apply: with a providers block on the OpenClaw runtime, openclaw.json a
     assert.equal(res.code, 0, `${res.out}${res.err}`);
   }
   assert.ok(configOf(block).providers, 'positive control: the block is there');
-  const bytes = (r, f) => readFileSync(join(r, '.runtime', f), 'utf8');
-  const rel = (r, text) => text.split(r.replaceAll('\\', '\\\\')).join('<root>');
-  for (const f of [join('state', 'openclaw.json'), join('clo', 'effective.json')]) {
-    assert.equal(rel(block, bytes(block, f)), rel(plain, bytes(plain, f)), f);
-  }
-  assert.equal('apiProvider' in effectiveOf(block), false);
-  assert.ok(openclawOf(block).models, 'the host config was rendered');
+  const rel = (r, e) => JSON.parse(JSON.stringify(e).split(JSON.stringify(r).slice(1, -1)).join('<root>'));
+  const { apiProvider, ...others } = effectiveOf(block);
+  assert.equal(apiProvider.name, 'openrouter');
+  assert.equal(apiProvider.kind, 'openrouter');
+  assert.equal('apiProvider' in effectiveOf(plain), false, 'control: without the block the field is not there');
+  assert.deepEqual(rel(block, others), rel(plain, effectiveOf(plain)));
 });
 
 test('clo apply on the own runtime with Anthropic active writes apiProvider and the Anthropic ids', async () => {

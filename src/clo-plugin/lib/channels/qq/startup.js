@@ -15,7 +15,7 @@ export const DOWN_CHECK_MS = 60000;
 export { LIVENESS_RESTARTS_PER_DAY, takeRestartSlot } from './restartCap.js';
 
 /** The runtime effective.json names. Every reader uses this default. */
-export const runtimeOf = (eff) => eff?.runtime ?? 'openclaw';
+export const runtimeOf = (eff) => eff?.runtime ?? 'own';
 
 /**
  * True when this process must not connect: no credentials, or an AppID that differs from the configuration.

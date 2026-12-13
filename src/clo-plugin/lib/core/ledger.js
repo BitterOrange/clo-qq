@@ -88,7 +88,7 @@ class SearchRefused extends Error {
 // One primary call at its worst. The own runtime marks the system block for caching, and which part of the input that
 // is goes unmeasured here, so all of it is priced at the dearer of the input and cache-write rates. It makes no hidden
 // second call, so a required turn holds one call. With the host a required turn holds two: it calls again on NO_REPLY.
-export function replyHoldMicros(kind, primary, runtime = 'openclaw') {
+export function replyHoldMicros(kind, primary, runtime = 'own') {
   if (kind !== 'reply_required' && kind !== 'reply_optional' && kind !== 'tool_round') throw new TypeError(`ledger.holdMicros: unknown kind ${kind}`);
   if (runtime !== 'own') return (kind === 'reply_required' ? 2 : 1) * callWorstMicros(primary.price, primary);
   const { price } = primary;
@@ -111,7 +111,7 @@ function microsOf(v) {
 // against the search block's own base, and only on a search provider whose Key can be read: no /key request ever goes
 // to another one.
 // searchRules: whether live with search is recorded as allowed for a provider. Only a test passes another.
-export function createLedger({ store, getEffective, fetch = globalThis.fetch, getKey, getSearchKey = () => null, log = () => {}, now = Date.now, setTimer = setInterval, clearTimer = clearInterval, runtime = 'openclaw', getProvider = (eff) => (eff == null && runtime === 'own' ? null : providerOfEffective(eff)), searchRules = searchRulesRecorded }) {
+export function createLedger({ store, getEffective, fetch = globalThis.fetch, getKey, getSearchKey = () => null, log = () => {}, now = Date.now, setTimer = setInterval, clearTimer = clearInterval, runtime = 'own', getProvider = (eff) => (eff == null && runtime === 'own' ? null : providerOfEffective(eff)), searchRules = searchRulesRecorded }) {
   if (runtime !== 'openclaw' && runtime !== 'own') throw new TypeError('createLedger: runtime must be openclaw or own');
   const { q } = store;
   const provider = (eff) => {

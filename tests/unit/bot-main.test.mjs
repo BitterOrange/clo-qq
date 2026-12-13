@@ -99,7 +99,7 @@ async function mockOr() {
   return m;
 }
 
-// runtime: null leaves the field out, which reads as the OpenClaw default. kind 'anthropic' writes the file of the own
+// runtime: null leaves the field out; the bot refuses such a file, since clo apply always writes the field. kind 'anthropic' writes the file of the own
 // runtime on the Anthropic kind, with hardCap as the copied ack.
 function site(qq, { runtime = 'own', or = null, over = {}, kind = 'openrouter', hardCap = null } = {}) {
   const dir = tempDir('clo-bot-');
@@ -167,7 +167,7 @@ const alertKinds = (store) => store.q('SELECT kind FROM alerts').all().map((a) =
 test('refusals open no connection; the matching environment connects (control)', async () => {
   const qq = await mockQq();
   const cases = [
-    ['no runtime: the OpenClaw default', { runtime: null }, {}, 'runtime'],
+    ['no runtime: not a file clo apply wrote', { runtime: null }, {}, 'runtime'],
     ['runtime openclaw', { runtime: 'openclaw' }, {}, 'runtime'],
     ['qq disabled', { over: { qq: { enabled: false } } }, {}, 'qq_disabled'],
     ['no CLO_QQ_APP_ID', {}, { CLO_QQ_APP_ID: undefined }, 'account'],

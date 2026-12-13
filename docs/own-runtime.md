@@ -4,11 +4,11 @@
 
 ## 现状
 
-- **新运行时已经写好，放在配置项 `runtime: "own"` 后面。默认仍是 `openclaw`。** `config.example.json` 写的是 `openclaw`，没写这一项的 `config.json` 也按 `openclaw` 算。
-- **配置的默认值仍是 OpenClaw 这条路。** DEPLOYMENT 阶段表里 Windows 上的真实 QQ 记录（Q3 到 Q7）是在 OpenClaw Gateway 上得到的，对新运行时不算数。用户 2026-11-17 定了之后的实现和测试优先用新运行时。
+- **新运行时（配置项 `runtime: "own"`）现在是默认（2026-12-12 起）。** `config.example.json` 不写 `runtime`，没写这一项的 `config.json` 按 `own` 算。`"runtime": "openclaw"` 暂时还能写，宿主的代码删掉时一起去掉。这份文档下面的章节大多是过渡期写的，还没有按这个变化改写。
+- **改默认不是新的实测。** DEPLOYMENT 阶段表里 Windows 上的真实 QQ 记录（Q3 到 Q7）是在 OpenClaw Gateway 上得到的，对新运行时不算数。用户 2026-11-17 定了之后的实现和测试优先用新运行时。
 - **新运行时在真实 QQ 上只在一个测试群里做过 Q3、Q4、Q6、Q7**（2026-11-17，用户的 Ubuntu 机器，每种情况只看了一两条消息，见 `DECISIONS.md`）。own 的 Q5 阶段没有做，真实群验收（Q8 到 Q10）没有做。真实模型和真实 OpenRouter 另有两次付费探测（2026-11-07、2026-11-17，两个回合，不接 QQ，见下面“付费探测”）。除了这些，下面所有的“已观察”都是离线的：mock QQ、mock OpenRouter、临时目录、假密钥。
 - **模型接口：** 新运行时可以走 OpenRouter（默认），也可以换成直连 Anthropic，见下面“模型接口”。直连 Anthropic 先在离线测试（mock Anthropic）里跑过，**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过**；付费探测跑通过一次（2026-12-03，一次样本）。
-- 按决定，要在测试群里把 Q3 到 Q7 在新运行时上重做一遍，才把默认改成 `own`；改完默认之后，才删 OpenClaw 的代码和依赖，那时再改写 `CLAUDE.md` 里提到宿主的规则。在那之前，`CLAUDE.md` 写的宿主规则仍然适用于 `openclaw` 这条路。
+- 原来的计划是在测试群里把 Q3 到 Q7 在新运行时上重做一遍，才把默认改成 `own`。用户 2026-12-12 定了现在就删 OpenClaw（`DECISIONS.md` 的“用户定的（2026-12-12，现在删除 OpenClaw）”）：默认已经改成 `own`，宿主的 e2e 已经删除，宿主的代码和依赖还在，之后的步骤里删，那时再改写 `CLAUDE.md` 里提到宿主的规则。own 的 Q5 阶段仍然没有做。
 
 ## 切换和回退
 
@@ -54,7 +54,7 @@
 
 QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复都是同一份代码。变的是中间那一段：不再有 OpenClaw Gateway，主回复由 gate 直接交给项目自己的回合程序（`src/clo-plugin/lib/core/turn.js`），它通过共用的发送循环（`src/clo-plugin/lib/core/providers/modelChat.js`）调在用的接口：OpenRouter（`openrouterChat.js` 现在只是这个循环加上 OpenRouter 的适配），或者直连 Anthropic。判定模型也用这个客户端。进程入口是 `src/bot/main.mjs`。
 
-| 项目 | openclaw（现在默认） | own |
+| 项目 | openclaw | own（现在默认） |
 |---|---|---|
 | 进程 | Gateway，只绑 loopback，有本地 token | 一个 Node 进程，不监听任何端口，没有 token |
 | 主回复的请求 | 宿主构造，回合内可能重试多次，还可能压缩 | 项目自己构造，每回合一次请求，不流式。只有确认没发出去的连接错误（连接超时、连接被拒、DNS 失败）在期限内重试一次 |
@@ -157,7 +157,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 
 ## 测试对照
 
-宿主路线的 e2e 在 `tests/e2e/`，启动真实 OpenClaw Gateway；own 的在 `tests/e2e-own/`，启动真实的 `src/bot/main.mjs`，用 `tests/harness/own.mjs`。两边都只用 mock QQ 和 mock OpenRouter。过渡期两套都保留，`tests/e2e/` 继续守 openclaw 路线。
+宿主路线的 e2e 原来在 `tests/e2e/`，启动真实 OpenClaw Gateway；这个目录和 `tests/harness/gateway.mjs` 已经删除（2026-12-12），删除前的代码在标签 `openclaw-last` 上。own 的在 `tests/e2e-own/`，启动真实的 `src/bot/main.mjs`，用 `tests/harness/own.mjs`，只用 mock QQ 和 mock 模型接口。下表左列是已经删除的文件，留作对照。
 
 ```powershell
 .\.runtime\node\node.exe --test --test-concurrency=1 tests/e2e-own/<文件>.test.mjs   # 一个文件一个文件跑
@@ -200,7 +200,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 | 没有 | `search.test.mjs` | 新增：真实 @ 的搜索（成功带来源名、没有网址；未准入的群不搜；超时和没有来源如实说；本地拒绝什么都不发；判定失败照常回答；网页文字不能触发任何动作；对话在 Anthropic、搜索在 OpenRouter）。都是 mock，不说明真实 Sonar 的行为 |
 | 没有 | `search-perplexity.test.mjs` | 新增：第二个搜索接口 `perplexity-search`（只有 mock，这个测试里可洛进程不连真实接口）。2026-12-05 起它在 live 里搜索：用 `clo start` 自己的入口，mock 收到一次请求体逐字节正确的 `POST /search`，摘录进了主回合，来源行经出口发出，记录按 $0.005 结算；对话接口是 Anthropic 时也一样。Key 和声明对不上、或没有声明时不搜索：mock 收不到任何请求，@ 照常回答，暂停记在这个接口的硬上限下面。另有一个只在测试模式生效的入口把“规则已记录”注入成 false，在真实进程里演示 `search_rules` 的拒绝（mock 收不到请求，@ 照常回答，暂停记成 `search_rules`），同一个问题在 Sonar 上会搜索，作对照。来源标记：回复带标记时发出来源行、标记不到 QQ；不带标记时没有来源行；搜索失败时模型写了标记也只删掉，不加来源行；Sonar 对照照旧加来源行 |
 
-只在宿主上有意义、移植时去掉的检查：宿主提示文字、宿主文件日志、宿主看门狗、`openclaw.json`、通道和插件重载、插件加载。单元测试里 `host-notices`、`host-output-filter`、`render-validate` 和 `render` 的 `openclaw.json` 部分只守 openclaw 路线，切换之前继续跑。
+只在宿主上有意义、移植时去掉的检查：宿主提示文字、宿主文件日志、宿主看门狗、`openclaw.json`、通道和插件重载、插件加载。单元测试里只守 openclaw 路线的 `host-notices`、`host-output-filter`、`render-validate`、`qq-hooks`、`index-start-account`、`dispatch-turn`、`gate-openclaw-provider` 已经和 `tests/e2e/` 一起删除；`render` 的 `openclaw.json` 部分和 `doctor` 的宿主检查还在，等宿主代码删掉时一起删。
 
 ## 已知问题
 

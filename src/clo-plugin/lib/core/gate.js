@@ -134,7 +134,7 @@ const dayExpiry = (at) => at + 2 * 24 * HOUR;
 
 // search: the own runtime's search step (search.js createSearchStep). The OpenClaw runtime has no search in this build:
 // a step given to it is ignored, its decisions never ask about search, and need_search means nothing there.
-export function createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log = () => {}, now = Date.now, timers = {}, runtime = 'openclaw', search = null }) {
+export function createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log = () => {}, now = Date.now, timers = {}, runtime = 'own', search = null }) {
   if (runtime !== 'openclaw' && runtime !== 'own') throw new TypeError('createGate: runtime must be openclaw or own');
   const searchStep = runtime === 'own' && search && typeof search.run === 'function' ? search : null;
   const setTimer = timers.setTimer ?? setTimeout;
@@ -162,7 +162,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   const runtimeOf = () => runtime;
   let fileRuntimeSeen = runtime;
   function noteFileRuntime(eff) {
-    const named = eff?.runtime ?? 'openclaw';
+    const named = eff?.runtime ?? 'own';
     if (named === fileRuntimeSeen) return;
     fileRuntimeSeen = named;
     if (named !== runtime) log('runtime_mismatch', { process: runtime, file: named });

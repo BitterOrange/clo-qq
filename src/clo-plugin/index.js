@@ -148,7 +148,7 @@ export async function startAccount(ctx) {
 
   let exitRef = null;
   const dispatchTurn = trackRuns(createDispatcher({ rt, getCfg: () => ctx.cfg, account, getExit: () => exitRef, identity, usage, log }), ctx);
-  const gate = createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log });
+  const gate = createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log, runtime: 'openclaw' });
   const controls = startControls({ store, ledger, getEffective, log });
 
   // The host's view comes first: a locked database must not leave it believing an old state.
@@ -169,7 +169,7 @@ export async function startAccount(ctx) {
     account,
     abortSignal: ctx.abortSignal,
     gate,
-    exitDeps: { store, policy, getEffective, secrets: liveSecrets, log },
+    exitDeps: { store, policy, getEffective, secrets: liveSecrets, log, runtime: 'openclaw' },
     onExit: (exit) => {
       exitRef = exit;
     },

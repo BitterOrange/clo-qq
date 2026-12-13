@@ -27,7 +27,7 @@ function build(effectivePath) {
   const runGen = randomUUID();
   const log = createLog(eff.paths.eventLog, { gen: runGen.slice(0, 8) });
   const store = openStore(eff.paths.db, { runGen });
-  const ledger = createLedger({ store, getEffective, getKey, log });
+  const ledger = createLedger({ store, getEffective, getKey, log, runtime: 'openclaw' });
   const decide = createDecider({ getKey, getEffective, log });
   const promptFile = eff.paths.systemPromptFile;
   return {

@@ -29,8 +29,8 @@ const BUDGET_WAITS = ['decisionRetryMs', 'creditsRetryMs', 'unsettledClearMs', '
 
 // Which process answers QQ: the OpenClaw Gateway, or the project's own runtime (src/bot/main.mjs).
 export const RUNTIMES = Object.freeze(['openclaw', 'own']);
-export const DEFAULT_RUNTIME = 'openclaw';
-// Every reader goes through this, so a config or effective file written before the switch means openclaw.
+// A config or effective file that names none runs on the own runtime (DECISIONS.md, 用户定的（2026-12-12，现在删除 OpenClaw）).
+export const DEFAULT_RUNTIME = 'own';
 // The decision input limits buildEffective sets. Exported so the Anthropic probe uses the bot's numbers.
 export const DECISION_RETENTION_DEFAULTS = Object.freeze({ decisionLines: 15, decisionLineChars: 200, decisionCurrentChars: 800 });
 

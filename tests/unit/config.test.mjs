@@ -482,7 +482,7 @@ test('live: base_urls covers every provider entry', () => {
   assert.deepEqual(livePreconditions(c, { ...anthropicFacts(), env: { CLO_TEST_ROOT: dir } }, flipped).failed, [], 'test mode');
 });
 
-test('runtime: openclaw or own, and left out it means openclaw', () => {
+test('runtime: openclaw or own, and left out it means own', () => {
   for (const bad of ['gateway', 'OWN', '', 1, null, true]) {
     const c = sample();
     c.runtime = bad;
@@ -496,15 +496,16 @@ test('runtime: openclaw or own, and left out it means openclaw', () => {
   }
   const plain = sample();
   delete plain.runtime;
-  assert.equal(buildEffective(plain, { paths, env: {} }).runtime, 'openclaw');
+  assert.equal(buildEffective(plain, { paths, env: {} }).runtime, 'own');
   assert.equal(buildEffective({ ...sample(), runtime: 'own' }, { paths, env: {} }).runtime, 'own');
   assert.equal(buildEffective({ ...sample(), runtime: 'openclaw' }, { paths, env: {} }).runtime, 'openclaw');
-  assert.equal(runtimeOf(null), 'openclaw');
-  assert.equal(runtimeOf({}), 'openclaw');
+  assert.equal(runtimeOf(null), 'own');
+  assert.equal(runtimeOf({}), 'own');
   assert.equal(runtimeOf({ runtime: 'own' }), 'own');
+  assert.equal(runtimeOf({ runtime: 'openclaw' }), 'openclaw', 'control: a named runtime is read as named');
 });
 
-test('the effective reader refuses a runtime it does not know, and keeps a file written before the switch', () => {
+test('the effective reader refuses a runtime it does not know, and reads a file that names none as own', () => {
   const sub = join(dir, 'eff-runtime');
   mkdirSync(sub, { recursive: true });
   const file = join(sub, 'effective.json');
@@ -515,7 +516,7 @@ test('the effective reader refuses a runtime it does not know, and keeps a file 
   const { runtime: _r, ...before } = eff;
   writeFileSync(file, JSON.stringify(before));
   utimesSync(file, new Date(), new Date(Date.now() + 5000));
-  assert.equal(runtimeOf(read()), 'openclaw', 'an older file still reads, as openclaw');
+  assert.equal(runtimeOf(read()), 'own', 'a file that names none still reads, as own');
   writeFileSync(file, JSON.stringify({ ...eff, runtime: 'something-else' }));
   utimesSync(file, new Date(), new Date(Date.now() + 10000));
   assert.equal(read(), null, 'an unknown runtime is no config');

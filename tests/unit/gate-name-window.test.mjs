@@ -619,7 +619,7 @@ test('/stop while a name is being answered: the names queued behind it buy nothi
   const h = makeHarness({ dispatch: async (turn) => {
     n += 1;
     if (n === 1) await hold.promise;
-    return { started: true, hostError: false, aborted: false, usage: turn.authorizedCommand ? null : USAGE };
+    return { started: true, hostError: false, aborted: false, usage: USAGE };
   } });
   const a = await h.send(h.event({ text: NAME_A, senderId: MEMBER }));
   const b = await h.send(h.event({ text: NAME_B, senderId: MEMBER2 }));
@@ -636,7 +636,8 @@ test('/stop while a name is being answered: the names queued behind it buy nothi
   }
   assert.deepEqual(texts(h), [NAME_A]);
   assert.equal(h.exit.fixed.length, 0);
-  assert.deepEqual(h.dispatched.map((t) => t.authorizedCommand ?? t.messageId), [a.messageId, '/stop']);
+  assert.deepEqual(h.dispatched.map((t) => t.authorizedCommand ?? t.messageId), [a.messageId], 'the one turn that had started; /stop itself is no turn');
+  assert.equal(h.exit.acks.length, 1, 'positive control: the /stop was taken and acknowledged');
   await h.close();
 });
 
@@ -648,7 +649,8 @@ test('/stop while a name is still being decided on: its reply does not start', a
   hold.resolve();
   await h.gate.idle();
   assert.equal(h.state(a), 'skipped:owner_stop');
-  assert.deepEqual(h.dispatched.map((t) => t.authorizedCommand), ['/stop']);
+  assert.deepEqual(h.dispatched, [], 'no turn: not for the name, and not for /stop');
+  assert.equal(h.exit.acks.length, 1, 'positive control: the /stop was taken and acknowledged');
   assert.equal(h.exit.fixed.length, 0);
   await h.close();
 });
@@ -661,6 +663,8 @@ test('/stop leaves alone a name said after it, another group, and a person in da
   const elsewhere = await h.send(h.event({ text: NAME_C, senderId: MEMBER3, conversationId: GROUP_B }));
   await h.send(ownerStop(h));
   hold.resolve();
+  // QQ's times are whole seconds, and the same second as /stop is not newer than it.
+  h.clock.t += 1000;
   const after = await h.send(h.event({ text: NAME_B, senderId: MEMBER2 }));
   h.advance(4000);
   await h.gate.idle();

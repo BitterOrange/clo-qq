@@ -422,16 +422,19 @@ test('fixed gaps have left the open lists, and what still awaits a decision stay
   assert.match(DEPLOYMENT, /\*\*优雅停机：\*\* 没有/);
 });
 
-// The dual-runtime period: the own runtime exists, is not the default, and has no real acceptance. Until the cutover the
+// The own runtime is the default since 2026-12-12 (the template names no runtime) and has no real-group acceptance. The
 // docs must say so, and must not close the privacy gaps that only a real run on it could close.
 const OWN_DOC = read('docs/own-runtime.md');
 const DESIGN_DOC = read('docs/group-chat-design.md');
 
-test('the own runtime is described as built, not the default, tried in one test group only, and without its Q5 stage', () => {
-  assert.equal(JSON.parse(read('config.example.json')).runtime, 'openclaw', 'the template still names the default');
+test('the own runtime is described as the default, tried in one test group only, and without its Q5 stage', () => {
+  const template = JSON.parse(read('config.example.json'));
+  assert.equal(typeof template.mode, 'string', 'positive control: the template was read');
+  assert.equal('runtime' in template, false, 'the template names no runtime, which means own');
   for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['own-runtime', OWN_DOC]]) {
     assert.match(text, /runtime: "own"/, `${name} names the switch`);
-    assert.match(text, /默认仍是 `openclaw`|仍是 `openclaw`|默认值 `openclaw`/, `${name} says what the default is`);
+    assert.match(text, /默认值现在是 `own`|现在是 `own`|现在是默认（2026-12-12 起）|从 2026-12-12 起是默认/, `${name} says what the default is`);
+    assertGone(text, ['。默认仍是 `openclaw`', '| 默认 | 仍是 `openclaw`', '配置的默认值仍是', '还不是默认'], name);
   }
   // 2026-11-17: Q3, Q4, Q6 and Q7 ran on own in one test group; its Q5 stage and the real-group stages did not.
   assert.match(README, /own 运行时在测试群里走过了 Q3、Q4、Q6、Q7，Q5 探测工具又跑了一次（不接 QQ，不算 own 的 Q5 阶段/);
@@ -449,8 +452,9 @@ test('the own runtime is described as built, not the default, tried in one test 
   assert.match(DEPLOYMENT, /\| 真实模型、真实 OpenRouter \| 测试群里 Q6、Q7 的回合（2026-11-17[^|]*加两次付费探测/);
   assert.match(OWN_DOC, /新运行时在真实 QQ 上只在一个测试群里做过 Q3、Q4、Q6、Q7/);
   assert.match(OWN_DOC, /own 的 Q5 阶段没有做，真实群验收（Q8 到 Q10）没有做/);
-  assert.match(OWN_DOC, /配置的默认值仍是 OpenClaw 这条路/);
-  assert.match(DESIGN_DOC, /that is still the default \(`runtime: 'openclaw'`\) and what runs/);
+  assert.match(OWN_DOC, /改默认不是新的实测/);
+  assert.match(DESIGN_DOC, /which was the default \(`runtime: 'openclaw'`\) until 2026-12-12/);
+  assert.match(DESIGN_DOC, /The default is now the second runtime, `runtime: 'own'`/);
   assert.match(DESIGN_DOC, /on real QQ in one test group only \(Q3, Q4, Q6 and Q7 on 2026-11-17[^)]*\); no real-group acceptance has been done on it/);
   // No doc may count own's Q5 stage as done, or say Q3 to Q7 all ran on own. Positive control: a planted claim is caught.
   const ownAllDone = ['own 运行时在测试群里走过了 Q3 到 Q7', '在测试群里走过 Q3 到 Q7', 'own 的 Q5 阶段已'];
@@ -503,15 +507,19 @@ test('the clawhub.ai, session-store and deletion gaps stay open during the dual-
   }
 });
 
-test('every host e2e file has a row in the mapping, and every own e2e file it names exists', () => {
-  const host = readdirSync(join(ROOT, 'tests', 'e2e')).filter((f) => f.endsWith('.test.mjs'));
+test('the host e2e suite is gone and said to be, and every own e2e file is in the mapping and exists', () => {
+  assert.equal(existsSync(join(ROOT, 'tests', 'e2e')), false, 'the host suite was deleted');
+  assert.equal(existsSync(join(ROOT, 'tests', 'harness', 'gateway.mjs')), false);
+  assert.match(OWN_DOC, /这个目录和 `tests\/harness\/gateway\.mjs` 已经删除（2026-12-12），删除前的代码在标签 `openclaw-last` 上/);
+  assert.match(OWN_DOC, /下表左列是已经删除的文件，留作对照/);
   const own = readdirSync(join(ROOT, 'tests', 'e2e-own')).filter((f) => f.endsWith('.test.mjs'));
-  assert.ok(host.length >= 20 && own.length >= 20, 'positive control: both suites were found');
+  assert.ok(own.length >= 20, 'positive control: the own suite was found');
   const table = OWN_DOC.slice(OWN_DOC.indexOf('| `tests/e2e/` | `tests/e2e-own/` |'), OWN_DOC.indexOf('只在宿主上有意义'));
   const rows = table.split('\n').filter((l) => /^\| (`[^`]+`|没有) \| (`[^`]+`|没有) \|/.test(l) && !l.startsWith('| `tests/')).map((l) => l.split('|').map((c) => c.trim().replace(/`/g, '')));
   const left = rows.map((r) => r[1]).filter((c) => c !== '没有');
   const right = rows.map((r) => r[2]).filter((c) => c !== '没有');
-  assert.deepEqual([...left].sort(), [...host].sort(), 'each host file once, and nothing else');
+  assert.equal(left.length, 29, 'the left column keeps the 29 deleted host files');
+  assert.equal(new Set(left).size, left.length, 'each once');
   for (const f of right) assert.ok(own.includes(f), `the mapping names tests/e2e-own/${f}, which does not exist`);
   assert.deepEqual([...right].sort(), [...own].sort(), 'every own file is in the mapping');
   for (const r of rows) if (r[2] === '没有') assert.ok(r[3].length > 0, `${r[1]} says why it has no counterpart`);

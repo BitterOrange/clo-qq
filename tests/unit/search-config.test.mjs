@@ -32,7 +32,7 @@ function searchOn(cfg = ownCfg()) {
   return cfg;
 }
 
-test('search on is valid on the own runtime with its record and Key limit, and refused on the OpenClaw runtime', () => {
+test('search on is valid with its record and Key limit, with the runtime named own or left out; openclaw is refused', () => {
   assert.deepEqual(errorsOf(ownCfg()), [], 'control: off');
   assert.deepEqual(errorsOf(searchOn()), [], 'control: on, complete');
   const host = searchOn({ ...sample(), runtime: 'openclaw' });
@@ -40,7 +40,7 @@ test('search on is valid on the own runtime with its record and Key limit, and r
   assert.deepEqual(v.errors.map((e) => e.path), ['searchProvider']);
   assert.match(v.errors[0].message, /own runtime only; the OpenClaw runtime has no search in this build/);
   const implicit = searchOn(sample());
-  assert.deepEqual(errorsOf(implicit), ['searchProvider'], 'a config with no runtime field is the OpenClaw runtime');
+  assert.deepEqual(errorsOf(implicit), [], 'a config with no runtime field runs on own');
 });
 
 test('search on needs the console record and the Key limit; neither is guessed', () => {

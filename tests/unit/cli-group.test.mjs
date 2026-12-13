@@ -1,9 +1,9 @@
 // Group and owner management. Group IDs and sender IDs stay separate; validation runs before any write.
 import assert from 'node:assert/strict';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { clo, configOf, effectiveOf, enabledConfig, fakeProvider, GROUP_ID, makeRoot, openclawOf, OWNER_ID, readyForLive } from './_cli-helper.mjs';
+import { clo, configOf, effectiveOf, enabledConfig, fakeProvider, GROUP_ID, makeRoot, OWNER_ID, readyForLive } from './_cli-helper.mjs';
 
 const roots = [];
 const root = (label, cfg) => {
@@ -99,20 +99,20 @@ test('a new group cannot be added while live, since it would be admitted before 
   assert.equal(configOf(r).qq.groups.NEWGROUP000000, undefined);
 });
 
-test('group changes reach effective.json but do not rewrite openclaw.json', async () => {
+test('group changes reach effective.json, which the running bot rereads; no host config is written', async () => {
   const r = root('noreload', enabledConfig());
   await clo(r, ['apply']);
-  const file = join(r, '.runtime', 'state', 'openclaw.json');
-  const before = statSync(file).mtimeMs;
-  const bytes = readFileSync(file, 'utf8');
+  assert.equal(effectiveOf(r).qq.groups[GROUP_ID].interject, false, 'control: off before the change');
+  assert.equal(effectiveOf(r).qq.groups.SECONDGROUP0000, undefined, 'control: the second group is not there yet');
   await clo(r, ['group', 'set', '测试群', '--interject', 'on']);
   await clo(r, ['group', 'add', '第二群', '--id', 'SECONDGROUP0000']);
   await clo(r, ['group', 'set', '测试群', '--display-names', 'on']);
-  assert.equal(readFileSync(file, 'utf8'), bytes);
-  assert.equal(statSync(file).mtimeMs, before, 'no write, so no Gateway reload');
   assert.equal(effectiveOf(r).qq.groups[GROUP_ID].interject, true);
   assert.equal(effectiveOf(r).qq.groups[GROUP_ID].displayNames, true);
-  assert.equal(openclawOf(r).channels['clo-qq'].appId, 'FAKEAPPID000111');
+  assert.notEqual(effectiveOf(r).qq.groups.SECONDGROUP0000, undefined);
+  assert.equal(effectiveOf(r).qq.appId, 'FAKEAPPID000111');
+  assert.ok(existsSync(join(r, '.runtime', 'clo', 'effective.json')), 'control: apply wrote its files');
+  assert.ok(!existsSync(join(r, '.runtime', 'state', 'openclaw.json')), 'the own runtime has no host config');
 });
 
 test('--display-names: per group, on and off, shown by list and status, and a config without the field still means off', async () => {

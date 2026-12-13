@@ -71,7 +71,7 @@ export function classifySendError(err) {
   return { qqCode, httpStatus };
 }
 
-export function createExit({ bot, store, policy, getEffective, secrets = [], log = () => {}, now = Date.now, appId = null, sleep = realSleep, runtime = 'openclaw' }) {
+export function createExit({ bot, store, policy, getEffective, secrets = [], log = () => {}, now = Date.now, appId = null, sleep = realSleep, runtime = 'own' }) {
   if (runtime !== 'openclaw' && runtime !== 'own') throw new TypeError('createExit: runtime must be openclaw or own');
   // Fixed when the process builds it, never read from the effective file: a clo apply under a running process must not
   // switch it halfway, so the host process keeps its notice filter whatever the file says.

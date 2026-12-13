@@ -37,6 +37,14 @@ function stack(effective) {
   return h;
 }
 
+// A real @ starts its turn at once. These tests place the reply to the millisecond, so they wait for the turn without
+// the window flush of sendAndFlush, which would move the clock another 4 s while the reply is on its way to the exit.
+async function sendAt(h, evt = h.at()) {
+  await h.send(evt);
+  await h.gate.idle();
+  return evt;
+}
+
 test('positive control: within the window it posts, with msg_id and msg_seq 1', async () => {
   const h = stack();
   const e = await h.sendAndFlush(h.at());
@@ -49,7 +57,7 @@ test('positive control: within the window it posts, with msg_id and msg_seq 1', 
 test('at 285 s the reply is dropped, never converted to proactive', async () => {
   const h = stack();
   h.delayMs = 285000;
-  const e = await h.sendAndFlush(h.at());
+  const e = await sendAt(h);
   assert.equal(h.state(e), 'failed:deadline');
   assert.equal(h.posts.length, 0);
 });
@@ -58,7 +66,7 @@ test('the margin: a reply that would start within SEND_MARGIN_MS of 285 s is dro
   assert.equal(SEND_MARGIN_MS, 1000);
   const h = stack();
   h.delayMs = 285000 - SEND_MARGIN_MS;
-  const e = await h.sendAndFlush(h.at());
+  const e = await sendAt(h);
   assert.equal(h.state(e), 'failed:deadline');
   assert.equal(h.posts.length, 0);
 });
@@ -66,7 +74,7 @@ test('the margin: a reply that would start within SEND_MARGIN_MS of 285 s is dro
 test('just before the margin it still posts', async () => {
   const h = stack();
   h.delayMs = 285000 - SEND_MARGIN_MS - 1;
-  const e = await h.sendAndFlush(h.at());
+  const e = await sendAt(h);
   assert.equal(h.state(e), 'completed:sent');
   assert.equal(h.posts.length, 1);
 });

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createGate } from '../clo-plugin/lib/core/gate.js';
 import {
   accountMismatch, beginRun, checkMovedOut, checkStartLatch, claimConsumerLease, connectAccount, holdsConsumerLease, pidAlive, releaseConsumerLease,
-  renewConsumerLease, runtimeOf, startControls, stopRun, STOP_REQUEST_KEY,
+  renewConsumerLease, startControls, stopRun, STOP_REQUEST_KEY,
 } from '../clo-plugin/lib/channels/qq/startup.js';
 import { hardCapControlKey, LIVE_CODES, liveStartCheck } from '../clo-plugin/lib/core/providers/registry.js';
 import {
@@ -141,8 +141,9 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
   const started = Date.now();
   log('start_account', { kind: 'own' });
   const eff = getEffective();
-  // One consumer per AppID: under the OpenClaw runtime the Gateway is the one that connects.
-  if (runtimeOf(eff) !== 'own') return refuse(EXIT.refused, 'runtime');
+  // One consumer per AppID. clo apply always writes the runtime, so a file that names another one, or none, was not
+  // written for this process (a build from before the own runtime wrote none, and ran a Gateway): refused.
+  if (eff.runtime !== 'own') return refuse(EXIT.refused, 'runtime');
   if (eff.qq?.enabled !== true) return refuse(EXIT.refused, 'qq_disabled');
   // This directory handed its clo.db to another release (clo move export): connecting here would be a second consumer.
   // Before the lease, so a locked directory takes nothing. 3 is never restarted by systemd.
@@ -214,11 +215,11 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
     }
   };
 
-  // A valid effective file that names another runtime means this process is no longer the configured consumer: the
-  // other runtime may start next. A file that cannot be read says nothing and stops nothing.
+  // A valid effective file that names another runtime, or none, means this process is no longer the configured
+  // consumer. A file that cannot be read says nothing and stops nothing.
   const runtimeCheck = () => {
     const now = getEffective();
-    if (now && runtimeOf(now) !== 'own') stopOn('runtime');
+    if (now && now.runtime !== 'own') stopOn('runtime');
   };
 
   let exitRef = null;

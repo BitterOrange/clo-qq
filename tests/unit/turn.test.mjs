@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { createOwnDispatch } from '../../src/bot/services.mjs';
 import { sha256Hex } from '../../src/clo-plugin/lib/core/contentPolicy.js';
 import { createOpenRouterClient } from '../../src/clo-plugin/lib/core/openrouterChat.js';
 import { adapterFor } from '../../src/clo-plugin/lib/core/providers/index.js';
@@ -372,9 +373,10 @@ async function ownStack({ turnSeconds = 90 } = {}) {
     fetch: async (u, init) => { state.fetched += 1; return state.respond(u, init); },
     getKey: () => 'FAKE-KEY', getBaseUrl: () => eff.openrouter.baseUrl, now: h.now,
   });
-  const ledger = { noteProviderOk: () => h.ledger.noteProviderOk(), noteProviderError: (d) => h.ledger.noteProviderError(d) };
-  const run = createTurnRunner({ client, getEffective: () => h.eff.current, readSystemPrompt: () => SYSTEM, getExit: () => h.exit, now: h.now, ledger });
-  h.script = (turn) => run(turn);
+  // Wired as the bot wires it (createOwnDispatch): the runner reports the provider's answer on the result, and the gate
+  // counts the streak from it, once.
+  const run = createOwnDispatch({ makeRunner: createTurnRunner, client, getEffective: () => h.eff.current, readSystemPrompt: () => SYSTEM, getExit: () => h.exit, log: h.log, now: h.now, store: h.store, ledger: h.ledger });
+  h.script = (turn, opts) => run(turn, opts);
   return { h, state };
 }
 

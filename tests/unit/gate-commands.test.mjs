@@ -31,9 +31,9 @@ test('commandRoute: only the listed shapes do anything', () => {
   for (const t of ['/new x', '/reset x', '/stop x', '/status x', '/clo', '/clo model set x', '/clo status x', '/clo pause foo', '/clo pause all x', '/clo resume foo', '/model', '/think', '/help']) assert.equal(route(t), 'unknown', t);
 });
 
-test('a non-owner running any command is ignored: no effect, no reply, not buffered', async () => {
+test('a non-owner running a listed command is ignored: no effect, no reply, not buffered; their other slash text is ordinary text', async () => {
   const h = makeHarness();
-  const texts = ['/status', '/clo status', '/clo pause', '/clo pause all', '/clo resume interject', '/new', '/reset', '/stop', '/help', '/model x', '／clo pause', '​/clo pause'];
+  const texts = ['/status', '/clo status', '/clo pause', '/clo pause all', '/clo resume interject', '/new', '/reset', '/stop', '／clo pause', '​/clo pause'];
   const before = h.control();
   for (const t of texts) {
     const e = await h.send(cmd(h, t, MEMBER));
@@ -47,6 +47,16 @@ test('a non-owner running any command is ignored: no effect, no reply, not buffe
   const ok = await h.sendAndFlush(h.at({ text: '现在问问题' }));
   assert.equal(h.state(ok), 'completed:sent', 'positive control: not paused');
   assert.deepEqual(h.dispatched[0].history, [], 'none of the commands entered context');
+  // Only a listed command is a command. Any other slash text is what the member said, and an @ with it is answered.
+  for (const t of ['/help', '/model x']) {
+    const n = h.dispatched.length;
+    const e = await h.sendAndFlush(cmd(h, t, MEMBER));
+    assert.equal(h.row(e).cls, 'at', t);
+    assert.equal(h.dispatched.length, n + 1, t);
+    assert.equal(h.dispatched.at(-1).text, t);
+    assert.equal(h.dispatched.at(-1).authorizedCommand, null, t);
+  }
+  assert.equal(h.exit.acks.length, 0);
   await h.close();
 });
 
@@ -64,7 +74,7 @@ test('owner /status and /clo status: fixed one line, local only, no figures', as
     const e = await h.send(cmd(h, t));
     assert.equal(h.state(e), 'completed:cmd_owner');
   }
-  assert.equal(h.dispatched.length, 0, 'never reaches the host');
+  assert.equal(h.dispatched.length, 0, 'never reaches the model');
   assert.equal(h.exit.acks.length, 2);
   for (const { ackText } of h.exit.acks) {
     assert.equal(ackText, '模式：正常运行。本群：未暂停。');
@@ -123,54 +133,54 @@ test('/clo resume interject clears the latch and nothing else', async () => {
   await h.close();
 });
 
-test('unknown owner commands: ignored, no reply, never reach the host', async () => {
-  const h = makeHarness();
+test('an owner\'s slash text that is not a listed command is ordinary text: no effect, no ack, answered like any @', async () => {
+  const h = makeHarness({ effective: makeEffective({ limits: { perSenderAddressedPerHour: 100 } }) });
+  let last;
   for (const t of ['/clo model set x', '/clo', '/clo pause foo', '/new now', '/reset me', '/stop it', '/status x', '/model x', '/think hard', '/help']) {
-    const e = await h.send(cmd(h, t));
-    assert.equal(h.state(e), 'ignored:cmd_unknown', t);
+    const n = h.dispatched.length;
+    last = await h.sendAndFlush(cmd(h, t));
+    assert.equal(h.row(last).cls, 'at', t);
+    assert.equal(h.state(last), 'completed:sent', t);
+    assert.equal(h.dispatched.length, n + 1, t);
+    assert.equal(h.dispatched.at(-1).text, t);
+    assert.equal(h.dispatched.at(-1).authorizedCommand, null, t);
   }
-  assert.equal(h.dispatched.length, 0);
   assert.equal(h.exit.acks.length, 0);
+  assert.equal(h.exit.finished.every((f) => f.aborted === false), true, 'nothing was stopped');
+  const pauseKey = `group_paused:${h.row(last).group_key}`;
+  assert.equal(h.store.getControl(pauseKey), null, 'and nothing was paused');
+  assert.equal(h.control().some((c) => c.key.startsWith('owner_stop:')), false);
+  // Positive control: the listed form of the same words does take effect.
+  await h.send(cmd(h, '/clo pause'));
+  assert.equal(h.store.getControl(pauseKey), '1');
   await h.close();
 });
 
-test('/new and /reset are forwarded as authorized commands: tier none, no hold, fixed ack text', async () => {
+test('/new and /reset never leave the gate: no turn, no hold, the fixed ack, and the group\'s lines are cleared', async () => {
   const h = makeHarness();
+  await h.sendAndFlush(h.at({ text: '第一个问题', senderId: MEMBER }));
+  await h.sendAndFlush(h.at({ text: '第二个问题', senderId: MEMBER }));
+  assert.ok(h.dispatched.at(-1).history.length > 0, 'positive control: the second turn carries the first as history');
   for (const [t, ack] of [['/new', '已开始新的对话。'], ['/reset', '已重置本群对话。']]) {
+    const n = h.dispatched.length;
     const e = await h.send(cmd(h, t));
-    const turn = h.dispatched.at(-1);
-    assert.equal(turn.cls, 'command');
-    assert.equal(turn.tier, 'none');
-    assert.equal(turn.authorizedCommand, t);
-    assert.equal(turn.text, t);
-    assert.equal(turn.ackText, ack);
-    assert.deepEqual(turn.history, []);
-    assert.equal(turn.replyReservationId, null);
-    assert.equal(h.exit.begun.at(-1), turn);
-    assert.equal(h.reservations(e).filter((r) => r.status === 'held').length, 0);
+    assert.equal(h.state(e), 'completed:cmd_owner', t);
     assert.equal(h.row(e).cls, 'command');
+    assert.equal(h.dispatched.length, n, `${t}: no model turn`);
+    assert.equal(h.exit.acks.at(-1).ackText, ack);
+    assert.equal(h.reservations(e).length, 0, `${t}: nothing held or spent`);
+    await h.sendAndFlush(h.at({ text: '清空之后的问题', senderId: MEMBER }));
+    assert.deepEqual(h.dispatched.at(-1).history, [], `${t}: the lines from before are gone`);
   }
-  await h.close();
-});
-
-test('usage from a command turn is counted as unattributed, never lost', async () => {
-  const h = makeHarness();
-  const e = await h.send(cmd(h, '/new'));
-  const rows = h.reservations(e);
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].tier, 'none');
-  assert.equal(rows[0].category, 'unattributed');
-  assert.equal(rows[0].actual_micros, Math.ceil(USAGE.costUsd * 1e6));
   await h.close();
 });
 
 test('/stop bypasses the queue and aborts the in-flight turn, which sends no fixed line', async () => {
   const hold = deferred();
-  let first = true;
+  const signals = [];
   const h = makeHarness({
-    dispatch: async () => {
-      if (!first) return { started: true, hostError: false, aborted: false, usage: null };
-      first = false;
+    dispatch: async (turn, opts) => {
+      signals.push(opts.signal);
       await hold.promise;
       return { started: true, hostError: false, aborted: false, usage: USAGE };
     },
@@ -180,19 +190,22 @@ test('/stop bypasses the queue and aborts the in-flight turn, which sends no fix
   await new Promise((r) => setImmediate(r));
   assert.equal(h.dispatched.length, 1);
   assert.equal(h.state(queued), 'queued');
+  assert.equal(signals[0].aborted, false, 'positive control: running, not yet aborted');
 
   const stop = await h.send(cmd(h, '/stop'));
-  assert.equal(h.dispatched.length, 2, 'it ran while the lane was busy');
-  assert.equal(h.dispatched[1].authorizedCommand, '/stop');
-  assert.equal(h.state(stop), 'completed:sent');
+  assert.equal(h.state(stop), 'completed:cmd_owner', 'it ran while the lane was busy');
+  assert.equal(signals[0].aborted, true, 'and aborted the running call');
+  assert.equal(h.dispatched.length, 1, '/stop itself is no model turn');
+  assert.equal(h.exit.acks.at(-1).ackText, '已停止当前回复。');
 
   hold.resolve();
   await h.gate.idle();
   assert.equal(h.state(talk), 'failed:aborted');
   assert.equal(h.exit.fixed.length, 0);
-  assert.equal(h.exit.finished[1].aborted, true, 'the exit was told');
+  assert.equal(h.exit.finished[0].aborted, true, 'the exit was told');
   assert.equal(h.reservations(talk)[0].status, 'settled', 'the money was still spent');
-  assert.equal(h.state(queued), 'skipped:owner_stop', 'older than the stop, so the real host would refuse it: see fix2-stop.test.mjs');
+  assert.equal(h.state(queued), 'skipped:owner_stop', 'older than the stop: see fix2-stop.test.mjs');
+  assert.equal(h.dispatched.length, 1);
   await h.close();
 });
 
@@ -215,12 +228,14 @@ test('a /stop arriving while the reply is being sent does not relabel it', async
   await h.close();
 });
 
-test('dry-run: every owner command is would_cmd, with no effect and nothing sent', async () => {
+test('dry-run: every listed owner command is would_cmd, with no effect and nothing sent', async () => {
   const h = makeHarness({ effective: makeEffective({ mode: 'dry-run' }) });
-  for (const t of ['/status', '/clo pause', '/new', '/stop', '/help']) {
+  for (const t of ['/status', '/clo pause', '/new', '/stop']) {
     const e = await h.send(cmd(h, t));
     assert.equal(h.state(e), 'dry_run:would_cmd', t);
   }
+  assert.equal(h.state(await h.send(cmd(h, '/help'))), 'dry_run:would_at', 'slash text that is no listed command is an @ like any other');
+  assert.equal(h.control().some((c) => c.key.startsWith('owner_stop:') || c.key.startsWith('group_paused:')), false);
   const member = await h.send(cmd(h, '/clo pause', MEMBER));
   assert.equal(h.state(member), 'ignored:cmd_non_owner');
   assert.equal(h.store.getControl(`group_paused:${h.row(member).group_key}`), null);
@@ -282,25 +297,33 @@ test('slash text whose first word is not shaped like a command is plain text, fr
   await h.close();
 });
 
-test('a first word shaped like a command stays a command that does nothing, for both, and costs nothing', async () => {
-  const h = makeHarness();
-  for (const [senderId, reason] of [[MEMBER, 'cmd_non_owner'], [OWNER, 'cmd_unknown']]) {
+test('a first word shaped like a command but not listed is plain text too, from a member and from an owner', async () => {
+  const h = makeHarness({ effective: makeEffective({ limits: { perSenderAddressedPerHour: 100 } }) });
+  for (const senderId of [MEMBER, OWNER]) {
     for (const text of SHAPED) {
-      const e = await h.send(cmd(h, text, senderId));
-      assert.equal(h.state(e), `ignored:${reason}`, text);
+      const n = h.dispatched.length;
+      const e = await h.sendAndFlush(cmd(h, text, senderId));
+      assert.equal(h.dispatched.length, n + 1, text);
+      assert.equal(h.dispatched.at(-1).cls, 'at', text);
+      assert.equal(h.dispatched.at(-1).authorizedCommand, null, text);
+      assert.equal(h.dispatched.at(-1).text, text);
+      assert.equal(h.row(e).cls, 'at', text);
     }
   }
-  assert.equal(h.dispatched.length, 0);
   assert.equal(h.exit.acks.length, 0);
+  assert.equal(h.exit.finished.every((f) => f.aborted === false), true, 'and it stops nothing');
   await h.close();
 });
 
-test('the forms that hide a command from the shape still count as commands', async () => {
+test('the forms that hide a listed command from the eye still count as commands', async () => {
   const h = makeHarness();
-  for (const text of ['／clo pause', '​/help', ' /help', '/­help']) {
-    assert.equal(h.state(await h.send(cmd(h, text, MEMBER))), 'ignored:cmd_non_owner', text);
+  for (const text of ['\uff0fclo pause', '\u200b/clo pause', ' /status', '/\u00adstop', '\uff0fSTOP']) {
+    assert.equal(h.state(await h.send(cmd(h, text, MEMBER))), 'ignored:cmd_non_owner', JSON.stringify(text));
   }
   assert.equal(h.dispatched.length, 0);
+  const owner = await h.send(cmd(h, '\u200b\uff0fclo pause'));
+  assert.equal(h.state(owner), 'completed:cmd_owner', 'positive control: from the owner the hidden form takes effect');
+  assert.equal(h.store.getControl(`group_paused:${h.row(owner).group_key}`), '1');
   await h.close();
 });
 
@@ -335,12 +358,13 @@ test('positive control: the same words of danger with no slash, and the owner\'s
   assert.equal(h.dispatched.at(-1).text, CRISIS);
   const stop = await h.send(cmd(h, '/stop'));
   await h.gate.idle();
-  assert.equal(h.dispatched.at(-1).authorizedCommand, '/stop');
-  assert.equal(h.state(stop), 'completed:sent');
+  assert.equal(h.state(stop), 'completed:cmd_owner');
+  assert.equal(h.exit.acks.at(-1).ackText, forwardAck('/stop'));
+  assert.equal(h.dispatched.length, 1, 'the command itself is no model turn');
   await h.close();
 });
 
-test('listedCommand: under the own runtime only the listed shapes are commands', () => {
+test('listedCommand: only the listed shapes are commands', () => {
   for (const t of ['/status', '/clo status', '/clo pause all', '/clo resume interject', '/new', '/reset', '/stop', '／STOP', '​/new']) assert.ok(listedCommand(t), t);
   for (const t of ['/think 一下', '/help', '/model x', '/stop now', '/new x', '/clo', '/clo pause foo', '/new@bot', '/', '你好', '']) assert.equal(listedCommand(t), null, t);
 });

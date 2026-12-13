@@ -4,7 +4,7 @@
 
 下面的“已观察”除非写明，都是离线的：mock QQ、mock OpenRouter、临时目录、假密钥。这些测试证明的是接线，不是平台行为。怎么安装和运行见 [README.md](README.md)。决定和理由见 [DECISIONS.md](DECISIONS.md)。
 
-**下面阶段表里的真实记录来自 Windows 上的 OpenClaw 路线**（配置项 `runtime` 的默认值 `openclaw`）。项目自己的运行时（`runtime: "own"`）已经写好，还不是默认；2026-11-17 在用户的 Ubuntu 机器上，它在测试群里走过 Q3、Q4、Q6、Q7，每种情况只看了一两条消息。它在真实 OpenRouter 上跑过两次付费探测（Q5 探测工具，两个回合，不接 QQ）。见下面“自己的运行时”和 [docs/own-runtime.md](docs/own-runtime.md)。
+**下面阶段表里的真实记录来自 Windows 上的 OpenClaw 路线**（那时配置项 `runtime` 的默认值是 `openclaw`）。项目自己的运行时（`runtime: "own"`）从 2026-12-12 起是默认：没写 `runtime` 就按 `own` 算；2026-11-17 在用户的 Ubuntu 机器上，它在测试群里走过 Q3、Q4、Q6、Q7，每种情况只看了一两条消息。它在真实 OpenRouter 上跑过两次付费探测（Q5 探测工具，两个回合，不接 QQ）。见下面“自己的运行时”和 [docs/own-runtime.md](docs/own-runtime.md)。
 
 **模型接口：** 新运行时上可以用 `clo provider use` 从 OpenRouter 换成直连 Anthropic。这条路先做了离线测试（mock QQ、mock Anthropic），**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，搜索接口是 `perplexity-search`），真实群没有跑过**，结果见 `DECISIONS.md` 的“平台实测得到的事实”。Anthropic 的付费探测第 1 套计划跑通过一次（2026-12-03，一次样本，工具直接发请求，不接 QQ），第 2 套计划（`--plan 2`）跑通过一次（2026-12-04，一次样本，同样是工具直接发请求）。决定见 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-11-07，Provider）”，用法见 README 的“模型接口”。
 
@@ -404,7 +404,7 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 
 | 项目 | 状态 |
 |---|---|
-| 默认 | 仍是 `openclaw`。切换和回退要停一次进程、改 `config.json` 的 `runtime`、`clo apply`、再启动 |
+| 默认 | 现在是 `own`（2026-12-12 起，`config.example.json` 不写 `runtime`）。`"runtime": "openclaw"` 暂时还能写，宿主的代码删掉时一起去掉；宿主的 e2e（`tests/e2e/`）已经删除。切换要停一次进程、改 `config.json` 的 `runtime`、`clo apply`、再启动 |
 | 真实 QQ | 只在一个测试群里做过 Q3、Q4、Q6、Q7（2026-11-17，用户的 Ubuntu 机器，每种情况一两条消息）。真实群没有跑过 |
 | 真实模型、真实 OpenRouter | 测试群里 Q6、Q7 的回合（2026-11-17，共约 $0.055），加两次付费探测（2026-11-07、2026-11-17）。探测是两个回合，回合程序和 OpenRouter 客户端在探测进程里跑，不接 QQ，没有 gate、出口和账本。见上面“付费探测工具”里的 own 版本 |
 | 离线 e2e（`tests/e2e-own/`） | 整合和修复之后，28 个文件以并发 4 跑全量，239 项全过。没有串行跑过全量 |
