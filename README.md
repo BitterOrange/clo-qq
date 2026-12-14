@@ -242,6 +242,8 @@ bash scripts/setup.sh
 
    **这个校验说明什么。** `.sha256` 和压缩包来自同一个发布，`MANIFEST.sha256` 在压缩包里面：核对通过只说明下载完整、解开后没有缺文件或改动，**不说明是谁构建的**。没有签名，也没有构建来源证明；安装脚本自己没有校验值。信不信这个发布，就是信不信这个 GitHub 仓库和它的发布流程。
 
+   **也可以用安装向导（只做了离线测试）。** 进到发布目录后运行 `bin/clo setup`，它在终端里带你做下面第 3、5、6 步和第 7 步之后的加群：复制 `.env` 并用编辑器打开给你填、问 AppID 写进 `config.json`、`apply` 和 `doctor --config-only`、问过你之后 `bin/clo install --start`、等 READY、开 ID 采集让你按序号选群和 owner、问 D3，最后停在 dry-run，列出还要你自己做的事。linger 还是要你自己运行（向导只打印那一句，不运行 sudo）。详见下面的[“安装向导”](#安装向导clo-setup只做了离线测试)。
+
 3. **填 `.env` 和 `config.json`。** 从这一步起都在发布目录里做（第 2 步最后的 `cd` 已经进来了；安装脚本最后也会打印这个目录）。复制 `.env` 模板，只有自己能读写：
 
    ```bash
@@ -368,7 +370,7 @@ bin/clo upgrade --file clo-server.tar.gz
 **升级之后的模式和确认**（规则是用户定的，2026-12-11；参数和具体做法是开发时定的，用户还没有确认）：
 
 - **模式和升级前一样。** 之前是 dry-run 就还是 dry-run。之前是 live 的，新目录里重新把 `clo mode live` 的全部检查做一遍，都通过才回到 live；有一项不过就留在 dry-run，并列出是哪几项（这一条“重新检查”是开发时加的保险，用户还没有确认）。这是“只有 `clo mode` 能写 live”的一个例外。升级还没收尾（要 `--continue`）的时候，你自己运行过 `clo mode live` 或 `clo mode dry-run` 的，**以你定的为准**：之后的 `--continue` 不再改模式。
-- **每个群的“已告知”和 D3 记录保留**，条件是对话接口、主模型、判定模型、搜索接口都没有变。有变化时算一次模型变更：升级会先拒绝，要你加 `--confirm-model-change`（启用 QQ 时还要 `--qq-platform-notified`，表示你已向平台报告）；加了以后“已告知”和 D3 清除，留在 dry-run，重新告知、重新记录后再 `bin/clo mode live`。
+- **每个群的“已告知”和 D3 记录保留**，条件是对话接口、主模型、判定模型、搜索接口都没有变。有变化时算一次模型变更：升级会先拒绝，要你加 `--confirm-model-change`（启用 QQ 时还要 `--qq-platform-notified`，表示你已向平台报告）；加了以后“已告知”和 D3 清除，留在 dry-run，重新告知、重新记录后再 `bin/clo mode live`。D3 没有记录、你又是在终端里运行（包括 `--continue`、`--rollback`）时，新目录收尾时会显示 §4.2 要点请你输入决定，输入 `y` 才记录；升级前是 live、接收方又没变的话，记录之后 live 照常恢复（只做了离线测试）。
 - **机器人身份确认自动保留**，条件是升级后的 AppID 和平台返回的 READY 用户名，都和你上次 `bin/clo ack identity` 时的一样。不一样就不保留，也不会回到 live：看 `bin/clo status` 核对后重新 `bin/clo ack identity`。**用户名是从这一版开始在 `clo ack identity` 时记下的**：更早做的确认没有记用户名，第一次升级时比不了，要重新确认一次。
 
 **换回上一版，一条命令**（在升级后的新目录里运行）：
@@ -456,6 +458,20 @@ bin/clo upgrade --abort
 - **重启的规则：** 崩溃时 30 秒后重启，10 分钟内最多 5 次。配置错误、拒绝启动、4914/4915、启动前确定的拒绝、当天启动次数用完（和可洛进程的连接重建共用每天 100 次）都不重启。退出码表在 `docs/server-layout.md`。
 - **手动 `bin/clo run` 怎么停。** 在它的终端里按 Ctrl-C（转成一次 SIGTERM，可洛进程优雅停止，退出码 0）。用 `bin/clo stop` 会强杀可洛进程，`clo run` 以 72 退出，下次启动按恢复逻辑处理（容器试验里看到，没有改）。
 - **每个目录一份数据。** 没装服务时，在发布目录里手动 `bin/clo start` 和开发目录一样，不受“只装一个目录”的保护。
+
+### 安装向导（`clo setup`，只做了离线测试）
+
+下面第 2 步到第 5 步，以及第 8 步里的 D3，可以交给向导：在终端里运行 `bash scripts/clo.sh setup`（服务器版 `bin/clo setup`）。它按顺序做，每一步先看现在的状态，做过的跳过；中途 Ctrl-C 停下，再运行一次接着做：
+
+1. `.env` 不存在时从 `.env.example` 复制（权限 600），问你要不要用编辑器打开（`$VISUAL`、`$EDITOR`，再找 `sensible-editor`、`nano`、`vi`）。**向导不读 `.env`，也不显示里面的值**，缺了哪些由 doctor 按名字说。
+2. `config.json` 不存在时从模板复制；AppID 空着时问你，写进 `qq.appId`，`qq.enabled` 改成 `true`。已经填过的不改。
+3. `apply`，再 `doctor --config-only`，不通过就停下。
+4. 问你 `y` 之后以 dry-run 启动（服务器版是 `clo install --start`，开发目录是 `clo start`），最多等 2 分钟 READY，显示遮住的 AppID 和 READY 用户名。**身份由你自己 `clo ack identity` 确认**，向导不替你确认。
+5. 开 15 分钟 ID 采集，请你在要接入的群里 @可洛 发一条消息，再从遮住的列表里按序号选群、起一个群名、选 owner（选你自己发消息的那一行）。写法和 `group add`、`owner add` 一样，插话、点名、显示名、搜索默认关。结束时清空采集。
+6. D3 没有记录时显示 QQ 协议 §4.2 要点，请你输入决定，输入 `y` 才记录。
+7. 停在 dry-run，列出还要你自己做的事：`ack identity`、`ack q0`、对话 Key 和 `model refresh`、Key 的每日限额（或 Anthropic 的 `ack hard-cap`）、告知各群和 `group notice-done`、`mode live`。
+
+它只在终端里运行（没有终端就拒绝），live 下也拒绝。不运行 sudo，不记身份、Q0、告知和硬上限。**Windows 上：** `.\scripts\clo.ps1` 把控制台的输出经管道交给 PowerShell，控制台看不到终端，所以向导拒绝运行，D3 也不会在 `mode live` 时问，照下面的步骤逐条运行命令。
 
 ### 2. 填 `.env`
 
@@ -549,7 +565,7 @@ dry-run 不调用模型，也不发消息。
 .\scripts\clo.ps1 mode live
 ```
 
-`mode live` 会逐条检查预算、目标、Key 限额、对账、心跳、运行中的可洛进程是否拿到了这个 Key、身份、告知、Q0、D3、内容策略、doctor，不满足就列出来并拒绝。D3 没有记录时它一定拒绝，也不会去访问 OpenRouter。日预算低于一次必答预留时报 `daily_hold`。退回：`.\scripts\clo.ps1 mode dry-run`，不用重启。它先切到 dry-run 再改配置，后面出错时会说“已经进入 dry-run”，这时机器人已经不调模型、不发送。
+`mode live` 会逐条检查预算、目标、Key 限额、对账、心跳、运行中的可洛进程是否拿到了这个 Key、身份、告知、Q0、D3、内容策略、doctor，不满足就列出来并拒绝。D3 没有记录时它一定拒绝，也不会去访问 OpenRouter。**D3 也可以在这一步填：** 在终端里运行 `mode live` 时（Linux 和服务器版，不经管道），D3 没有记录就先显示 §4.2 要点，请你输入决定，回显后输入 `y` 才记录，然后照常逐条检查；直接回车或别的回答都不记录。`clo upgrade` 收尾时 D3 没有记录也这样问。没有终端时（systemd、管道、Windows 上的 `clo.ps1`）不问，照旧拒绝。这只做了离线测试。日预算低于一次必答预留时报 `daily_hold`。退回：`.\scripts\clo.ps1 mode dry-run`，不用重启。它先切到 dry-run 再改配置，后面出错时会说“已经进入 dry-run”，这时机器人已经不调模型、不发送。
 
 这里和命令输出里的几个编号：**Q0** 是只监听、不回复的实测，看你的群能收到什么（见 [docs/q0a-guide.zh.md](docs/q0a-guide.zh.md)）；**D3** 是 QQ 协议 §4.2（模型资质）的决定；**D5** 是告知和同意的决定，包括每个群是否打开显示名开关。
 

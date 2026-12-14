@@ -73,7 +73,7 @@
 
 | 事项 | 谁来做 |
 |---|---|
-| D3（协议 §4.2） | 部署者决定并负责，项目没有核实资质，也不声称模型已备案。记录之前 `clo mode live` 拒绝，也不访问 OpenRouter |
+| D3（协议 §4.2） | 部署者决定并负责，项目没有核实资质，也不声称模型已备案。记录之前 `clo mode live` 拒绝，也不访问 OpenRouter。在终端里运行 `clo mode live`、`clo upgrade`、`clo setup` 时，D3 没有记录会先显示 §4.2 要点，请部署者本人输入，输入 `y` 才记录；没有终端时不问（只做了离线测试） |
 | 告知（D5） | 部署者亲自告知。草稿在 `persona/group-notice.zh.md`，机器人不发。告知也未必满足规则 11(2)、11(4)。草稿已写明这一版不能删除本机记录，规则 5.10 的删除请求仍然满足不了。显示名开关也归这里，每个群单独决定，默认关 |
 | OpenRouter Key 的每日限额 | 部署者。程序只能检查，不能替你设。`budget.keyDailyLimitUsd` 要和它相同，不同时 `clo mode live` 报 `key_limit` 拒绝。示例值 $1.60 低于本地的 $2.25 和 $2.50，这不算错误，这时先到的是这条 |
 | 确认机器人身份 | 部署者看 `status` 的 READY 用户名后 `clo ack identity` |
@@ -384,6 +384,7 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 5. `bin/clo apply`，`bin/clo doctor`。
 6. 用这个用户直接 SSH 登录，`bin/clo install`（加 `--start` 同时启动）。
 7. 你自己运行一次 `sudo loginctl enable-linger <用户>`。不开时，最后一个登录会话结束服务就停，开机也不启动。
+   第 4 到 6 步和之后的加群、D3 也可以交给安装向导 `bin/clo setup`（只做了离线测试）：它在终端里复制 `.env` 并用编辑器打开给你填（不读里面的值）、问 AppID、`apply` 和 `doctor --config-only`、问过你之后 `bin/clo install --start`、等 READY、开 ID 采集让你按序号选群和 owner、问 D3，停在 dry-run。linger 仍要你自己运行，向导不运行 sudo，也不替你确认身份、Q0、告知和硬上限。
 8. 查看：`systemctl --user status clo-qq`、`journalctl --user -u clo-qq`、`bin/clo status`；可洛进程的日志在 `.runtime/logs/`。
 9. 停止：`systemctl --user stop clo-qq`（systemd 管着时 `bin/clo stop` 拒绝）。4914、4915 之后：`bin/clo ack terminal`，再 `systemctl --user start clo-qq`。停在失败状态时查清原因后 `systemctl --user reset-failed clo-qq` 再启动。单元文件里记着运行 `clo install` 的 Node 的实际路径，Node 换了位置后要先重新运行 `bin/clo install`，再 reset-failed 和启动。
 10. 升级：在正在用的发布目录里 `bin/clo upgrade`（**只做了离线测试，没有在真实服务器上跑过，也还没有任何发布可以升到**；详细见 README 的“升级”）。它只在你运行这条命令时升级；`bin/clo upgrade --check` 只查看。它用发布包里自带的安装脚本下载、核对新版本（校验只说明下载完整，不说明是谁构建的），解到旁边的新目录，`npm ci`，让新版本自己预检，然后停服务、锁住旧目录、把状态和 `.env` 带过去、把服务单元指向新目录并启动。模式和升级前一样（之前是 live 的，要 `clo mode live` 的全部检查在新目录里重新通过才回到 live，否则留在 dry-run 并列出原因）；接收方没变时告知和 D3 保留；AppID 和 READY 用户名都和确认过的一样时身份确认保留。换回上一版：新目录里 `bin/clo upgrade --rollback`（带回去的是现在的状态）。停在半路：`bin/clo upgrade --status` 看在哪一步，新目录里 `--continue` 或旧目录里 `--abort`。确定不再回滚以后把旧目录整个删掉（里面留着能用的 `.env`）。手动的办法仍然可以：用 `clo move`（见第 11 步，同一台机器上也一样）。不锁旧目录的老做法也仍然可以：停服务，解开新版本，从旧目录 `cp -a` 复制 `.runtime/`、`.env`、`config.json`，新目录里 `bin/clo apply`、`bin/clo doctor`、`bin/clo install --move`，这样旧目录不会被锁住。卸载：`bin/clo uninstall`。

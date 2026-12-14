@@ -119,9 +119,27 @@ export function testEnv(root, extra = {}) {
   };
 }
 
+// A terminal stand-in for the owner's questions (prompt.mjs): each read takes the next answer, null once they run out.
+// An answer that is a function is called at that read (for something the owner does meanwhile) and gives the line.
+// asked counts the reads, so a test can prove none happened.
+export function fakeTerminal(answers = [], { interactive = true } = {}) {
+  const queue = [...answers];
+  const t = {
+    interactive,
+    asked: 0,
+    readLine: () => {
+      t.asked += 1;
+      if (!queue.length) return null;
+      const a = queue.shift();
+      return typeof a === 'function' ? a() : a;
+    },
+  };
+  return t;
+}
+
 // hooks: test-mode stand-ins the console passes to clo upgrade (a peer run in-process, a sleep). envProxy: why Node's
-// env proxy would be on in this console (makeContext), for the refusals that depend on it.
-export async function clo(root, argv, { env = {}, fetch, now, hooks, envProxy } = {}) {
+// env proxy would be on in this console (makeContext), for the refusals that depend on it. terminal: fakeTerminal().
+export async function clo(root, argv, { env = {}, fetch, now, hooks, envProxy, terminal } = {}) {
   let out = '';
   let err = '';
   const code = await main(argv, {
@@ -130,6 +148,7 @@ export async function clo(root, argv, { env = {}, fetch, now, hooks, envProxy } 
     now,
     hooks,
     ...(envProxy ? { envProxy } : {}),
+    ...(terminal ? { terminal } : {}),
     stdout: { write: (s) => { out += s; } },
     stderr: { write: (s) => { err += s; } },
   });

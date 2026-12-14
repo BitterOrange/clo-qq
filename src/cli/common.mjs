@@ -11,6 +11,7 @@ import { renderWorkspace, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { backupFileOf, openStore } from '../clo-plugin/lib/core/store.js';
 import { layoutOf } from './layout.mjs';
 import { IS_WINDOWS } from './platform.mjs';
+import { terminalOf } from './terminal.mjs';
 
 export class CliError extends Error {
   constructor(message, { code = 1 } = {}) {
@@ -75,13 +76,16 @@ export function assertNoEnvProxy(ctx) {
 // envProxy: off Windows, why Node's env proxy is on in this process, or null. Windows keeps its earlier behaviour.
 // The launch state only applies to a context that reads this process's own environment, as the real console does: a
 // caller that injects env (the tests) is not this process's launch, and gets null unless it passes envProxy itself.
-export function makeContext({ env = process.env, fetch = globalThis.fetch, stdout = process.stdout, stderr = process.stderr, now = Date.now, envProxy = IS_WINDOWS || env !== process.env ? null : LAUNCH_ENV_PROXY } = {}) {
+// terminal: { interactive, readLine } for the owner's questions (prompt.mjs). By default a real terminal on fd 0 and 1
+// while the console writes to the process's own stdout; a test passes a stand-in, and only in test mode.
+export function makeContext({ env = process.env, fetch = globalThis.fetch, stdout = process.stdout, stderr = process.stderr, now = Date.now, envProxy = IS_WINDOWS || env !== process.env ? null : LAUNCH_ENV_PROXY, terminal = null } = {}) {
   const paths = resolvePaths(env);
   const out = (line = '') => stdout.write(`${line}\n`);
   const err = (line = '') => stderr.write(`${line}\n`);
   const guarded = guardedFetch(env, fetch);
   const send = envProxy ? () => Promise.reject(new CliError(envProxyMessage(envProxy, layoutOf(paths.repoRoot, env) === 'server'))) : guarded;
-  return { env, paths, out, err, now, envProxy, fetch: send, log: createLog(paths.eventLog) };
+  const term = terminal && isTestMode(env) ? terminal : terminalOf(stdout);
+  return { env, paths, out, err, now, envProxy, fetch: send, log: createLog(paths.eventLog), interactive: Boolean(term.interactive), readLine: term.readLine };
 }
 
 export function readConfig(ctx) {
@@ -461,6 +465,24 @@ export function groupByLabel(cfg, label) {
     if (g?.label === label) return { id, group: g };
   }
   throw new CliError(`没有叫“${label}”的群。用 clo group list 查看。`);
+}
+
+// clo group add and clo setup: a new group, closed by default. The caller writes and applies.
+export function addGroupTo(cfg, label, id) {
+  const qq = cfg.qq;
+  if (Object.hasOwn(qq.groups, id)) throw new CliError('这个群 ID 已经加过了。');
+  qq.groups[id] = { label, interject: false, nameMention: false, noticeGiven: false, displayNames: false };
+  qq.allowedGroupIds.push(id);
+}
+
+// clo owner add and clo setup: one more owner of a group. Returns the group's owner list.
+export function addOwnerTo(cfg, groupId, memberId) {
+  cfg.qq.owner ??= { dm: [], groupMember: {} };
+  cfg.qq.owner.groupMember ??= {};
+  const list = cfg.qq.owner.groupMember[groupId] ?? [];
+  if (!list.includes(memberId)) list.push(memberId);
+  cfg.qq.owner.groupMember[groupId] = list;
+  return list;
 }
 
 export function usd(micros) {

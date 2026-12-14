@@ -20,7 +20,7 @@ When this was written, nothing here had run on real QQ or real OpenRouter. `DEPL
 **Host (deleted).** A1 to A5 and A7 were assumptions about the OpenClaw host: when its `inbound.run` resolved, whether a buffering `deliver` stopped its required-reply retry, its system-prompt hook, its inbound history, its `model.usage` event and its standalone `/new` and `/reset`. They went with the host; the rows and what was observed of them are at tag `openclaw-last`. The own runtime has none of these surfaces: one request per turn, built and settled by the project's own code (see "From the own runtime").
 
 Open items that block `live` and that code cannot resolve:
-- **D3 (§4.2) is each deployer's decision (`DECISIONS.md`).** The deployer records it with `clo ack d3`, and the program does not judge it. `clo mode live` refuses until it is recorded (§7.3).
+- **D3 (§4.2) is each deployer's decision (`DECISIONS.md`).** The deployer records it with `clo ack d3`, or types it when `clo mode live`, `clo upgrade` or `clo setup` asks at a terminal (the §4.2 points, then an exact `y`; never without a terminal; offline-tested only), and the program does not judge it. `clo mode live` refuses until it is recorded (§7.3).
 - `qq.maxPartChars` is provisional at 1500. Q0b did not measure it.
 - A half-open socket (no close frame) is not detected beyond what the SDK does. The plan's REST liveness probe and in-process rebuild are deferred; Q9 (TQ20) decides whether they are needed.
 

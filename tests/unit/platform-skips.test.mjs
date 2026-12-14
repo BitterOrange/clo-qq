@@ -143,6 +143,11 @@ const INVENTORY = [
   ['tests/unit/service-install.test.mjs', 'refused: root, no user bus, the dev layout, a missing launcher, and paths systemd would mangle', 'LINUX_ONLY'],
   ['tests/unit/move-release-e2e.test.mjs', 'dev checkout -> bundle -> built release: import, apply, doctor and status in the release, the hard-cap binding still matches the same Key', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'upgrade, dry-run stays dry-run: order of the steps, state carried, the old directory locked, the unit re-pointed, acks kept', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'D3 missing at a terminal: the upgrade shows the §4.2 points, records the typed decision after a y, and live comes back', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'D3 missing with no terminal: nothing is asked and live is not restored, d3 named (the same case as above, control)', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'D3 at a terminal after a change of recipients: recorded, but the mode stays dry-run and the notices stay cleared', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', '--continue at a terminal asks for a missing D3 too, and then restores live', 'LINUX_ONLY'],
+  ['tests/unit/cli-setup.test.mjs', 'server layout: setup installs and starts the service, prints the linger hint, and never runs sudo or enable-linger', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', '--check only reports: it asks the installer for the latest final release and changes nothing', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'live stays live when every clo mode live check passes in the new directory', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'live is not kept when a live check fails in the new directory: dry-run, the failing item named, exit 27', 'LINUX_ONLY'],
@@ -257,8 +262,10 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // (exit 78): 2 in cli-mode (the heartbeat hint and ack terminal there), 7 in cli-move (clo move import), 4 in
   // server-layout and 1 in cli-upgrade (apply in a release root); the dev-layout half of each of those still runs on
   // Windows as a test of its own. And 1 in service-install for the systemd unit path, which is built with the
-  // platform's path separators and compared with a POSIX path (the server version is Linux only).
-  assert.equal(count('LINUX_ONLY'), 109);
+  // platform's path separators and compared with a POSIX path (the server version is Linux only). And 5 for the D3
+  // question and the setup wizard: 4 in cli-upgrade (the question during an upgrade) and 1 in cli-setup (clo install
+  // --start through stub systemctl); the dev-layout setup tests run on Windows too.
+  assert.equal(count('LINUX_ONLY'), 114);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

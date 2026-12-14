@@ -20,7 +20,7 @@ import { MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutAtRoot, movedOutText } from 
 import { ACTIVE_PROVIDER_CONTROL } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { recipientsOf, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
 import { openStore, SCHEMA_VERSION } from '../../src/clo-plugin/lib/core/store.js';
-import { APP_ID, clo, enabledConfig, fakeProvider, FAKE_KEY, FAKE_SECRET, GROUP_ID, OWNER_ID, pristineVersionsLock, readJson } from './_cli-helper.mjs';
+import { APP_ID, clo, enabledConfig, fakeProvider, fakeTerminal, FAKE_KEY, FAKE_SECRET, GROUP_ID, OWNER_ID, pristineVersionsLock, readJson } from './_cli-helper.mjs';
 
 const LINUX_ONLY = process.platform === 'linux' ? false : 'Linux only: systemd user units and bash';
 const BASH = ['/bin/bash', '/usr/bin/bash'].find((p) => existsSync(p));
@@ -1481,4 +1481,87 @@ test('a clo mode the owner runs after the switch is the later word: --continue d
   assert.match(c.out, /模式：dry-run（切换之后你自己用 clo mode 定过，这里没有改）/);
   assert.doesNotMatch(c.out, /模式：live/);
   assert.equal(m.db(next, (s) => s.getControl(PENDING_CONTROL)), null);
+});
+
+// Live before, D3 gone by a hand edit: what the new directory's live check would refuse on. The owner's terminal is
+// the hooks' isTTY and readLine (the peer's own terminal in a real run).
+async function liveWithoutD3(m) {
+  const old = await oldRoot(m, { live: true });
+  const cfg = cfgOf(old);
+  cfg.acks.d3 = '';
+  writeFileSync(join(old, 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`);
+  return old;
+}
+
+test('D3 missing at a terminal: the upgrade shows the §4.2 points, records the typed decision after a y, and live comes back', { skip: LINUX_ONLY }, async () => {
+  const m = machine('d3tty');
+  const old = await liveWithoutD3(m);
+  const term = fakeTerminal(['升级后重新决定', 'y']);
+  Object.assign(m.hooks, { isTTY: true, readLine: term.readLine });
+  const r = await m.cli(old, ['upgrade']);
+  assert.equal(r.code, UPGRADE_EXIT.ok, `${r.out}\n${r.err}`);
+  const next = m.rootOf('v1.1.0');
+  assert.equal(term.asked, 2);
+  assert.match(r.out, /§4\.2/);
+  assert.equal(cfgOf(next).acks.d3, '升级后重新决定');
+  assert.equal(cfgOf(next).mode, 'live');
+  assert.equal(effOf(next).mode, 'live');
+  assert.match(r.out, /模式：live（和之前一样/);
+});
+
+test('D3 missing with no terminal: nothing is asked and live is not restored, d3 named (the same case as above, control)', { skip: LINUX_ONLY }, async () => {
+  const m = machine('d3notty');
+  const old = await liveWithoutD3(m);
+  const term = fakeTerminal(['should not be read', 'y']);
+  Object.assign(m.hooks, { isTTY: false, readLine: term.readLine });
+  const r = await m.cli(old, ['upgrade']);
+  assert.equal(r.code, UPGRADE_EXIT.dryRun, `${r.out}\n${r.err}`);
+  assert.equal(term.asked, 0);
+  assert.doesNotMatch(r.out, /请输入你的决定/);
+  assert.match(r.out, /d3：/);
+  const next = m.rootOf('v1.1.0');
+  assert.equal(cfgOf(next).acks.d3, '');
+  assert.equal(cfgOf(next).mode, 'dry-run');
+});
+
+test('D3 at a terminal after a change of recipients: recorded, but the mode stays dry-run and the notices stay cleared', { skip: LINUX_ONLY }, async () => {
+  const m = machine('d3recip');
+  const old = await oldRoot(m, { live: true });
+  const eff = effOf(old);
+  eff.models.primary.id = 'anthropic/claude-something-older';
+  writeFileSync(join(old, '.runtime', 'clo', 'effective.json'), `${JSON.stringify(eff, null, 2)}\n`);
+  const term = fakeTerminal(['换了模型，已报告平台', 'y']);
+  Object.assign(m.hooks, { isTTY: true, readLine: term.readLine });
+  const r = await m.cli(old, ['upgrade', '--confirm-model-change', '--qq-platform-notified']);
+  assert.equal(r.code, UPGRADE_EXIT.dryRun, `${r.out}\n${r.err}`);
+  const next = m.rootOf('v1.1.0');
+  assert.equal(cfgOf(next).acks.d3, '换了模型，已报告平台');
+  assert.equal(cfgOf(next).mode, 'dry-run');
+  assert.equal(cfgOf(next).qq.groups[GROUP_ID].noticeGiven, false);
+  assert.match(r.out, /D3 已按你刚才输入的重新记录/);
+});
+
+test('--continue at a terminal asks for a missing D3 too, and then restores live', { skip: LINUX_ONLY }, async () => {
+  const m = machine('d3cont');
+  const old = await liveWithoutD3(m);
+  const next = m.rootOf('v1.1.0');
+  m.bot.ready = false;
+  const realSleep = m.hooks.sleep;
+  m.hooks.sleep = async () => {
+    m.unitState('failed');
+  };
+  const first = fakeTerminal(['too early', 'y']);
+  Object.assign(m.hooks, { isTTY: true, readLine: first.readLine });
+  const r = await m.cli(old, ['upgrade']);
+  assert.equal(r.code, UPGRADE_EXIT.pending, `${r.out}\n${r.err}`);
+  assert.equal(first.asked, 0, 'not asked before the bot is back');
+  m.bot.ready = true;
+  m.hooks.sleep = realSleep;
+  const term = fakeTerminal(['收尾时记录', 'y']);
+  m.hooks.readLine = term.readLine;
+  const c = await m.cli(next, ['upgrade', '--continue']);
+  assert.equal(c.code, 0, `${c.out}\n${c.err}`);
+  assert.equal(term.asked, 2);
+  assert.equal(cfgOf(next).acks.d3, '收尾时记录');
+  assert.equal(effOf(next).mode, 'live');
 });

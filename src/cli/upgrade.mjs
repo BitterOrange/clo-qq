@@ -34,6 +34,7 @@ import { assertApplicable, assertNoEnvProxy, assertValid, CliError, forceEffecti
 import { formatDoctor, FULL_LEVEL, MANIFEST_FILE, runDoctor } from './doctor.mjs';
 import { isServerLayout, SERVER_MARKER } from './layout.mjs';
 import { withLockFile, withStartLock } from './lifecycle.mjs';
+import { promptD3IfMissing } from './prompt.mjs';
 import {
   ExportFailed, exportBundle, ImportFailed, importBundle, liftMovedOutLock, mergeModels, movedOutOf, priorImport, registryFile,
   rewriteBundleConfig, setConfigLock, verifyBundle, VOIDED_MARK,
@@ -1169,10 +1170,18 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
       ? `机器人身份确认没有保留：平台这次返回的 READY 用户名是 ${seen.username}，和你确认过的不一样（或 AppID 变了）。看 bin/clo status 核对后 bin/clo ack identity。`
       : `机器人身份确认没有保留：之前那次确认没有记下 READY 用户名（它是在有这个功能之前做的，或确认时还没连上过），比不了。看 bin/clo status 核对用户名（现在是 ${seen.username}）后 bin/clo ack identity。`);
   }
+  if (!pending.recipientsChanged) ctx.out('每个群的“已告知”和 D3 记录保留：对话接口、模型和搜索接口都没有变。');
+  // D3 missing and the owner at a terminal: the §4.2 points, and the decision typed in (DECISIONS.md, 用户定的
+  // （2026-12-14，告知、D3、安装向导和运维）). Before the live check, so a recorded D3 lets live come back; after a change
+  // of recipients the mode stays dry-run anyway. Without a terminal nothing is asked, as before.
+  const term = { interactive: deps.isTTY ?? ctx.interactive, readLine: deps.readLine ?? ctx.readLine };
+  const d3Asked = !readConfig(ctx).acks?.d3 && term.interactive;
+  const d3Now = d3Asked ? promptD3IfMissing(ctx, term) : Boolean(readConfig(ctx).acks?.d3);
+  if (d3Now && d3Asked) deps.apply(ctx, readConfig(ctx));
   if (pending.recipientsChanged) {
-    notes.push('接收方或模型变了，已按模型变更清除每个群的“已告知”和 D3 记录：按新的接收方重新告知各群后 bin/clo group notice-done <群>，再 bin/clo ack d3 <决定>。');
-  } else {
-    ctx.out('每个群的“已告知”和 D3 记录保留：对话接口、模型和搜索接口都没有变。');
+    notes.push(d3Now
+      ? '接收方或模型变了，已按模型变更清除每个群的“已告知”（D3 已按你刚才输入的重新记录）：按新的接收方重新告知各群后 bin/clo group notice-done <群>。'
+      : '接收方或模型变了，已按模型变更清除每个群的“已告知”和 D3 记录：按新的接收方重新告知各群后 bin/clo group notice-done <群>，再 bin/clo ack d3 <决定>。');
   }
   let live = false;
   // The row as it is now: a clo mode run in another terminal during the wait settles the question (settleUpgradeMode).
@@ -1209,7 +1218,7 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
     ctx.out(`${pending.fromRoot} 是回滚前的那个版本，留着也不会运行。要再升到那个版本，先把它整个删掉（rm -rf），再 bin/clo upgrade。`);
   }
   ctx.out(INTEGRITY_NOTE);
-  if (!cfg.acks?.d3 && !pending.recipientsChanged && (deps.isTTY ?? Boolean(process.stdout.isTTY))) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：bin/clo ack d3 <决定>。');
+  if (!cfg.acks?.d3 && !pending.recipientsChanged && d3Asked) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：bin/clo ack d3 <决定>。');
   ctx.out('这条命令只做过离线测试，没有在真实服务器上跑过：请用 bin/clo status 和 systemctl --user status clo-qq 自己再核对一遍。');
   return notes.length ? PEER_EXIT.dryRun : PEER_EXIT.ok;
 }
@@ -1414,7 +1423,7 @@ function cmdStatus(ctx) {
 }
 
 // deps (from clo.mjs): untrackedBot, apply, tryEnterLive, inspectGateway, inspectStartLock, noRestart, movedMessage;
-// tests add runPeer, sleep, spawn, isTTY.
+// tests add runPeer, sleep, spawn, isTTY and readLine (the owner's terminal, for the D3 question).
 export async function cmdUpgrade(ctx, { positional, flags }, deps) {
   const sub = positional[0];
   const SYNOPSIS = '用法：clo upgrade [--version <标签>] [--file <压缩包>] | --check | --rollback | --continue | --abort | --status';

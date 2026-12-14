@@ -1,0 +1,82 @@
+// Questions the console asks the owner in a terminal: the D3 decision (clo mode live, clo upgrade, clo setup) and the
+// steps of clo setup. Nothing here runs without a terminal on both standard input and output: systemd, clo run, a pipe
+// or start.ps1's output file never get a question, and piped input is never read as an answer.
+// How a line is read from the terminal: terminal.mjs.
+import { activeKindOf } from '../clo-plugin/lib/core/config.js';
+import { SEARCH_PERPLEXITY, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { readConfig, writeConfig } from './common.mjs';
+
+// io: { interactive, readLine } (a context, or a test's stand-in). Returns the answer trimmed, or null: no terminal,
+// end of input, or an empty line.
+export function askLine(ctx, question, io = ctx) {
+  if (!io.interactive) return null;
+  ctx.out(question);
+  const line = io.readLine();
+  if (typeof line !== 'string') return null;
+  const t = line.trim();
+  return t || null;
+}
+
+// Only an exact y counts. No default, no other spelling.
+export function confirm(ctx, question, io = ctx) {
+  return askLine(ctx, question, io) === 'y';
+}
+
+const CHAT_ROUTE = {
+  openrouter: '经 OpenRouter 转给运行 Claude 的服务方',
+  anthropic: '直连 Anthropic',
+};
+const SEARCH_ROUTE = {
+  [SEARCH_SONAR]: '；联网搜索用 Perplexity 的 Sonar 模型，经 OpenRouter',
+  [SEARCH_PERPLEXITY]: '；联网搜索直连 Perplexity 的搜索接口，那边不调用模型',
+};
+
+// The §4.2 points as the owner sees them before typing the D3 decision. The routes follow the config in use.
+export function d3Points(cfg) {
+  const chat = CHAT_ROUTE[activeKindOf(cfg)] ?? CHAT_ROUTE.openrouter;
+  const search = searchOnInConfig(cfg) ? (SEARCH_ROUTE[searchProviderOf(cfg)] ?? '') : '';
+  return [
+    'D3 还没有记录。QQ 开放平台协议 §4.2：开发者要保证所用模型具备合法资质（含备案），如实向用户说明，并向平台提供模型信息，模型变更时也要报告。',
+    `这里用的是 Anthropic 的 Claude（回答用 Opus，判定用 Haiku），${chat}${search}。`,
+    '这些模型的备案情况项目没有核实，程序也不替你判断。D3 记录的是你本人对这件事的决定。记录下来不代表问题已经解决，这也不是法律意见。',
+  ].join('\n');
+}
+
+// Shows the points, asks for the decision and a y. Returns the decision, or null when nothing is to be recorded.
+export function askD3(ctx, cfg, io = ctx) {
+  if (!io.interactive) return null;
+  ctx.out(d3Points(cfg));
+  const text = askLine(ctx, '请输入你的决定（原样记入 config.json 的 acks.d3；直接回车不记录）：', io);
+  if (!text) {
+    ctx.out('没有记录 D3。');
+    return null;
+  }
+  ctx.out(`你输入的是：${text}`);
+  if (!confirm(ctx, '确认记录这句话？输入 y 确认：', io)) {
+    ctx.out('没有记录 D3。');
+    return null;
+  }
+  return text;
+}
+
+// The one writer of acks.d3, for clo ack d3 and the prompt alike. The config is read again, so a question that waited
+// does not write back what it read before.
+export function recordD3(ctx, text, source) {
+  const decision = String(text ?? '').trim();
+  if (!decision) return false;
+  const cfg = readConfig(ctx);
+  cfg.acks = { ...(cfg.acks ?? { q0Recorded: false, identityConfirmedAppId: '' }), d3: decision };
+  writeConfig(ctx, cfg);
+  ctx.log('cli_ack_d3', { source });
+  ctx.out('已记录 D3。这只是记录你的决定，不代表 QQ 协议 §4.2 的问题已经解决。');
+  return true;
+}
+
+// Asked when D3 is missing and a terminal is there; recorded on a confirmed answer. Returns whether D3 is recorded now.
+export function promptD3IfMissing(ctx, io = ctx) {
+  const cfg = readConfig(ctx);
+  if (cfg.acks?.d3 && String(cfg.acks.d3).trim()) return true;
+  if (!io.interactive) return false;
+  const text = askD3(ctx, cfg, io);
+  return text ? recordD3(ctx, text, 'prompt') : false;
+}

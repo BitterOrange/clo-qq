@@ -16,7 +16,7 @@ import {
 } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCapControlKey, KEY_ENV, liveStartCheck, providerRecord, providerRulesRecorded } from '../clo-plugin/lib/core/providers/registry.js';
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { apply as applyRender, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
+import { addGroupTo, addOwnerTo, apply as applyRender, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
 import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
@@ -28,8 +28,11 @@ import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/le
 import { INSTALL_REFUSED, LIVE_REFUSED, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { assertNotMovedOut, cmdMove } from './move.mjs';
 import { cmdUpgrade, settleUpgradeMode, upgradePendingOf } from './upgrade.mjs';
+import { promptD3IfMissing, recordD3 } from './prompt.mjs';
+import { cmdSetup } from './setup.mjs';
 
 const USAGE = `用法：clo <命令>
+  setup                              安装向导：在终端里一步步做第一次设置，停在 dry-run
   apply                              按 config.json 重新生成运行配置
   mode show|dry-run|live             查看或切换模式；live 会先检查全部前置条件
   pause [--group <群>|--all]         暂停（不写参数等于 --all）
@@ -156,7 +159,7 @@ const LIVE_HINTS = {
   identity: '机器人身份没有确认（看 clo status，再 clo ack identity）',
   notice: '有群没有确认告知（clo group notice-done <群>）',
   q0: 'Q0 没有确认：你还没有确认看过自己的群能收到什么（clo ack q0）',
-  d3: 'D3 没有记录。QQ 协议 §4.2（模型资质）的决定要由你本人做出（clo ack d3 <决定>）',
+  d3: 'D3 没有记录。QQ 协议 §4.2（模型资质）的决定要由你本人做出（clo ack d3 <决定>，或在终端里运行 clo mode live，按提示填写）',
   policy: '内容策略未启用、哈希不符，或 policy-ok 有误拦',
   numbers: 'contentPolicy.crisis.localNumbers 必须留空：回复里不写未经核实的求助号码',
   doctor: 'doctor 配置检查没有通过（clo doctor）',
@@ -424,7 +427,18 @@ function noteModeSettled(ctx) {
   }
 }
 
+// D3 missing and a terminal there: the §4.2 points, and the owner types the decision. Not inside tryEnterLive, which
+// clo upgrade also runs; clo run and systemd never get here. Without a terminal the refusal below names d3 as before.
+function askD3BeforeLive(ctx) {
+  if (!ctx.interactive) return;
+  assertNotMovedOut(ctx, (state) => movedOutMessage(state, { refused: LIVE_REFUSED }));
+  const cfg = readConfig(ctx);
+  if (cfg.mode === 'live' && readEffective(ctx)?.mode === 'live') return;
+  promptD3IfMissing(ctx);
+}
+
 async function cmdModeLive(ctx) {
+  askD3BeforeLive(ctx);
   const r = await tryEnterLive(ctx);
   if (r.already) {
     ctx.out('已经是 live。');
@@ -564,9 +578,7 @@ function cmdGroup(ctx, { positional, flags }) {
     if (cfg.mode === 'live') throw new CliError('live 下不能加群：新群会立刻被准入，而告知还没做。先 clo mode dry-run。');
     const label = need(positional[1], '群的名称');
     const id = need(flags['--id'], ' --id');
-    if (Object.hasOwn(qq.groups, id)) throw new CliError('这个群 ID 已经加过了。');
-    qq.groups[id] = { label, interject: false, nameMention: false, noticeGiven: false, displayNames: false };
-    qq.allowedGroupIds.push(id);
+    addGroupTo(cfg, label, id);
     saveAndApply(ctx, cfg);
     ctx.out(`已加入群 ${label}（${maskId(id)}）。插话、点名和显示名默认关闭。还需要 clo owner add ${label} --id <成员ID>。`);
     return 0;
@@ -619,11 +631,7 @@ function cmdOwner(ctx, { positional, flags }) {
   assertValid(ctx, cfg);
   const { id: groupId, group } = groupByLabel(cfg, need(positional[1], '群的名称'));
   const memberId = need(flags['--id'], ' --id');
-  cfg.qq.owner ??= { dm: [], groupMember: {} };
-  cfg.qq.owner.groupMember ??= {};
-  const list = cfg.qq.owner.groupMember[groupId] ?? [];
-  if (!list.includes(memberId)) list.push(memberId);
-  cfg.qq.owner.groupMember[groupId] = list;
+  const list = addOwnerTo(cfg, groupId, memberId);
   saveAndApply(ctx, cfg);
   ctx.out(`群 ${group.label} 的 owner 现在有 ${list.length} 人。`);
   return 0;
@@ -1320,10 +1328,8 @@ function cmdAck(ctx, { positional, flags }) {
     return 0;
   }
   if (sub === 'd3') {
-    cfg.acks.d3 = need(positional[1], 'D3 的决定').trim();
-    if (!cfg.acks.d3) throw new CliError('D3 的决定不能为空。');
-    writeConfig(ctx, cfg);
-    ctx.out('已记录 D3。这只是记录你的决定，不代表 QQ 协议 §4.2 的问题已经解决。');
+    if (!need(positional[1], 'D3 的决定').trim()) throw new CliError('D3 的决定不能为空。');
+    recordD3(ctx, positional[1], 'ack');
     return 0;
   }
   if (sub === 'hard-cap') return ackHardCap(ctx, cfg, positional, flags);
@@ -1779,7 +1785,13 @@ const cmdUpgradeWith = (ctx, args) => cmdUpgrade(ctx, args, {
   untrackedBot, apply, tryEnterLive, inspectGateway, inspectStartLock, noRestart: NO_RESTART_EXITS, movedMessage: movedOutMessage, ...(ctx.hooks ?? {}),
 });
 
+// clo setup: the single commands' own code, in order (setup.mjs). Test hooks (a sleep) only through a test-mode context.
+const cmdSetupWith = (ctx, args) => cmdSetup(ctx, args, {
+  apply, saveAndApply, shownNotes, install: cmdInstall, start: cmdStart, inspectGateway, ...(ctx.hooks ?? {}),
+});
+
 const COMMANDS = {
+  setup: cmdSetupWith,
   apply: cmdApply,
   mode: cmdMode,
   pause: cmdPause,
