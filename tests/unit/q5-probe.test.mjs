@@ -710,6 +710,9 @@ test('the wrapper text is ASCII and uses the private Node', () => {
   const src = text.toString();
   assert.ok(src.includes('_env.ps1'), 'clears proxy variables');
   assert.ok(src.includes('$NodeExe'));
+  // Without CmdletBinding an undeclared -Runtime would land unread in $args and the plan would print with exit 0.
+  assert.match(src, /^\[CmdletBinding\(\)\]\r?\nparam\(/m, 'the wrapper is an advanced script, so unknown parameters are refused');
+  assert.match(src, /\[switch\]\$Approve/, 'positive control: the param block was found');
 });
 
 test('the wrapper is ASCII, uses the private Node, and carries output and exit codes', { skip: WINDOWS_ONLY }, () => {

@@ -440,7 +440,7 @@ bin/clo upgrade --abort
 
 **带过去的：** 账本和未结算额、去重、每日计数、4914/4915 锁存、暂停、告警、回复引用、Q0 确认、`clo ack hard-cap` 和 `clo ack search-cap` 的声明（绑定 Key 的指纹：`.env` 里还是同一个 Key 才对得上）、模型和搜索价格的锁定记录。发送在路上的、没结算的，在服务器第一次启动时按重启恢复处理：发送记成不确定、不重发，预留记成未结算、不当作没花。
 
-**不带、或者清掉的：** `.env`（你自己重写）、日志、`clo.db.v1.bak`、Q0 探测留下的文件、以前的版本留下的 OpenClaw 数据；每个群的“已告知”、D3 记录和机器人身份确认会被清掉，要你本人在服务器上重新做（上面第 10、12 步）。开发目录的 `config.json` 还写着 `"runtime": "openclaw"` 的话，导出会拒绝：先删掉那一行（或改成 `"own"`）。
+**不带、或者清掉的：** `.env`（你自己重写）、日志、`clo.db.v1.bak`、Q0 探测留下的文件、以前的版本留下的 OpenClaw 数据；每个群的“已告知”、D3 记录和机器人身份确认会被清掉，要你本人在服务器上重新做（上面第 10、12 步）。开发目录的 `config.json` 还写着 `"runtime": "openclaw"` 的话，导出会拒绝：先把那一行改成 `"runtime": "own"`（或整行删掉），运行 `clo apply`，再重新导出。
 
 **旧目录一直锁着。** 锁有三份：`clo-moved-out.json`、`clo.db` 里的一行、`config.json` 里的 `movedOut`，任何一份在就锁住：`clo start`、`clo run`、`clo install`、`clo mode live` 都拒绝，`clo status` 会显示“迁出：这个目录已经迁出”。`clo stop`、`clo status`、`clo doctor`、`clo move show` 照常能用。前两份是 git 忽略的文件，`git clean -fdX` 或删掉 `.runtime/` 会把它们一起删掉，只剩 `config.json`；三份都删了，旧目录就不再锁住，同一个 `.env` 又能连这个 AppID。所以旧目录里留下的 `clo.db`、日志、`.env`（Key 还能用）、以前的 OpenClaw 数据由你决定怎么处理：要清理就整个目录删掉，至少先删 `.env`；等服务器跑起来以后再删。
 

@@ -3,6 +3,9 @@
 #   q5-probe.ps1 -Approve -MaxUsd 0.10       spends money, after the user has agreed to that cap. The Key's daily limit must not be above it.
 #   q5-probe.ps1 -Approve -MaxUsd 0.10 -LagMinutes 20
 # Results go to captures\q5-results.jsonl as numbers and classifications only. It never changes config.json.
+# CmdletBinding makes an undeclared parameter (such as the removed -Runtime) a binding error with a non-zero exit,
+# instead of landing unread in $args.
+[CmdletBinding()]
 param(
   [switch]$Approve,
   [string]$MaxUsd,

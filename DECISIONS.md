@@ -708,7 +708,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 
 用户原话：“那8项都按你的建议来。”
 
-这 8 项是删除 OpenClaw 之后留下的待定事项（上一节“删除时还没有定的”里的 7 条，加上 `claudeModel.cacheRetention` 和告知草稿里的一句），“建议”是开发代理给每一项提的做法。下表写的是照这句话实际做成了什么，不是原话的转述。全部只做了离线测试（单元、接缝、`tests/e2e-own`，mock QQ 和 mock 模型），没有在真实 QQ 或真实服务器上跑过。
+这 8 项是删除 OpenClaw 之后留下的待定事项（上一节“删除时还没有定的”里的 7 条，加上 `claudeModel.cacheRetention`；告知草稿里的一句和 README 的安装命令合在第 7 项里，所以一共 8 项），“建议”是开发代理给每一项提的做法。下表写的是照这句话实际做成了什么，不是原话的转述。全部只做了离线测试（单元、接缝、`tests/e2e-own`，mock QQ 和 mock 模型），没有在真实 QQ 或真实服务器上跑过。
 
 | 编号 | 事项 | 定下来的做法 | 改了什么 |
 |---|---|---|---|
@@ -716,7 +716,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 2 | 没有 `runtime` 字段的 `effective.json` | 可洛进程照旧拒绝（`src/bot/main.mjs`，原因 `runtime`），`clo apply` 重新生成之后就好；`config.json` 没写 `runtime` 照旧就是 own | 行为没变；代码注释和 `docs/own-runtime.md` 写明这是定下来的 |
 | 3 | `gatewayPort` | 照旧只有一个用处：`clo start` 在这个端口（没写就是 18790）上查有没有没记录的旧 Gateway 在听；别的都不读它，doctor 照旧提醒 | 行为没变 |
 | 4 | `claudeModel.cacheRetention` | 按 R3 的旧键处理：从 `config.example.json` 去掉；旧配置里留着照样接受，只能是 `short`（写别的值照样拒绝）；除了这条校验不起作用，请求和预留都不变（`effective.json` 里照样是 `short`）；doctor 的 `config_old_keys` 在它存在时点名，并说明只能是 `short` | `config.js` 的 `IGNORED_CONFIG_KEYS`、`doctor.mjs`、模板、README、`CLAUDE.md` 第 4 节、`docs/own-runtime.md`、设计文档；测试：模板没有它、带它的配置照样通过且生成的 `effective.json` 相同、写 `long` 照样拒绝、doctor 点名，各有正向对照 |
-| 5 | `q5-probe` 的运行时参数 | 去掉：`scripts/q5-probe.ps1` 不再有 `-Runtime`（传了由 PowerShell 拒绝），`q5-probe.mjs` 不再认 `--runtime`，传了按未知参数拒绝，退出码 2，和别的未知参数一样，用法说明里中英文各一句“没有 --runtime 这个参数”。没有 `.sh` 包装脚本 | `src/tools/q5-probe.mjs`、`scripts/q5-probe.ps1`、DEPLOYMENT、`docs/own-runtime.md`；2026-11-07 那次真实运行的记录保留，注明当时命令里还带 `-Runtime own`。测试：`--runtime own` 退出码 2、和 `--bogus` 的输出相同、不打印计划、不读 `.env`；不带参数照常打印计划 |
+| 5 | `q5-probe` 的运行时参数 | 去掉：`scripts/q5-probe.ps1` 不再有 `-Runtime`（脚本加了 `[CmdletBinding()]`，传了由 PowerShell 按未知参数拒绝，退出码非 0；没有它时未声明的参数会落进 `$args`，不报错），`q5-probe.mjs` 不再认 `--runtime`，传了按未知参数拒绝，退出码 2，和别的未知参数一样，用法说明里中英文各一句“没有 --runtime 这个参数”。没有 `.sh` 包装脚本 | `src/tools/q5-probe.mjs`、`scripts/q5-probe.ps1`、DEPLOYMENT、`docs/own-runtime.md`；2026-11-07 那次真实运行的记录保留，注明当时命令里还带 `-Runtime own`。测试：`--runtime own` 退出码 2、和 `--bogus` 的输出相同、不打印计划、不读 `.env`；不带参数照常打印计划 |
 | 6 | `clo move export` 和写着 openclaw 的配置 | 不替 owner 改：`config.json` 写着 `"runtime": "openclaw"` 时拒绝导出，什么都不写；拒绝信息写明把这一行改成 `"runtime": "own"`（或整行删掉）、运行 `clo apply`、再重新 `clo move export`。`rewriteBundleConfig` 本身也拒绝这样的配置，不再把它改写成 own | `src/cli/move.mjs`；测试：拒绝信息的每一部分、`config.json` 没被改、没有写出包 |
 | 7 | README 的安装命令和告知草稿的一句 | 首次安装命令不带 `-Runtime`、`--runtime`（照删除时改的）；告知草稿里那句“以前按带 OpenClaw 的版本告知过的群……要不要按新的写法重新告知，由你定（D5）”照旧，重新告知由 owner 决定 | 没有改文字 |
 | 8 | 删掉的 `src/tools/q5-net-guard.mjs` 和讲旧宿主的注释 | 删除照旧。代码注释里还把 OpenClaw 宿主或 Gateway 当作现在在跑的，改成写现在的行为，或者标成历史 | 只改注释：`src/bot/main.mjs`、`src/bot/services.mjs`、`core/search.js`、`core/context.js`、`core/turn.js`、`core/moved.js`、`core/displayName.js`、`core/private-fs.js`、`channels/qq/lease.js`、`startup.js`、`connection.js`、`normalize.js`、`src/cli/doctor.mjs`、几个探测工具和脚本的开头、`.gitignore`。行为没变 |
