@@ -357,7 +357,7 @@ test('a price the estimate does not cover refuses the run; one for something nev
 test('real catalog rows pass, and their extra fields are still bounded by the ceilings', async () => {
   // Copied from the real catalog. An earlier version refused these, because the mock had neither field.
   const opus = { prompt: '0.000004', completion: '0.00002', web_search: '0.01', input_cache_read: '0.0000002', input_cache_write: '0.000005', input_cache_write_1h: '0.000008' };
-  const haiku = { prompt: '0.0000001', completion: '0.0000005', web_search: '0.01', input_cache_read: '0.00000001', input_cache_write: '0.000000125', input_cache_write_1h: '0.0000002', overrides: [{ min_prompt_tokens: 100000, prompt: '0.0000005', completion: '0.000001' }] };
+  const haiku = { prompt: '0.0000001', completion: '0.0000005', web_search: '0.01', input_cache_read: '0.00000001', input_cache_write: '0.000000125', input_cache_write_1h: '0.0000002', overrides: [{ min_prompt_tokens: 100000, prompt: '0.0000005', completion: '0.0000025', input_cache_read: '0.00000005', input_cache_write: '0.000000625', input_cache_write_1h: '0.000001' }] };
   const priced = (o, h) => defaultCatalog().map((r) => {
     if (r.id.includes('opus')) return { ...r, pricing: o };
     if (r.id.includes('haiku')) return { ...r, pricing: h };
