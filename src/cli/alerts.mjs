@@ -1,6 +1,6 @@
 // clo alerts: list and acknowledge the alerts clo status shows, and push them to the owner's optional failure webhook.
-// The webhook address is CLO_ALERT_WEBHOOK_URL in .env, read only here and treated as a secret (such an address often
-// carries a token): it is never printed, logged, put on a command line or handed to the bot. A push sends one small
+// The webhook address is CLO_ALERT_WEBHOOK_URL in .env, read only here and by doctor (form only, never shown), and treated
+// as a secret (such an address often carries a token): it is never printed, logged, put on a command line or handed to the bot. A push sends one small
 // JSON body per alert kind, {"kind","at"}: no ID, no key, no message text and no provider text.
 import { isServerLayout } from './layout.mjs';
 import { assertNoEnvProxy, CliError, isLoopback, isTestMode, withStore, withStoreAsync } from './common.mjs';

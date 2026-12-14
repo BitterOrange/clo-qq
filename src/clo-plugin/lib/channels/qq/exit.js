@@ -354,13 +354,17 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
   // /clo notice (decision of 2026-12-14): the fixed parts for the variant, passive replies to the owner's message, through
   // the same checks as any line. Every part is checked before any is sent; a hit sends nothing and is never reworded.
   // {sent:true} only when every part is confirmed sent. Not pausable: the owner asked for it. A failure before any part
-  // went out gets one fixed ack; after an uncertain or partial send nothing more is said.
+  // went out gets one fixed ack, but only when the refusal was local (content rule, rate, unreadable or oversized text).
+  // After QQ answered a part with an error code nothing more is said (section 8.3: no fixed line after 40034006, the group
+  // paused after a group code, the msg_id spent after a passive-window code); after an uncertain or partial send neither.
   async function sendNotice(ref, variant) {
-    const fail = async (reason, alert = null, extra = {}) => {
+    const fail = async (reason, alert = null, extra = {}, { ack = true } = {}) => {
       if (alert) alertOnce(alert, ref, extra);
       log('exit_drop', { eventKey: ref.eventKey, groupKey: ref.groupKey, reason, kind: 'notice' });
-      const ack = await sendAck(ref, NOTICE_FAILED_ACK);
-      log('command_ack', { eventKey: ref.eventKey, reason: ack?.reason ?? null });
+      if (ack) {
+        const sent = await sendAck(ref, NOTICE_FAILED_ACK);
+        log('command_ack', { eventKey: ref.eventKey, reason: sent?.reason ?? null });
+      }
       return { sent: false, reason };
     };
     if (stopped) return { sent: false, reason: 'stopped' };
@@ -414,9 +418,10 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       const result = await postPart(ref, rows[i], parts[i], { pausable: false });
       if (result.ok || result.action === 'continue') continue;
       abortRest(rows, i + 1);
-      // A part QQ refused outright, with nothing before it out, is a failure before any part went out.
+      // A part QQ refused outright, with nothing before it out, is a failure before any part went out, but not a local one:
+      // no ack.
       const outBefore = store.sendsForEvent(ref.eventKey).some((r) => r.kind === 'notice' && (r.state === 'sent' || r.state === 'uncertain'));
-      if (!outBefore) return fail(result.reason ?? 'send_failed');
+      if (!outBefore) return fail(result.reason ?? 'send_failed', null, {}, { ack: false });
       if (i > 0 || result.reason !== 'send_uncertain') alertOnce('notice_incomplete', ref);
       return { sent: false, reason: result.reason ?? 'send_failed' };
     }

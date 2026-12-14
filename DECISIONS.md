@@ -793,7 +793,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 告知记录放哪里 | `clo.db` 的 control 行 `notice_sent:<群的散列>`，由可洛进程写；可洛进程从不写 `config.json` | `config.json` 的 `noticeGiven` 留着，是 owner 手记的那一种 |
 | 记录什么时候还算数 | 对话接口相同，而且这个群现在搜索关着、或搜索接口相同 | 漏清的旧记录也不会算到新的接收方头上；关掉搜索不要求重新告知 |
 | 告知不受暂停影响 | 和命令回执一样，暂停时 `/clo notice` 照样发 | 这是 owner 明确要发的 |
-| 发不出去时说什么 | 一段都没发出（内容规则、限额、文件读不了）时只回一句固定的“告知没有发出，原因见本机 clo status。”，并记告警（`notice_policy`、`notice_rate`、`notice_unreadable`、`notice_too_long`）；有一段已经发出或结果不确定时什么都不再说，记 `send_uncertain` 或 `notice_incomplete` | 都不记为已告知，owner 再发一次 `/clo notice` |
+| 发不出去时说什么 | 一段都没发出（内容规则、限额、文件读不了）时只回一句固定的“告知没有发出，原因见本机 clo status。”，并记告警（`notice_policy`、`notice_rate`、`notice_unreadable`、`notice_too_long`）；QQ 用错误码拒了第一段时（40034006、群错误码、被动窗口过期等）什么都不再说，按第 8.3 节的表处理（40034006 不发固定句，群错误码暂停该群）；有一段已经发出或结果不确定时什么都不再说，记 `send_uncertain` 或 `notice_incomplete` | 都不记为已告知，owner 再发一次 `/clo notice` |
 | 限额满了 | 等一次空位（在被动窗口里），还不够就放弃 | 同命令回执 |
 | 数据库格式 | 不升版本：新表在打开时 `CREATE TABLE IF NOT EXISTS`，格式还是 2 | 回到旧版本时它不认识这张表、也不读告知记录，按 `noticeGiven` 判断，`/clo notice` 发过的群在旧版本里算没告知（偏保守） |
 | 名单的盐 | 单独一个 `notice_salt`，不用 `hmac_salt` | 名单的哈希和别的散列对不上，连不起来；全部清除时换新盐 |
@@ -808,7 +808,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 **第三步做了的（日志和告警的保留、故障 webhook、告警确认；用户原话见上面第 4、6 句）。** 只做了离线测试（单元测试、模拟的 systemctl、本机 127.0.0.1 上的模拟接收端），**没有发到任何真实地址**，用户现在也还没有接收端；没有在跑几个月的服务器上看过。
 
 - **查了保留够不够（第 3 项）：** `clo.db` 本来有界（事件和发送 14 天、预算 90 天、计数到期清），只有没标记的告警一直留着。`events.jsonl` 从不轮转，可洛进程和控制台都往里写；`gateway.log` 只在启动时超过 20 MB 换一次、只留一份。所以不够，加了：可洛进程启动时和每小时一次，`events.jsonl` 超过 10 MB 或第一条早于 `retention.logDays`（新的可选项，默认 30 天）换成 `.1`，最多 5 份；`gateway.log` 超过 20 MB 换成 `.1`，最多 3 份（运行中复制后清空，启动前改名）；最后写入早于 `logDays` 的旧份删掉。没标记的告警 90 天（`retention.reservationDays`）后删。可洛进程不运行时不轮换。
-- **故障 webhook（第 4 项；地址按 2026-12-14 那句放 `.env`）：** `.env` 的 `CLO_ALERT_WEBHOOK_URL`，按密钥对待：只有 `clo alerts push` 读它，不打印、不记日志、不上命令行，可洛进程拿不到（不在交给它的名单里，`ensureOwnEnvClean` 也会挑出它）。没填就什么都不发。推送按种类各发一次 POST，正文只有 `{"kind","at"}`。开发目录只在 owner 运行 `clo alerts push` 时推送；服务器版 `clo install --alert-webhook` 另装每 5 分钟的定时器和 `OnFailure`。这是一个新的外发通道，按用户 2026-12-11 第 4 项算同意的。
+- **故障 webhook（第 4 项；地址按 2026-12-14 那句放 `.env`）：** `.env` 的 `CLO_ALERT_WEBHOOK_URL`，按密钥对待：只有 `clo alerts push` 和 doctor（只查格式，不显示）读它，不打印、不记日志、不上命令行，可洛进程拿不到（不在交给它的名单里，`ensureOwnEnvClean` 也会挑出它）。没填就什么都不发。推送按种类各发一次 POST，正文只有 `{"kind","at"}`。开发目录只在 owner 运行 `clo alerts push` 时推送；服务器版 `clo install --alert-webhook` 另装每 5 分钟的定时器和 `OnFailure`。这是一个新的外发通道，按用户 2026-12-11 第 4 项算同意的。
 - **告警确认（第 5 项）：** `clo status` 本来就只列没标记的，`--ack` 只标记列出的。补了 `clo alerts list [--all]`、`clo alerts ack <编号>… | --kind <种类> | --all`；`clo status` 的文字最多列最新 20 条，`--ack` 也只标记这 20 条，`--json` 列全部。
 - **第 7 项**（新成员第一次 @ 时加一行）在第二步做了。第 6、8 项照旧待补。
 

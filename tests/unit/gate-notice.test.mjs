@@ -194,7 +194,7 @@ test('the member line is not marked when the part that carried it was not confir
   await h.close();
 });
 
-test('no member line: switched off, in a group told by hand, for danger, for an interjection', async () => {
+test('no member line: switched off, for danger, for an interjection', async () => {
   const off = makeHarness({ effective: lined({ memberLine: false }) });
   await off.sendAndFlush(off.at());
   assert.equal(off.dispatched[0].memberLine, false, 'switch off');

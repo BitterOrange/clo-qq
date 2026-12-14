@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { ApiError } from '@tencent-connect/qqbot-nodejs';
 import '../harness/net-guard.mjs';
 import { loadNoticeLines, NOTICE_FAILED_ACK } from '../../src/clo-plugin/lib/core/notice.js';
 import { assertEveryPostLegal, GROUP_A, makeEffective, MEMBER2, OWNER, ROOT, seamStack } from '../fixtures/inbound.mjs';
@@ -73,6 +74,25 @@ test('/clo notice hit by a content rule: no part sent, never reworded, one fixed
   assert.deepEqual(contents(h).slice(1), PARTS);
   await h.close();
 });
+
+for (const [code, reason] of [[40034006, 'platform_violation'], [40054002, 'group_error'], [40034128, 'passive_expired']]) {
+  test(`/clo notice refused by QQ with ${code}: no ack after a QQ error code; a local refusal still gets one`, async () => {
+    const h = await seamStack({ effective: untold() });
+    const check = h.policy.check.bind(h.policy);
+    h.policy.check = (text) => (String(text).includes('可洛说明') ? { hit: true, ruleId: 'test.notice', category: 'privacy' } : check(text));
+    const local = await h.send(noticeCmd(h));
+    assert.equal(h.state(local), 'failed:notice_policy');
+    assert.deepEqual(contents(h), [NOTICE_FAILED_ACK], 'positive control: a local refusal gets the ack');
+    h.policy.check = check;
+    h.nextTurn();
+    h.nextPostError = new ApiError('refused', 400, '/v2/groups/x/messages', code, 'detail');
+    const n = await h.send(noticeCmd(h));
+    assert.equal(h.state(n), `failed:notice_${reason}`);
+    assert.deepEqual(contents(h), [NOTICE_FAILED_ACK], 'nothing more reached the mock: no ack, no second part');
+    assert.equal(h.store.noticeOf(h.store.key(GROUP_A)), null);
+    await h.close();
+  });
+}
 
 test('/clo notice in a full minute waits for room once, then goes', async () => {
   const h = await seamStack({ effective: untold() });
