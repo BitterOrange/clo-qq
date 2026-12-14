@@ -2,7 +2,7 @@
 // closed. The own runtime has no such surface at all: the bot loads no host and no plugin entry, holds no listening
 // socket anyone could send through, and every POST it makes is a passive reply from the one exit.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -82,7 +82,14 @@ test('the bot loads no host and no plugin entry, so there is no outbound.sendTex
     assert.ok(g.files.includes(f), `the graph reaches ${f}`);
   }
   assert.equal(existsSync(PLUGIN_ENTRY), false, 'the plugin entry with the host channel is gone');
-  assert.ok(!g.files.some((f) => /channels\/qq\/(dispatch|hooks|services|tools|hostNotices)\.js$/.test(f)), 'and nothing of the host channel is reached');
+  // The QQ channel directory holds only the own runtime's files. A host channel file added back
+  // (dispatch, hooks, services, tools, hostNotices) makes this fail even before anything imports it.
+  const OWN_CHANNEL = ['connection.js', 'exit.js', 'lease.js', 'normalize.js', 'restartCap.js', 'startup.js', 'text.js'];
+  const channelDir = join(ROOT, 'src', 'clo-plugin', 'lib', 'channels', 'qq');
+  assert.deepEqual(readdirSync(channelDir).sort(), [...OWN_CHANNEL].sort(), 'the QQ channel directory holds only the own channel files');
+  const reachedChannel = g.files.filter((f) => f.startsWith('src/clo-plugin/lib/channels/qq/')).map((f) => f.slice('src/clo-plugin/lib/channels/qq/'.length));
+  assert.ok(reachedChannel.includes('exit.js') && reachedChannel.includes('connection.js'), 'positive control: the walk reaches channel files');
+  assert.deepEqual(reachedChannel.filter((f) => !OWN_CHANNEL.includes(f)), [], 'and every channel file it reaches is an own channel file');
   assert.deepEqual(g.bare.filter((b) => b === 'openclaw' || b.startsWith('openclaw/') || b.startsWith('@openclaw/') || b.startsWith('@tencent-connect/openclaw')), [], 'no host package');
   assert.deepEqual(g.bare.filter((b) => !b.startsWith('node:')), ['@tencent-connect/qqbot-nodejs'], 'the official SDK is the one package it loads');
   assert.deepEqual(g.computed, [], 'no import whose target cannot be read here');
