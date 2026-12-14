@@ -793,6 +793,8 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
         count('interject', q('DELETE FROM interject_log WHERE at<?').run(at - 2 * DAY));
         count('counters', q('DELETE FROM counters WHERE expires_at<=?').run(at));
         count('alerts', q('DELETE FROM alerts WHERE acked_at IS NOT NULL AND acked_at<?').run(at - retention.eventDays * DAY));
+        // An alert nobody acknowledged goes after reservationDays (90 by default), so the table stays bounded.
+        count('alertsUnacked', q('DELETE FROM alerts WHERE acked_at IS NULL AND at<?').run(at - retention.reservationDays * DAY));
         count('snapshots', q('DELETE FROM key_snapshots WHERE taken_at<?').run(at - SNAPSHOT_KEEP_MS));
         // A member whose row is gone sees the one line again, which is harmless.
         count('noticeMembers', q('DELETE FROM notice_members WHERE at<?').run(at - retention.reservationDays * DAY));

@@ -47,6 +47,16 @@ export const unitPath = (env = process.env) => {
   return dir ? join(dir, UNIT_NAME) : null;
 };
 
+// The optional failure webhook (clo install --alert-webhook): a oneshot service running clo alerts push, started every
+// 5 minutes by its timer and by the bot unit's OnFailure. Off unless the owner asks for it.
+export const ALERT_SERVICE = 'clo-qq-alert.service';
+export const ALERT_TIMER = 'clo-qq-alert.timer';
+export const ALERT_INTERVAL = '5min';
+export const alertUnitPaths = (env = process.env) => {
+  const dir = unitDir(env);
+  return dir ? { service: join(dir, ALERT_SERVICE), timer: join(dir, ALERT_TIMER) } : null;
+};
+
 export function serviceToolEnv(env) {
   const out = {};
   for (const k of SERVICE_ENV_KEYS) {
@@ -181,7 +191,8 @@ const LOGINCTL_TIMEOUT_MS = 15000;
 // in so this file does not import run.mjs. No EnvironmentFile and no secret: clo run reads .env itself. No sandboxing
 // beyond NoNewPrivileges and UMask (ProtectSystem and the like need user namespaces in a user manager), and no
 // RestartSteps (systemd 254; Debian 12 has 252).
-export function unitText({ root, node, noRestart }) {
+// alert: the failure webhook units are installed too, so a failed unit starts the push service at once.
+export function unitText({ root, node, noRestart, alert = false }) {
   for (const p of [root, node]) {
     if (!SAFE_UNIT_PATH.test(p)) throw new Error('unit path outside the safe characters');
   }
@@ -191,6 +202,7 @@ export function unitText({ root, node, noRestart }) {
     'Description=Clo QQ bot (own runtime, server layout)',
     `StartLimitIntervalSec=${START_LIMIT.intervalSec}`,
     `StartLimitBurst=${START_LIMIT.burst}`,
+    ...(alert ? [`OnFailure=${ALERT_SERVICE}`] : []),
     '',
     '[Service]',
     'Type=simple',
@@ -209,6 +221,65 @@ export function unitText({ root, node, noRestart }) {
     'WantedBy=default.target',
     '',
   ].join('\n');
+}
+
+// The push service: it reads .env itself (clo alerts push), so the unit holds no address and no secret.
+export function alertServiceText({ root, node }) {
+  for (const p of [root, node]) {
+    if (!SAFE_UNIT_PATH.test(p)) throw new Error('unit path outside the safe characters');
+  }
+  return [
+    `${UNIT_MARKER} Failure webhook push. clo install --no-alert-webhook or clo uninstall removes it.`,
+    '[Unit]',
+    'Description=Clo QQ bot failure webhook push (server layout)',
+    '',
+    '[Service]',
+    'Type=oneshot',
+    `WorkingDirectory=${root}`,
+    `Environment=CLO_NODE=${node}`,
+    `ExecStart=${root}/bin/clo alerts push --by systemd`,
+    'TimeoutStartSec=120',
+    'UMask=0077',
+    'NoNewPrivileges=yes',
+    '',
+  ].join('\n');
+}
+
+export function alertTimerText() {
+  return [
+    `${UNIT_MARKER} Failure webhook timer. clo install --no-alert-webhook or clo uninstall removes it.`,
+    '[Unit]',
+    'Description=Clo QQ bot failure webhook push every 5 minutes',
+    '',
+    '[Timer]',
+    `OnBootSec=${ALERT_INTERVAL}`,
+    `OnUnitActiveSec=${ALERT_INTERVAL}`,
+    `Unit=${ALERT_SERVICE}`,
+    '',
+    '[Install]',
+    'WantedBy=timers.target',
+    '',
+  ].join('\n');
+}
+
+function readFileOrNull(file) {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+// Whether the alert units clo install wrote are there (either file, with the marker). A file without the marker is
+// someone else's.
+export function alertUnitsState(env) {
+  const p = alertUnitPaths(env);
+  if (!p) return { installed: false, foreign: false };
+  const texts = [readFileOrNull(p.service), readFileOrNull(p.timer)];
+  return {
+    installed: texts.some((t) => t !== null && t.startsWith(UNIT_MARKER)),
+    foreign: texts.some((t) => t !== null && !t.startsWith(UNIT_MARKER)),
+  };
 }
 
 const uidOf = (env) => (isTestMode(env) && /^\d+$/.test(env.CLO_TEST_UID ?? '') ? Number(env.CLO_TEST_UID) : process.getuid?.());
@@ -323,12 +394,38 @@ export function installService(ctx, { flags = {} } = {}, deps) {
   }
   if (deps.inspectStartLock(ctx).state === 'held') throw new CliError('有一个 clo start 或 clo run 正在启动，等它结束再安装。');
 
-  const text = unitText({ root, node, noRestart: deps.noRestart });
+  // The failure webhook units: on with --alert-webhook, off with --no-alert-webhook, otherwise kept as they are, so an
+  // upgrade or a move (clo install --move) carries them to the new directory.
+  if (flags['--alert-webhook'] && flags['--no-alert-webhook']) throw new CliError('--alert-webhook 和 --no-alert-webhook 只能选一个。');
+  const alertBefore = alertUnitsState(ctx.env);
+  const alert = flags['--alert-webhook'] ? true : flags['--no-alert-webhook'] ? false : alertBefore.installed;
+  if (alert && alertBefore.foreign) throw new CliError(`${ALERT_SERVICE} 或 ${ALERT_TIMER} 不是 clo install 写的，没有动它们。要装故障 webhook 推送，先由你自己处理这两个文件。`);
+
+  const text = unitText({ root, node, noRestart: deps.noRestart, alert });
   const changed = before !== text;
   if (changed) writeUnitFile(file, text);
   ctx.out(changed ? `已写入 ${file}。` : `${file} 没有变化。`);
+  const alertPaths = alertUnitPaths(ctx.env);
+  if (alert) {
+    for (const [p, t] of [[alertPaths.service, alertServiceText({ root, node })], [alertPaths.timer, alertTimerText()]]) {
+      if (readFileOrNull(p) !== t) writeUnitFile(p, t);
+    }
+  } else if (alertBefore.installed) {
+    // A timer that is stopped and disabled first, so nothing starts the push service while its file goes.
+    call(ctx, ['stop', ALERT_TIMER], deps.run);
+    call(ctx, ['disable', ALERT_TIMER], deps.run);
+    for (const p of [alertPaths.service, alertPaths.timer]) {
+      if (readFileOrNull(p)?.startsWith(UNIT_MARKER)) rmSync(p, { force: true });
+    }
+    ctx.out('已删除故障 webhook 推送（clo-qq-alert.service 和 clo-qq-alert.timer）。');
+  }
   if (!call(ctx, ['daemon-reload'], deps.run)) return 1;
   if (!call(ctx, ['enable', UNIT_NAME], deps.run)) return 1;
+  if (alert) {
+    if (!call(ctx, ['enable', ALERT_TIMER], deps.run)) return 1;
+    if (!call(ctx, ['start', ALERT_TIMER], deps.run)) return 1;
+    ctx.out(`故障 webhook 推送已装好：每 ${ALERT_INTERVAL.replace('min', ' 分钟')}运行一次 clo alerts push，可洛的服务进入 failed 时也立刻运行一次。它把新告警的种类和时间发到 .env 里的 CLO_ALERT_WEBHOOK_URL，没填就什么都不发（clo install 不读 .env，不知道你填没填）。这部分只做了离线测试。`);
+  }
   const running = state.installed && unitNamesRoot(state, root) && !['inactive', 'failed'].includes(state.active);
   if (changed && running) ctx.out(`单元文件已更新；正在运行的进程还用旧的设置，systemctl --user restart ${UNIT_SHORT} 后生效。`);
   if (flags['--start']) {
@@ -368,6 +465,15 @@ export function uninstallService(ctx, _args, deps = {}) {
   // A unit that never failed has nothing to reset; that is not an error.
   systemctlUser(ctx.env, ['reset-failed', UNIT_NAME], { run: deps.run });
   rmSync(file, { force: true });
+  if (alertUnitsState(ctx.env).installed) {
+    call(ctx, ['stop', ALERT_TIMER], deps.run);
+    call(ctx, ['disable', ALERT_TIMER], deps.run);
+    const alertPaths = alertUnitPaths(ctx.env);
+    for (const p of [alertPaths.service, alertPaths.timer]) {
+      if (readFileOrNull(p)?.startsWith(UNIT_MARKER)) rmSync(p, { force: true });
+    }
+    ctx.out('也删除了故障 webhook 推送（clo-qq-alert.service 和 clo-qq-alert.timer）。');
+  }
   if (!call(ctx, ['daemon-reload'], deps.run)) return 1;
   ctx.out(`已停止并删除 ${UNIT_SHORT} 服务。.runtime/ 里的数据没有动。`);
   return 0;

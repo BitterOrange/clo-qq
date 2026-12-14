@@ -263,8 +263,10 @@ addAlert(kind, detail)                   // detail is whitelisted. At most 6/h p
 listAlerts({ sinceMs }) / ackAlerts(ids)
 statusSnapshot(now)                      // §7.5
 armDiscovery(untilMs) / recordDiscovery({ groupId, memberId, now }) / listDiscovery() / clearDiscovery()
-janitor(now, retention)
+janitor(now, retention)                  // also drops unread alerts older than reservationDays
 ```
+
+Log rotation (`core/logRotate.js`, offline-tested only): at bot start and on every hourly janitor tick, `events.jsonl` moves to `.1` above 10 MB or when its first line is older than `retention.logDays` (optional, default 30, 1 to 365), keeping 5 generations; `gateway.log`, the bot's own stdout and stderr, is copied to `.1` and truncated in place above 20 MB, keeping 3; generations last written before `logDays` are removed. `clo start` and `clo run` still rename `gateway.log` before a spawn. A rotation that fails logs `log_rotate_error` and is tried again next tick. Alerts: `clo alerts list|ack` and `clo alerts push` (the optional failure webhook, `CLO_ALERT_WEBHOOK_URL` in `.env`, a body of `{kind, at}` only; the bot never holds the address) are in `src/cli/alerts.mjs`; the server units are in docs/server-layout.md §7.
 
 `limits` for interject: `{ cooldownMs, perHour, perDay, leaseMs: 120000 }`. `rate`: `{ accountPerMin, accountPerHour, groupPerMin }`.
 

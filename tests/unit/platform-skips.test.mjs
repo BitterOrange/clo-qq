@@ -188,6 +188,9 @@ const INVENTORY = [
   ['tests/unit/server-layout.test.mjs', 'the release smoke test only requires doctor checks that the server layout runs', 'LINUX_ONLY'],
   ['tests/unit/server-layout.test.mjs', 'the env-proxy refusal names bin/clo in the server layout (a release has no scripts/) and scripts/clo.sh in dev', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'the unit path is under HOME/.config/systemd/user', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'install --alert-webhook adds the push service, its timer and OnFailure; a plain re-run keeps them; --no-alert-webhook removes them', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'uninstall removes the failure webhook units with the service', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'a push in the server layout adds bot_failed once per failed spell, and bot_down after two runs on the same stale heartbeat', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'the READY username of an identity ack in config.json of a release: a number is refused by apply, absent is valid', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh removes a tarball whose checksum differs and installs nothing; one that matches is installed', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh is repeatable, and --tests installs the test tooling from its lockfile', 'LINUX_ONLY'],
@@ -264,8 +267,10 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // Windows as a test of its own. And 1 in service-install for the systemd unit path, which is built with the
   // platform's path separators and compared with a POSIX path (the server version is Linux only). And 5 for the D3
   // question and the setup wizard: 4 in cli-upgrade (the question during an upgrade) and 1 in cli-setup (clo install
-  // --start through stub systemctl); the dev-layout setup tests run on Windows too.
-  assert.equal(count('LINUX_ONLY'), 114);
+  // --start through stub systemctl); the dev-layout setup tests run on Windows too. And 3 in service-install for the
+  // failure webhook units (clo install --alert-webhook, clo uninstall, and the watch of clo alerts push there); the
+  // push itself and the alert commands run on Windows too (ops-alerts).
+  assert.equal(count('LINUX_ONLY'), 117);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

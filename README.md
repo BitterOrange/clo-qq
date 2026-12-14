@@ -320,6 +320,7 @@ bash scripts/setup.sh
 8. **查看。** `systemctl --user status clo-qq`、`journalctl --user -u clo-qq`（只有 `clo run` 的状态行）、`bin/clo status`。可洛进程自己的日志在 `.runtime/logs/`。开机时没有网络，可洛进程不退出，一直重试，并报 `connection_failing`，这是预期的。
 9. **停止。** `systemctl --user stop clo-qq`。systemd 管着时 `bin/clo stop` 拒绝，不动任何进程。
 10. **4914、4915 之后。** 服务不会自己重启。处理完平台那边的事，`bin/clo ack terminal`，再 `systemctl --user start clo-qq`。
+10a. **故障 webhook（可选，只做了离线测试）。** 有自己的接收端时，在 `.env` 填 `CLO_ALERT_WEBHOOK_URL`，再 `bin/clo install --alert-webhook`，见“告警和故障 webhook”。
 11. **服务停在失败状态。** 10 分钟内重启 5 次后，或者 Node 升级到 24.x 之外后（每次启动都退出码 78），服务一直停着。查清原因后 `systemctl --user reset-failed clo-qq`，再 `systemctl --user start clo-qq`。单元文件里记着运行 `clo install` 的那个 Node 的实际路径：Node 换了位置（比如换了安装方式或 nvm 版本）后，每次启动也都退出码 78，只 reset-failed 没有用，要先重新运行 `bin/clo install`，再 `systemctl --user reset-failed clo-qq` 和 `systemctl --user start clo-qq`。
 12. **升级。** 用 `bin/clo upgrade`，见下面“升级”一节（只做了离线测试）；手动的办法（`clo move`）也写在那里。不锁旧目录的老做法仍然可以：`systemctl --user stop clo-qq`；解开新版本；从旧目录用 `cp -a` 复制 `.runtime/`、`.env`、`config.json`；在新目录 `bin/clo apply`、`bin/clo doctor`，再 `bin/clo install --move`（要同时启动加 `--start`），这样旧目录不会被锁住。**`.runtime/` 一定要复制**：账本、去重、当天的预算和 4914/4915 的锁住状态都在各自目录的 `.runtime/` 里，新目录从空的开始会把它们清掉，4914/4915 之后会被重新连上。装着的服务用另一个目录时，新目录的 `clo start`、`clo run`、`clo install` 都拒绝；`--move` 在新目录还没有这三样时拒绝，旧目录里还有可洛进程在跑（比如服务停着时在旧目录 `clo start` 过）或正在启动时也拒绝，先到旧目录 `bin/clo stop`。服务在运行（包括启动前等时钟、失败后等重启）时，同一个目录里手动的 `clo start` 和 `clo run` 也拒绝。
 13. **卸载。** `bin/clo uninstall`：经 `systemctl --user stop` 停止，确认停下后 `disable`、删除单元文件、`daemon-reload`。没停下来就保留单元文件，退出码非 0。不动 `.runtime/` 和别的单元。
@@ -487,6 +488,7 @@ bin/clo upgrade --abort
 | `CLO_ANTHROPIC_API_KEY` | 只有在用的接口是 Anthropic 时要：`clo ack hard-cap` 和 live 都要它。放在专用的非默认工作区里。`clo start` 只把它交给可洛进程；用 Anthropic 时可洛进程拿不到 OpenRouter 的 Key |
 | `CLO_TEST_ANTHROPIC_API_KEY` | 只有 Anthropic 的付费探测（`q5-anthropic.ps1`，Linux 上 `scripts/q5-anthropic.sh`）要。第 1 套计划跑通过一次（2026-12-03），第 2 套（`--plan 2`）跑通过一次（2026-12-04，一次样本），见 `DEPLOYMENT.md`。放在另一个专用的探测工作区里。机器人不用它，`clo start` 也不把它交给任何进程 |
 | `CLO_SEARCH_PERPLEXITY_API_KEY` | 只有把搜索接口选成 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口可以 live（你 2026-12-05 定的），机器人在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；付费探测跑过一次（2026-12-03，一次样本）。不能和 `.env` 里别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，它那边唯一的兜底是关闭了自动充值的预付余额，用 `clo ack search-cap perplexity-search` 声明。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），那时不交 `CLO_SEARCH_API_KEY` |
+| `CLO_ALERT_WEBHOOK_URL` | 可选，默认不填。你自己的故障 webhook 地址（https），`clo alerts push` 把新告警的种类和时间发过去，见“告警和故障 webhook”。地址里常带令牌，所以按密钥对待：程序不打印、不记日志，也不交给可洛进程。只做了离线测试 |
 | `CLO_TEST_PERPLEXITY_API_KEY` | 只有 Perplexity Search API 的付费探测（`scripts/perplexity-probe.sh`，Windows 上 `perplexity-probe.ps1`）要，它跑过一次（2026-12-03，一次样本）。单独一个 Key 隔不开花费：同一个 Perplexity 项目下的 Key 花的是同一份预付余额。机器人不用它，`clo start` 也不把它交给任何进程 |
 
 ### 3. 改 `config.json`
@@ -599,7 +601,10 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 .\scripts\clo.ps1 group set 测试群 --display-names on   # 先告知这个群，见“数据和隐私”
 .\scripts\clo.ps1 group list
 .\scripts\clo.ps1 budget show
-.\scripts\clo.ps1 status --ack                   # 把当前告警标记为已读
+.\scripts\clo.ps1 status --ack                   # 把列出的告警标记为已读（文字只列最新 20 条）
+.\scripts\clo.ps1 alerts list                   # 全部未读告警；--all 连已读的
+.\scripts\clo.ps1 alerts ack 12 13              # 按编号标记；也可以 --kind send_uncertain 或 --all
+.\scripts\clo.ps1 alerts push                   # 把新告警发到故障 webhook（没配就什么都不发）
 ```
 
 群里的 owner 也可以发 `/clo pause`、`/clo resume`、`/clo status`，回复只有一句，不含费用和模型（`/clo status` 也说本群告知了没有）。owner 发 `/clo notice` 是让她发群告知（见第 6 步）。owner 还可以发 `/new`、`/reset`、`/stop`。普通成员发这些没有效果。只有首词像命令名（`/` 后面是字母开头的词）才算命令，其他以 `/` 开头的话（比如 `/usr/bin 是什么`）当普通文字，owner 发的也一样；带危险词的话不算命令。这些只用模拟环境验证过。
@@ -607,6 +612,19 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 `clo resume` 只接受上面这几种写法和不带参数，其他写法什么都不恢复。
 
 **判断是否真的在运行：** 看 `status` 里的“判定存活”：进程在，并且心跳在 90 秒内。不要看 `/readyz`，它受通道状态影响。
+
+### 告警和故障 webhook
+
+`clo status` 只列没标记的告警，文字里最多列最新 20 条，更早的写一句“另有 N 条”；`--json` 和 `clo alerts list` 列全部。`clo status --ack` 只标记它列出的那些，`clo alerts ack` 按编号、按种类或全部标记，标记时才存在的才算，之后新来的不会被顺带标记。标记过的 14 天后删，没标记的 90 天后删。
+
+**故障 webhook（可选，默认关，只做了离线测试）。** 你 2026-12-11 同意加，2026-12-14 定了地址放 `.env`（见 `DECISIONS.md`）。在 `.env` 里填 `CLO_ALERT_WEBHOOK_URL`（https），`clo alerts push` 就把上次推送之后的新告警按种类各发一次 POST，正文只有 `{"kind":"…","at":"…"}`：没有 ID、群和成员的编号、正文、Key 或服务方文字。一次最多 10 种，更多的只再发一条 `alerts_truncated`。对方返回 2xx 才记下推到哪里，失败了下次重发，已经发出的种类可能重复。推送不会把告警标记为已读。这是一个新的外发通道，它把“出了什么种类的故障、什么时候”告诉你选的那个服务。没填地址就什么都不发。程序只对本机的模拟接收端测过，没有发到任何真实地址；你现在也还没有接收端。
+
+- **开发目录**：只在你运行 `clo alerts push` 时推送，不会自动运行，也不创建计划任务。可洛进程死掉时没人报告。
+- **服务器版**：`bin/clo install --alert-webhook` 另装 `clo-qq-alert.service` 和 `clo-qq-alert.timer`，每 5 分钟运行一次 `clo alerts push`，`clo-qq` 服务进入 failed 时（systemd 放弃重启：拒绝启动的退出码，或到了重启次数上限）也立刻运行一次。每次运行还看一眼服务：服务是 failed 时加一条 `bot_failed`，服务在运行但心跳连续两次停在同一个过期值时加一条 `bot_down`，每次故障各一条。普通的崩溃重启不触发 OnFailure，靠的是这个检查和下次启动写的告警。`--no-alert-webhook` 删掉它们，`clo uninstall` 一起删，`clo upgrade` 和 `clo install --move` 照原样带过去。`clo install` 不读 `.env`，不知道你填没填地址。这部分只在模拟的 systemctl 上测过，没有在真实的 systemd 252 上跑过。
+
+### 日志轮换
+
+可洛进程每小时（和启动时）检查一次 `.runtime/logs/` 的两个日志：`events.jsonl` 超过 10 MB 或第一条记录早于 `retention.logDays`（默认 30 天）时换成 `.1`，最多留 5 份；`gateway.log` 超过 20 MB 时换成 `.1`，最多留 3 份。最后写入早于 `retention.logDays` 的旧份删掉。可洛进程不运行时不轮换。只做了离线测试，没有在跑几个月的机器上看过。
 
 ### 配置项
 
@@ -622,6 +640,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 | 日预算 | `budget` | 本地 $2.5/上海日 |
 | 插话 | `interject`，再按群打开 | 每群默认关。开了之后冷却 8 分钟，6 次/时，8 次/天 |
 | 免打扰 | `quietHours` | 23:00–08:00，只影响插话 |
+| 日志保留 | `retention.logDays`（可选） | 30 天，见“日志轮换” |
 
 ### 模型
 
@@ -710,7 +729,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 - **一个进程。** `clo start` 记下的 PID 就是可洛进程本身，`clo stop` 只结束它和它的子进程。为此启动时关掉了 Node 编译缓存，启动会慢约 0.5–1 秒。
 - **错过的消息不补。** 断线和停机期间的 QQ 消息按丢失处理。两次样本里都没有补发（官方事件页的说法与此不符，文档说的“短时间”有多短未知）。短断线后会自动重连，每小时一次的关闭码 1000 是正常现象。
 - **重启后不重答。** 未完成的回合不补答，因为正文不落盘。已处理过的消息不会再答。
-- **可洛进程死掉时 QQ 上收不到告警。** 告警只在本机日志和 `status` 里。这一版没有看门狗，也不做主动私聊通知。
+- **可洛进程死掉时 QQ 上收不到告警。** 告警只在本机日志和 `status` 里，不做主动私聊通知。可以另外配一个故障 webhook（见下面“告警和故障 webhook”），默认关；开发目录里要自己运行 `clo alerts push`，不会自动推送，可洛进程死掉也没人报告。
 - **半开的连接（没有收到关闭帧）** 每 60 秒用一次只读 `GET /gateway` 探测。连续 3 次失败才算可疑，之后探测恢复、而 SDK 还认为连着时，重建连接，每天最多 100 次。这段逻辑在真实连接上跑过，但没有确认那是真的半开连接。
 - **断线满 10 分钟** 有一条告警 `connection_down`，只在 `status` 和日志里。只用模拟环境验证过。
 
@@ -757,18 +776,18 @@ Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度�
 
 | 层 | 内容 | 保留 |
 |---|---|---|
-| `.runtime/clo/clo.db` | 事件、发送、预算记录（带接口类型）。ID 是 HMAC，不存正文和显示名。危险路线能从这里推断出来，见下面“危险路线留下什么” | 事件和发送 14 天，预算 90 天，计数到期就清。告警确认后 14 天清，没确认的一直留着。`/clo notice` 的记录（只有接口种类和时间）在群移除、换接口或打开搜索时清；第一次 @ 的提示名单（只有加盐哈希）90 天清，群移除或告知记录清除时一起清 |
+| `.runtime/clo/clo.db` | 事件、发送、预算记录（带接口类型）。ID 是 HMAC，不存正文和显示名。危险路线能从这里推断出来，见下面“危险路线留下什么” | 事件和发送 14 天，预算 90 天，计数到期就清。告警确认后 14 天清，没确认的 90 天清（`retention.reservationDays`）。`/clo notice` 的记录（只有接口种类和时间）在群移除、换接口或打开搜索时清；第一次 @ 的提示名单（只有加盐哈希）90 天清，群移除或告知记录清除时一起清 |
 | `.runtime/clo/clo.db.v1.bak` | 这一版第一次打开旧格式（第 1 版）的 `clo.db` 时，升级之前复制的整份库，内容和 `clo.db` 一样，没有正文和显示名 | 升级后满 `retention.eventDays` 天（默认 14 天），由运行中的可洛进程的定期清理删除。进程不运行时一直留着。按“排错”回退到旧版本时它被移成 `clo.db`，移出去的第 2 版文件旧版本不清理，由你自己删除 |
 | `.runtime/clo/clo.db.v1.bak.<进程号>.tmp` | 升级中途被杀时留下的临时副本，内容同上 | 一小时后由同样的清理删除 |
 | ID 采集表 | 原始群 ID 和成员 ID，无正文 | `targets clear` 或进入 live 时清空 |
 | 内存上下文 | 近期群消息，用化名。开了显示名开关的群，每行还带清洗后的显示名，随这一行过期和清除，也随 `/new`、`/reset` 清除；开关关掉后，这个群下一条任何消息（命令、过期、暂停时的消息也算）或每小时的清理时丢掉；群从名单移除后也一样。关了又马上打开，中间这个群没有任何消息，也没赶上每小时的清理，旧名字还会留着，直到这些行过期。一个成员的所有行共用最新的名字：最新的名字被拒绝时，他之前的行也退回代号 | 最多 40 条或 24 小时，重启即丢 |
-| `.runtime/logs/events.jsonl` | 事件 ID、判定、耗时、费用、错误分类，无正文和显示名。显示名被拒绝或缺失时只记 `display_name` 和一个不分类的原因，不记值。引用回复只记匹配结果、散列、长度和格式前缀，不记原值 | 不自动清理 |
-| `.runtime/logs/gateway.log` | 可洛进程写到标准输出和标准错误的内容（名字是以前留下的）。按设计没有正文和模型服务方文字，离线测试扫过进程写的文件；真实运行没有扫过 | 超过 20 MB 时启动轮换一次，只留一份旧的 |
+| `.runtime/logs/events.jsonl` | 事件 ID、判定、耗时、费用、错误分类，无正文和显示名。显示名被拒绝或缺失时只记 `display_name` 和一个不分类的原因，不记值。引用回复只记匹配结果、散列、长度和格式前缀，不记原值 | 运行中的可洛进程每小时检查一次：超过 10 MB，或第一条记录早于 `retention.logDays`（默认 30 天）时换成 `events.jsonl.1`，最多留 5 份；最后写入早于 30 天的旧份删掉，所以最早的记录最多留约 60 天。进程不运行时不轮换。只做了离线测试 |
+| `.runtime/logs/gateway.log` | 可洛进程写到标准输出和标准错误的内容（名字是以前留下的）。按设计没有正文和模型服务方文字，离线测试扫过进程写的文件；真实运行没有扫过 | 超过 20 MB 时换成 `gateway.log.1`，最多留 3 份，最后写入早于 30 天的旧份删掉。启动时检查一次，运行中的可洛进程每小时也检查一次（复制后清空，进程接着往里写）。只做了离线测试 |
 | OpenRouter、模型提供方 | 收到的消息。开了显示名开关的群，主模型（Opus）的回答请求还带当前发言人和近期发言人的显示名；判定模型（Haiku）只收代号 | 以它们的政策为准，本项目控制不了 |
 | Anthropic（直连时） | 收到的消息，和上一行一样，只是不经过 OpenRouter | 以 Anthropic 的政策为准，本项目控制不了 |
 | OpenRouter、Perplexity（打开搜索时） | 检索词和一句固定的说明 | 以它们的政策为准，本项目控制不了 |
 | Perplexity（搜索接口是 `perplexity-search` 时；只在测试群里跑过一次） | 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter | 以 Perplexity 的政策为准，本项目控制不了，也没有核实它保留多久 |
-| 搜索在本机留下的（打开搜索时） | `clo.db` 里每次搜索一条预留行（接口列是 `search`，有费用和事件散列，没有检索词）和当天、每条消息的次数计数；`events.jsonl` 的 `search_call` 只有状态、原因、HTTP 状态、来源个数、费用和耗时。查到的资料和来源名只在这一回合的内存里；她的回答连同末尾的来源行进内存上下文，和别的回答一样 | 预留行 90 天，计数到期清，事件日志不自动清理。按设计不记检索词和查到的内容，只看过代码和模拟测试，没有扫过真实运行留下的文件 |
+| 搜索在本机留下的（打开搜索时） | `clo.db` 里每次搜索一条预留行（接口列是 `search`，有费用和事件散列，没有检索词）和当天、每条消息的次数计数；`events.jsonl` 的 `search_call` 只有状态、原因、HTTP 状态、来源个数、费用和耗时。查到的资料和来源名只在这一回合的内存里；她的回答连同末尾的来源行进内存上下文，和别的回答一样 | 预留行 90 天，计数到期清，事件日志按上面的大小和时间轮换。按设计不记检索词和查到的内容，只看过代码和模拟测试，没有扫过真实运行留下的文件 |
 
 **这一版没有 OpenClaw，也不再写会话库。** 按代码，可洛进程不连 `clawhub.ai`，她的回复只在内存上下文里，不落盘。这一点只在离线测试里看过，没有用真实运行或抓包确认过。
 
@@ -880,6 +899,9 @@ QQ 通道        src/clo-plugin/lib/channels/qq
 | 关闭码 4914 或 4915 | 平台关闭了连接，已停止，不重连。**处理完平台那边的事再** `clo ack terminal` 然后 `clo start` |
 | 预算花完或付费暂停时，有人 @ 了却完全没回复 | 失败句每群每个钟点最多 2 条（`failline_rate`），超过后静默，不算故障，也没有告警。下一个钟点又有名额。带危险词的消息例外，有告警 `crisis_refused` |
 | 发送结果不确定（`uncertain`） | 绝不重发。去群里看有没有发出去 |
+| `clo alerts push` 说故障 webhook 没有收下 | 对方没返回 2xx、超时或连不上。下次推送重发，已经发出的种类可能重复。地址不打印，自己核对 `.env` 里的 `CLO_ALERT_WEBHOOK_URL` |
+| `doctor` 提醒 `alert_webhook` | `CLO_ALERT_WEBHOOK_URL` 不是 https 地址或写不对。只是提醒，不挡启动；推送时会拒绝 |
+| 告警 `bot_failed` 或 `bot_down`（服务器版装了故障 webhook 时） | `clo-qq` 服务进入了 failed，或在运行但心跳不更新。看 `systemctl --user status clo-qq` 和 `journalctl --user -u clo-qq` |
 | `stop` 说查不到进程状态 | PowerShell 或 WMI 这次没答上来，进程可能还在跑。没有动它，PID 文件保留。稍后再 `clo stop` |
 | `stop` 说读不到它的命令行 | 它很可能是用更高权限启动的，还在运行。没有动它，PID 文件保留。从启动它的 shell 里运行 |
 | `stop` 说 `clo start` 可能还在运行 | 启动锁被占着，没有动任何进程。等 `start` 结束再 `clo stop` |

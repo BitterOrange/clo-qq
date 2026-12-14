@@ -10,8 +10,13 @@ import { openStore } from '../clo-plugin/lib/core/store.js';
 import { botNoticeCovers, maskId, readConfig, readEffective } from './common.mjs';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
 import { readJournal, upgradeStatusLines } from './upgrade.mjs';
+import { alertLine } from './alerts.mjs';
 
 const HEARTBEAT_FRESH_MS = 90000;
+// clo status lists the newest unread alerts only; --json and clo alerts list have all of them.
+export const STATUS_ALERTS_SHOWN = 20;
+// The alerts the text report lists, oldest first, as before: the newest STATUS_ALERTS_SHOWN.
+export const shownAlerts = (alerts) => alerts.slice(-STATUS_ALERTS_SHOWN);
 
 const clock = (ms) => (ms === null || ms === undefined ? '无' : new Date(ms + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 19));
 
@@ -237,9 +242,8 @@ export function formatStatus(s) {
   const events = Object.entries(d.eventsToday).map(([k, v]) => `${k} ${v}`).join('，');
   lines.push(`今日事件：${events || '无'}`);
   if (d.alerts.length === 0) lines.push('告警：无');
-  for (const a of d.alerts) {
-    const detail = Object.entries(a.detail).map(([k, v]) => `${k}=${v}`).join(' ');
-    lines.push(`告警 #${a.id} ${clock(a.at)} ${a.kind}${detail ? ` ${detail}` : ''}${a.suppressed ? `（另有 ${a.suppressed} 条被合并）` : ''}`);
-  }
+  const shown = shownAlerts(d.alerts);
+  for (const a of shown) lines.push(alertLine(a));
+  if (shown.length < d.alerts.length) lines.push(`另有 ${d.alerts.length - shown.length} 条更早的未读告警（clo alerts list 看全部，clo alerts ack 标记）`);
   return lines.join('\n');
 }

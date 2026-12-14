@@ -1,6 +1,8 @@
 // What starting, running and stopping the QQ account means, whichever runtime drives it: the fatal-close latch,
 // recovery, the status controls clo status reads, the reconnect cap and the stop order. Nothing here imports a host.
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { rotateRuntimeLogs } from '../../core/logRotate.js';
 import { configFileOf, MOVED_OUT_CONTROL, movedOutFileOf, movedOutState } from '../../core/moved.js';
 import { takeRestartSlot } from './restartCap.js';
 import { createDownWatch, runConnection } from './connection.js';
@@ -107,7 +109,21 @@ export function beginRun({ store, getEffective, log, started, key }) {
   log('recovery', { count: recovered.crash_unknown + recovered.restart_dropped, reason: recovered.paid_paused ? 'crash_unsettled' : null });
   const eff = getEffective();
   store.janitor(started, eff.retention, { groupIds: Object.keys(eff.qq?.groups ?? {}) });
+  rotateLogs(eff, log, () => started);
   return recovered;
+}
+
+/**
+ * events.jsonl by size and age, and gateway.log (this process's own stdout and stderr, next to it) by size, with old
+ * generations dropped after retention.logDays. A failure only logs; the next janitor tick tries again.
+ */
+export function rotateLogs(eff, log, now = Date.now) {
+  const eventLog = eff?.paths?.eventLog;
+  if (typeof eventLog !== 'string' || !eventLog) return null;
+  const r = rotateRuntimeLogs({ eventLog, gatewayLog: join(dirname(eventLog), 'gateway.log'), logDays: eff.retention?.logDays, now });
+  if (r.events.rotated || r.output?.rotated) log('log_rotated', { count: Number(r.events.rotated) + Number(Boolean(r.output?.rotated)) });
+  if (r.events.error || r.output?.error) log('log_rotate_error', { reason: r.events.error ?? r.output.error });
+  return r;
 }
 
 // The bot renews its lease in the same beat that writes heartbeat_at, so the two stamps of one beat are this close.
@@ -194,6 +210,7 @@ export function startControls({ store, ledger, getEffective, log, now = Date.now
     try {
       const eff = getEffective();
       if (eff) store.janitor(now(), eff.retention, { groupIds: Object.keys(eff.qq?.groups ?? {}) });
+      if (eff) rotateLogs(eff, log, now);
     } catch {
       log('janitor_error', {});
     }

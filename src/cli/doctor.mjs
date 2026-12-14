@@ -14,6 +14,7 @@ import { isTestMode, launcherOf, lockMatches, OPENCLAW_LEFTOVER_NOTE, openclawLe
 import { duplicateLinesHint, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
 import { layoutOf, NODE_ENGINES, nodeInEngines } from './layout.mjs';
 import { IS_WINDOWS, sameBinary } from './platform.mjs';
+import { ALERT_WEBHOOK_ENV, alertWebhookUrl, webhookUrlProblem } from './alerts.mjs';
 
 const FORBIDDEN = ['@tencent-connect/openclaw-qqbot', '@openclaw/qqbot', '@agent-wechat/agent-wechat', '@tencent-weixin/openclaw-weixin'];
 const FORBIDDEN_DIR = /qqbot|agent-wechat|openclaw-weixin/i;
@@ -282,6 +283,12 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
       if (parseEnvFile(paths.envFile, [provider.keyEnv])[provider.keyEnv]) return { ok: true, detail: provider.keyEnv };
       return `.env 里没有 ${provider.keyEnv}，${provider.name} 接口进入 live 前要填`;
     }, cfg?.mode === 'live' ? 'error' : 'warn');
+    // The optional failure webhook: by name only, the address is never shown.
+    attempt('alert_webhook', () => {
+      const url = alertWebhookUrl(paths);
+      if (!url) return { ok: true, detail: `没有 ${ALERT_WEBHOOK_ENV}，故障 webhook 关闭` };
+      return webhookUrlProblem(url, env) ?? { ok: true, detail: `${ALERT_WEBHOOK_ENV} 已填` };
+    }, 'warn');
     attempt('env_old_names', () => oldLinesHint(paths.envFile) || true, 'warn');
     attempt('env_duplicates', () => duplicateLinesHint(paths.envFile) || true, 'warn');
   }

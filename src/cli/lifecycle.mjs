@@ -1,7 +1,7 @@
 // Starts and stops the project's one bot process. It only ever signals a PID it recorded itself.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,6 +10,7 @@ import { CHILD_KEY, DEFAULT_BASE, KEY_ENV } from '../clo-plugin/lib/core/provide
 import { SEARCH_CHILD_KEY, SEARCH_KEY_ENVS, SEARCH_KEY_TAG, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ensurePrivateDirs, openAppendPrivate } from '../clo-plugin/lib/core/private-fs.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
+import { DEFAULT_LOG_DAYS, LOG_LIMITS, rotateLog } from '../clo-plugin/lib/core/logRotate.js';
 import { releaseLeaseOfPid } from '../clo-plugin/lib/channels/qq/lease.js';
 import { CliError, isLoopback, isTestMode, withStore } from './common.mjs';
 import { isServerLayout, layoutOf } from './layout.mjs';
@@ -34,7 +35,6 @@ const OS_ENV_KEYS = ['SystemRoot', 'SYSTEMROOT', 'windir', 'WINDIR', 'ComSpec', 
 // Exact names, never a prefix: CLO_TEST_API_KEY, the paid probe's key, shares the prefix and must never reach a child.
 const TEST_ENV_KEYS = ['CLO_TEST_ROOT', 'CLO_TEST_CRASH_AT', 'CLO_NET_GUARD_LOG'];
 const DEFAULT_PORT = 18790;
-const LOG_ROTATE_BYTES = 20 * 1024 * 1024;
 const EARLY_EXIT_WATCH_MS = 1500;
 const STOP_WAIT_MS = 15000;
 
@@ -95,7 +95,8 @@ export function parseEnvFile(file, names = READ_ENV_KEYS) {
 
 // Names only. The names this project knows that hold a value on more than one line.
 export function duplicateEnvNames(file) {
-  const known = [...READ_ENV_KEYS, ...Object.keys(RENAMED_ENV_KEYS), ...Object.values(RENAMED_ENV_KEYS)];
+  // CLO_ALERT_WEBHOOK_URL is read only by clo alerts push, never by start, but a second line of it is just as confusing.
+  const known = [...READ_ENV_KEYS, ...Object.keys(RENAMED_ENV_KEYS), ...Object.values(RENAMED_ENV_KEYS), 'CLO_ALERT_WEBHOOK_URL'];
   const seen = filledEnvLines(file).map(([name]) => name).filter((name) => known.includes(name));
   return [...new Set(seen.filter((name, i) => seen.indexOf(name) !== i))];
 }
@@ -209,7 +210,7 @@ export function forbiddenOwnArgs(args) {
 
 // For every child. ANTHROPIC_API_KEY is the name SDKs read on their own, so it is never set for anyone; the bot gets its
 // Anthropic Key as CLO_PROVIDER_API_KEY.
-const FORBIDDEN_CHILD_ENV = /proxy|^OPENCLAW_LOG_LEVEL$|^PERPLEXITY_API_KEY$|^CLO_CHAT_API_KEY$|^CLO_SEARCH_API_KEY$|^CLO_SEARCH_PERPLEXITY_API_KEY$|^CLO_SEARCH_OPENROUTER_KEY$|^CLO_TEST_API_KEY$|^CLO_TEST_PERPLEXITY_API_KEY$|^CLO_ANTHROPIC_API_KEY$|^CLO_TEST_ANTHROPIC_API_KEY$|^ANTHROPIC_API_KEY$|^NODE_OPTIONS$|^NODE_EXTRA_CA_CERTS$/i;
+const FORBIDDEN_CHILD_ENV = /proxy|^OPENCLAW_LOG_LEVEL$|^PERPLEXITY_API_KEY$|^CLO_CHAT_API_KEY$|^CLO_SEARCH_API_KEY$|^CLO_SEARCH_PERPLEXITY_API_KEY$|^CLO_SEARCH_OPENROUTER_KEY$|^CLO_TEST_API_KEY$|^CLO_TEST_PERPLEXITY_API_KEY$|^CLO_ANTHROPIC_API_KEY$|^CLO_TEST_ANTHROPIC_API_KEY$|^ANTHROPIC_API_KEY$|^NODE_OPTIONS$|^NODE_EXTRA_CA_CERTS$|^CLO_ALERT_WEBHOOK_URL$/i;
 
 // Names only. Used by doctor against ownEnvForCheck. The bot may hold one model Key under its kind's child name.
 export function ensureOwnEnvClean(childEnv) {
@@ -275,12 +276,10 @@ function portFree(port) {
   });
 }
 
-function rotateLog(file) {
-  try {
-    if (statSync(file).size > LOG_ROTATE_BYTES) renameSync(file, `${file}.1`);
-  } catch {
-    // No log yet, or a reader holds it.
-  }
+// Before a spawn nothing holds gateway.log, so it is renamed. A reader holding it on Windows only skips this.
+// The running bot copies and truncates it on its own janitor tick (startup.js rotateLogs).
+function rotateGatewayLog(file, logDays) {
+  rotateLog(file, { ...LOG_LIMITS.output, maxAgeDays: logDays ?? DEFAULT_LOG_DAYS });
 }
 
 // Test mode must be wired to mocks, or the SDK and provider would default to the real services.
@@ -407,12 +406,12 @@ export async function startOwn(ctx, cfg, { secrets, lookup = processInfo, foregr
   if (!existsSync(ownEntry(paths, env))) throw new CliError('没有 src/bot/main.mjs，不能启动。');
   const kind = activeKindOf(cfg);
   if (!kind) throw new CliError('config.json 没有指定能用的模型接口，没有启动。');
-  return spawnRecorded(ctx, { runtime: 'own', args, childEnv: ownEnv(paths, env, { secrets, kind, search: searchProviderOf(cfg) }), port: null, lookup, foreground, supervisor });
+  return spawnRecorded(ctx, { runtime: 'own', args, childEnv: ownEnv(paths, env, { secrets, kind, search: searchProviderOf(cfg) }), port: null, lookup, foreground, supervisor, logDays: cfg.retention?.logDays });
 }
 
 // Spawns the runtime with its log as stdout and stderr. Its own process group (detached), so a terminal's Ctrl-C reaches
 // only the console, which forwards one stop. exited settles with { code, signal } when the child is gone.
-function spawnChild(ctx, { args, childEnv }) {
+function spawnChild(ctx, { args, childEnv, logDays }) {
   const { paths, env } = ctx;
   const dirs = [paths.logsDir, dirname(paths.pidFile), paths.gatewayCwd, join(paths.runtime, 'temp'), join(paths.runtime, 'appdata', 'Roaming'), join(paths.runtime, 'appdata', 'Local')];
   if (IS_WINDOWS) {
@@ -423,7 +422,7 @@ function spawnChild(ctx, { args, childEnv }) {
     // 0700, and narrowed if an earlier run left them wider.
     ensurePrivateDirs(paths.runtime, [...dirs, paths.cloDir, paths.home]);
   }
-  rotateLog(paths.gatewayLog);
+  rotateGatewayLog(paths.gatewayLog, logDays);
   const logFd = IS_WINDOWS ? openSync(paths.gatewayLog, 'a') : openAppendPrivate(paths.gatewayLog);
   let child;
   try {
@@ -491,10 +490,10 @@ function recordChild(ctx, { child, runtime, port, lookup, supervisor = null }) {
 
 // clo start: the child is left running on its own. foreground (clo run): the caller waits for it, so it is not unref'd;
 // an exit inside the watch comes back as earlyExit with no record written, and the caller passes its code on.
-async function spawnRecorded(ctx, { runtime, args, childEnv, port, lookup, foreground = false, supervisor = null }) {
+async function spawnRecorded(ctx, { runtime, args, childEnv, port, lookup, foreground = false, supervisor = null, logDays }) {
   const { paths } = ctx;
   const label = RUNTIME_LABEL[runtime];
-  const { child, state, exited } = spawnChild(ctx, { args, childEnv });
+  const { child, state, exited } = spawnChild(ctx, { args, childEnv, logDays });
   await Promise.race([exited, new Promise((r) => { setTimeout(r, EARLY_EXIT_WATCH_MS); })]);
   if (state.spawnError && child.pid === undefined) throw new CliError(`${label} 启动失败：${state.spawnError.code ?? '未知错误'}`);
   if (state.exit && foreground) return { child, pid: child.pid, earlyExit: state.exit, exited };

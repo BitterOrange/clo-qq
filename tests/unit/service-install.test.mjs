@@ -10,7 +10,7 @@ import { after, test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { digestOf, processInfo, startLockFile } from '../../src/cli/lifecycle.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT } from '../../src/cli/run.mjs';
-import { STOP_TIMEOUT_SEC, UNIT_MARKER, UNIT_NAME, unitPath, unitText } from '../../src/cli/service.mjs';
+import { ALERT_SERVICE, ALERT_TIMER, alertServiceText, alertTimerText, STOP_TIMEOUT_SEC, UNIT_MARKER, UNIT_NAME, unitPath, unitText } from '../../src/cli/service.mjs';
 import { CONSUMER_LEASE_KEY } from '../../src/clo-plugin/lib/channels/qq/lease.js';
 import { cleanChildEnv } from '../harness/clean-env.mjs';
 import { clo, dbOf, NODE, ROOT, withDb } from './_cli-helper.mjs';
@@ -433,4 +433,109 @@ test('refused: root, no user bus, the dev layout, a missing launcher, and paths 
   // The canary .env is still there, unread and unchanged.
   assert.equal(statSync(join(s.root, '.env')).mode & 0o777, 0o000);
   assert.ok(!ok.out.includes('CANARY') && !ok.err.includes('CANARY'));
+});
+
+// The optional failure webhook units (clo install --alert-webhook). Offline only: stub systemctl, no real timer.
+test('install --alert-webhook adds the push service, its timer and OnFailure; a plain re-run keeps them; --no-alert-webhook removes them', { skip: LINUX_ONLY }, async () => {
+  const s = setup('alert');
+  writeFileSync(join(s.root, 'linger.txt'), 'yes\n');
+  const plain = await s.cli(['install']);
+  assert.equal(plain.code, 0, plain.err);
+  const svc = join(s.unitDir, ALERT_SERVICE);
+  const timer = join(s.unitDir, ALERT_TIMER);
+  assert.equal(existsSync(svc) || existsSync(timer), false, 'off unless asked for');
+  assert.doesNotMatch(readFileSync(s.unitFile, 'utf8'), /OnFailure/, 'and no OnFailure line');
+  s.clearLogs();
+
+  const on = await s.cli(['install', '--alert-webhook']);
+  assert.equal(on.code, 0, on.err);
+  assert.equal(readFileSync(s.unitFile, 'utf8'), unitText({ root: s.root, node: NODE_REAL, noRestart: NO_RESTART_EXITS, alert: true }));
+  assert.match(readFileSync(s.unitFile, 'utf8'), new RegExp(`^OnFailure=${ALERT_SERVICE.replace('.', '\\.')}$`, 'm'));
+  assert.equal(readFileSync(svc, 'utf8'), alertServiceText({ root: s.root, node: NODE_REAL }));
+  assert.equal(readFileSync(timer, 'utf8'), alertTimerText());
+  assert.match(readFileSync(svc, 'utf8'), /^ExecStart=.+\/bin\/clo alerts push --by systemd$/m);
+  assert.match(readFileSync(svc, 'utf8'), /^Type=oneshot$/m);
+  assert.match(readFileSync(timer, 'utf8'), /^OnUnitActiveSec=5min$/m);
+  for (const t of [readFileSync(svc, 'utf8'), readFileSync(timer, 'utf8')]) {
+    assert.ok(t.startsWith(UNIT_MARKER));
+    assert.doesNotMatch(t, /EnvironmentFile|WEBHOOK|CANARY/, 'no address and no secret in a unit');
+  }
+  assert.deepEqual(s.log('systemctl').filter((l) => l.includes('alert')), [`--user enable ${ALERT_TIMER}`, `--user start ${ALERT_TIMER}`]);
+  assert.match(on.out, /只做了离线测试/);
+
+  // A plain re-run (as clo upgrade and clo install --move do) keeps them.
+  s.clearLogs();
+  const again = await s.cli(['install']);
+  assert.equal(again.code, 0, again.err);
+  assert.ok(existsSync(svc) && existsSync(timer), 'kept');
+  assert.match(readFileSync(s.unitFile, 'utf8'), /OnFailure/, 'kept in the bot unit too');
+
+  const off = await s.cli(['install', '--no-alert-webhook']);
+  assert.equal(off.code, 0, off.err);
+  assert.equal(existsSync(svc) || existsSync(timer), false, 'removed');
+  assert.doesNotMatch(readFileSync(s.unitFile, 'utf8'), /OnFailure/);
+  assert.ok(s.log('systemctl').includes(`--user disable ${ALERT_TIMER}`));
+  assert.equal((await s.cli(['install', '--alert-webhook', '--no-alert-webhook'])).code, 1, 'not both');
+
+  // A file clo install did not write is never touched.
+  writeFileSync(timer, '[Timer]\n');
+  const foreign = await s.cli(['install', '--alert-webhook']);
+  assert.notEqual(foreign.code, 0);
+  assert.match(foreign.err, /不是 clo install 写的/);
+  assert.equal(readFileSync(timer, 'utf8'), '[Timer]\n');
+  assert.deepEqual(s.log('sudo'), []);
+});
+
+test('uninstall removes the failure webhook units with the service', { skip: LINUX_ONLY }, async () => {
+  const s = setup('alert-un');
+  writeFileSync(join(s.root, 'linger.txt'), 'yes\n');
+  assert.equal((await s.cli(['install', '--alert-webhook'])).code, 0);
+  assert.ok(existsSync(join(s.unitDir, ALERT_TIMER)), 'positive control: installed');
+  s.clearLogs();
+  const r = await s.cli(['uninstall']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(existsSync(join(s.unitDir, ALERT_SERVICE)) || existsSync(join(s.unitDir, ALERT_TIMER)) || existsSync(s.unitFile), false);
+  assert.ok(s.log('systemctl').includes(`--user stop ${ALERT_TIMER}`));
+  assert.ok(s.log('systemctl').includes(`--user disable ${ALERT_TIMER}`));
+});
+
+test('a push in the server layout adds bot_failed once per failed spell, and bot_down after two runs on the same stale heartbeat', { skip: LINUX_ONLY }, async () => {
+  const s = setup('alert-watch');
+  writeFileSync(join(s.root, 'linger.txt'), 'yes\n');
+  assert.equal((await s.cli(['install', '--alert-webhook'])).code, 0);
+  // No address in .env: the watch still runs, nothing is sent.
+  rmSync(join(s.root, '.env'), { force: true });
+  writeFileSync(join(s.root, '.env'), 'CLO_QQ_APP_ID=x\n', { mode: 0o600 });
+  const kinds = () => withDb(s.root, (st) => st.listAlerts({ unackedOnly: true }).map((a) => a.kind));
+  const push = async () => {
+    const r = await s.cli(['alerts', 'push', '--from', 'systemd']);
+    assert.equal(r.code, 0, r.err);
+  };
+  s.state('active');
+  withDb(s.root, (st) => st.setControl('heartbeat_at', Date.now(), 'test'));
+  await push();
+  assert.deepEqual(kinds(), [], 'fresh heartbeat: nothing');
+  s.state('failed');
+  await push();
+  await push();
+  assert.deepEqual(kinds(), ['bot_failed'], 'once per spell');
+  s.state('inactive');
+  await push();
+  s.state('failed');
+  await push();
+  assert.deepEqual(kinds(), ['bot_failed', 'bot_failed'], 'a new spell after it left failed');
+
+  s.state('active');
+  withDb(s.root, (st) => st.setControl('heartbeat_at', Date.now() - 10 * 60000, 'test'));
+  await push();
+  assert.deepEqual(kinds().filter((k) => k === 'bot_down'), [], 'one stale run is not enough (a bot that just started)');
+  await push();
+  await push();
+  assert.deepEqual(kinds().filter((k) => k === 'bot_down'), ['bot_down'], 'two runs on the same stale value: one alert');
+  withDb(s.root, (st) => st.setControl('heartbeat_at', Date.now(), 'test'));
+  await push();
+  withDb(s.root, (st) => st.setControl('heartbeat_at', Date.now() - 10 * 60000, 'test'));
+  await push();
+  await push();
+  assert.deepEqual(kinds().filter((k) => k === 'bot_down'), ['bot_down', 'bot_down'], 'a new spell after a fresh beat');
 });

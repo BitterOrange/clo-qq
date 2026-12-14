@@ -419,7 +419,9 @@ test('fixed gaps have left the open lists, and what still awaits a decision stay
   assertGone(DEPLOYMENT, ['危险窗口的名额按群算', '`/stop` 的记录只在内存里', '解除一次暂停，余额探测的 24 小时就重新算', '假的 `crisis_queue_full`。读代码得出'], 'DEPLOYMENT');
   const open = DEPLOYMENT.slice(DEPLOYMENT.indexOf('## 还没解决，要部署者决定'), DEPLOYMENT.indexOf('## 已知的小缺口'));
   for (const item of ['判定失败', '`crisis_route` 不管熔断', '`residual` 没有 owner 放行办法', '余额探测的 24 小时', '要不要插队', '预留和预算还没有按']) assert.ok(open.includes(item), item);
-  assert.match(DEPLOYMENT, /\*\*事件日志不轮转：\*\*/);
+  // Fixed (2026-12-14): the logs rotate now, and the old gap line is gone.
+  assert.match(DEPLOYMENT, /\*\*日志轮换：\*\*/);
+  assertGone(DEPLOYMENT, ['**事件日志不轮转：**'], 'DEPLOYMENT');
   assert.match(DEPLOYMENT, /\*\*优雅停机：\*\* 没有/);
 });
 

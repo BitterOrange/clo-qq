@@ -128,6 +128,7 @@ QQ 开放平台 ⇄ WebSocket（官方 SDK，只订阅意图 1 << 25）
 | `CLO_TEST_ANTHROPIC_API_KEY` | Anthropic 的探测 Key，只给 `q5-anthropic.ps1` 用。放在另一个专用的探测工作区里，月度上限或预付费额度不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给任何进程 |
 | `CLO_SEARCH_PERPLEXITY_API_KEY` | Perplexity 的搜索 Key，只在搜索接口是 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口可以 live（用户定的，2026-12-05），机器人在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；探测工具跑过一次（2026-12-03，一次样本）。不能和别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，硬上限是用户声明的、关闭了自动充值的预付余额（`clo ack search-cap`）。启动时只在这个搜索接口打开时交给可洛进程，名字换成 `CLO_SEARCH_KEY`；那时 `CLO_SEARCH_API_KEY` 不给，反过来也一样。别的进程拿不到它 |
 | `CLO_TEST_PERPLEXITY_API_KEY` | Perplexity 的探测 Key，只给 `perplexity-probe` 用，探测跑过一次（2026-12-03，一次样本，见 `DECISIONS.md`）。同一个 Perplexity 项目下的 Key 共用一份预付余额，单独的 Key 隔不开花费。机器人不用它，`clo start` 也不把它交给任何进程 |
+| `CLO_ALERT_WEBHOOK_URL` | 可选的故障 webhook 地址（https），默认不填，不填就不推送。用户 2026-12-11 同意加这个外发通道，2026-12-14 定了放 `.env`（`DECISIONS.md` 的“用户定的（2026-12-14，告知、D3、安装向导和运维）”）。只有 `clo alerts push` 读它，只发告警种类和时间，不发 ID、正文、Key 和服务方文字。地址里常带令牌，按密钥对待：不打印、不记日志，可洛进程拿不到它。只离线测过（本机的模拟接收端），没有发到任何真实地址 |
 
 **模型接口只有两种：OpenRouter 和 Anthropic。** 默认是 OpenRouter，可以用 `clo provider use` 换成直连 Anthropic，这条路先在离线测试里验证过，可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过；付费探测跑通过一次（2026-12-03，一次样本，见 `DECISIONS.md`）；它的第 2 套计划（`--plan 2`，正式大小的系统提示词和一次搜索判定）也跑通过一次（2026-12-04，一次样本，探测工具直接发请求），探测工具没有量过带搜索资料的回合，2026-12-09 测试群里的那一次有一个带搜索资料的回合。其他 OpenAI 兼容接口未来可能加，现在不能用，文档也不要写成能用。它们没有账户侧限额，也没有 Key 读数可以对账，只剩本地估算管钱，所以这算一项独立功能。Anthropic 同样读不到 Key，它能用，是因为部署者声明了一个服务方执行的工作区月度上限（第 8.2 节），这条规则是用户同意的（`DECISIONS.md` 的“用户定的（2026-11-07，Provider）”）。
 
@@ -371,7 +372,7 @@ Key 限额低于本地预算不算错误，只是每天实际花费先碰到它�
 
 - 普通断线按退避重连，每天重建连接最多 100 次。收到平台警告、身份不符、平台关闭连接、重复异常时停止发送并保留诊断，不反复重新登录或无限重连。
 - **断线和停机期间的消息按丢失处理。** 两次样本都没有补发，官方事件页的说法与此不符，平台没有确认。没有读取历史的公开接口，不去试探未公开的接口。重启后不补答。
-- 关机、睡眠、断网时机器人不可用。不要未经同意修改系统电源策略；README 写明在线条件。可洛进程死掉时 QQ 上收不到告警，这一版没有看门狗（服务器版的 systemd 单元写了 `Restart=on-failure`，只离线测过，见 `docs/server-layout.md`）。
+- 关机、睡眠、断网时机器人不可用。不要未经同意修改系统电源策略；README 写明在线条件。可洛进程死掉时 QQ 上收不到告警，这一版没有看门狗（服务器版的 systemd 单元写了 `Restart=on-failure`，只离线测过，见 `docs/server-layout.md`）。服务器版可选故障 webhook（`clo install --alert-webhook`，地址在 `.env` 的 `CLO_ALERT_WEBHOOK_URL`，只发告警种类和时间，默认关，只离线测过，没有发到真实地址）。
 
 ### 8.4 内容策略
 

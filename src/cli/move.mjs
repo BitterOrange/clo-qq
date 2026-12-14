@@ -317,7 +317,13 @@ function leftBehind(paths) {
   const items = [];
   if (existsSync(paths.db)) items.push('.runtime/clo/clo.db（账本、去重、盐；ID 采集表里可能有原始 ID）');
   if (existsSync(`${paths.db}.v1.bak`)) items.push('.runtime/clo/clo.db.v1.bak（升级前的数据库副本）');
-  const logs = ['events.jsonl', 'gateway.log', 'gateway.log.1'].filter((f) => existsSync(join(paths.logsDir, f)));
+  // The two logs and their rotated generations (logRotate.js): events.jsonl.1, gateway.log.1 and so on.
+  let logs = [];
+  try {
+    logs = readdirSync(paths.logsDir).filter((f) => /^(events\.jsonl|gateway\.log)(\.[1-9]\d{0,3})?$/.test(f)).sort();
+  } catch {
+    // No logs folder.
+  }
   if (logs.length) items.push(`.runtime/logs/（${logs.join('、')}）`);
   const q0 = ['q0-salt', 'q0b-dm-target'].filter((f) => existsSync(join(paths.runtime, f)));
   if (q0.length) items.push(`.runtime/${q0.join('、.runtime/')}（Q0 探测留下的；q0b-dm-target 是一个私聊目标）`);

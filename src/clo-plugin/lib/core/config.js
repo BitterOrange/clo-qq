@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { POLICY_CATEGORIES, POLICY_V1_SHA256 } from './contentPolicy.js';
 import { DECISION_INPUT_TOKENS, usdToMicros } from './ledger.js';
 import { searchLockUsable } from './models.js';
+import { DEFAULT_LOG_DAYS } from './logRotate.js';
 import {
   ANTHROPIC_EFFORTS, hardCapAckProblems, KEY_ENV, MODEL_ID_RULES, PROVIDER_ENTRY_FIELDS, PROVIDER_KINDS, PROVIDER_NAME_RE,
   providerOfConfig, providerOfEffective, providerRulesRecorded,
@@ -219,6 +220,8 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   if (!isPosInt(rt?.contextMaxItems) || rt.contextMaxItems > 40) err('retention.contextMaxItems', 'must be 1 to 40');
   if (!isPos(rt?.contextMaxAgeHours) || rt.contextMaxAgeHours > 24) err('retention.contextMaxAgeHours', 'must be above 0 and at most 24');
   if (!isPosInt(rt?.contextMaxTokens)) err('retention.contextMaxTokens', 'must be a positive integer');
+  // Optional: how long rotated log generations are kept (logRotate.js). Absent means DEFAULT_LOG_DAYS.
+  if (rt?.logDays !== undefined && (!isPos(rt.logDays) || rt.logDays > 365)) err('retention.logDays', 'must be above 0 and at most 365');
 
   const qq = cfg.qq;
   if (!isObj(qq)) {
@@ -543,6 +546,7 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       contextMaxItems: rt.contextMaxItems,
       contextMaxAgeHours: rt.contextMaxAgeHours,
       contextMaxTokens: rt.contextMaxTokens,
+      logDays: rt.logDays ?? DEFAULT_LOG_DAYS,
       ...DECISION_RETENTION_DEFAULTS,
     },
     contentPolicy: {

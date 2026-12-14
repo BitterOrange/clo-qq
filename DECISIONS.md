@@ -756,7 +756,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 5. 2026-12-14，开发代理问：`clo mode live` 要求每个群都已告知，可 dry-run 从不发送，可洛在 dry-run 下发不了第一条告知，怎么办？用户选的（原样）：“未告知的群只回 /clo notice”。当时的说明：live 检查不再因为群没告知而拒绝；live 下还没告知的群只回 owner 命令和 `/clo notice`，别的一律不回；告知确认发出后记为已告知，照常回复。dry-run 照旧从不发送。告知能发出之前，身份、D3、预算和别的 live 检查都已经通过，所以不会从错的机器人账号发出去。
 6. 2026-12-14，开发代理问：给新成员的那一行，是记一份“谁收到过”的名单（`clo.db` 里只存加盐哈希，不存原始 ID、昵称和正文；清除“已告知”时一起清掉；群离开名单时删掉这个群的行），还是什么都不记、每人每天加一次？用户原话：“按你的建议，用加盐哈希的名单。故障 webhook 的地址放.env没问题，不过暂时我还没有相关告警webhook服务器”。webhook 地址放 `.env` 的 `CLO_ALERT_WEBHOOK_URL`（按密钥处理，这类地址常带 token）；只发告警种类和时间（没有 ID、正文和服务方文字）；没有这个键就是关。owner 现在没有 webhook 服务器：测试只用本机的 mock 接收方，不往任何真实地址发。
 
-**这一步做了的（D3 在终端里问、安装向导 `clo setup`）。** 只做了离线测试（单元测试，终端、编辑器、systemd 都是替身），没有在真实终端、真实 QQ 或真实服务器上跑过。`/clo notice`、未告知的群和新成员那一行在第二步做了（下面）；日志轮转、故障 webhook、告警确认还没有做。
+**这一步做了的（D3 在终端里问、安装向导 `clo setup`）。** 只做了离线测试（单元测试，终端、编辑器、systemd 都是替身），没有在真实终端、真实 QQ 或真实服务器上跑过。`/clo notice`、未告知的群和新成员那一行在第二步做了，日志轮转、故障 webhook、告警确认在第三步做了（都在下面）。
 
 - **D3：** `clo mode live`、`clo upgrade`（包括 `--continue` 和 `--rollback`，都在新目录收尾时问）和 `clo setup` 在 D3 没有记录、又有终端时，显示 §4.2 要点，请 owner 输入决定，回显一遍，输入 `y` 才记进 `config.json` 的 `acks.d3`；和 `clo ack d3` 用同一段代码写。没有终端时什么都不问，和以前一样：`clo mode live` 拒绝并列出 `d3`，提示里多一句“或在终端里运行 clo mode live，按提示填写”。`clo run` 和 systemd 从不问。
 - **`clo setup`：** 在终端里按顺序做第一次设置，每一步先看现在的状态，做过的跳过，可以中途停下再运行：`.env` 不存在时从 `.env.example` 复制（权限 600），问要不要用编辑器打开；`config.json` 不存在时从模板复制，AppID 空着时问 AppID；`clo apply` 加 `doctor --config-only`；问过 `y` 才以 dry-run 启动（服务器版是 `clo install --start`，开发目录是 `clo start`），等 READY 最多 2 分钟，显示遮住的 AppID 和 READY 用户名；开 15 分钟 ID 采集，owner 在群里 @ 一次，从遮住的列表里按序号选群和 owner，起个群名，写法和 `group add`、`owner add` 是同一段代码，结束时清空采集；D3；最后列出 owner 自己还要做的事，停在 dry-run。
@@ -804,6 +804,31 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 没告知的群里 @ 她 | 记告警 `notice_pending_addressed`，受每小时 6 条的上限 | **已知缺口：** 没告知的群里有人处在危险中 @ 她，她不回。这是用户选的做法带来的 |
 | live 下手加的群 | `clo apply` 不再因为新群没告知而拒绝（没有 owner 仍拒绝）；`clo group add` 和 `--search on` 在 live 下照旧拒绝 | 新群在 live 下只回 owner 命令和 `/clo notice` |
 | 告知文字 | 按设计写：是 AI、不是真人、回复由 AI 生成、用的模型名（不说备案）、按接口和搜索写清发给谁、包括别人的消息、没有长期记忆、不能按人删、没有未成年人模式、找部署者、大部分只在测试中验证过、危险时找急救或报警（不写号码） | “不是法律意见”写在给 owner 看的地方，不写进给群友的告知 |
+
+**第三步做了的（日志和告警的保留、故障 webhook、告警确认；用户原话见上面第 4、6 句）。** 只做了离线测试（单元测试、模拟的 systemctl、本机 127.0.0.1 上的模拟接收端），**没有发到任何真实地址**，用户现在也还没有接收端；没有在跑几个月的服务器上看过。
+
+- **查了保留够不够（第 3 项）：** `clo.db` 本来有界（事件和发送 14 天、预算 90 天、计数到期清），只有没标记的告警一直留着。`events.jsonl` 从不轮转，可洛进程和控制台都往里写；`gateway.log` 只在启动时超过 20 MB 换一次、只留一份。所以不够，加了：可洛进程启动时和每小时一次，`events.jsonl` 超过 10 MB 或第一条早于 `retention.logDays`（新的可选项，默认 30 天）换成 `.1`，最多 5 份；`gateway.log` 超过 20 MB 换成 `.1`，最多 3 份（运行中复制后清空，启动前改名）；最后写入早于 `logDays` 的旧份删掉。没标记的告警 90 天（`retention.reservationDays`）后删。可洛进程不运行时不轮换。
+- **故障 webhook（第 4 项；地址按 2026-12-14 那句放 `.env`）：** `.env` 的 `CLO_ALERT_WEBHOOK_URL`，按密钥对待：只有 `clo alerts push` 读它，不打印、不记日志、不上命令行，可洛进程拿不到（不在交给它的名单里，`ensureOwnEnvClean` 也会挑出它）。没填就什么都不发。推送按种类各发一次 POST，正文只有 `{"kind","at"}`。开发目录只在 owner 运行 `clo alerts push` 时推送；服务器版 `clo install --alert-webhook` 另装每 5 分钟的定时器和 `OnFailure`。这是一个新的外发通道，按用户 2026-12-11 第 4 项算同意的。
+- **告警确认（第 5 项）：** `clo status` 本来就只列没标记的，`--ack` 只标记列出的。补了 `clo alerts list [--all]`、`clo alerts ack <编号>… | --kind <种类> | --all`；`clo status` 的文字最多列最新 20 条，`--ack` 也只标记这 20 条，`--json` 列全部。
+- **第 7 项**（新成员第一次 @ 时加一行）在第二步做了。第 6、8 项照旧待补。
+
+## 开发时定的，用户还没有确认（2026-12-14，日志轮转、故障 webhook、告警确认）
+
+| 事项 | 做法 | 说明 |
+|---|---|---|
+| 谁来推送 | 控制台命令 `clo alerts push`，不是可洛进程 | 可洛进程不拿地址，也不多一条外发路径；可洛进程死了也能报告 |
+| 正文 | 只有 `kind` 和最近一次的时间（ISO）；没有详情、事件或群的散列、正文、服务方文字；回应正文不读 | 测试扫了接收端收到的每个请求、控制台输出和 `events.jsonl`，地址和详情都没有出现（同一次运行里正向对照：详情在 `clo.db` 里） |
+| 地址要求 | 只认 https，不能带用户名密码；测试模式另外接受本机回环的 http（模拟接收端） | 写错时 doctor 的 `alert_webhook` 只提醒，不挡启动；推送拒绝，只说名字不说地址 |
+| 推到哪里 | `clo.db` 的 control 行 `alert_push_mark`，对方返回 2xx 才前移；失败（非 2xx、超时 10 秒、连不上）下次重发 | 一次里有几种已经发出、后面一种失败时，下次这几种会重复一次。推送不标记已读 |
+| 上限 | 一次最多 10 种，再多只发一条 `alerts_truncated`；不跟随重定向 | |
+| 服务器版的单元 | `clo-qq-alert.service`（oneshot）和 `clo-qq-alert.timer`（开机 5 分钟后、之后每 5 分钟），`clo-qq.service` 加 `OnFailure=clo-qq-alert.service`。只在 `--alert-webhook` 时装，`--no-alert-webhook` 删，两个都不写时照原样留着并按这个目录重写，所以 `clo upgrade`、`clo install --move` 带过去；`clo uninstall` 一起删 | OnFailure 按 systemd 文档只在服务进入 failed 时触发（拒绝启动的退出码、到了重启次数上限），普通崩溃重启不触发；没有在真实的 systemd 252 上跑过 |
+| 服务的检查 | 服务器版每次推送时看服务：failed 加一条 `bot_failed`；在运行但心跳连续两次停在同一个过期值（超过 90 秒）加一条 `bot_down`；每次故障各一条，恢复后清掉 | 只看一次会把刚启动、还没心跳的进程误报 |
+| 开发目录 | 不自动推送，不建计划任务（Windows 上那算系统变更） | 可洛进程死掉时没人报告 |
+| 迁出的目录 | 不推送 | 它的 `clo.db` 已经交给新目录 |
+| 轮转的大小和份数 | `events.jsonl` 10 MB × 5，`gateway.log` 20 MB × 3，`logDays` 默认 30（可选，1 到 365） | 最早的事件记录最多留约 60 天（30 天换一份，那一份再留 30 天） |
+| `gateway.log` 怎么轮转（和计划不同） | 计划写的是 `clo run` 每小时复制后清空，只在服务器版。实际由可洛进程自己在每小时的清理里做：它就是写这个文件的进程，同步的复制和清空中间不会漏它自己的行；开发目录的 `clo start` 也一样有。启动前照旧改名 | Windows 上文件被别的程序占着时这一次跳过，下个钟点再试 |
+| 没标记的告警 | 90 天（`retention.reservationDays`）后删 | 以前一直留着 |
+| `clo status` 的文字 | 最多列最新 20 条，`--ack` 只标记列出的 | `--json` 和 `clo alerts list` 列全部 |
 
 ## 待定（决策点 D）
 

@@ -22,7 +22,8 @@ import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectSt
 import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
 import { foreignUnitRefusal, installService, ownUnitRefusal, startHint, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
-import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind } from './status.mjs';
+import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind, shownAlerts } from './status.mjs';
+import { cmdAlerts } from './alerts.mjs';
 import { IS_WINDOWS, isEntryPath } from './platform.mjs';
 import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
 import { INSTALL_REFUSED, LIVE_REFUSED, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
@@ -37,7 +38,9 @@ const USAGE = `用法：clo <命令>
   mode show|dry-run|live             查看或切换模式；live 会先检查全部前置条件
   pause [--group <群>|--all]         暂停（不写参数等于 --all）
   resume [--group <群>|--all|--interject]
-  status [--json] [--ack]            --ack 把当前告警标记为已读
+  status [--json] [--ack]            --ack 把列出的告警标记为已读（文字只列最新 20 条）
+  alerts list [--all] [--json] | ack <编号>... | ack --kind <种类> | ack --all
+         push                        把新告警的种类和时间发到故障 webhook（.env 里的 CLO_ALERT_WEBHOOK_URL，没有就不发）
   group list | add <群> --id <群ID> | remove <群>
         set <群> [--interject on|off] [--name-mention on|off] [--display-names on|off] [--search on|off] [--member-line on|off]
         notice-done <群>                    你本人告知后记为已告知（也可以在群里 @可洛 发 /clo notice）
@@ -61,7 +64,8 @@ const USAGE = `用法：clo <命令>
   start
   stop
   run [--supervised-by clo-qq.service]   服务器版：在前台运行可洛进程（systemd 用户服务用它）
-  install [--start] [--move]         服务器版：安装 systemd 用户服务 clo-qq（不读 .env）
+  install [--start] [--move] [--alert-webhook|--no-alert-webhook]
+                                     服务器版：安装 systemd 用户服务 clo-qq（不读 .env）；--alert-webhook 另装每 5 分钟一次的告警推送
   uninstall                          服务器版：用 systemctl --user 停止并删除 clo-qq 服务
   move export --out <目录>            把这里的状态导出成迁移包，并锁住这个目录（不带 .env）
        import <包目录> [--again-from <目录>] [--stale-ok]   服务器版：把迁移包导入刚解包的发布目录
@@ -74,7 +78,7 @@ const USAGE = `用法：clo <命令>
           --rollback                 换回上一个版本的目录（把现在的状态带回去）
           --continue | --abort | --status   升级停在半路时：接着做、撤销、看现在在哪一步`;
 
-const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback']);
+const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback', '--alert-webhook', '--no-alert-webhook']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -554,10 +558,12 @@ function cmdStatus(ctx, { flags }) {
   const report = collectStatus(ctx);
   if (flags['--json']) ctx.out(JSON.stringify(report, null, 2));
   else ctx.out(formatStatus(report));
-  if (flags['--ack'] && report.db?.alerts?.length) {
-    withStore(ctx, (store) => store.ackAlerts(report.db.alerts.map((a) => a.id)));
+  // Exactly what was shown: all of them under --json, the newest STATUS_ALERTS_SHOWN as text.
+  const shown = flags['--json'] ? (report.db?.alerts ?? []) : shownAlerts(report.db?.alerts ?? []);
+  if (flags['--ack'] && shown.length) {
+    withStore(ctx, (store) => store.ackAlerts(shown.map((a) => a.id)));
     // Standard output stays one JSON document under --json.
-    (flags['--json'] ? ctx.err : ctx.out)(`已把 ${report.db.alerts.length} 条告警标记为已读。`);
+    (flags['--json'] ? ctx.err : ctx.out)(`已把 ${shown.length} 条告警标记为已读。`);
   }
   return 0;
 }
@@ -1807,6 +1813,7 @@ const COMMANDS = {
   pause: cmdPause,
   resume: cmdResume,
   status: cmdStatus,
+  alerts: (ctx, args) => cmdAlerts(ctx, args, ctx.hooks ?? {}),
   group: cmdGroup,
   owner: cmdOwner,
   targets: cmdTargets,
