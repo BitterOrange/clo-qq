@@ -159,6 +159,7 @@ test('apply writes effective.json and the system prompt, and no host file; a con
   const back = await s.run(['apply']);
   assert.equal(back.code, 1);
   assert.match(back.err, /配置无效：\n\s+runtime: /);
+  assert.match(back.err, /没有 OpenClaw 运行时。把 config\.json 里的 "runtime": "openclaw" 改成 "own"（或者删掉这一行），再运行 clo apply/);
   assert.equal(readFileSync(join(s.root, '.runtime', 'clo', 'effective.json'), 'utf8'), before, 'effective.json is untouched');
   const started = await s.run(['start']);
   assert.equal(started.code, 1, 'and nothing starts on it');

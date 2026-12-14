@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 import {
-  assertBundleDb, BUNDLE_FILES, bundlePrivacyLines, importConfig, MANIFEST_FILE, manifestOf, mergeModels, MODEL_LOCK_KEYS, rewriteBundleConfig,
+  assertBundleDb, BUNDLE_FILES, BUNDLE_FORMAT, bundlePrivacyLines, importConfig, MANIFEST_FILE, manifestOf, mergeModels, MODEL_LOCK_KEYS, rewriteBundleConfig,
   sanitizeSnapshot, SUMS_FILE, TRANSIENT_CONTROL_KEYS, verifyBundle,
 } from '../../src/cli/move.mjs';
 import { EXIT, runBot } from '../../src/bot/main.mjs';
@@ -166,6 +166,13 @@ test('config: the bundle is dry-run on own; import clears notices, D3 and identi
   };
   assert.deepEqual(strip(imported), strip(bundle));
   assert.equal(bundle.qq.groups.G1.noticeGiven, true, 'the bundle itself is the user\'s config');
+  // The template names no runtime (own): the bundle still writes runtime own and dry-run, in the same bundle format.
+  const tpl = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
+  assert.equal(Object.hasOwn(tpl, 'runtime'), false, 'control: no runtime field in the input');
+  const plain = rewriteBundleConfig({ ...tpl, mode: 'live' });
+  assert.equal(plain.runtime, 'own');
+  assert.equal(plain.mode, 'dry-run');
+  assert.equal(BUNDLE_FORMAT, 1, 'the bundle format is unchanged');
 });
 
 test('mergeModels: only the install\'s lock keys come from the bundle; price books and the rest stay the release\'s', () => {

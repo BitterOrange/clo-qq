@@ -109,7 +109,7 @@ describe('one bot, the prompt changed under it', () => {
     await control();
   });
 
-  test('privacy.replaceSystemPrompt off changes nothing: there is no host prompt to fall back to', async () => {
+  test('an older effective file with privacy.replaceSystemPrompt off changes nothing: there is no host prompt to fall back to', async () => {
     s.updateEffective({ privacy: { replaceSystemPrompt: false } });
     s.writeSystemPrompt(without(intact, START));
     const calls = s.model.agentRequests().length;

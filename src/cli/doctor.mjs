@@ -3,14 +3,14 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { providerOfConfig, runtimeOf } from '../clo-plugin/lib/core/config.js';
+import { ignoredKeysIn, providerOfConfig, runtimeOf } from '../clo-plugin/lib/core/config.js';
 import { checkSentinels, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.js';
 import { movedOutAtRoot, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { extractPolicySection } from '../clo-plugin/lib/core/render.js';
 import { CHILD_KEY, MODEL_ID_RULES } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
-import { isTestMode, launcherOf, lockMatches, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
+import { isTestMode, launcherOf, lockMatches, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
 import { layoutOf, NODE_ENGINES, nodeInEngines } from './layout.mjs';
 import { IS_WINDOWS, sameBinary } from './platform.mjs';
@@ -226,6 +226,18 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
   const proxyNotes = [];
   if (inParent.length) proxyNotes.push(`当前 shell 设了代理变量（${inParent.join('、')}），可洛进程的环境不会继承，但本机其他工具可能走代理`);
   if (ctx.envProxy) proxyNotes.push(`这个控制台进程启动时带了 ${ctx.envProxy}，它的联网请求会被拒绝，用 ${launcherOf(server)} 运行`);
+  // Keys an older config.json may still carry: accepted, and they do nothing here (DECISIONS.md R3). One line for all.
+  attempt('config_old_keys', () => {
+    const keys = cfg ? ignoredKeysIn(cfg) : [];
+    if (!keys.length) return true;
+    const port = keys.includes('gatewayPort') ? '；gatewayPort 只剩一个用处：clo start 看这个端口上有没有旧的 Gateway 在听，确认没有旧的 Gateway 在跑之后再删' : '';
+    return `config.json 里的 ${keys.join('、')} 已经不配置可洛的任何行为，可以删掉${port}`;
+  }, 'warn');
+  // What the OpenClaw runtime of an older build left under .runtime (R4). A reminder, never a failure; nothing deletes it.
+  attempt('openclaw_leftovers', () => {
+    const items = openclawLeftovers(paths);
+    return items.length ? `${items.join('、')}：${OPENCLAW_LEFTOVER_NOTE}` : true;
+  }, 'warn');
   const proxyOk = proxyNotes.length === 0;
   add('parent_proxy', proxyOk, proxyNotes.join('；'), 'warn');
   add('cloud_folder', !CLOUD_DIR.test(paths.repoRoot), CLOUD_DIR.test(paths.repoRoot) ? '项目在云同步目录里，SQLite 和 .env 可能被同步或损坏，建议移走' : '', 'warn');

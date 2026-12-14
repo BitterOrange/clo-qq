@@ -19,7 +19,7 @@ import {
 import { ensurePrivateDirs, mkdirPrivate, PRIVATE_MODES, tryNarrowMode, writeFilePrivate } from '../clo-plugin/lib/core/private-fs.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { openStore, SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
-import { assertValid, CliError, readConfig, readEffective, readVersionsLock, withStore, writeConfig } from './common.mjs';
+import { assertValid, CliError, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, readConfig, readEffective, readVersionsLock, withStore, writeConfig } from './common.mjs';
 import { CLOUD_DIR } from './doctor.mjs';
 import { isServerLayout, SERVER_MARKER } from './layout.mjs';
 import { inspectGateway, withStartLock } from './lifecycle.mjs';
@@ -319,8 +319,8 @@ function leftBehind(paths) {
   const q0 = ['q0-salt', 'q0b-dm-target'].filter((f) => existsSync(join(paths.runtime, f)));
   if (q0.length) items.push(`.runtime/${q0.join('、.runtime/')}（Q0 探测留下的；q0b-dm-target 是一个私聊目标）`);
   if (existsSync(paths.envFile)) items.push('.env（里面的 Key 还能用）');
-  const host = ['state', 'workspace'].filter((d) => existsSync(join(paths.runtime, d)));
-  if (host.length) items.push(`OpenClaw 状态 .runtime/${host.join('/、.runtime/')}/（会话库里有被派发回合的正文）`);
+  const host = openclawLeftovers(paths);
+  if (host.length) items.push(`OpenClaw 状态 ${host.join('、')}（${OPENCLAW_LEFTOVER_NOTE}）`);
   return items;
 }
 

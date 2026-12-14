@@ -1,5 +1,5 @@
 // Shared console helpers: context, config and lock files, and `apply`.
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { activeKindOf, buildEffective, ConfigError, createEffectiveReader, liveConfigProblems, loadBusinessConfig, lockFitProblems, providerOfConfig, providerOfEffective, resolvePaths, runtimeOf, validateBusinessConfig } from '../clo-plugin/lib/core/config.js';
 import { ACTIVE_PROVIDER_CONTROL, providerRecord } from '../clo-plugin/lib/core/providers/registry.js';
@@ -367,6 +367,33 @@ export function forceEffectiveDryRun(ctx) {
   }
   return true;
 }
+
+// What a build that still ran the OpenClaw Gateway left under .runtime, named only where it exists (DECISIONS.md,
+// 用户定的（2026-12-12，现在删除 OpenClaw）, R4). Nothing in this build deletes any of it: the host had no cleanup
+// interface, and its session store is an upstream database. .runtime/home/ is also the bot's HOME, which the bot
+// leaves empty, so it is named only when something is in it. gateway.token stays in secretFiles for its mode.
+export function openclawLeftovers(paths) {
+  const items = [];
+  const has = (...p) => existsSync(join(paths.runtime, ...p));
+  if (has('state')) items.push('.runtime/state/');
+  try {
+    if (readdirSync(paths.home).length) items.push('.runtime/home/');
+  } catch {
+    // No folder, nothing left in it.
+  }
+  for (const d of ['workspace', 'pkg']) if (has(d)) items.push(`.runtime/${d}/`);
+  if (has('logs', 'host')) items.push('.runtime/logs/host/');
+  if (existsSync(join(paths.cloDir, 'gateway.token'))) items.push('.runtime/clo/gateway.token');
+  try {
+    if (readdirSync(join(paths.runtime, 'temp')).some((n) => n.startsWith('oc-br-'))) items.push('.runtime/temp/oc-br-*');
+  } catch {
+    // No temp folder.
+  }
+  return items;
+}
+
+// The words doctor and clo move export use for those items.
+export const OPENCLAW_LEFTOVER_NOTE = '以前的 OpenClaw 运行时留下的，.runtime/state/ 里的会话库可能有被派发回合的正文和思考文字；程序不会删，确认没有 Gateway 在跑之后可以自己删';
 
 // Off Windows only. Files that hold a secret or the ledger's raw IDs: doctor fails while group or others can reach
 // them. .env is the user's; the rest are the project's, and apply narrows them.

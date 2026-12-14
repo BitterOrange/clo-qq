@@ -565,6 +565,8 @@ test('no Key and no raw ID in either output or in the bundle; the export names w
   mkdirSync(join(r.root, '.runtime', 'logs'), { recursive: true });
   writeFileSync(join(r.root, '.runtime', 'logs', 'events.jsonl'), '{}\n');
   mkdirSync(join(r.root, '.runtime', 'state'), { recursive: true });
+  mkdirSync(join(r.root, '.runtime', 'pkg'), { recursive: true });
+  writeFileSync(join(r.root, '.runtime', 'clo', 'gateway.token'), 'GATEWAY-TOKEN-CANARY', { mode: 0o600 });
   // Controls: the canary is in the old .env, the IDs are in the config that travels.
   assert.ok(readFileSync(join(r.root, '.env'), 'utf8').includes(CANARY));
   const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
@@ -584,6 +586,12 @@ test('no Key and no raw ID in either output or in the bundle; the export names w
   const old = readFileSync(dbOf(r.root));
   assert.ok(old.includes('RAWGROUPID-CANARY') || readFileSync(`${dbOf(r.root)}-wal`).includes('RAWGROUPID-CANARY'), 'control: the source keeps its capture');
   for (const item of ['.runtime/clo/clo.db', 'events.jsonl', 'q0-salt', 'q0b-dm-target', '.env', 'OpenClaw 状态', '保留期清理']) assert.ok(ex.out.includes(item), item);
+  // The OpenClaw leftovers in doctor's words, each named, none deleted, and the token's value never shown.
+  for (const item of ['.runtime/state/', '.runtime/pkg/', '.runtime/clo/gateway.token', '程序不会删']) assert.ok(ex.out.includes(item), item);
+  assert.ok(!ex.out.includes('.runtime/workspace/'), 'only what exists is named');
+  assert.equal(readFileSync(join(r.root, '.runtime', 'clo', 'gateway.token'), 'utf8'), 'GATEWAY-TOKEN-CANARY', 'control: the token is still there');
+  for (const text of [ex.out, ex.err, imp.out, imp.err]) assert.ok(!text.includes('GATEWAY-TOKEN-CANARY'));
+  assert.ok(existsSync(join(r.root, '.runtime', 'pkg')) && existsSync(join(r.root, '.runtime', 'state')));
   for (const item of ['q0-salt', 'q0b-dm-target', '.env', 'OpenClaw 状态', '两边各删一份']) assert.ok(imp.out.includes(item), item);
 });
 

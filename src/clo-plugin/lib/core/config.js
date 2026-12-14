@@ -35,6 +35,12 @@ export const DEFAULT_RUNTIME = 'own';
 // What an effective file written by a build that still ran the OpenClaw Gateway may name. Such a file keeps its shape
 // for a reader, and nothing in this build runs on it: the bot refuses to start on it and stops if it appears.
 const LEGACY_EFFECTIVE_RUNTIME = 'openclaw';
+// What validation says to a config.json that still names it (R3). Not a reason to fall back to dry-run: the recipients
+// of the messages are the same, so the notices and D3 still hold.
+export const RUNTIME_REMOVED_MESSAGE = '这一版已经没有 OpenClaw 运行时。把 config.json 里的 "runtime": "openclaw" 改成 "own"（或者删掉这一行），再运行 clo apply';
+// Keys an older config.json may still carry that no longer do anything here. doctor names the ones present.
+export const IGNORED_CONFIG_KEYS = Object.freeze(['gatewayPort', 'privacy.replaceSystemPrompt']);
+export const ignoredKeysIn = (cfg) => IGNORED_CONFIG_KEYS.filter((k) => k.split('.').reduce((o, part) => (o !== null && typeof o === 'object' ? o[part] : undefined), cfg) !== undefined);
 // The decision input limits buildEffective sets. Exported so the Anthropic probe uses the bot's numbers.
 export const DECISION_RETENTION_DEFAULTS = Object.freeze({ decisionLines: 15, decisionLineChars: 200, decisionCurrentChars: 800 });
 
@@ -160,7 +166,10 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   for (const p of secretKeys) err(p, 'secrets belong in .env, not in config');
 
   if (cfg.mode !== 'dry-run' && cfg.mode !== 'live') err('mode', 'must be dry-run or live');
-  if (cfg.runtime !== undefined && !RUNTIMES.includes(cfg.runtime)) err('runtime', 'must be own');
+  if (cfg.runtime === LEGACY_EFFECTIVE_RUNTIME) err('runtime', RUNTIME_REMOVED_MESSAGE);
+  else if (cfg.runtime !== undefined && !RUNTIMES.includes(cfg.runtime)) err('runtime', '只能写 "own"，或者不写这一行');
+  // Configures nothing the bot does (it listens on no port). Only clo start reads it, to look for a Gateway an older
+  // build may have left listening there. Still a port number when written, so that check looks at a real port.
   if (cfg.gatewayPort !== undefined && !(Number.isInteger(cfg.gatewayPort) && cfg.gatewayPort > 0 && cfg.gatewayPort < 65536)) err('gatewayPort', 'must be a port number');
 
   if (!tiersValid(cfg.budget)) err('budget', 'needs interjectUsd <= searchUsd <= namedUsd <= addressedUsd = dailyUsd, all non-negative');
@@ -279,7 +288,8 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
     if (!noLocalNumbers(cp.crisis?.localNumbers)) err('contentPolicy.crisis.localNumbers', 'must be empty');
   }
 
-  if (typeof cfg.privacy?.replaceSystemPrompt !== 'boolean') err('privacy.replaceSystemPrompt', 'must be a boolean');
+  // privacy.replaceSystemPrompt chose whether the OpenClaw host's prompt was replaced. The bot sends only its own prompt,
+  // so the key is accepted, whatever it holds, and does nothing; doctor says so (R3).
   if (cfg.openrouter?.baseUrl !== undefined && !(testMode && isLoopbackUrl(cfg.openrouter.baseUrl))) err('openrouter.baseUrl', 'allowed only in test mode, on loopback');
 
   validateProviders(cfg, err, testMode);
@@ -531,7 +541,6 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       crisisFile: atRepo(paths.repoRoot, cp.crisis.routeTermsFile),
       linesFile: join(paths.repoRoot, 'persona', 'policy-lines.zh.json'),
     },
-    privacy: { replaceSystemPrompt: cfg.privacy.replaceSystemPrompt },
     paths: {
       db: paths.db,
       eventLog: paths.eventLog,

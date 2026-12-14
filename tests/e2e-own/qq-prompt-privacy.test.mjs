@@ -1,7 +1,8 @@
 // The own runtime counterpart of tests/e2e/qq-prompt-privacy.test.mjs. Every request the bot makes to the model, the
 // main turns and the judging calls, is scanned for machine, account and raw ID details and for attribution headers,
 // with positive controls that the policy, the message and her own earlier line did arrive. The host's fallback prompt
-// has no counterpart: with privacy.replaceSystemPrompt off the bot still sends only its own prompt.
+// has no counterpart: config.json's privacy.replaceSystemPrompt is accepted and ignored now, and an effective file of an
+// older build that still carries it off changes nothing; the bot still sends only its own prompt.
 // On either provider kind: the body is read through the model view, and each kind's Key header is checked by name.
 import assert from 'node:assert/strict';
 import { hostname, userInfo } from 'node:os';
@@ -111,7 +112,7 @@ describe('the own runtime prompt', () => {
     }
   });
 
-  test('privacy.replaceSystemPrompt off: the system text is still the rendered file, and the scan still holds', async () => {
+  test('an older effective file with privacy.replaceSystemPrompt off: the system text is still the rendered file, and the scan still holds', async () => {
     const s = await startOwnStack({ provider: PROVIDER, label: 'priv-off', effective: { privacy: { replaceSystemPrompt: false } }, script: () => ({ text: '好的。' }) });
     try {
       const id = nextId();

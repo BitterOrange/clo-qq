@@ -1,6 +1,5 @@
 {
   "mode": "dry-run",
-  "gatewayPort": 18790,
   "budget": { "dailyUsd": 2.5, "interjectUsd": 0.75, "searchUsd": 2.10, "namedUsd": 2.25, "addressedUsd": 2.5, "keyDailyLimitUsd": 1.6 },
   "claudeModel": { "id": "opus-latest", "effort": "low", "maxTokens": 3000, "cacheRetention": "short", "contextTokens": 24000 },
   "decisionModel": { "id": "anthropic/claude-haiku-5.5", "effort": "none", "maxTokens": 200 },
@@ -22,6 +21,5 @@
     "outputFilter": { "rulesFile": "policy/rules.json", "categories": ["sexual", "crime", "privacy"] },
     "crisis": { "routeTermsFile": "policy/crisis-route.json", "localNumbers": "", "numbersVerifiedOn": "" }
   },
-  "privacy": { "replaceSystemPrompt": true },
   "acks": { "q0Recorded": false, "d3": "", "identityConfirmedAppId": "" }
 }

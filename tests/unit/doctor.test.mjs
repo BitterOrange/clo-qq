@@ -294,6 +294,62 @@ test('own: a fresh install passes with no host file written, runs none of the ho
   for (const id of HOST_ONLY) assert.ok(!ids(host).includes(id), id);
 });
 
+test('config_old_keys: one reminder line naming gatewayPort and privacy.replaceSystemPrompt when present; never a failure', async () => {
+  const { root, env } = await preparedOwn('old-keys');
+  const clean = doctor(root, {}, env);
+  assert.equal(checkOf(clean, 'config_old_keys').ok, true, 'control: the template carries neither');
+  const cfgFile = join(root, 'config.json');
+  const cfg = JSON.parse(readFileSync(cfgFile, 'utf8'));
+  writeFileSync(cfgFile, JSON.stringify({ ...cfg, gatewayPort: 18790, privacy: { replaceSystemPrompt: true } }));
+  const old = doctor(root, {}, env);
+  assert.deepEqual(old.failed, [], formatDoctor(old));
+  const c = checkOf(old, 'config_old_keys');
+  assert.equal(c.ok, false);
+  assert.equal(c.severity, 'warn');
+  for (const part of ['gatewayPort', 'privacy.replaceSystemPrompt', '不配置可洛的任何行为', '可以删掉', '旧的 Gateway']) assert.ok(c.detail.includes(part), part);
+  const lines = formatDoctor(old).split('\n').filter((l) => l.includes('config_old_keys'));
+  assert.equal(lines.length, 1, 'one line for both');
+  assert.match(lines[0], /^\[提醒\] config_old_keys：/);
+  // Only the one present is named, and the port note goes with gatewayPort alone.
+  writeFileSync(cfgFile, JSON.stringify({ ...cfg, privacy: { replaceSystemPrompt: false } }));
+  const one = checkOf(doctor(root, {}, env), 'config_old_keys');
+  assert.ok(one.detail.includes('privacy.replaceSystemPrompt'));
+  assert.ok(!one.detail.includes('gatewayPort'), one.detail);
+});
+
+test('openclaw_leftovers: names what an older build left under .runtime as a reminder, deletes none of it, and stays out of a clean install', async () => {
+  const { root, env } = await preparedOwn('leftovers');
+  const clean = doctor(root, {}, env);
+  assert.equal(checkOf(clean, 'openclaw_leftovers').ok, true, 'control: apply leaves nothing of the kind');
+  assert.ok(existsSync(join(root, '.runtime', 'home')), 'control: the bot\'s HOME exists, empty, and is not named');
+  const rt = (...p) => join(root, '.runtime', ...p);
+  const made = [
+    [rt('state', 'agents', 'main', 'agent', 'openclaw-agent.sqlite'), '.runtime/state/'],
+    [rt('home', '.openclaw', 'x'), '.runtime/home/'],
+    [rt('workspace', 'AGENTS.md'), '.runtime/workspace/'],
+    [rt('pkg', 'package.json'), '.runtime/pkg/'],
+    [rt('logs', 'host', 'openclaw-2026-11-01.log'), '.runtime/logs/host/'],
+    [rt('clo', 'gateway.token'), '.runtime/clo/gateway.token'],
+    [rt('temp', 'oc-br-abc', 'f'), '.runtime/temp/oc-br-*'],
+  ];
+  for (const [file] of made) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, 'left over');
+  }
+  const report = doctor(root, {}, env);
+  assert.deepEqual(report.failed, [], formatDoctor(report));
+  const c = checkOf(report, 'openclaw_leftovers');
+  assert.equal(c.ok, false);
+  assert.equal(c.severity, 'warn');
+  for (const [, name] of made) assert.ok(c.detail.includes(name), name);
+  for (const part of ['程序不会删', '自己删']) assert.ok(c.detail.includes(part), part);
+  for (const [file] of made) assert.equal(readFileSync(file, 'utf8'), 'left over', `${file} is untouched`);
+  // A temp folder of the bot's own is not one of them.
+  rmSync(rt('temp', 'oc-br-abc'), { recursive: true });
+  mkdirSync(rt('temp', 'other'), { recursive: true });
+  assert.ok(!checkOf(doctor(root, {}, env), 'openclaw_leftovers').detail.includes('oc-br'));
+});
+
 // What `clo search enable` writes to config.json: the switch, its ack, and the search Key's daily limit. Its record in
 // clo.db is written apart (recordSearchOn), where a test stands for that command.
 function searchOn(cfg) {

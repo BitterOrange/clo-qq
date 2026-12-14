@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildEffective, ConfigError, createEffectiveReader, liveConfigProblems, livePreconditions, loadBusinessConfig, OPENROUTER_BASE_URL, resolvePaths, runtimeOf, validateBusinessConfig } from '../../src/clo-plugin/lib/core/config.js';
+import { buildEffective, ConfigError, createEffectiveReader, ignoredKeysIn, liveConfigProblems, livePreconditions, loadBusinessConfig, OPENROUTER_BASE_URL, resolvePaths, runtimeOf, validateBusinessConfig } from '../../src/clo-plugin/lib/core/config.js';
 import { IS_WINDOWS } from '../harness/platform.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -502,6 +502,50 @@ test('runtime: own only, and left out it means own', () => {
   assert.equal(runtimeOf({}), 'own');
   assert.equal(runtimeOf({ runtime: 'own' }), 'own');
   assert.equal(runtimeOf({ runtime: 'openclaw' }), 'openclaw', 'control: a named runtime is read as named');
+});
+
+test('runtime "openclaw" is refused in Chinese with the way out; the fixed config keeps its mode, live included', () => {
+  const msgOf = (c) => validateBusinessConfig(c, { env: {} }).errors.find((e) => e.path === 'runtime')?.message;
+  const live = { ...sample(), mode: 'live', runtime: 'openclaw' };
+  const said = msgOf(live);
+  assert.ok(said, 'refused');
+  for (const part of ['OpenClaw', '"own"', '删掉这一行', 'clo apply']) assert.ok(said.includes(part), part);
+  assert.notEqual(msgOf({ ...sample(), runtime: 'gateway' }), said, 'another value gets the plain rule');
+  assert.match(msgOf({ ...sample(), runtime: 'gateway' }), /只能写 "own"/);
+  // Positive controls: changed to own, or the line deleted, the same live config validates and stays live.
+  const own = { ...live, runtime: 'own' };
+  assert.equal(msgOf(own), undefined);
+  assert.equal(buildEffective(own, { paths, env: {} }).mode, 'live', 'not sent back to dry-run');
+  const { runtime: _gone, ...unnamed } = live;
+  assert.equal(msgOf(unnamed), undefined);
+  assert.equal(buildEffective(unnamed, { paths, env: {} }).mode, 'live');
+  assert.equal(buildEffective(unnamed, { paths, env: {} }).runtime, 'own');
+});
+
+test('gatewayPort and privacy.replaceSystemPrompt: accepted, ignored, named for doctor; the template carries neither', () => {
+  const old = sample();
+  assert.equal(old.gatewayPort, 18790, 'control: the older-shape fixture carries both');
+  assert.equal(old.privacy.replaceSystemPrompt, true);
+  assert.deepEqual(errorsOf(old), []);
+  assert.deepEqual(ignoredKeysIn(old), ['gatewayPort', 'privacy.replaceSystemPrompt']);
+  // Whatever privacy.replaceSystemPrompt holds, it is not checked any more, and nothing of it reaches the effective file.
+  for (const v of [false, 'yes', 0, null]) assert.deepEqual(errorsOf({ ...sample(), privacy: { replaceSystemPrompt: v } }), [], String(v));
+  const e = buildEffective(old, { paths, env: {} });
+  assert.equal(Object.hasOwn(e, 'privacy'), false);
+  assert.ok(!JSON.stringify(e).includes('replaceSystemPrompt'));
+  assert.ok(!JSON.stringify(e).includes('gatewayPort'));
+  // Left out, the config is just as valid, and nothing is named.
+  const { gatewayPort: _p, privacy: _q, ...plain } = sample();
+  assert.deepEqual(errorsOf(plain), []);
+  assert.deepEqual(ignoredKeysIn(plain), []);
+  assert.deepEqual(ignoredKeysIn({ ...plain, privacy: {} }), [], 'an empty privacy block names nothing');
+  assert.deepEqual(ignoredKeysIn({ ...plain, gatewayPort: 1 }), ['gatewayPort']);
+  // Written, gatewayPort is still a port: clo start looks there for a Gateway an older build left.
+  assert.ok(errorsOf({ ...plain, gatewayPort: 'x' }).includes('gatewayPort'));
+  const tpl = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
+  assert.deepEqual(errorsOf(tpl), [], 'control: the template is a valid config');
+  assert.deepEqual(ignoredKeysIn(tpl), []);
+  assert.equal(Object.hasOwn(tpl, 'runtime'), false, 'the template names no runtime, which is own');
 });
 
 test('the effective reader refuses a runtime it does not know, and reads a file that names none as own', () => {
