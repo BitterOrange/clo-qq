@@ -166,7 +166,7 @@
 
 | 项目 | 现在的值或行为 | 说明 |
 |---|---|---|
-| 连接重试的预留 | **2026-12-14 起照上一节用户定的“并单独预留”做**（“用户定的（2026-12-14，剩下的待定事项）”C）：重试前照旧先查模式是 live、`qq.enabled`、全局、分群、终止和付费暂停（`src/bot/services.mjs` 的 `retryAllowed`），然后 gate 在同一个事务里为这次调用再预留一份最坏数（`reserveRetryHold`，`category` 是 `reply_retry`），和第一份走同样的暂停、层级和预算检查；预留不下或读不出来就不重试，回合按第一份预留不下时那样结束（`skipped:budget`、`skipped:paid_paused` 或 `paused:paused`，必答回合发失败句，危险时告警） | 原来这一行是开发时的选择：“重试不另外预留，用的是这个回合原来的那一份预留”，理由是第一次请求没发出去时原来那一份够一次调用的最坏数；它和用户定的不一致，留作历史，不再照做。结算：只有第一次请求确认没发出去（连接被拒、连接超时、DNS 失败）才重试，这和没开始的回合释放预留用的是同一个依据，所以回合结束时第一份释放，重试那一份按重试自己的用量结算；重试在路上时两份都按预留额算。只做了离线测试 |
+| 连接重试的预留 | **2026-12-14 起照上一节用户定的“并单独预留”做**（“用户定的（2026-12-14，剩下的待定事项）”C）：重试前照旧先查模式是 live、`qq.enabled`、全局、分群、终止和付费暂停（`src/bot/services.mjs` 的 `retryAllowed`），然后 gate 在同一个事务里为这次调用再预留一份最坏数（`reserveRetryHold`，`category` 是 `reply_retry`），和第一份走同样的暂停、层级和预算检查；预留不下或读不出来就不重试，回合按第一份预留不下时那样结束（`skipped:budget`、`skipped:paid_paused` 或 `paused:paused`，必答回合发失败句，危险时告警） | 原来这一行是开发时的选择：“重试不另外预留，用的是这个回合原来的那一份预留”，理由是第一次请求没发出去时原来那一份够一次调用的最坏数；它和用户定的不一致，留作历史，不再照做。结算：只有第一次请求确认没发出去（连接被拒、连接超时、DNS 失败）才重试，这和没开始的回合释放预留用的是同一个依据，所以回合结束时第一份释放，重试那一份按重试自己的用量结算；重试在路上时两份都按预留额算；可洛进程在重试那一份预留之后、回合结束之前被杀的话，重启时两份都记成未结算（`crash_unknown`），比实际可能发出的一次多算一份，偏保守。只做了离线测试 |
 
 ## 用户定的（2026-11-06，Q5 和费用）
 
@@ -702,7 +702,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 - **`clo move export`（已定，下一节第 6 项）** 不再打印“运行时从 openclaw 改成了 own”：写 openclaw 的配置现在先被拒绝。这样的开发目录要手动删掉那一行或改成 own，再导出或 apply；不做自动改写。
 - **README 的首次安装命令（已定，下一节第 7 项）**从 `setup.ps1 -Runtime`、`setup.sh --runtime` 改成了不带参数的命令，因为那个参数已经没有了。这是没问用户就改的面向用户的文字。
 - **`gatewayPort`（已定，下一节第 3 项）** 按 R3 不起作用，但留了一个用处：`clo start` 的端口检查读它（默认 18790），因为旧 Gateway 听的是配置的端口。要完全忽略的话，端口检查就只看 18790。
-- **`docs/group-chat-design.md`、`docs/wiring-trial.md` 里保留的旧内容（已定，2026-12-14，见“用户定的（2026-12-14，剩下的待定事项）”B）**是历史，不再是现行合同；以后要不要整段删掉没定。
+- **`docs/group-chat-design.md`、`docs/wiring-trial.md` 里保留的旧内容（已定，2026-12-14，见“用户定的（2026-12-14，剩下的待定事项）”B）**是历史，不再是现行合同；按 R9 缩成了指向标签 `openclaw-last` 的短段，用户没有要求整段删掉。
 
 ## 用户定的（2026-12-14，删除 OpenClaw 之后的 8 项）
 
@@ -733,7 +733,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 |---|---|---|---|
 | A | 写着 `runtime: "openclaw"`（或没写 `runtime`）的旧 `effective.json` | 照旧读得出来，可洛进程照旧拒绝在它上面连接（原因 `runtime`，退出码 3）；拒绝时告诉 owner 怎么办：运行 `clo apply`，按 `config.json` 重新生成它，`config.json` 里还写着 openclaw 的话 `clo apply` 会用 R3 那句话拒绝并说明怎么改。`clo start` 和 `clo run`（也就是 systemd）启动前本来就先 `clo apply`，所以旧文件只会碰到直接启动的可洛进程，或运行中被改掉的文件；这几条路给的是同一句话 | `config.js` 加 `EFFECTIVE_RUNTIME_STALE_MESSAGE`；`src/bot/main.mjs` 在原因是 `runtime` 时把这句话写到 stderr（`clo start` 时进 `gateway.log`，`clo run` 时进 journal）；`clo run` 在可洛进程以 3 退出、磁盘上的 `effective.json` 又不是 own 时照样说这句；`clo start` 的“启动后立刻退出”也带上它。测试：直接启动在 openclaw 和没写 `runtime` 的文件上都退出 3 并给出这句话，另一种拒绝（`qq_disabled`）不说它（对照）；`clo run` 先 apply 再启动（可洛进程看到的是 own），运行中文件被改成 openclaw 时说这句，普通的 3 不说（对照），`config.json` 写 openclaw 时拒绝启动并给出 R3 那句话 |
 | B | `docs/group-chat-design.md`、`docs/wiring-trial.md` 里的旧内容 | 照 R9 做完：`docs/wiring-trial.md` 原样留作历史，开头那行说明照旧；设计文档里只讲宿主的章节、清单和测试对照表缩成标着 **Host (deleted)** 的短段落，指向标签 `openclaw-last`（旧文字在那里），文件清单只列现在有的文件 | 设计文档：§0 的宿主假设、§1 的宿主文件、§5.4 的“Reaches host”一栏和宿主命令探测、§6 的宿主发送面和通知过滤、§9 的两条、§10 的测试对照表（改成现在的 `tests/e2e-own` 和单元测试）、§10.4 的 Gateway 测试工具、§11 的五条宿主偏差、§12 的合并顺序、“Contract changes”里只讲宿主的条目；§4.5 的预留表改成现在的（必答回合 1 份，连接重试单独一份）。`tests/unit/doc-status.test.mjs` 的固定检查跟着改 |
-| C | 连接重试的预留 | 照用户 2026-11-06 原来的决定（“只有确认没发出去的连接错误……在期限内重试一次，并单独预留”）：对话回合和搜索调用在那一次连接重试之前，在同一个事务里为这次调用再预留一份最坏数，和第一份走同样的层级、预算和暂停检查；预留不下（预算、层级、暂停、读不出来）就不重试，回合按第一份预留不下时那样结束，不加新的对外句子。结算：第一次请求确认没发出去才会重试，这正是代码原来释放没开始的回合的依据，所以回合（或搜索调用）结束时第一份释放，重试那一份按重试自己的用量结算；重试在路上时两份都按预留额算。两种对话接口、两种搜索接口一样 | `gate.js` 的 `reserveRetryHold`（`category` `reply_retry`）和结算，`turn.js` 把它接到发送循环的 `beforeRetry`，`ledger.js` 的 `claimSearchRetry`（`search_retry`，次数不再加）和迟到用量优先结重试那一份，`search.js` 的结算；`CLAUDE.md` §8.2、README、DEPLOYMENT、`docs/own-runtime.md`、设计文档、`docs/search-contract.md`、`docs/provider-contract.md` 的说法；上面两行开发时的记录。测试 `tests/unit/retry-hold.test.mjs`：重试前多一份预留、两份都在时的总额；第二份放不下就不重试，回合 `skipped:budget` 加失败句（对照：放得下就重试）；重试后账本只算重试那一份；可能已经发出的错误不重试也不多预留（对照：连接被拒会）；两个群同时重试共用一个层级时只有放得下的那一个重试（对照：都放得下就都重试）；两种搜索接口各一遍 |
+| C | 连接重试的预留 | 照用户 2026-11-06 原来的决定（“只有确认没发出去的连接错误……在期限内重试一次，并单独预留”）：对话回合和搜索调用在那一次连接重试之前，在同一个事务里为这次调用再预留一份最坏数，和第一份走同样的层级、预算和暂停检查；预留不下（预算、层级、暂停、读不出来）就不重试，回合按第一份预留不下时那样结束，不加新的对外句子。结算：第一次请求确认没发出去才会重试，这正是代码原来释放没开始的回合的依据，所以回合（或搜索调用）结束时第一份释放，重试那一份按重试自己的用量结算；重试在路上时两份都按预留额算；可洛进程在重试那一份预留之后、回合结束之前被杀的话，重启时两份都记成未结算（`crash_unknown`），比实际可能发出的一次多算一份，偏保守。两种对话接口、两种搜索接口一样 | `gate.js` 的 `reserveRetryHold`（`category` `reply_retry`）和结算，`turn.js` 把它接到发送循环的 `beforeRetry`，`ledger.js` 的 `claimSearchRetry`（`search_retry`，次数不再加）和迟到用量优先结重试那一份，`search.js` 的结算；`CLAUDE.md` §8.2、README、DEPLOYMENT、`docs/own-runtime.md`、设计文档、`docs/search-contract.md`、`docs/provider-contract.md` 的说法；上面两行开发时的记录。测试 `tests/unit/retry-hold.test.mjs`：重试前多一份预留、两份都在时的总额；第二份放不下就不重试，回合 `skipped:budget` 加失败句（对照：放得下就重试）；重试后账本只算重试那一份；可能已经发出的错误不重试也不多预留（对照：连接被拒会）；两个群同时重试共用一个层级时只有放得下的那一个重试（对照：都放得下就都重试）；两种搜索接口各一遍 |
 
 ## 待定（决策点 D）
 

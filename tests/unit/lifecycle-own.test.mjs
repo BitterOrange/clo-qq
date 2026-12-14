@@ -442,6 +442,51 @@ test('a bot that dies at once is reported under its own name, and leaves no PID 
   assert.equal(existsSync(pidFileOf(s.root)), false);
 });
 
+// Item A on the clo start path: a stale effective.json (runtime openclaw, or none) cannot reach the bot through clo start,
+// because start applies config.json first. The control is the same file left alone by a bot that reads it as written.
+test('a stale effective.json (runtime openclaw or none) is rewritten by clo start before the bot starts', { timeout: 120000 }, async () => {
+  for (const stale of ['openclaw', undefined]) {
+    const s = await stack(`stale-${stale ?? 'none'}`);
+    assert.equal((await s.run(['apply'])).code, 0);
+    const eff = join(s.root, '.runtime', 'clo', 'effective.json');
+    const { runtime: _r, ...rest } = readJson(eff);
+    writeFileSync(eff, JSON.stringify(stale ? { ...rest, runtime: stale } : rest, null, 2));
+    assert.equal(readJson(eff).runtime, stale, 'control: the file on disk is stale before start');
+    const started = await s.run(['start']);
+    assert.equal(started.code, 0, `${started.out}${started.err}`);
+    const info = await fakeBot(s.root);
+    assert.equal(info.env.CLO_EFFECTIVE_PATH.toLowerCase(), eff.toLowerCase());
+    assert.equal(readJson(eff).runtime, 'own', `${stale ?? 'none'}: start rewrote effective.json before the bot read it`);
+    assert.equal((await s.run(['stop'])).code, 0);
+  }
+});
+
+// The early-exit note: a bot that exits 3 (refused) on an effective.json that is stale gets the same message the bot prints;
+// an exit 3 on a current file, and another exit code on a stale one, do not.
+test('a bot that exits at once with code 3 on a stale effective.json is reported with the stale-file message; controls do not get it', { timeout: 120000 }, async () => {
+  const { EFFECTIVE_RUNTIME_STALE_MESSAGE } = await import('../../src/clo-plugin/lib/core/config.js');
+  // Stands in for a bot whose effective.json went stale after start applied it, then refused (exit 3).
+  const staleThenExit = (code, staleIt) => `
+import { readFileSync, writeFileSync } from 'node:fs';
+const p = process.env.CLO_EFFECTIVE_PATH;
+if (${staleIt}) writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, 'utf8')), runtime: 'openclaw' }));
+process.exit(${code});`;
+  const cases = [
+    { code: 3, staleIt: true, note: true },
+    { code: 3, staleIt: false, note: false },
+    { code: 7, staleIt: true, note: false },
+  ];
+  for (const c of cases) {
+    const s = await stack(`exit-${c.code}-${c.staleIt}`);
+    writeFileSync(join(s.root, 'bot', 'main.mjs'), staleThenExit(c.code, c.staleIt));
+    const res = await s.run(['start']);
+    assert.equal(res.code, 1);
+    assert.match(res.err, new RegExp(`可洛进程 启动后立刻退出，退出码 ${c.code}`));
+    assert.equal(res.err.includes(EFFECTIVE_RUNTIME_STALE_MESSAGE), c.note, JSON.stringify(c));
+    assert.equal(existsSync(pidFileOf(s.root)), false);
+  }
+});
+
 test('one consumer: an untracked bot (fresh lease, live PID, no record) blocks a start; clo stop asks it to stop; once its lease is gone the bot starts (control)', { timeout: 120000 }, async () => {
   const s = await stack('untracked');
   const orphan = bystander();
