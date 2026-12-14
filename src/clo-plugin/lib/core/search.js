@@ -19,8 +19,8 @@ export const SOURCE_LINE_MAX = 3;
 export const SOURCE_LINE_PREFIX = '来源：';
 
 // The notes a turn with search material sends as a second system block (turn.js), beside the decision prompt in the
-// persona folder. Not part of the shared persona files, so a turn without search, and the OpenClaw runtime, send the
-// system prompt they always did.
+// persona folder. Not part of the shared persona files, so a turn without search sends the system prompt it always did
+// (and so did the OpenClaw runtime, before it was removed).
 export const SEARCH_NOTE_FILE = 'search-notes.zh.md';
 export function readSearchNote(eff) {
   const text = readFileSync(join(dirname(eff.paths.decisionPromptFile), SEARCH_NOTE_FILE), 'utf8').trim();

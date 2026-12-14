@@ -527,7 +527,8 @@ test('gatewayPort and privacy.replaceSystemPrompt: accepted, ignored, named for 
   assert.equal(old.gatewayPort, 18790, 'control: the older-shape fixture carries both');
   assert.equal(old.privacy.replaceSystemPrompt, true);
   assert.deepEqual(errorsOf(old), []);
-  assert.deepEqual(ignoredKeysIn(old), ['gatewayPort', 'privacy.replaceSystemPrompt']);
+  assert.equal(old.claudeModel.cacheRetention, 'short', 'control: the older-shape fixture carries claudeModel.cacheRetention too');
+  assert.deepEqual(ignoredKeysIn(old), ['gatewayPort', 'privacy.replaceSystemPrompt', 'claudeModel.cacheRetention']);
   // Whatever privacy.replaceSystemPrompt holds, it is not checked any more, and nothing of it reaches the effective file.
   for (const v of [false, 'yes', 0, null]) assert.deepEqual(errorsOf({ ...sample(), privacy: { replaceSystemPrompt: v } }), [], String(v));
   const e = buildEffective(old, { paths, env: {} });
@@ -536,6 +537,8 @@ test('gatewayPort and privacy.replaceSystemPrompt: accepted, ignored, named for 
   assert.ok(!JSON.stringify(e).includes('gatewayPort'));
   // Left out, the config is just as valid, and nothing is named.
   const { gatewayPort: _p, privacy: _q, ...plain } = sample();
+  plain.claudeModel = { ...plain.claudeModel };
+  delete plain.claudeModel.cacheRetention;
   assert.deepEqual(errorsOf(plain), []);
   assert.deepEqual(ignoredKeysIn(plain), []);
   assert.deepEqual(ignoredKeysIn({ ...plain, privacy: {} }), [], 'an empty privacy block names nothing');
@@ -546,6 +549,27 @@ test('gatewayPort and privacy.replaceSystemPrompt: accepted, ignored, named for 
   assert.deepEqual(errorsOf(tpl), [], 'control: the template is a valid config');
   assert.deepEqual(ignoredKeysIn(tpl), []);
   assert.equal(Object.hasOwn(tpl, 'runtime'), false, 'the template names no runtime, which is own');
+  assert.equal(Object.hasOwn(tpl.claudeModel, 'cacheRetention'), false, 'the template no longer carries claudeModel.cacheRetention');
+  assert.equal(Object.hasOwn(tpl.claudeModel, 'contextTokens'), true, 'control: the rest of the claudeModel block is still there');
+});
+
+test('claudeModel.cacheRetention (owner, 2026-12-14): still accepted as short, still refused otherwise, named for doctor, and the effective file is the same with or without it', () => {
+  const withKey = sample();
+  assert.equal(withKey.claudeModel.cacheRetention, 'short', 'control: the fixture carries it');
+  const without = sample();
+  delete without.claudeModel.cacheRetention;
+  assert.deepEqual(errorsOf(withKey), [], 'a config with it still applies');
+  assert.deepEqual(errorsOf(without), []);
+  assert.ok(ignoredKeysIn(withKey).includes('claudeModel.cacheRetention'));
+  assert.ok(!ignoredKeysIn(without).includes('claudeModel.cacheRetention'));
+  const bad = sample();
+  bad.claudeModel.cacheRetention = 'long';
+  assert.ok(errorsOf(bad).includes('claudeModel.cacheRetention'), 'validation is unchanged');
+  // Requests and holds read the effective file; it is byte-for-byte the same either way.
+  const a = buildEffective(withKey, { paths, env: {} });
+  const b = buildEffective(without, { paths, env: {} });
+  assert.equal(a.models.primary.cacheRetention, 'short');
+  assert.deepEqual(a, b);
 });
 
 test('the effective reader refuses a runtime it does not know, and reads a file that names none as own', () => {

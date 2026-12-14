@@ -407,7 +407,7 @@ export function tokenCostMicros(usage, price) {
 export function probeConfig({ repoRoot, qqBase, port, modelBase = null }) {
   const cfg = JSON.parse(readFileSync(join(repoRoot, 'config.example.json'), 'utf8').replace(/^\uFEFF/, ''));
   cfg.mode = 'live';
-  cfg.gatewayPort = port;
+  cfg.gatewayPort = port; // an old key: it configures nothing the runner does
   cfg.qq.enabled = true;
   cfg.qq.appId = FAKE_APP_ID;
   cfg.qq.apiBaseUrl = qqBase;
@@ -1042,7 +1042,8 @@ export async function runProbe({ plan, baseUrl, key, maxUsd, resultPath, say, fe
 const USAGE = `Usage: q5-probe [--approve --max-usd <dollars>] [--lag-minutes <1-30>]
 Without --approve it prints the plan and exits. No request is made and .env is not read.
 The turns run through the project's own turn runner, and the Key is CLO_TEST_API_KEY from .env, not the chat Key.
---runtime own is still accepted and changes nothing; no other runtime exists.`;
+There is no --runtime option: the project's own runtime is the only one, so --runtime is an unknown argument.
+用法同上；没有 --runtime 这个参数（只有项目自己的运行时），传了按未知参数拒绝，退出码 2。`;
 
 export function parseCli(argv) {
   const out = { approve: false, maxUsd: null, lagMinutes: DEFAULT_LAG_MINUTES };
@@ -1054,9 +1055,6 @@ export function parseCli(argv) {
       i += 1;
       if (!/^\d+(\.\d+)?$/.test(argv[i] ?? '') || Number(argv[i]) <= 0) return { error: '--max-usd needs a positive number of dollars.' };
       out.maxUsd = Number(argv[i]);
-    } else if (a === '--runtime') {
-      i += 1;
-      if (argv[i] !== 'own') return { error: '--runtime must be own. No other runtime exists.' };
     } else if (a === '--lag-minutes') {
       i += 1;
       if (!/^\d+$/.test(argv[i] ?? '') || Number(argv[i]) < 1 || Number(argv[i]) > 30) return { error: '--lag-minutes must be a whole number from 1 to 30.' };

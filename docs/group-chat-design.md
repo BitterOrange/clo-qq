@@ -726,7 +726,7 @@ Alerts go to the event log and the `alerts` table, read by `status`. No proactiv
 {
   "mode": "dry-run",
   "budget": { "dailyUsd": 2.5, "interjectUsd": 0.75, "searchUsd": 2.10, "namedUsd": 2.25, "addressedUsd": 2.5, "keyDailyLimitUsd": 1.60 },
-  "claudeModel": { "id": "opus-latest", "effort": "low", "maxTokens": 3000, "cacheRetention": "short", "contextTokens": 24000 },
+  "claudeModel": { "id": "opus-latest", "effort": "low", "maxTokens": 3000, "contextTokens": 24000 },
   "decisionModel": { "id": "anthropic/claude-haiku-5.5", "effort": "none", "maxTokens": 200 },
   "searchProvider": "none",
   "timeouts": { "decisionMs": 8000, "turnSeconds": 90 },
@@ -776,7 +776,7 @@ Optional per-group `cooldownMinutes`, `perHour`, `perDay` override `interject`. 
 | Quiet hours | `quietHours` | Timezone `Asia/Shanghai` only |
 | Retention | `retention` | Context caps at or below 40 items, 24 h |
 
-Rejected always: group or owner IDs containing whitespace; `openrouter/auto`; `qq.urlMode` other than `names`; a non-empty `qq.apiBaseUrl` or `tokenBaseUrl` unless `CLO_TEST_ROOT` is set and the URL is loopback; a `crisis.localNumbers` that is neither absent nor `''`, including whitespace, a number, or a value with a verified date; `retention.reservationDays` of 30 or less; `claudeModel.cacheRetention` other than `short`; `budget.maxOutputUsdPerMtok`, when present, that is not a positive number. IDs differing only by case are distinct and are not rejected.
+Rejected always: group or owner IDs containing whitespace; `openrouter/auto`; `qq.urlMode` other than `names`; a non-empty `qq.apiBaseUrl` or `tokenBaseUrl` unless `CLO_TEST_ROOT` is set and the URL is loopback; a `crisis.localNumbers` that is neither absent nor `''`, including whitespace, a number, or a value with a verified date; `retention.reservationDays` of 30 or less; `claudeModel.cacheRetention` other than `short` (an old key since 2026-12-14: no longer in the template, accepted as `short`, changes nothing, and doctor's `config_old_keys` names it); `budget.maxOutputUsdPerMtok`, when present, that is not a positive number. IDs differing only by case are distinct and are not rejected.
 
 ### 7.3 Modes
 

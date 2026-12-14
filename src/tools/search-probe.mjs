@@ -14,7 +14,7 @@
 //   only, redirects refused, and no paid call is retried.
 // - Results hold field names, types, numbers and classifications only: no query text, no answer text, no URL, no
 //   title. The Key never reaches the file or the console.
-// - config.json is neither read nor changed. The bot and the Gateway are not started.
+// - config.json is neither read nor changed. The bot is not started.
 //
 // Run through scripts\search-probe.ps1, which uses the private Node.
 import { dirname, join, resolve } from 'node:path';

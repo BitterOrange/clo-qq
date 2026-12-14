@@ -105,8 +105,8 @@ export const DOWN_CONTINUITY_MS = 5 * 60000;
 const DOWN_SINCE_KEY = 'conn_down_since';
 const DOWN_ALERTED_KEY = 'conn_down_alerted';
 
-// The host health monitor stops and restarts a channel that stays disconnected, which ends runConnection and
-// everything local to it, so the start of an outage has to live in the store. It only ever adds a status line.
+// A restart of the bot process ends runConnection and everything local to it, so the start of an outage has to live
+// in the store (the removed OpenClaw host's health monitor restarted the channel the same way). It only ever adds a status line.
 export function createDownWatch({ store, log = () => {}, now = Date.now, alertAfterMs = DOWN_ALERT_AFTER_MS, continuityMs = DOWN_CONTINUITY_MS }) {
   const clear = () => {
     store.delControl(DOWN_SINCE_KEY);

@@ -277,8 +277,10 @@ test('export: a config naming the removed runtime exports nothing; a good one wr
   const old = devRoot('imp-old', { mutate: (cfg) => { cfg.runtime = 'openclaw'; } });
   const refused = await clo(old.root, ['move', 'export', '--out', outDir(old)]);
   assert.equal(refused.code, 1);
-  assert.match(refused.err, /配置无效：\n\s+runtime: /);
+  // The refusal says exactly what to change, and that export does not change it (owner, 2026-12-14, item 6).
+  for (const part of ['"runtime": "openclaw"', '不替你改它', '改成 "runtime": "own"', '整行删掉', 'clo apply', '再重新运行 clo move export']) assert.ok(refused.err.includes(part), part);
   assert.equal(existsSync(outDir(old)), false, 'nothing was written');
+  assert.equal(JSON.parse(readFileSync(join(old.root, 'config.json'), 'utf8')).runtime, 'openclaw', 'config.json was not rewritten');
   const r = devRoot('exp-dev');
   const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
   assert.equal(ex.code, 0, ex.err);

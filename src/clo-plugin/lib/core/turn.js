@@ -173,7 +173,7 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
       return { started: false, reason: 'policy_sentinel' };
     }
 
-    // The host used to bound input by its own count. Here the deliberately high estimate decides, before anything is sent.
+    // The OpenClaw host used to bound input by its own count. Here the deliberately high estimate decides, before anything is sent.
     const estimate = estimateTokens(adapter.systemTextOf(body)) + estimateTokens(adapter.userTextOf(body));
     if (estimate > primary.contextTokens) {
       log('turn_refused', { eventKey, reason: 'input_bound', count: estimate });

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Q5 for the Anthropic API: paid probe, apart from the OpenRouter probe. No Gateway and no QQ: two Opus turns (cold,
+# Q5 for the Anthropic API: paid probe, apart from the OpenRouter probe. No bot process and no QQ: two Opus turns (cold,
 # then warm) and one Haiku decision, in this process, against api.anthropic.com only.
 #   q5-anthropic.sh                                               shows the texts, the requests and the static bound. No request, .env not read.
 #   q5-anthropic.sh --approve --max-usd 0.10 --hard-cap-attested  spends money, after the user has agreed to that cap.

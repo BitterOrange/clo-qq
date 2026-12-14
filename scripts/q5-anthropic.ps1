@@ -1,4 +1,4 @@
-# Q5 for the Anthropic API: paid probe, apart from q5-probe.ps1. No Gateway and no QQ: two Opus turns (cold, then
+# Q5 for the Anthropic API: paid probe, apart from q5-probe.ps1. No bot process and no QQ: two Opus turns (cold, then
 # warm) and one Haiku decision, in this process, against api.anthropic.com only.
 #   q5-anthropic.ps1                                          shows the texts, the requests and the static bound. No request, .env not read.
 #   q5-anthropic.ps1 -Approve -MaxUsd 0.10 -HardCapAttested   spends money, after the user has agreed to that cap.

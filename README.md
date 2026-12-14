@@ -479,7 +479,7 @@ bin/clo upgrade --abort
 - `qq.appId` 填和 `CLO_QQ_APP_ID` 相同的 AppID，不一致就拒绝启动。
 - `budget.keyDailyLimitUsd` 写成你在 OpenRouter 上设的限额，两边要相同。不同时 `mode live` 报 `key_limit` 拒绝，运行中读 Key 时告警 `key_limit_mismatch`。真正挡住请求的是 OpenRouter 上的限额。
 
-`mode` 保持 `dry-run`，只能用命令切到 live。之后再手改 `config.json`，要运行 `.\scripts\clo.ps1 apply` 才生效。它生成的 `.runtime/clo/effective.json` 和系统提示词不要手改。旧配置里的 `runtime`（只能是 `"own"`）、`gatewayPort`、`privacy.replaceSystemPrompt` 可以删掉：后两个已经不起作用，doctor 会提醒一句。
+`mode` 保持 `dry-run`，只能用命令切到 live。之后再手改 `config.json`，要运行 `.\scripts\clo.ps1 apply` 才生效。它生成的 `.runtime/clo/effective.json` 和系统提示词不要手改。旧配置里的 `runtime`（只能是 `"own"`）、`gatewayPort`、`privacy.replaceSystemPrompt`、`claudeModel.cacheRetention` 可以删掉：后三个已经不起作用（`gatewayPort` 只剩 `clo start` 查旧 Gateway 这一个用处，`cacheRetention` 写的话只能是 `short`），doctor 会提醒一句。
 
 ### 4. 把机器人加进群，打开权限
 
@@ -594,7 +594,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 | 把群友显示名发给主模型 | 每群一个，`clo group set <群> --display-names on\|off`，不用重启 | 关。新加的群也是关。开之前先告知这个群 |
 | 管理员 | `clo owner add` | 空。没有 owner 的群不能 live |
 | 主模型 | `claudeModel` | `opus-latest`，解析后固定成具体型号 |
-| 提示词缓存 | `claudeModel.cacheRetention` | `short`，也只能是 `short`。程序总是发 5 分钟的缓存标记，这一项不改变发送，只说明预留按短缓存的写入价算 |
+| 提示词缓存 | `claudeModel.cacheRetention`（旧配置里的，模板里已经没有） | 不用写。程序总是发 5 分钟的缓存标记，预留按短缓存的写入价算，这一项不改变发送和预留。旧配置里留着也接受，但只能是 `short`，写别的值 `clo apply` 拒绝；doctor 提醒一句可以删掉（用户定的，2026-12-14） |
 | 判定模型 | `decisionModel` | `anthropic/claude-haiku-5.5` |
 | 日预算 | `budget` | 本地 $2.5/上海日 |
 | 插话 | `interject`，再按群打开 | 每群默认关。开了之后冷却 8 分钟，6 次/时，8 次/天 |
@@ -835,7 +835,7 @@ QQ 通道        src/clo-plugin/lib/channels/qq
 
 单元和接缝要几分钟，机器忙时更久，没有可靠的时长记录；`tests/e2e-own/` 也没有。这些测试证明的是接线，不是平台行为。最近的结果和没跑的部分见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
-这些离线测试也可以在 Linux x64 上跑，命令相同，Node 换成 `.runtime/node/bin/node`，一个文件一个文件跑。那里因为平台不同跳过 8 个测试：7 个要用 `powershell.exe` 运行 `.ps1` 包装脚本的（`lifecycle.test.mjs` 4 个，`q5-probe.test.mjs` 2 个，`q5-anthropic.test.mjs` 1 个），和 1 个检查 Windows 环境变量形状的（`test-spawn-env.test.mjs`）。在 Windows 上则跳过只在 Linux 上跑的测试：4 个读 `/proc` 的，10 个用 bash 运行 `.sh` 脚本的（`lifecycle.test.mjs` 4 个，`setup-sh.test.mjs` 6 个），再加服务器版的各组（`clo run`、启动脚本、打包、安装脚本、`clo install`、`clo move` 进发布目录等）；总数以 `tests/unit/platform-skips.test.mjs` 里的计数为准。`entry-symlink.test.mjs` 里经由符号链接运行 `clo.mjs` 的一组测试、`private-modes.test.mjs` 里检查文件模式的一组测试和 `qq-send-probe.test.mjs` 里检查结果文件模式的 1 个测试、`env-proxy.test.mjs` 里直接启动控制台的一组测试在 Windows 上也跳过。两个 Q5 包装脚本的文本检查（ASCII、换行、用私有 Node）拆成了单独的测试，在 Linux 上照样跑。另有几个测试在运行时看机器条件决定跳不跳（比如用 root 跑时有一个跳过）。每一处跳过和它的条件都列在 `tests/unit/platform-skips.test.mjs` 里。**这不等于支持在 Linux 上部署：** Linux 的安装脚本和 shell 包装脚本只用离线测试验证过；`versions.lock.json` 里 Linux Node 的校验值和 nodejs.org 的 `SHASUMS256.txt` 对过，压缩包本身还没有下载核对过；一个 `.runtime` 只能给一个系统、一个容器用，不能在 Windows 和 WSL 之间或两个容器之间共用；内存和时长在 Linux 上没有量过；Linux 上的真实 QQ 测试只在一个测试群里做过（Q3、Q4、Q6、Q7），真实群验收没有做。
+这些离线测试也可以在 Linux x64 上跑，命令相同，Node 换成 `.runtime/node/bin/node`，一个文件一个文件跑。那里因为平台不同跳过 8 个测试：7 个要用 `powershell.exe` 运行 `.ps1` 包装脚本的（`lifecycle.test.mjs` 4 个，`q5-probe.test.mjs` 2 个，`q5-anthropic.test.mjs` 1 个），和 1 个检查 Windows 环境变量形状的（`test-spawn-env.test.mjs`）。在 Windows 上则跳过只在 Linux 上跑的测试（`LINUX_ONLY`，现在一共 108 个）：4 个读 `/proc` 的，10 个用 bash 运行 `.sh` 脚本的（`lifecycle.test.mjs` 4 个，`setup-sh.test.mjs` 6 个），再加服务器版的各组（`clo run`、启动脚本、打包、安装脚本、`clo install`、`clo move` 进发布目录等）；总数以 `tests/unit/platform-skips.test.mjs` 里的计数为准。`entry-symlink.test.mjs` 里经由符号链接运行 `clo.mjs` 的一组测试、`private-modes.test.mjs` 里检查文件模式的一组测试和 `qq-send-probe.test.mjs` 里检查结果文件模式的 1 个测试、`env-proxy.test.mjs` 里直接启动控制台的一组测试在 Windows 上也跳过。两个 Q5 包装脚本的文本检查（ASCII、换行、用私有 Node）拆成了单独的测试，在 Linux 上照样跑。另有几个测试在运行时看机器条件决定跳不跳（比如用 root 跑时有一个跳过）。每一处跳过和它的条件都列在 `tests/unit/platform-skips.test.mjs` 里。**这不等于支持在 Linux 上部署：** Linux 的安装脚本和 shell 包装脚本只用离线测试验证过；`versions.lock.json` 里 Linux Node 的校验值和 nodejs.org 的 `SHASUMS256.txt` 对过，压缩包本身还没有下载核对过；一个 `.runtime` 只能给一个系统、一个容器用，不能在 Windows 和 WSL 之间或两个容器之间共用；内存和时长在 Linux 上没有量过；Linux 上的真实 QQ 测试只在一个测试群里做过（Q3、Q4、Q6、Q7），真实群验收没有做。
 
 **CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。Linux 上跑单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；Windows 是单独的任务。OpenClaw 的 `tests/e2e/` 和它的 CI 任务已经删除，剩下的都以普通用户跑。安装步骤带 `--tests`（Windows 上 `-Tests`），多装单一出口测试用的 `acorn`。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。这个工作流不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
 

@@ -115,7 +115,7 @@ const SAME_BEAT_MS = 2000;
 /**
  * Takes the lease for token (`<pid>:<run>`), in one transaction. Refused with 'running' while a lease from another run
  * is fresh and its process is alive (the same PID counts: two runs in one process). Refused as well while heartbeat_at
- * is fresh and was not written by a lease holder that is gone: a Gateway beats without a lease. A clean stop, by clo
+ * is fresh and was not written by a lease holder that is gone: a Gateway an older build left beats without a lease. A clean stop, by clo
  * stop or by the bot itself, removes that heartbeat. A lease left by a process that died is taken over.
  * Returns { ok:true } or { ok:false, reason:'running', holder }.
  */
@@ -149,7 +149,7 @@ export const holdsConsumerLease = ({ store, token }) => store.getControl(CONSUME
 
 /**
  * Drops the lease, and the heartbeat this run wrote, if token holds it: a clean stop leaves nothing that reads as a
- * live consumer, as clo stop does for the Gateway. Another run's lease is left alone.
+ * live consumer, as clo stop does for a Gateway an older build left. Another run's lease is left alone.
  */
 export function releaseConsumerLease({ store, token }) {
   store.tx(() => {

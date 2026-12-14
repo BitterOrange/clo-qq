@@ -142,7 +142,9 @@ test('a latch already in the rows is kept over a filed one; no latch stays none'
 test('config: the bundle is dry-run on own; import clears notices, D3 and identity, and keeps every other field', () => {
   const cfg = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
   cfg.mode = 'live';
-  cfg.runtime = 'openclaw';
+  // A config naming the removed runtime is refused, not rewritten (owner, 2026-12-14, item 6).
+  assert.throws(() => rewriteBundleConfig({ ...cfg, runtime: 'openclaw' }), (e) => e.message.includes('不替你改它') && e.message.includes('"runtime": "own"'));
+  cfg.runtime = 'own';
   cfg.qq.groups = { G1: { label: 'a', noticeGiven: true }, G2: { label: 'b', noticeGiven: true } };
   cfg.acks = { q0Recorded: true, d3: 'decided', identityConfirmedAppId: 'APP', hardCap: { anthropic: { usd: 20 } }, searchCap: { 'perplexity-search': { usd: 20 } }, provider: { name: 'openrouter' }, search: { provider: 'off' } };
   const bundle = rewriteBundleConfig(cfg);

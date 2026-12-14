@@ -1,4 +1,4 @@
-// Turns a copied raw gateway payload into an InboundEvent. It never sees the SDK object or the host.
+// Turns a copied raw QQ gateway payload into an InboundEvent. It never sees the SDK object or the connection.
 // <@...> tags, which hold IDs, never leave this file. Display names stop here too, with one exception: author.username of
 // a group event whose group has the switch on, passed unchecked as displayNameRaw for the gate to sanitize or drop.
 // mentions[].username never leaves.

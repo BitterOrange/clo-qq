@@ -3,7 +3,7 @@
 #   search-probe.ps1 -Approve -MaxUsd 0.10    spends money, after the user has agreed to that cap. It reads CLO_TEST_API_KEY,
 #                                             whose daily limit must not be above the cap.
 # Results go to captures\search-probe-results.jsonl as field names, numbers and classifications only.
-# It never changes config.json, versions.lock.json or .env, and starts neither the bot nor the Gateway.
+# It never changes config.json, versions.lock.json or .env, and does not start the bot.
 param(
   [switch]$Approve,
   [string]$MaxUsd

@@ -68,7 +68,7 @@
 - Perplexity 价格：https://docs.perplexity.ai/docs/getting-started/pricing
 - Anthropic 支持地区和使用政策：https://www.anthropic.com/supported-countries 、https://www.anthropic.com/legal/aup
 
-实际版本写在 `versions.lock.json`：`@tencent-connect/qqbot-nodejs` 1.0.5、私有 Node 24.22.2。SDK 由 `scripts/setup.ps1`、`setup.sh` 按根目录的 `package-lock.json` 精确安装，并和 `versions.lock.json` 核对。只给离线测试用的 acorn 装在 `tests/tooling/`（`setup.ps1 -Tests`、`setup.sh --tests`），这个位置是开发时定的，用户还没有确认。以前锁定的 OpenClaw 2026.10.9、`@openclaw/perplexity-plugin` 2026.10.9 和 `runtime-lock/` 已经随 OpenClaw 删除。下载时核对校验值。禁止静默升级，禁止直接编辑无法复现的全局安装文件。升级 SDK 时必须重跑全部离线测试。
+实际版本写在 `versions.lock.json`：`@tencent-connect/qqbot-nodejs` 1.0.5、私有 Node 24.22.2。SDK 由 `scripts/setup.ps1`、`setup.sh` 按根目录的 `package-lock.json` 精确安装，并和 `versions.lock.json` 核对。只给离线测试用的 acorn 装在 `tests/tooling/`（`setup.ps1 -Tests`、`setup.sh --tests`），这是用户定的（2026-12-14，见 `DECISIONS.md` 的“用户定的（2026-12-14，删除 OpenClaw 之后的 8 项）”）。以前锁定的 OpenClaw 2026.10.9、`@openclaw/perplexity-plugin` 2026.10.9 和 `runtime-lock/` 已经随 OpenClaw 删除。下载时核对校验值。禁止静默升级，禁止直接编辑无法复现的全局安装文件。升级 SDK 时必须重跑全部离线测试。
 
 **不运行腾讯的官方插件。** `@tencent-connect/openclaw-qqbot` 的 `requireMention:false` 把每条消息都发给模型，也有多条发送路径，改它又与官方须知“禁止修改机器人、插件、Skills 核心代码”冲突，所以自写 QQ 通道（`src/clo-plugin/lib/channels/qq/`），基于官方 SDK（MIT）。“自写通道不算修改”只是我们的理解，也不确定它算不算平台认可的接入方式。`doctor` 发现 `@tencent-connect/openclaw-qqbot` 或 `@openclaw/qqbot` 就报错。
 
@@ -99,7 +99,7 @@ QQ 开放平台 ⇄ WebSocket（官方 SDK，只订阅意图 1 << 25）
 
 ## 4. 配置与接入体验
 
-模板是 `config.example.json`，初始 `mode` 为 `dry-run`，名单为空，空列表表示**全部关闭**。只改 `config.json` 不生效，要运行 `clo apply`；它生成的 `effective.json` 和系统提示词不手改。`runtime` 这一项可以不写；写 `"own"` 照旧接受，写 `"openclaw"` 被拒绝。旧配置里的 `gatewayPort` 和 `privacy.replaceSystemPrompt` 接受但不起作用（`gatewayPort` 只剩 `clo start` 查旧 Gateway 这一个用处），doctor 提醒一句。
+模板是 `config.example.json`，初始 `mode` 为 `dry-run`，名单为空，空列表表示**全部关闭**。只改 `config.json` 不生效，要运行 `clo apply`；它生成的 `effective.json` 和系统提示词不手改。`runtime` 这一项可以不写；写 `"own"` 照旧接受，写 `"openclaw"` 被拒绝。旧配置里的 `gatewayPort`、`privacy.replaceSystemPrompt` 和 `claudeModel.cacheRetention` 接受但不起作用（`gatewayPort` 只剩 `clo start` 查旧 Gateway 这一个用处，`cacheRetention` 写的话只能是 `short`），doctor 提醒一句。
 
 | 业务项 | 位置 | 说明 |
 |---|---|---|

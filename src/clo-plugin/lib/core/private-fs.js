@@ -26,7 +26,7 @@ export function narrowMode(path) {
   return true;
 }
 
-// For paths a running bot or Gateway narrows on the way: a file it cannot chmod (another owner) must not stop the
+// For paths a running bot narrows on the way: a file it cannot chmod (another owner) must not stop the
 // ledger or the log. doctor still reports the mode.
 export function tryNarrowMode(path) {
   try {

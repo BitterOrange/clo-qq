@@ -4,7 +4,7 @@
 !.env.example
 config.json
 
-# Runtime state: private Node, packages, gateway state, logs, PIDs
+# Runtime state: private Node, packages, the bot's state (and what an older OpenClaw build left), logs, PIDs
 .runtime/
 node_modules/
 

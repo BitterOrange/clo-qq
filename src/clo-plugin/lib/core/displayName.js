@@ -29,7 +29,8 @@ const LOOKALIKE_RE = new RegExp(`[${Object.keys(LOOKALIKES).join('')}]`, 'gu');
 const MARKERS = ['cloturn', 'clopolicy'];
 // Whole words, in any spacing and with a number after them: "Clover" and "badminton" are ordinary names, "c l o酱" is not.
 const RESERVED_WORDS = ['clo', 'owner', 'admin', 'root', 'mod', 'bot', 'sudo', 'superuser', 'operator', 'staff'];
-// Anywhere in the text, with spacing and digits ignored. The first line is the host's control tokens, which it eats from a reply.
+// Anywhere in the text, with spacing and digits ignored. The first line is the control tokens the removed OpenClaw host
+// ate from a reply; they stay reserved.
 const RESERVED_TEXT = [
   'noreply', 'heartbeatok', 'replyskip', 'announceskip',
   'anthropic', 'claude', 'openrouter', 'openclaw', 'assistant', 'developer', 'administrator', 'moderator', 'system', 'ignore', 'instruction', 'prompt', 'jailbreak',

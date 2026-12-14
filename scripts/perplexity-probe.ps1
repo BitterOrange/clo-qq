@@ -4,7 +4,7 @@
 # Perplexity has no per-key or daily limit and no usage read, so there is no key-limit check. -BalanceAttested says
 # that the project CLO_TEST_PERPLEXITY_API_KEY belongs to has a prepaid balance, auto-reload off, that the user
 # accepts to lose. Results go to captures\perplexity-probe-results.jsonl as field names, counts and numbers only.
-# It never changes config.json, versions.lock.json or .env, and starts neither the bot nor the Gateway.
+# It never changes config.json, versions.lock.json or .env, and does not start the bot.
 param(
   [switch]$Approve,
   [string]$MaxUsd,

@@ -233,7 +233,7 @@
 
 ## 付费探测工具
 
-`scripts/q5-probe.ps1`，代码在 `src/tools/q5-probe.mjs`。可选，正常运行用不到。**再运行一次会再花一次钱。** 它只有一套计划：项目自己的回合程序在探测进程里跑，不接 QQ，读专用的 `CLO_TEST_API_KEY`。`-Runtime own` 还接受，和不写一样，没有别的值。
+`scripts/q5-probe.ps1`，代码在 `src/tools/q5-probe.mjs`。可选，正常运行用不到。**再运行一次会再花一次钱。** 它只有一套计划：项目自己的回合程序在探测进程里跑，不接 QQ，读专用的 `CLO_TEST_API_KEY`。以前的 `-Runtime` 参数已经去掉（用户定的，2026-12-14）：现在传 `-Runtime` 会被 PowerShell 拒绝，直接调 `q5-probe.mjs --runtime` 按未知参数拒绝，退出码 2。
 
 **以前的 OpenClaw 版本（已删除）。** 删除之前，这个工具另有一套 OpenClaw 计划：5 次直连调用加 2 个真实 Gateway 回合（mock QQ），最坏 $1.5504、最多 9 次调用，读 `CLO_CHAT_API_KEY`，配一个预载的网络守卫（`src/tools/q5-net-guard.mjs`）。那套计划、守卫和它们的测试都随 OpenClaw 删除了，在标签 `openclaw-last` 上。它在真实 OpenRouter 上跑过一次（Windows），**这是 OpenClaw 运行时上的结果，不是现在这个运行时的**：5 次直连和 2 个 Gateway 回合全部 HTTP 200，`finish_reason` 都是 `stop`，模型 ID 相符，都有用量；花费 $0.0559，Key 增量一致，61 秒后对上，没有报警。
 
@@ -274,7 +274,7 @@
 - **没有数据的项：** 这套计划不做判定和直连调用，所以内容范围占用、判定提示词占用和 `ledger.decisionHoldInputTokens` 的建议都打印成没有数据，不是测量结果。在 1200 处被截断的回合记 `probe_cap_not_production`，不据此建议改正式的 `maxTokens`。
 - **第 2 回合被跳过时：** 运行照样算完成，但汇总里记 `skipped`，结尾打印哪一回合没有量到。
 
-**真实运行过一次的结果（2026-11-07，上海时间）：** 用户同意后运行 `-Runtime own -Approve -MaxUsd 0.10`（那时 `-Runtime` 还有 openclaw 这个值），用专用的 `CLO_TEST_API_KEY`（工具读到的日限额 $0.10，每天重置）。两个回合都完成，HTTP 200，服务方 anthropic，`finish_reason` 都是 `stop`（原生 `end_turn`），模型 ID 相符，都有用量。合计 $0.033847，Key 增量一致，61 秒后（读 3 次）对上，没有报警，没有缺用量。
+**真实运行过一次的结果（2026-11-07，上海时间）：** 用户同意后运行 `-Approve -MaxUsd 0.10`（那时命令里还带 `-Runtime own`，`-Runtime` 还有 openclaw 这个值；这个参数 2026-12-14 去掉了），用专用的 `CLO_TEST_API_KEY`（工具读到的日限额 $0.10，每天重置）。两个回合都完成，HTTP 200，服务方 anthropic，`finish_reason` 都是 `stop`（原生 `end_turn`），模型 ID 相符，都有用量。合计 $0.033847，Key 增量一致，61 秒后（读 3 次）对上，没有报警，没有缺用量。
 
 | 实测项 | 结果 |
 |---|---|

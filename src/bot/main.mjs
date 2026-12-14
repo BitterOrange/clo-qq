@@ -1,6 +1,6 @@
 // Process entry of the own runtime: clo start runs it with the private Node and an allowlisted environment.
 // One QQ connection, one gate, one exit. It listens on no port and imports no host. clo status and
-// clo mode live read what it writes into clo.db, the same controls the OpenClaw plugin writes.
+// clo mode live read what it writes into clo.db (the same control rows the removed OpenClaw plugin used to write).
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -142,7 +142,8 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
   log('start_account', { kind: 'own' });
   const eff = getEffective();
   // One consumer per AppID. clo apply always writes the runtime, so a file that names another one, or none, was not
-  // written for this process (a build from before the own runtime wrote none, and ran a Gateway): refused.
+  // written for this process (an older build that ran the OpenClaw Gateway wrote none): refused. Kept on purpose
+  // (owner's decision, 2026-12-14, item 2): such a file is refused until clo apply writes a new one.
   if (eff.runtime !== 'own') return refuse(EXIT.refused, 'runtime');
   if (eff.qq?.enabled !== true) return refuse(EXIT.refused, 'qq_disabled');
   // This directory handed its clo.db to another release (clo move export): connecting here would be a second consumer.
@@ -167,7 +168,8 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
   const latched = checkStartLatch({ store, dbPath, log });
   if (latched !== null) return refuse(EXIT.terminal, 'terminal', { closeCode: Number(latched) });
 
-  // One consumer per AppID, before recovery touches any row: another live run, or a Gateway still beating, refuses this.
+  // One consumer per AppID, before recovery touches any row: another live run, or a Gateway an older build
+  // left that is still beating, refuses this.
   let lease;
   try {
     lease = claimConsumerLease({ store, token: leaseToken, isAlive });
@@ -183,7 +185,7 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
   try {
     beginRun({ store, getEffective, log, started, key: heldKey });
     // The search Key this process holds, as a salted hash, or 'none': clo mode live compares it with .env. Here and not
-    // in beginRun, which the Gateway shares and which has no search.
+    // in beginRun, which has no search (it used to be shared with the OpenClaw Gateway).
     const searchKey = env[SEARCH_CHILD_KEY];
     store.setControl(SEARCH_KEY_CONTROL, typeof searchKey === 'string' && searchKey ? store.key(searchKey) : 'none', 'start');
     // The file this run was refused or accepted on, not a second read of it.

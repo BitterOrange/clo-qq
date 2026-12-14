@@ -75,7 +75,7 @@ test('every probe example in DEPLOYMENT names an amount its plan would accept', 
   assert.ok(examples >= 4, 'positive control: the examples of the probe and of the Anthropic probe were found');
   assert.ok(plan2Examples >= 2, 'positive control: the plan 2 examples (sh and ps1) were found and held to plan 2');
   assert.ok(anthropicPlan2.totalWorstMicros > anthropicPlan.totalWorstMicros, 'positive control: plan 2 is the larger bound, so a plan 1 check would not do');
-  assert.ok(DEPLOYMENT.includes('-Runtime own -Approve -MaxUsd 0.10') && 0.10 * 1e6 >= ownPlan.totalWorstMicros && 0.09 * 1e6 < ownPlan.totalWorstMicros, 'positive control: the own example is there, and an amount a cent lower would be refused');
+  assert.ok(DEPLOYMENT.includes('q5-probe.ps1 -Approve -MaxUsd 0.10') && 0.10 * 1e6 >= ownPlan.totalWorstMicros && 0.09 * 1e6 < ownPlan.totalWorstMicros, 'positive control: the own example is there, and an amount a cent lower would be refused');
 });
 
 test('the spend text says what bounds it, and does not lean on the old assumption', () => {
@@ -561,14 +561,18 @@ test('the own probe figures are the ones its plan prints, and its one real run i
   assert.ok(DEPLOYMENT.includes('skipped_cap') && OWN_DOC.includes('skipped_cap'));
   // The Key the own probe reads, and the script switch that selects it.
   const ps1 = read('scripts/q5-probe.ps1');
-  assert.match(ps1, /\[ValidateSet\('own'\)\]\s*\[string\]\$Runtime = 'own'/, 'the ps1 still takes -Runtime own, the only value, so the documented command works');
-  assert.match(ps1, /'--runtime', \$Runtime/);
+  // The -Runtime switch is gone (owner, 2026-12-14): the ps1 neither declares nor passes it.
+  assert.match(ps1, /\[string\]\$LagMinutes/, 'positive control: the ps1 params were found');
+  assert.doesNotMatch(ps1, /\$Runtime|--runtime/i);
   for (const [name, text] of [['own-runtime', OWN_DOC], ['DEPLOYMENT', DEPLOYMENT], ['README', README]]) {
     assert.ok(text.includes('CLO_TEST_API_KEY'), `${name} names the probe Key`);
   }
-  // -Runtime own is still accepted, as the only value; the docs that name it say it changes nothing.
-  assert.ok(OWN_DOC.includes('`-Runtime own`（`--runtime own`）还接受，和不写一样'), 'own-runtime says what -Runtime own does now');
-  assert.ok(DEPLOYMENT.includes('`-Runtime own` 还接受，和不写一样'), 'DEPLOYMENT says what -Runtime own does now');
+  // The docs that named -Runtime own say it is gone, and none shows it as a command to run.
+  assert.ok(OWN_DOC.includes('以前的 `-Runtime`（`--runtime`）参数已经去掉'), 'own-runtime says -Runtime is gone');
+  assert.ok(DEPLOYMENT.includes('以前的 `-Runtime` 参数已经去掉'), 'DEPLOYMENT says -Runtime is gone');
+  for (const [name, text] of [['own-runtime', OWN_DOC], ['DEPLOYMENT', DEPLOYMENT], ['README', README]]) {
+    assertGone(text, ['`-Runtime own` 还接受', '还接受，和不写一样', 'q5-probe.ps1 -Runtime', '运行 `-Runtime own -Approve'], name);
+  }
   // The gaps that A closed are gone, and the old plan is not presented as the current one.
   for (const [name, text] of [['own-runtime', OWN_DOC], ['DEPLOYMENT', DEPLOYMENT]]) {
     assertGone(text, ['还没有传 `--runtime` 的参数', '还不能选运行时', '不能选运行时', '照这个计划跑不了', '照现在的计划跑不了', '最多 7 次模型调用'], name);

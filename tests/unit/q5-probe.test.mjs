@@ -173,13 +173,15 @@ test('--approve needs --max-usd, and a cap under the worst case refuses, both wi
   assert.equal(existsSync(fsLog), false);
 });
 
-test('no free text: an unknown argument stops it, and there is no runtime to pick but own', () => {
+test('no free text: an unknown argument stops it, and --runtime is an unknown argument now (owner, 2026-12-14)', () => {
   for (const args of [['--text', '你好'], ['你好'], ['--max-usd', 'lots'], ['--lag-minutes', '99'], ['--approve', '--prompt', 'x']]) {
     assert.ok(parseCli(args).error, args.join(' '));
   }
   assert.deepEqual(parseCli(['--approve', '--max-usd', '2.5', '--lag-minutes', '5']), { approve: true, maxUsd: 2.5, lagMinutes: 5 });
-  assert.deepEqual(parseCli(['--runtime', 'own']), parseCli([]), 'positive control: own is accepted and changes nothing');
-  for (const args of [['--runtime'], ['--runtime', 'OWN'], ['--runtime', 'gateway'], ['--runtime', 'openclaw']]) assert.ok(parseCli(args).error, args.join(' '));
+  assert.deepEqual(parseCli([]), { approve: false, maxUsd: null, lagMinutes: 20 }, 'positive control: no argument parses');
+  const unknown = parseCli(['--bogus']).error;
+  assert.ok(unknown, 'control: an unknown option is refused');
+  for (const args of [['--runtime'], ['--runtime', 'own'], ['--runtime', 'OWN'], ['--runtime', 'openclaw'], ['--approve', '--runtime', 'own']]) assert.equal(parseCli(args).error, unknown, args.join(' '));
   const src = readFileSync(PROBE, 'utf8');
   assert.ok(!/process\.argv\[[2-9]\]/.test(src), 'no positional text');
 });
@@ -815,7 +817,7 @@ test('own plan without --approve: the bounds, the gate and the guarantees are pr
   const m = await mock();
   const root = cliRoot('ownplan');
   const fsLog = join(root, 'fs.log');
-  const r = await cli(['--runtime', 'own'], { root, base: m.base, imports: [tracker(root)], extra: { CLO_FS_LOG: fsLog } });
+  const r = await cli([], { root, base: m.base, imports: [tracker(root)], extra: { CLO_FS_LOG: fsLog } });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /plan \(runtime own\)/);
   assert.match(r.stdout, /no Gateway, no QQ and no mock QQ/);
@@ -849,9 +851,16 @@ test('own plan without --approve: the bounds, the gate and the guarantees are pr
   assert.ok(!r.stdout.includes(plan.texts.decisionPrompt.trimEnd()), 'and no decision prompt');
   assert.equal(paid(m) + m.other.length, 0);
   assert.equal(existsSync(fsLog), false);
-  // Leaving --runtime out prints the same plan, and still reads nothing.
-  const plain = await cli([], { root, base: m.base, imports: [tracker(root)], extra: { CLO_FS_LOG: fsLog } });
-  assert.equal(plain.stdout, r.stdout);
+  // --runtime own, which older docs showed, is an unknown argument now: exit 2 with the usage, no plan, no request, no .env read.
+  const old = await cli(['--runtime', 'own'], { root, base: m.base, imports: [tracker(root)], extra: { CLO_FS_LOG: fsLog } });
+  assert.equal(old.status, 2);
+  assert.match(old.stderr, /Unknown argument/);
+  assert.match(old.stderr, /There is no --runtime option/);
+  assert.match(old.stderr, /没有 --runtime 这个参数/);
+  assert.doesNotMatch(old.stdout, /Q5 paid probe: plan/);
+  const bogus = await cli(['--bogus'], { root, base: m.base });
+  assert.equal(bogus.status, 2, 'control: the same exit as any other unknown option');
+  assert.equal(bogus.stderr, old.stderr);
   assert.equal(paid(m) + m.other.length, 0);
   assert.equal(existsSync(fsLog), false);
 });
@@ -1204,12 +1213,12 @@ test('the CLI refusal is consistent with the printed own worst case: the printed
   const m = await mock();
   const root = cliRoot('ownedge', `CLO_CHAT_API_KEY=${FAKE_KEY}\n`);
   const fsLog = join(root, 'fs.log');
-  const below = await cli(['--runtime', 'own', '--approve', '--max-usd', '0.0954'], { root, base: m.base, imports: [tracker(root)], extra: { CLO_FS_LOG: fsLog } });
+  const below = await cli(['--approve', '--max-usd', '0.0954'], { root, base: m.base, imports: [tracker(root)], extra: { CLO_FS_LOG: fsLog } });
   assert.equal(below.status, 2);
   assert.match(below.stderr, /Refused: the worst case \$0\.0955 is above --max-usd \$0\.0954\. Nothing was sent\./);
   assert.equal(existsSync(fsLog), false, '.env not read');
   // Positive control: the printed figure passes the cap check; with no CLO_TEST_API_KEY in this .env it then stops there.
-  const at = await cli(['--runtime', 'own', '--approve', '--max-usd', '0.0955'], { root, base: m.base });
+  const at = await cli(['--approve', '--max-usd', '0.0955'], { root, base: m.base });
   assert.equal(at.status, 2);
   assert.doesNotMatch(at.stderr, /above --max-usd/);
   assert.match(at.stderr, /CLO_TEST_API_KEY is empty in \.env/);
@@ -1221,7 +1230,7 @@ test('the CLI reads CLO_TEST_API_KEY and nothing else, and refuses without it', 
   // Only the chat Key: own refuses with no request and says what to create.
   const m = await mock();
   const chatOnly = cliRoot('ownnokey', `CLO_CHAT_API_KEY=${FAKE_KEY}\nCLO_QQ_APP_SECRET=REAL-LOOKING-QQ-SECRET\n`);
-  const refused = await cli(['--runtime', 'own', '--approve', '--max-usd', '0.1'], { root: chatOnly, base: m.base });
+  const refused = await cli(['--approve', '--max-usd', '0.1'], { root: chatOnly, base: m.base });
   assert.equal(refused.status, 2);
   assert.match(refused.stderr, /CLO_TEST_API_KEY is empty in \.env/);
   assert.match(refused.stderr, /separate OpenRouter Key for this probe, with a daily limit at or below --max-usd \(\$0\.1\)/);
@@ -1231,7 +1240,7 @@ test('the CLI reads CLO_TEST_API_KEY and nothing else, and refuses without it', 
   // Both keys: own uses the test Key. Turn 1 reports no usage, so the run stops before the lag wait.
   const both = await ownMock(() => ({ text: ANSWER, usage: null }));
   const root = cliRoot('ownkey', `CLO_CHAT_API_KEY=${FAKE_KEY}\nCLO_TEST_API_KEY=${TEST_KEY}\n`);
-  const r = await cli(['--runtime', 'own', '--approve', '--max-usd', '0.1', '--lag-minutes', '1'], { root, base: both.base });
+  const r = await cli(['--approve', '--max-usd', '0.1', '--lag-minutes', '1'], { root, base: both.base });
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stdout, /Run stopped: usage_missing/);
   const reqs = ownRequests(both);
@@ -1246,15 +1255,12 @@ test('the CLI reads CLO_TEST_API_KEY and nothing else, and refuses without it', 
   assert.equal(PROBE_KEY_NAME, 'CLO_TEST_API_KEY');
 });
 
-test('the wrapper passes -Runtime through, and refuses a runtime it does not know', { skip: WINDOWS_ONLY }, () => {
+test('the wrapper takes no -Runtime any more: without it the plan prints, with it PowerShell refuses', { skip: WINDOWS_ONLY }, () => {
   const root = cliRoot('psown');
-  const own = ps(['-Runtime', 'own'], root);
-  assert.equal(own.status, 0, own.stderr);
-  assert.match(own.stdout, /plan \(runtime own\)/);
   const plain = ps([], root);
   assert.equal(plain.status, 0, plain.stderr);
-  assert.equal(plain.stdout, own.stdout, 'the default is own');
-  for (const name of ['gateway', 'openclaw']) {
+  assert.match(plain.stdout, /plan \(runtime own\)/, 'positive control: the wrapper runs the probe');
+  for (const name of ['own', 'openclaw']) {
     const bad = ps(['-Runtime', name], root);
     assert.notEqual(bad.status, 0, name);
     assert.doesNotMatch(bad.stdout, /Q5 paid probe: plan/, name);

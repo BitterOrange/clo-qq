@@ -23,9 +23,9 @@ import { createSearchStep } from '../clo-plugin/lib/core/search.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
 import { createTurnRunner } from '../clo-plugin/lib/core/turn.js';
 
-// clo start passes the active kind's Key under that kind's child name (OPENROUTER_API_KEY, the Gateway's name, for
-// OpenRouter). Every caller names the kind it runs on: without it this reads the OpenRouter name, which an Anthropic
-// run does not have.
+// clo start passes the active kind's Key under that kind's child name (OPENROUTER_API_KEY for OpenRouter, the
+// name the removed OpenClaw Gateway read). Every caller names the kind it runs on: without it this reads the
+// OpenRouter name, which an Anthropic run does not have.
 export const keyOf = (env, kind = 'openrouter') => (typeof kind === 'string' && Object.hasOwn(CHILD_KEY, kind) ? env[CHILD_KEY[kind]] || null : null);
 
 /** Every secret this process holds. The exit refuses text that contains one. The search Key too, when it was given. */

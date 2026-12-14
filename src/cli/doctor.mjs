@@ -76,7 +76,7 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
   const kind = provider?.kind ?? null;
 
   // A second consumer of the AppID: Tencent's and the WeChat plugins, in the project's packages and in what an older
-  // build's OpenClaw host may have left under .runtime (its package folder and its extension folders).
+  // build's OpenClaw host (removed) may have left under .runtime (its package folder and its extension folders).
   attempt('forbidden_plugins', () => {
     const roots = packageRoots ?? (server ? [paths.repoRoot] : [paths.repoRoot, join(paths.repoRoot, '.runtime', 'pkg')]);
     const found = FORBIDDEN.filter((n) => roots.some((r) => existsSync(join(r, 'node_modules', ...n.split('/')))));
@@ -231,7 +231,8 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
     const keys = cfg ? ignoredKeysIn(cfg) : [];
     if (!keys.length) return true;
     const port = keys.includes('gatewayPort') ? '；gatewayPort 只剩一个用处：clo start 看这个端口上有没有旧的 Gateway 在听，确认没有旧的 Gateway 在跑之后再删' : '';
-    return `config.json 里的 ${keys.join('、')} 已经不配置可洛的任何行为，可以删掉${port}`;
+    const cache = keys.includes('claudeModel.cacheRetention') ? '；claudeModel.cacheRetention 留着的话只能是 short，程序总是发 5 分钟的缓存标记' : '';
+    return `config.json 里的 ${keys.join('、')} 已经不配置可洛的任何行为，可以删掉${port}${cache}`;
   }, 'warn');
   // What the OpenClaw runtime of an older build left under .runtime (R4). A reminder, never a failure; nothing deletes it.
   attempt('openclaw_leftovers', () => {

@@ -194,7 +194,7 @@ const INVENTORY = [
   ['tests/unit/provider-golden.test.mjs', 'the OpenRouter adapter turnBody is byte-identical to the goldens', "!existsSync(ADAPTER) && 'openrouterAdapter.js is not there yet'"],
   ['tests/unit/q5-anthropic.test.mjs', 'the wrapper is ASCII with LF, uses the private Node, and carries output and exit codes', 'WINDOWS_ONLY'],
   ['tests/unit/q5-probe.test.mjs', 'the wrapper is ASCII, uses the private Node, and carries output and exit codes', 'WINDOWS_ONLY'],
-  ['tests/unit/q5-probe.test.mjs', 'the wrapper passes -Runtime through, and refuses a runtime it does not know', 'WINDOWS_ONLY'],
+  ['tests/unit/q5-probe.test.mjs', 'the wrapper takes no -Runtime any more: without it the plan prints, with it PowerShell refuses', 'WINDOWS_ONLY'],
   ['tests/unit/qq-redaction.test.mjs', 'seam run: real gate, store, ledger, policy and exit leave no canary at rest', "seam ? false : 'lib/core/gate.js or the contract exit.js is not on disk yet'"],
   ['tests/unit/test-spawn-env.test.mjs', 'the clean environment drops provider keys, QQ secrets and proxies from a hostile parent, and keeps the OS parts', 'WINDOWS_ENV_SHAPE'],
   ['tests/unit/test-spawn-env.test.mjs', 'off Windows the OS-tool environment takes no key, proxy or loader setting from a hostile parent', 'NOT_WINDOWS'],

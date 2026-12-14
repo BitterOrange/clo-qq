@@ -6,7 +6,7 @@
 import { speakerLabel } from './displayName.js';
 
 export const OWN_LABEL = '可洛';
-// The host reset an idle group session after this long. Her own lines follow the same rule.
+// Her own lines are dropped after this long without activity in the group (the idle reset the OpenClaw host used).
 export const OWN_IDLE_MS = 120 * 60000;
 
 // Not a tokenizer: a deliberately high guess of 2 tokens per non-ASCII character, 1 per 3 ASCII.
@@ -124,7 +124,7 @@ export function createContextBuffer({ maxItems, maxAgeMs, maxTokens }) {
       groupOf(groupKey).activeAt = at;
     },
 
-    // Newest entries that fit the token cap, oldest first, in the host's HistoryEntry shape.
+    // Newest entries that fit the token cap, oldest first, in the HistoryEntry shape (named after the removed host's).
     // Labels count toward the cap only when they are sent, so without names this is what it always was.
     // A line over the per-line cap is shortened here and only here, so one long message cannot empty the history. The
     // cap is weighed against the words alone; a label still counts toward the total.

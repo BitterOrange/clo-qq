@@ -4,7 +4,7 @@ OpenClaw 已经删除（用户 2026-12-12 定的，见 [DECISIONS.md](../DECISIO
 
 ## 现状
 
-- **配置：** `config.example.json` 不写 `runtime`，没写就是这个运行时；写 `"runtime": "own"` 照旧接受（服务器配置和 `clo move` 的包里写着它）；写 `"openclaw"` 被拒绝，按中文提示改掉再 `clo apply`。旧配置里的 `gatewayPort`、`privacy.replaceSystemPrompt` 接受但不起作用，doctor 提醒一句；`gatewayPort` 只剩 `clo start` 端口检查这一个用处。
+- **配置：** `config.example.json` 不写 `runtime`，没写就是这个运行时；写 `"runtime": "own"` 照旧接受（服务器配置和 `clo move` 的包里写着它）；写 `"openclaw"` 被拒绝，按中文提示改掉再 `clo apply`。旧配置里的 `gatewayPort`、`privacy.replaceSystemPrompt`、`claudeModel.cacheRetention` 接受但不起作用，doctor 提醒一句；`gatewayPort` 只剩 `clo start` 端口检查这一个用处，`cacheRetention` 写的话只能是 `short`。生成的 `effective.json` 没有 `runtime` 字段时，可洛进程拒绝它，`clo apply` 重新生成就好（`clo apply` 总会写这个字段）。这几条和端口检查都是用户 2026-12-14 定的，见 `DECISIONS.md` 的“用户定的（2026-12-14，删除 OpenClaw 之后的 8 项）”。
 - **真实 QQ 上只在一个测试群里做过 Q3、Q4、Q6、Q7**（2026-11-17，用户的 Ubuntu 机器，每种情况只看了一两条消息，见 `DECISIONS.md`；Q3 只看了连接和 READY，名单为空时的丢弃没有在这个运行时上看过，只在 OpenClaw 上看过），后来又在那里试过搜索（2026-12-03）和直连 Anthropic 加 `perplexity-search`（2026-12-09）。它的 Q5 阶段没有做，真实群验收（Q8 到 Q10）没有做。**在 Windows 上它从来没有连过真实 QQ。** 真实模型和真实 OpenRouter 另有两次付费探测（2026-11-07、2026-11-17，两个回合，不接 QQ，见下面“付费探测”）。除了这些，下面所有的“已观察”都是离线的：mock QQ、mock OpenRouter、临时目录、假密钥。
 - **以前的真实记录不算这里的验证。** DEPLOYMENT 阶段表里 Windows 上的 Q3 到 Q7、Q5 的第一次付费探测、显示名开关、内存数字，都是在 OpenClaw Gateway 上得到的，对这个运行时不算数。
 - **模型接口：** 可以走 OpenRouter（默认），也可以换成直连 Anthropic，见下面“模型接口”。直连 Anthropic 先在离线测试（mock Anthropic）里跑过，**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过**；付费探测跑通过一次（2026-12-03，一次样本）。
@@ -102,7 +102,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 
 ## 付费探测（Q5）
 
-`src/tools/q5-probe.mjs`，`scripts\q5-probe.ps1`。现在只有这一套计划；`-Runtime own`（`--runtime own`）还接受，和不写一样。回合走项目自己的回合程序和 OpenRouter 客户端，不启动可洛进程，也不碰 QQ。每回合最多一次请求，不重试。
+`src/tools/q5-probe.mjs`，`scripts\q5-probe.ps1`。现在只有这一套计划；以前的 `-Runtime`（`--runtime`）参数已经去掉（用户定的，2026-12-14），传了按未知参数拒绝（`q5-probe.mjs` 退出码 2）。回合走项目自己的回合程序和 OpenRouter 客户端，不启动可洛进程，也不碰 QQ。每回合最多一次请求，不重试。
 
 原来的计划最坏 $0.9844，比决定里约 $0.10 的上限大，跑不了。用户 2026-11-06 定了新计划（见 [DECISIONS.md](../DECISIONS.md) 的“用户定的（2026-11-06，Q5 和费用）”）：0 次直连调用，两个回合，第 2 回合放得下才发。按新计划，运行前最坏 $0.095486，最多 2 次模型调用（删除之前的 OpenClaw 版本是 $1.5504、9 次）。工具把它打印成向上取整的 $0.0955，`-MaxUsd` 低于 $0.095486 就拒绝，所以 $0.0954 也不行。2026-12-09 改 `persona/AGENTS.md` 的能力一段之前是 $0.094144（打印 $0.0942），下面 2026-11-07 那次运行是按那时的计划跑的。
 

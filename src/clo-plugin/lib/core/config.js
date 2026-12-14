@@ -39,7 +39,9 @@ const LEGACY_EFFECTIVE_RUNTIME = 'openclaw';
 // of the messages are the same, so the notices and D3 still hold.
 export const RUNTIME_REMOVED_MESSAGE = '这一版已经没有 OpenClaw 运行时。把 config.json 里的 "runtime": "openclaw" 改成 "own"（或者删掉这一行），再运行 clo apply';
 // Keys an older config.json may still carry that no longer do anything here. doctor names the ones present.
-export const IGNORED_CONFIG_KEYS = Object.freeze(['gatewayPort', 'privacy.replaceSystemPrompt']);
+// claudeModel.cacheRetention is still validated (only 'short'); the bot always sends the 5-minute cache mark, so the key
+// changes nothing it sends or holds (owner's decision, 2026-12-14, item 4).
+export const IGNORED_CONFIG_KEYS = Object.freeze(['gatewayPort', 'privacy.replaceSystemPrompt', 'claudeModel.cacheRetention']);
 export const ignoredKeysIn = (cfg) => IGNORED_CONFIG_KEYS.filter((k) => k.split('.').reduce((o, part) => (o !== null && typeof o === 'object' ? o[part] : undefined), cfg) !== undefined);
 // The decision input limits buildEffective sets. Exported so the Anthropic probe uses the bot's numbers.
 export const DECISION_RETENTION_DEFAULTS = Object.freeze({ decisionLines: 15, decisionLineChars: 200, decisionCurrentChars: 800 });

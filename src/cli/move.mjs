@@ -62,10 +62,13 @@ const insideOrSame = (dir, p) => {
 // ---- pure parts ----
 
 // The bundle's config: the user's file with the two fields a move must set. dry-run, so neither end replies until the
-// user turns live on again with every check; own, the only runtime of the server layout (decided 2026-12-03). The own
-// runtime defaults to OpenRouter, as openclaw did, so the model and the recipients stay as they were.
+// user turns live on again with every check; own, the only runtime (written out, as the server layout expects).
+// A config that still names the removed runtime is not rewritten to own (owner's decision, 2026-12-14, item 6): the
+// owner changes that line by hand first, so the file they edit is the file that moves.
 // The lock field of config.json never travels: it belongs to the directory that exported.
+export const MOVE_RUNTIME_REMOVED_MESSAGE = 'config.json 里还写着 "runtime": "openclaw"，这一版已经没有 OpenClaw 运行时，clo move export 不替你改它。把这一行改成 "runtime": "own"（或者整行删掉），运行 clo apply，再重新运行 clo move export';
 export function rewriteBundleConfig(cfg) {
+  if (cfg?.runtime === 'openclaw') throw new CliError(MOVE_RUNTIME_REMOVED_MESSAGE);
   const next = { ...structuredClone(cfg), mode: 'dry-run', runtime: 'own' };
   delete next[MOVED_OUT_CONFIG_KEY];
   return next;
@@ -447,6 +450,7 @@ async function cmdExport(ctx, flags, deps, hooks) {
       : deps.movedMessage(moved));
   }
   const cfg = readConfig(ctx);
+  if (cfg?.runtime === 'openclaw') throw new CliError(MOVE_RUNTIME_REMOVED_MESSAGE);
   assertValid(ctx, cfg);
   const rewritten = rewriteBundleConfig(cfg);
   assertValid(ctx, rewritten);

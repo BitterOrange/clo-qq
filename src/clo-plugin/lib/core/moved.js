@@ -5,7 +5,7 @@
 // without, so the lock lasts as long as the configuration it guards. Any one copy locks.
 // Every reader fails closed: a copy that exists but cannot be read counts as the lock. A config.json that is not JSON
 // at all is not read as a lock: every start refuses such a file on its own.
-// Nothing here imports a host or the SDK: the console, the bot, the OpenClaw plugin and the Q0 tools all read it.
+// Nothing here imports the SDK: the console, the bot and the Q0 tools all read it.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';

@@ -294,7 +294,7 @@ test('own: a fresh install passes with no host file written, runs none of the ho
   for (const id of HOST_ONLY) assert.ok(!ids(host).includes(id), id);
 });
 
-test('config_old_keys: one reminder line naming gatewayPort and privacy.replaceSystemPrompt when present; never a failure', async () => {
+test('config_old_keys: one reminder line naming gatewayPort, privacy.replaceSystemPrompt and claudeModel.cacheRetention when present; never a failure', async () => {
   const { root, env } = await preparedOwn('old-keys');
   const clean = doctor(root, {}, env);
   assert.equal(checkOf(clean, 'config_old_keys').ok, true, 'control: the template carries neither');
@@ -315,6 +315,16 @@ test('config_old_keys: one reminder line naming gatewayPort and privacy.replaceS
   const one = checkOf(doctor(root, {}, env), 'config_old_keys');
   assert.ok(one.detail.includes('privacy.replaceSystemPrompt'));
   assert.ok(!one.detail.includes('gatewayPort'), one.detail);
+  assert.ok(!one.detail.includes('cacheRetention'), one.detail);
+  // claudeModel.cacheRetention (owner, 2026-12-14): named on the same line when present, with its own note.
+  writeFileSync(cfgFile, JSON.stringify({ ...cfg, claudeModel: { ...cfg.claudeModel, cacheRetention: 'short' } }));
+  const cache = doctor(root, {}, env);
+  assert.deepEqual(cache.failed, [], formatDoctor(cache));
+  const cc = checkOf(cache, 'config_old_keys');
+  assert.equal(cc.ok, false);
+  assert.equal(cc.severity, 'warn');
+  for (const part of ['claudeModel.cacheRetention', '只能是 short', '可以删掉']) assert.ok(cc.detail.includes(part), part);
+  assert.ok(!cc.detail.includes('gatewayPort'), cc.detail);
 });
 
 test('openclaw_leftovers: names what an older build left under .runtime as a reminder, deletes none of it, and stays out of a clean install', async () => {

@@ -50,7 +50,8 @@ export const STOP_REQUEST_KEY = 'bot_stop_request';
 
 /**
  * The bot that holds the account now, as { pid }, or null: a lease renewed within LEASE_STALE_MS whose process is
- * alive. A Gateway checks this before it connects, and clo start and clo stop read it, since a bot clo lost track of
+ * alive. The bot checks this before it connects (a Gateway of an older build did too), and clo start and clo stop read
+ * it, since a bot clo lost track of
  * has no PID record. A lease that cannot be read counts as held.
  */
 export function liveBotLease({ store, now = Date.now, isAlive = pidAlive }) {

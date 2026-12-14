@@ -17,7 +17,7 @@
 //   Perplexity documents as not billed: those are listed, marked as such, and counted at 0.
 // - Results hold field names, counts, numbers and classifications only: no query, no title, no snippet, no URL, no
 //   host name, no response id, no provider error text. The Key never reaches the file or the console.
-// - config.json is neither read nor changed. The bot and the Gateway are not started.
+// - config.json is neither read nor changed. The bot is not started.
 //
 // Run once (2026-12-03, one sample, by the user, with --max-usd 0.05), from the version that asked for 3 results: all
 // three requests HTTP 200, see DECISIONS.md. Another run needs the user's agreement on the amount first.

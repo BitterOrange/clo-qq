@@ -682,7 +682,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 删掉的代码 | 插件入口（`src/clo-plugin/index.js`、`openclaw.plugin.json`、`package.json`）、宿主通道文件（`hooks.js`、`hostNotices.js`、`tools.js`、`dispatch.js`、`services.js`）、`src/cli/host-output-filter.mjs`、`src/tools/q5-net-guard.mjs`（只有探测的 Gateway 阶段用它）、`runtime-lock/`、`versions.lock.json` 里 OpenClaw 和 `@openclaw/perplexity-plugin` 两项、`openclaw.json` 的渲染和它的基准文件；gate、账本、出口、成本、命令、控制台、doctor 里只给宿主的分支；`q5-probe` 的 openclaw 计划和 Gateway 阶段 |
 | 删掉的测试 | `tests/e2e/`（29 个文件）、`tests/harness/gateway.mjs`、只测宿主的 7 个单元文件，和其他文件里只测宿主代码的部分。其余因为默认值变了而失败的测试按现在运行时的规则改写，没有跳过。删除前的都在标签 `openclaw-last` 上 |
 | 留下的兼容 | 没有 `runtime` 字段的旧 PID 记录按 Gateway 处理（它还在跑时 `clo start` 拒绝，`clo stop` 能停它）；`clo start` 的端口检查（18790 或旧配置的 `gatewayPort`）；租约和心跳规则；doctor 的 `forbidden_plugins`；磁盘上的名字（`gateway.log`、`pids/gateway.json`、`gateway-cwd`、`gateway_key`，R7） |
-| 测试用的 acorn | 单一出口的静态检查要 acorn，它原来只随 `runtime-lock/` 装。发布工具不许根目录带 devDependencies，所以放进只给测试用的 `tests/tooling/`（`package.json` 加锁文件，完整性和原来的锁一样），由 `setup.sh --tests`、`setup.ps1 -Tests` 安装；两个工作流改传这个参数。见下面“还没有定的” |
+| 测试用的 acorn | 单一出口的静态检查要 acorn，它原来只随 `runtime-lock/` 装。发布工具不许根目录带 devDependencies，所以放进只给测试用的 `tests/tooling/`（`package.json` 加锁文件，完整性和原来的锁一样），由 `setup.sh --tests`、`setup.ps1 -Tests` 安装；两个工作流改传这个参数。2026-12-14 用户定了照这样放，见“用户定的（2026-12-14，删除 OpenClaw 之后的 8 项）”第 1 项 |
 | 文档 | `CLAUDE.md` 按 R6 改写，§7.1 到 §7.5 没动；README、DEPLOYMENT、各合同文档改成现状；`docs/wiring-trial.md` 加一行，其余留作历史；`docs/group-chat-design.md` 的宿主章节缩成一段，指向标签；告知草稿和 README 的两条按 R5 改写。人设文件和渲染出的系统提示词字节没变 |
 
 **变弱的地方，照实记：**
@@ -692,17 +692,36 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 - **在 Windows 上，现在的运行时从来没有连过真实 QQ**（R8 不要求先做）。
 - 端口检查还在，但另一个检出目录里用同一个 AppID 跑的进程，现在和以前都发现不了。
 
-**还没有定的（要用户决定；在定之前按最保守的做法放着）：**
+**删除时还没有定的。** 下面是删除时列的清单。2026-12-14 用户定了其中 8 项（见下一节），标“已定”的那几条留作历史；没有标的仍要用户决定，在定之前按最保守的做法放着。
 
-- **acorn 放在哪里。** 现在是 `tests/tooling/` 加 `--tests`、`-Tests` 参数（开发时选的）；另一种是把用到它的两个测试改写成不用它。`npm ci` 会查 `tests/tooling` 自己的锁文件，但不像 SDK 那样再和 `versions.lock.json` 核对；这不比原来 `runtime-lock/` 的做法弱，要不要加这一步没定。
-- **没有 `runtime` 字段的 `effective.json`。** 可洛进程启动时和重读时都拒绝它（`src/bot/main.mjs`），而控制台、gate 和 `runtimeOf` 把同一个文件当 own 读。R3 说的是 `config.json` 没写就是 own，没说生成的 `effective.json`；`clo apply` 总会写这个字段，没有它的文件是带 Gateway 的旧版本写的。现在留着严格的做法：这样的旧文件在 `clo apply` 之前两个进程都连不上。要不要改成当 own 读，没定。
-- **写着 `runtime: "openclaw"` 的旧 `effective.json`** 仍能读出来，可洛进程拒绝在它上面连接（原因 `runtime`）；`config.json` 写 openclaw 直接拒绝。另一种做法是把这样的旧文件当作读不出来。
-- **`src/tools/q5-net-guard.mjs` 删了**，这一步的清单没有点名它，理由是只有探测的 Gateway 阶段用它。
-- **`q5-probe.ps1 -Runtime own`、`--runtime own`** 还接受（只剩这一个值），文档里也还这样写。去不去掉这个参数没定。
-- **`clo move export`** 不再打印“运行时从 openclaw 改成了 own”：写 openclaw 的配置现在先被拒绝。这样的开发目录要手动删掉那一行或改成 own，再导出或 apply；不做自动改写。
-- **README 的首次安装命令**从 `setup.ps1 -Runtime`、`setup.sh --runtime` 改成了不带参数的命令，因为那个参数已经没有了。这是没问用户就改的面向用户的文字。
-- **`gatewayPort`** 按 R3 不起作用，但留了一个用处：`clo start` 的端口检查读它（默认 18790），因为旧 Gateway 听的是配置的端口。要完全忽略的话，端口检查就只看 18790。
-- **`docs/group-chat-design.md`、`docs/wiring-trial.md` 里保留的旧内容**是历史，不再是现行合同；以后要不要整段删掉没定。
+- **acorn 放在哪里（已定，下一节第 1 项）。** 当时是 `tests/tooling/` 加 `--tests`、`-Tests` 参数（开发时选的）；另一种是把用到它的两个测试改写成不用它。`npm ci` 会查 `tests/tooling` 自己的锁文件，但不像 SDK 那样再和 `versions.lock.json` 核对；这不比原来 `runtime-lock/` 的做法弱。
+- **没有 `runtime` 字段的 `effective.json`（已定，下一节第 2 项）。** 可洛进程启动时和重读时都拒绝它（`src/bot/main.mjs`），而控制台、gate 和 `runtimeOf` 把同一个文件当 own 读。R3 说的是 `config.json` 没写就是 own，没说生成的 `effective.json`；`clo apply` 总会写这个字段，没有它的文件是带 Gateway 的旧版本写的。这样的旧文件在 `clo apply` 之前两个进程都连不上。
+- **写着 `runtime: "openclaw"` 的旧 `effective.json`**（仍没有定）仍能读出来，可洛进程拒绝在它上面连接（原因 `runtime`）；`config.json` 写 openclaw 直接拒绝。另一种做法是把这样的旧文件当作读不出来。
+- **`src/tools/q5-net-guard.mjs` 删了（已定，下一节第 8 项）**，这一步的清单没有点名它，理由是只有探测的 Gateway 阶段用它。
+- **`q5-probe.ps1 -Runtime own`、`--runtime own`（已定，下一节第 5 项）** 当时还接受（只剩这一个值），文档里也还这样写。
+- **`clo move export`（已定，下一节第 6 项）** 不再打印“运行时从 openclaw 改成了 own”：写 openclaw 的配置现在先被拒绝。这样的开发目录要手动删掉那一行或改成 own，再导出或 apply；不做自动改写。
+- **README 的首次安装命令（已定，下一节第 7 项）**从 `setup.ps1 -Runtime`、`setup.sh --runtime` 改成了不带参数的命令，因为那个参数已经没有了。这是没问用户就改的面向用户的文字。
+- **`gatewayPort`（已定，下一节第 3 项）** 按 R3 不起作用，但留了一个用处：`clo start` 的端口检查读它（默认 18790），因为旧 Gateway 听的是配置的端口。要完全忽略的话，端口检查就只看 18790。
+- **`docs/group-chat-design.md`、`docs/wiring-trial.md` 里保留的旧内容**（仍没有定）是历史，不再是现行合同；以后要不要整段删掉没定。
+
+## 用户定的（2026-12-14，删除 OpenClaw 之后的 8 项）
+
+用户原话：“那8项都按你的建议来。”
+
+这 8 项是删除 OpenClaw 之后留下的待定事项（上一节“删除时还没有定的”里的 7 条，加上 `claudeModel.cacheRetention` 和告知草稿里的一句），“建议”是开发代理给每一项提的做法。下表写的是照这句话实际做成了什么，不是原话的转述。全部只做了离线测试（单元、接缝、`tests/e2e-own`，mock QQ 和 mock 模型），没有在真实 QQ 或真实服务器上跑过。
+
+| 编号 | 事项 | 定下来的做法 | 改了什么 |
+|---|---|---|---|
+| 1 | 测试用的 acorn | 留在 `tests/tooling/`，由 `setup.sh --tests`、`setup.ps1 -Tests` 按 `tests/tooling/package-lock.json` 安装；机器人不加载它，发布里没有。不另加和 `versions.lock.json` 的核对 | 只改文档：`CLAUDE.md` 第 2 节不再写“用户还没有确认” |
+| 2 | 没有 `runtime` 字段的 `effective.json` | 可洛进程照旧拒绝（`src/bot/main.mjs`，原因 `runtime`），`clo apply` 重新生成之后就好；`config.json` 没写 `runtime` 照旧就是 own | 行为没变；代码注释和 `docs/own-runtime.md` 写明这是定下来的 |
+| 3 | `gatewayPort` | 照旧只有一个用处：`clo start` 在这个端口（没写就是 18790）上查有没有没记录的旧 Gateway 在听；别的都不读它，doctor 照旧提醒 | 行为没变 |
+| 4 | `claudeModel.cacheRetention` | 按 R3 的旧键处理：从 `config.example.json` 去掉；旧配置里留着照样接受，只能是 `short`（写别的值照样拒绝）；除了这条校验不起作用，请求和预留都不变（`effective.json` 里照样是 `short`）；doctor 的 `config_old_keys` 在它存在时点名，并说明只能是 `short` | `config.js` 的 `IGNORED_CONFIG_KEYS`、`doctor.mjs`、模板、README、`CLAUDE.md` 第 4 节、`docs/own-runtime.md`、设计文档；测试：模板没有它、带它的配置照样通过且生成的 `effective.json` 相同、写 `long` 照样拒绝、doctor 点名，各有正向对照 |
+| 5 | `q5-probe` 的运行时参数 | 去掉：`scripts/q5-probe.ps1` 不再有 `-Runtime`（传了由 PowerShell 拒绝），`q5-probe.mjs` 不再认 `--runtime`，传了按未知参数拒绝，退出码 2，和别的未知参数一样，用法说明里中英文各一句“没有 --runtime 这个参数”。没有 `.sh` 包装脚本 | `src/tools/q5-probe.mjs`、`scripts/q5-probe.ps1`、DEPLOYMENT、`docs/own-runtime.md`；2026-11-07 那次真实运行的记录保留，注明当时命令里还带 `-Runtime own`。测试：`--runtime own` 退出码 2、和 `--bogus` 的输出相同、不打印计划、不读 `.env`；不带参数照常打印计划 |
+| 6 | `clo move export` 和写着 openclaw 的配置 | 不替 owner 改：`config.json` 写着 `"runtime": "openclaw"` 时拒绝导出，什么都不写；拒绝信息写明把这一行改成 `"runtime": "own"`（或整行删掉）、运行 `clo apply`、再重新 `clo move export`。`rewriteBundleConfig` 本身也拒绝这样的配置，不再把它改写成 own | `src/cli/move.mjs`；测试：拒绝信息的每一部分、`config.json` 没被改、没有写出包 |
+| 7 | README 的安装命令和告知草稿的一句 | 首次安装命令不带 `-Runtime`、`--runtime`（照删除时改的）；告知草稿里那句“以前按带 OpenClaw 的版本告知过的群……要不要按新的写法重新告知，由你定（D5）”照旧，重新告知由 owner 决定 | 没有改文字 |
+| 8 | 删掉的 `src/tools/q5-net-guard.mjs` 和讲旧宿主的注释 | 删除照旧。代码注释里还把 OpenClaw 宿主或 Gateway 当作现在在跑的，改成写现在的行为，或者标成历史 | 只改注释：`src/bot/main.mjs`、`src/bot/services.mjs`、`core/search.js`、`core/context.js`、`core/turn.js`、`core/moved.js`、`core/displayName.js`、`core/private-fs.js`、`channels/qq/lease.js`、`startup.js`、`connection.js`、`normalize.js`、`src/cli/doctor.mjs`、几个探测工具和脚本的开头、`.gitignore`。行为没变 |
+
+**还没有定的**仍是上一节没标“已定”的两条（写着 openclaw 的旧 `effective.json`、设计文档和接线试验文档里的旧内容），以及下面“待定”里的其他事项。
 
 ## 待定（决策点 D）
 
@@ -713,7 +732,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 
 另外待定：正式运行的省钱办法，每一项都没有实现，各自写了什么时候再定，见 [docs/cost-options.md](docs/cost-options.md)。
 
-另外待定：删除 OpenClaw 时留下的几件事，见“开发时定的，用户还没有确认（2026-12-13 到 2026-12-14，删除 OpenClaw 时做的）”里的“还没有定的”。
+另外待定：删除 OpenClaw 时留下的事，2026-12-14 用户定了 8 项（“用户定的（2026-12-14，删除 OpenClaw 之后的 8 项）”），剩下两条见“开发时定的，用户还没有确认（2026-12-13 到 2026-12-14，删除 OpenClaw 时做的）”里“删除时还没有定的”没标“已定”的那两条。
 
 另外待定，要用户决定：own 运行时的连接重试不另外预留，用的是这个回合原来的那一份预留，而用户定的是“在期限内重试一次，并单独预留”。这个不一致已经记在“自己的运行时里和上一节不一致的地方”，接口层的改动没有动它，两种接口上都一样。是照用户原来的决定改代码，还是接受现在的做法，还没有定。
 
