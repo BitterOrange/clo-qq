@@ -303,7 +303,7 @@ function businessConfig({ qq, model, port, groups, mode, over, kind, hardCapAck,
   cfg.qq.groups = {};
   cfg.qq.owner.groupMember = {};
   for (const [id, g] of Object.entries(groups)) {
-    cfg.qq.groups[id] = { label: g.label ?? id, interject: g.interject ?? false, nameMention: g.nameMention ?? false, noticeGiven: true };
+    cfg.qq.groups[id] = { label: g.label ?? id, interject: g.interject ?? false, nameMention: g.nameMention ?? false, noticeGiven: g.noticeGiven ?? true, memberLine: g.memberLine ?? false };
     for (const k of ['cooldownMinutes', 'perHour', 'perDay', 'displayNames']) if (g[k] !== undefined) cfg.qq.groups[id][k] = g[k];
     cfg.qq.owner.groupMember[id] = g.owners ?? [OWNER];
   }

@@ -7,7 +7,7 @@ import { SEARCH_CAP_PAUSE, searchCapAckProblems, searchCapsOf } from '../clo-plu
 import { isQuietHours, shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutState, readMovedOutRow } from '../clo-plugin/lib/core/moved.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
-import { maskId, readConfig, readEffective } from './common.mjs';
+import { botNoticeCovers, maskId, readConfig, readEffective } from './common.mjs';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
 import { readJournal, upgradeStatusLines } from './upgrade.mjs';
 
@@ -86,7 +86,8 @@ export function collectStatus(ctx) {
       const owned = cfg?.qq?.owner?.groupMember ?? {};
       report.groups = Object.entries(groups).map(([id, g]) => ({
         label: g.label, idMasked: maskId(id), paused: snap.paused.groups.includes(store.key(id)),
-        interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, noticeGiven: g.noticeGiven, owners: owned[id]?.length ?? 0,
+        interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, noticeGiven: g.noticeGiven,
+        noticeSent: botNoticeCovers(store, effective, id), owners: owned[id]?.length ?? 0,
       }));
       report.day = shanghaiDay(at);
     } finally {
@@ -96,7 +97,7 @@ export function collectStatus(ctx) {
     const owned = cfg?.qq?.owner?.groupMember ?? {};
     report.groups = Object.entries(groups).map(([id, g]) => ({
       label: g.label, idMasked: maskId(id), paused: false,
-      interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, noticeGiven: g.noticeGiven, owners: owned[id]?.length ?? 0,
+      interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, noticeGiven: g.noticeGiven, noticeSent: false, owners: owned[id]?.length ?? 0,
     }));
   }
   // /readyz and the ready log line depend on channel state (observed), so neither is used.
@@ -193,7 +194,7 @@ export function formatStatus(s) {
   if (s.pidRuntime && s.pidRuntime !== 'own') lines.push(`运行时：配置为 ${s.runtime}，记录的进程是 ${s.pidRuntime}，clo stop 再 clo start 才会切换`);
   if (s.groups.length === 0) lines.push('群：无（空列表表示全部关闭）');
   for (const g of s.groups) {
-    lines.push(`群 ${g.label}（${g.idMasked}）：暂停 ${yn(g.paused)}，插话 ${yn(g.interject)}，点名 ${yn(g.nameMention)}，显示名 ${yn(g.displayNames)}，已告知 ${yn(g.noticeGiven)}，owner ${g.owners} 人`);
+    lines.push(`群 ${g.label}（${g.idMasked}）：暂停 ${yn(g.paused)}，插话 ${yn(g.interject)}，点名 ${yn(g.nameMention)}，显示名 ${yn(g.displayNames)}，已告知 ${g.noticeGiven ? '是' : g.noticeSent ? '是（/clo notice）' : '否（live 下只回 owner 命令和 /clo notice）'}，owner ${g.owners} 人`);
   }
   if (!s.db) {
     lines.push('数据库：还没创建（首次启动时创建）');

@@ -234,8 +234,17 @@ test('search enable: each refusal writes nothing; then it turns search on as a m
   assert.notEqual(before, null);
   assert.notEqual(lockBefore, null);
 
+  withDb(r, (store) => {
+    store.markNotice(store.key(GROUP_ID), { chat: 'openrouter', search: 'none' });
+    store.markMemberNoticed(store.key(GROUP_ID), GROUP_ID, 'FAKEMEMBEROPENID00EEE');
+  });
   const ok = await clo(r, ['search', 'enable', '--confirm', '--qq-platform-notified']);
   assert.equal(ok.code, 0, `${ok.out}${ok.err}`);
+  withDb(r, (store) => {
+    assert.equal(store.noticeOf(store.key(GROUP_ID)), null, 'the /clo notice records go');
+    assert.equal(store.q('SELECT COUNT(*) AS n FROM notice_members').get().n, 0);
+    assert.equal(store.getMeta('notice_salt'), null, 'and the member list\'s salt');
+  });
   const cfg = cfgOf(r);
   assert.equal(cfg.searchProvider, 'openrouter-sonar');
   assert.equal(cfg.acks.search.provider, 'openrouter-sonar');
@@ -329,8 +338,17 @@ test('search disable takes nothing else away: notices, D3 and the group switches
 
 test('group set --search: on clears that group\'s notice only, off clears nothing, on is refused in live; list shows it', async () => {
   const r = root('search-group', readyToEnable());
+  mkdirSync(dirname(dbOf(r)), { recursive: true });
+  withDb(r, (store) => {
+    store.markNotice(store.key(GROUP_ID), { chat: 'openrouter', search: 'none' });
+    store.markNotice(store.key(OTHER_ID), { chat: 'openrouter', search: 'none' });
+  });
   const on = await clo(r, ['group', 'set', '测试群', '--search', 'on']);
   assert.equal(on.code, 0, `${on.out}${on.err}`);
+  withDb(r, (store) => {
+    assert.equal(store.noticeOf(store.key(GROUP_ID)), null, 'this group\'s /clo notice record goes');
+    assert.notEqual(store.noticeOf(store.key(OTHER_ID)), null, 'the other group\'s stays');
+  });
   let cfg = cfgOf(r);
   assert.equal(cfg.qq.groups[GROUP_ID].search, true);
   assert.equal(cfg.qq.groups[GROUP_ID].noticeGiven, false, 'this group has to be told again');
@@ -392,7 +410,8 @@ test('mode live with search on lists the search checks and never sends the searc
   const p = withSonar();
   const res = await clo(r, ['mode', 'live'], { fetch: p.fetch });
   assert.equal(res.code, 1);
-  for (const code of ['d3', 'notice', 'search_key_limit', 'search_process_key']) assert.match(res.out, new RegExp(`${code}：`), code);
+  for (const code of ['d3', 'search_key_limit', 'search_process_key']) assert.match(res.out, new RegExp(`${code}：`), code);
+  assert.doesNotMatch(res.out, /notice：/, 'a group not yet told is no refusal (decision of 2026-12-14)');
   assert.doesNotMatch(res.out, /search_rules：/, 'the search rules are recorded in this build');
   assert.doesNotMatch(res.out, /search_ack：|search_lock：|search_key：/, 'the record, the lock and a Key of its own are fine');
   assert.match(res.out, /search_key_limit：没有检查/);

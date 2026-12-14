@@ -1,5 +1,5 @@
 // Durable state on node:sqlite. Identifiers at rest are HMAC keys; only `discovery` holds raw IDs.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -85,6 +85,14 @@ CREATE TABLE discovery(group_id TEXT NOT NULL, member_id TEXT, first_seen INTEGE
 `;
 
 const placeholders = (n) => new Array(n).fill('?').join(',');
+
+// Who has had the one-line notice of their first @, per group (decision of 2026-12-14). Only a hash of group and member
+// under a salt of its own (meta notice_salt, not hmac_salt), so a row cannot be joined with any other key. Created at open,
+// so the schema stays at 2 and an older build opens the file and ignores the table.
+const NOTICE_SCHEMA = `CREATE TABLE IF NOT EXISTS notice_members(group_key TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY(group_key, hash))`;
+export const NOTICE_SENT_PREFIX = 'notice_sent:';
+const NOTICE_SALT = 'notice_salt';
 
 // Changing the journal mode can report a lock at once, without waiting for busy_timeout (observed
 // when two processes create the file together), so it gets its own bounded wait.
@@ -239,6 +247,12 @@ function openDb(dbFile, { now = Date.now, onMigrationSnapshot } = {}) {
 
 export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMigrationSnapshot } = {}) {
   const db = openDb(dbFile, { now, onMigrationSnapshot });
+  try {
+    db.exec(NOTICE_SCHEMA);
+  } catch (err) {
+    db.close();
+    throw err;
+  }
   const statements = new Map();
   const q = (sql) => {
     let s = statements.get(sql);
@@ -288,6 +302,18 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
   function delControl(key) {
     q('DELETE FROM control WHERE key=?').run(key);
   }
+
+  function noticeSalt(create) {
+    const found = q('SELECT value FROM meta WHERE key=?').get(NOTICE_SALT)?.value ?? null;
+    if (found || !create) return found;
+    const made = randomBytes(32).toString('hex');
+    q('INSERT INTO meta(key, value) VALUES (?, ?)').run(NOTICE_SALT, made);
+    return made;
+  }
+  const noticeHash = (salt, groupId, memberId) => {
+    if (typeof groupId !== 'string' || !groupId || typeof memberId !== 'string' || !memberId) throw new TypeError('store: notice member needs ids');
+    return createHmac('sha256', salt).update(`${groupId}\n${memberId}`, 'utf8').digest('hex');
+  };
 
   function addAlert(kind, detail = {}) {
     checkToken(kind, 'alert kind');
@@ -684,6 +710,49 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
       };
     },
 
+    // The notice a /clo notice sent to a group: {chat, search, at}, or null.
+    noticeOf(groupKey) {
+      const raw = getControl(`${NOTICE_SENT_PREFIX}${groupKey}`);
+      if (raw === null) return null;
+      try {
+        const v = JSON.parse(raw);
+        return v && typeof v === 'object' && typeof v.chat === 'string' && typeof v.search === 'string' ? { chat: v.chat, search: v.search, at: Number(v.at) } : null;
+      } catch {
+        return null;
+      }
+    },
+    markNotice(groupKey, { chat, search }) {
+      checkToken(chat, 'notice chat');
+      checkToken(search, 'notice search');
+      setControl(`${NOTICE_SENT_PREFIX}${groupKey}`, JSON.stringify({ chat, search, at: now() }), 'gate');
+    },
+    // One group's notice and member rows, or with null every group's, and a new salt, so no old hash can match again.
+    clearNotices(groupKey = null) {
+      return tx(() => {
+        if (groupKey === null) {
+          const a = q('DELETE FROM control WHERE key LIKE ?').run(`${NOTICE_SENT_PREFIX}%`).changes;
+          const b = q('DELETE FROM notice_members').run().changes;
+          q('DELETE FROM meta WHERE key=?').run(NOTICE_SALT);
+          return { notices: Number(a), members: Number(b) };
+        }
+        const a = q('DELETE FROM control WHERE key=?').run(`${NOTICE_SENT_PREFIX}${groupKey}`).changes;
+        const b = q('DELETE FROM notice_members WHERE group_key=?').run(groupKey).changes;
+        return { notices: Number(a), members: Number(b) };
+      });
+    },
+    memberNoticed(groupKey, groupId, memberId) {
+      const salt = noticeSalt(false);
+      if (!salt) return false;
+      return q('SELECT 1 AS y FROM notice_members WHERE group_key=? AND hash=?').get(groupKey, noticeHash(salt, groupId, memberId)) !== undefined;
+    },
+    markMemberNoticed(groupKey, groupId, memberId) {
+      tx(() => {
+        const salt = noticeSalt(true);
+        q('INSERT INTO notice_members(group_key, hash, at) VALUES (?, ?, ?) ON CONFLICT(group_key, hash) DO UPDATE SET at=excluded.at')
+          .run(groupKey, noticeHash(salt, groupId, memberId), now());
+      });
+    },
+
     armDiscovery(untilMs) {
       setControl('discovery_until', Math.min(untilMs, now() + DISCOVERY_MAX_MS), 'cli');
     },
@@ -710,7 +779,8 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
       });
     },
 
-    janitor(at, retention) {
+    // groupIds: the groups on the list now. With it, notice records and member rows of any other group go.
+    janitor(at, retention, { groupIds } = {}) {
       const removed = tx(() => {
         const removed = {};
         const count = (name, r) => { removed[name] = Number(r.changes); };
@@ -724,6 +794,19 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
         count('counters', q('DELETE FROM counters WHERE expires_at<=?').run(at));
         count('alerts', q('DELETE FROM alerts WHERE acked_at IS NOT NULL AND acked_at<?').run(at - retention.eventDays * DAY));
         count('snapshots', q('DELETE FROM key_snapshots WHERE taken_at<?').run(at - SNAPSHOT_KEEP_MS));
+        // A member whose row is gone sees the one line again, which is harmless.
+        count('noticeMembers', q('DELETE FROM notice_members WHERE at<?').run(at - retention.reservationDays * DAY));
+        if (Array.isArray(groupIds)) {
+          const keep = new Set(groupIds.filter((id) => typeof id === 'string' && id).map((id) => hmacKey(salt, id)));
+          let n = 0;
+          for (const r of q('SELECT DISTINCT group_key FROM notice_members').all()) {
+            if (!keep.has(r.group_key)) n += Number(q('DELETE FROM notice_members WHERE group_key=?').run(r.group_key).changes);
+          }
+          for (const r of q('SELECT key FROM control WHERE key LIKE ?').all(`${NOTICE_SENT_PREFIX}%`)) {
+            if (!keep.has(r.key.slice(NOTICE_SENT_PREFIX.length))) n += Number(q('DELETE FROM control WHERE key=?').run(r.key).changes);
+          }
+          removed.noticeOffList = n;
+        }
         return removed;
       });
       return Object.assign(removed, sweepBackups(at, retention));

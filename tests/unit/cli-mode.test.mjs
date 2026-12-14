@@ -146,7 +146,6 @@ test('each live precondition refuses on its own', async () => {
   const cases = {
     identity: (cfg) => { cfg.acks.identityConfirmedAppId = 'OTHER'; },
     q0: (cfg) => { cfg.acks.q0Recorded = false; },
-    notice: (cfg) => { cfg.qq.groups[GROUP_ID].noticeGiven = false; },
     policy: (cfg) => { cfg.contentPolicy.enabled = false; },
   };
   for (const [code, mutate] of Object.entries(cases)) {
@@ -468,7 +467,7 @@ test('live is refused on a .env with only the old key name: no OpenRouter call w
   assert.equal(configOf(r).mode, 'dry-run');
 });
 
-test('while live, apply refuses a hand-edited group with no notice, and blank acks; dry-run and live is the way in', async () => {
+test('while live, apply takes a hand-edited group not yet told (it stays pending) but refuses one with no owner, and blank acks', async () => {
   const s = makeRoot('liveapply');
   const provider = fakeProvider();
   try {
@@ -482,11 +481,16 @@ test('while live, apply refuses a hand-edited group with no notice, and blank ac
     edited.qq.allowedGroupIds.push('NEWGROUPNOTICEFALSE00');
     edited.qq.owner.groupMember.NEWGROUPNOTICEFALSE00 = ['SOMEOWNER000000'];
     writeFileSync(join(s.root, 'config.json'), JSON.stringify(edited));
+    // A group not yet told is no refusal (decision of 2026-12-14): in live it answers only owner commands and /clo notice.
+    const taken = await clo(s.root, ['apply'], { fetch: provider.fetch });
+    assert.equal(taken.code, 0, taken.err);
+    assert.equal(effectiveOf(s.root).qq.groups.NEWGROUPNOTICEFALSE00.noticeGiven, false, 'admitted, and not told');
+    const ownerless = structuredClone(edited);
+    delete ownerless.qq.owner.groupMember.NEWGROUPNOTICEFALSE00;
+    writeFileSync(join(s.root, 'config.json'), JSON.stringify(ownerless));
     const refused = await clo(s.root, ['apply'], { fetch: provider.fetch });
     assert.equal(refused.code, 1);
-    assert.match(refused.err, /notice/);
-    assert.match(refused.err, /clo mode dry-run/);
-    assert.ok(!Object.hasOwn(effectiveOf(s.root).qq.groups, 'NEWGROUPNOTICEFALSE00'), 'not admitted');
+    assert.match(refused.err, /needs at least one owner/);
 
     for (const [mutate, code] of [
       [(c) => { c.acks.d3 = '   '; }, 'd3'],
@@ -503,8 +507,9 @@ test('while live, apply refuses a hand-edited group with no notice, and blank ac
     writeFileSync(join(s.root, 'config.json'), JSON.stringify({ ...edited, mode: 'dry-run' }));
     assert.equal((await clo(s.root, ['apply'], { fetch: provider.fetch })).code, 0, 'the same edit is fine in dry-run');
     const again = await clo(s.root, ['mode', 'live'], { fetch: provider.fetch });
-    assert.equal(again.code, 1);
-    assert.match(again.out, /notice/);
+    assert.equal(again.code, 0, again.out);
+    assert.match(again.out, /这些群还没告知：新群。live 下它们只回 owner 命令和 \/clo notice/);
+    assert.doesNotMatch(again.out, /测试群。live/, 'a group told by hand is not listed');
   } finally {
     s.cleanup();
   }

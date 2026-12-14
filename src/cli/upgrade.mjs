@@ -1018,6 +1018,8 @@ async function cmdAdopt(ctx, deps, flags) {
         apply: deps.apply,
         replace,
         transformConfig: (cfg) => adoptConfig(cfg, { recipientsChanged }),
+        // With the recipients the same, the notices stay, as config.json's do.
+        clearNotices: recipientsChanged,
         afterLand: (store) => {
           landed = true;
           store.setControl(CHAIN_CONTROL, JSON.stringify(chain), 'cli');
@@ -1180,8 +1182,8 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
   if (d3Now && d3Asked) deps.apply(ctx, readConfig(ctx));
   if (pending.recipientsChanged) {
     notes.push(d3Now
-      ? '接收方或模型变了，已按模型变更清除每个群的“已告知”（D3 已按你刚才输入的重新记录）：按新的接收方重新告知各群后 bin/clo group notice-done <群>。'
-      : '接收方或模型变了，已按模型变更清除每个群的“已告知”和 D3 记录：按新的接收方重新告知各群后 bin/clo group notice-done <群>，再 bin/clo ack d3 <决定>。');
+      ? '接收方或模型变了，已按模型变更清除每个群的“已告知”（D3 已按你刚才输入的重新记录）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>）。'
+      : '接收方或模型变了，已按模型变更清除每个群的“已告知”和 D3 记录：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>），再 bin/clo ack d3 <决定>。');
   }
   let live = false;
   // The row as it is now: a clo mode run in another terminal during the wait settles the question (settleUpgradeMode).

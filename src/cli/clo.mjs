@@ -16,7 +16,7 @@ import {
 } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCapControlKey, KEY_ENV, liveStartCheck, providerRecord, providerRulesRecorded } from '../clo-plugin/lib/core/providers/registry.js';
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { addGroupTo, addOwnerTo, apply as applyRender, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
+import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
 import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
@@ -39,7 +39,8 @@ const USAGE = `用法：clo <命令>
   resume [--group <群>|--all|--interject]
   status [--json] [--ack]            --ack 把当前告警标记为已读
   group list | add <群> --id <群ID> | remove <群>
-        set <群> [--interject on|off] [--name-mention on|off] [--display-names on|off] [--search on|off] | notice-done <群>
+        set <群> [--interject on|off] [--name-mention on|off] [--display-names on|off] [--search on|off] [--member-line on|off]
+        notice-done <群>                    你本人告知后记为已告知（也可以在群里 @可洛 发 /clo notice）
   owner add <群> --id <成员ID>
   targets arm --minutes <n> | list [--reveal] | clear
   budget show | accept-unsettled | clear-pause | clear-search-pause
@@ -157,7 +158,6 @@ const LIVE_HINTS = {
   search_key_limit: '读不到搜索 Key 的信息，或它没有每日限额（limit_reset 必须是 daily），或限额和 config.json 的 budget.searchKeyDailyLimitUsd 不一样，或不够一次搜索的预留。这个限额是搜索唯一的硬上限（D3 没有记录、或搜索规则还没记录时不会去读）',
   search_process_key: '运行中的可洛进程拿的不是 .env 里这个 CLO_SEARCH_API_KEY，或没有拿到搜索 Key。改过 .env 要先 clo stop 再 clo start',
   identity: '机器人身份没有确认（看 clo status，再 clo ack identity）',
-  notice: '有群没有确认告知（clo group notice-done <群>）',
   q0: 'Q0 没有确认：你还没有确认看过自己的群能收到什么（clo ack q0）',
   d3: 'D3 没有记录。QQ 协议 §4.2（模型资质）的决定要由你本人做出（clo ack d3 <决定>，或在终端里运行 clo mode live，按提示填写）',
   policy: '内容策略未启用、哈希不符，或 policy-ok 有误拦',
@@ -414,6 +414,9 @@ export async function tryEnterLive(ctx, { source = null, notes = (line) => ctx.o
   withStore(ctx, (store) => store.clearDiscovery());
   apply(ctx, next, { allowLive: true });
   ctx.log('cli_mode', { state: 'live', ...(source ? { source } : {}) });
+  // A group not yet told is no refusal (decision of 2026-12-14): it answers only owner commands and /clo notice.
+  const untold = untoldGroups(ctx, next);
+  if (untold.length) notes(`这些群还没告知：${untold.join('、')}。live 下它们只回 owner 命令和 /clo notice，别的消息都不回。在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>。`);
   return { ok: true, already: false, failed: [], lines: [] };
 }
 
@@ -569,8 +572,10 @@ function cmdGroup(ctx, { positional, flags }) {
   if (sub === 'list') {
     const entries = Object.entries(qq.groups ?? {});
     if (entries.length === 0) ctx.out('没有群。空列表表示全部关闭。');
+    const untold = new Set(entries.length ? untoldGroups(ctx, cfg) : []);
     for (const [id, g] of entries) {
-      ctx.out(`${g.label}\t${maskId(id)}\t插话 ${g.interject ? '开' : '关'}\t点名 ${g.nameMention ? '开' : '关'}\t显示名 ${g.displayNames === true ? '开' : '关'}\t搜索 ${g.search === true ? '开' : '关'}\t已告知 ${g.noticeGiven ? '是' : '否'}\towner ${(qq.owner?.groupMember?.[id] ?? []).length}`);
+      const told = g.noticeGiven ? '是' : untold.has(g.label) ? '否' : '是（/clo notice）';
+      ctx.out(`${g.label}\t${maskId(id)}\t插话 ${g.interject ? '开' : '关'}\t点名 ${g.nameMention ? '开' : '关'}\t显示名 ${g.displayNames === true ? '开' : '关'}\t搜索 ${g.search === true ? '开' : '关'}\t已告知 ${told}\t提示行 ${g.memberLine === false ? '关' : '开'}\towner ${(qq.owner?.groupMember?.[id] ?? []).length}`);
     }
     return 0;
   }
@@ -590,12 +595,14 @@ function cmdGroup(ctx, { positional, flags }) {
     qq.allowedGroupIds = qq.allowedGroupIds.filter((g) => g !== id);
     if (qq.owner?.groupMember) delete qq.owner.groupMember[id];
     saveAndApply(ctx, cfg);
-    ctx.out(`已移除群 ${group.label}。之后这个群的消息在 gate 第一步就丢弃。`);
+    clearBotNotices(ctx, id);
+    ctx.out(`已移除群 ${group.label}。之后这个群的消息在 gate 第一步就丢弃。它的告知记录和提示过的成员名单（只有加盐哈希）也已删除。`);
     return 0;
   }
   if (sub === 'set') {
-    const { group } = groupByLabel(cfg, need(positional[1], '群的名称'));
-    if (flags['--interject'] === undefined && flags['--name-mention'] === undefined && flags['--display-names'] === undefined && flags['--search'] === undefined) throw new CliError('要指定 --interject、--name-mention、--display-names 或 --search。');
+    const { id: groupId, group } = groupByLabel(cfg, need(positional[1], '群的名称'));
+    if (flags['--interject'] === undefined && flags['--name-mention'] === undefined && flags['--display-names'] === undefined && flags['--search'] === undefined && flags['--member-line'] === undefined) throw new CliError('要指定 --interject、--name-mention、--display-names、--search 或 --member-line。');
+    if (flags['--member-line'] !== undefined) group.memberLine = onOff(flags['--member-line'], '--member-line');
     if (flags['--interject'] !== undefined) group.interject = onOff(flags['--interject'], '--interject');
     if (flags['--name-mention'] !== undefined) group.nameMention = onOff(flags['--name-mention'], '--name-mention');
     if (flags['--display-names'] !== undefined) group.displayNames = onOff(flags['--display-names'], '--display-names');
@@ -610,16 +617,17 @@ function cmdGroup(ctx, { positional, flags }) {
       if (searchTurnedOn) group.noticeGiven = false;
     }
     saveAndApply(ctx, cfg);
+    if (searchTurnedOn) clearBotNotices(ctx, groupId);
     ctx.out(`群 ${group.label}：插话 ${group.interject ? '开' : '关'}，点名 ${group.nameMention ? '开' : '关'}，显示名 ${group.displayNames === true ? '开' : '关'}，搜索 ${group.search === true ? '开' : '关'}。`);
     if (flags['--display-names'] === 'on') ctx.out('这个开关属于决策点 D5（告知和同意）：群友的显示名会发给主模型。开启前请先告知这个群。');
-    if (searchTurnedOn) ctx.out(`已清除这个群的“已告知”：@ 和点名的消息会先发给判定模型决定要不要搜，检索词发给 ${SEARCH_RECIPIENTS[searchOnInConfig(cfg) ? searchProviderOf(cfg) : SEARCH_SONAR] ?? SEARCH_RECIPIENTS[SEARCH_SONAR]}。请你本人按告知草稿重新告知这个群，再 clo group notice-done ${group.label}。${searchOnInConfig(cfg) ? '' : '搜索全局还关着，这个开关现在不起作用（clo search enable）。'}`);
+    if (searchTurnedOn) ctx.out(`已清除这个群的“已告知”：@ 和点名的消息会先发给判定模型决定要不要搜，检索词发给 ${SEARCH_RECIPIENTS[searchOnInConfig(cfg) ? searchProviderOf(cfg) : SEARCH_SONAR] ?? SEARCH_RECIPIENTS[SEARCH_SONAR]}。要重新告知这个群：在群里 @可洛 发 /clo notice，或你本人按告知草稿告知后 clo group notice-done ${group.label}。${searchOnInConfig(cfg) ? '' : '搜索全局还关着，这个开关现在不起作用（clo search enable）。'}`);
     return 0;
   }
   if (sub === 'notice-done') {
     const { group } = groupByLabel(cfg, need(positional[1], '群的名称'));
     group.noticeGiven = true;
     saveAndApply(ctx, cfg);
-    ctx.out(`已记录：群 ${group.label} 已由你本人告知。机器人自己不发声明。`);
+    ctx.out(`已记录：群 ${group.label} 已由你本人告知。告知有两种做法：你本人告知后这样记录，或在群里 @可洛 发 /clo notice，让可洛用固定文字被动回复，确认发出后自动记为已告知。`);
     return 0;
   }
   throw new CliError(USAGE);
@@ -1171,6 +1179,7 @@ function enableSearch(ctx, cfg, flags) {
   if (!reset.ok) throw new CliError('还有预留中或未结算的搜索记录，它们属于旧的搜索接口。先 clo budget accept-unsettled（按预留额结清），再换。');
   const { moved } = reset;
   writeConfig(ctx, next);
+  clearBotNotices(ctx);
   printWarnings(ctx, next);
   apply(ctx, next);
   recordSearchChange(ctx, { state: switching ? 'switch' : 'on', model, qqPlatformNotified });
@@ -1180,7 +1189,7 @@ function enableSearch(ctx, cfg, flags) {
   if (switching) ctx.out(`搜索接口从 ${current} 换成了 ${provider}。`);
   if (moved) ctx.out('旧搜索接口留下的搜索暂停、读数记录和失败计数已清除；它的硬上限声明和声明暂停留着，不动。');
   ctx.out(on.length ? `打开了搜索开关的群：${on.join('、')}。` : '还没有群打开搜索开关：clo group set <群> --search on，先只开测试群。');
-  ctx.out(`已清除每个群的“已告知”和 D3 记录：请你本人重新告知各群（告知草稿要写上搜索${perRequest ? '和它的接收方' : ''}），再 clo group notice-done <群>，并重新 clo ack d3 <决定>。`);
+  ctx.out(`已清除每个群的“已告知”和 D3 记录（包括 /clo notice 的记录和提示过的成员名单）：要重新告知各群（告知要写上搜索${perRequest ? '和它的接收方' : ''}）：在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>；并重新 clo ack d3 <决定>。`);
   if (next.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
   if (searchAttested(provider)) ctx.out(`这个搜索接口读不到 Key 的用量：进入 live 之前要 clo ack search-cap ${provider} --usd <余额> --prepaid-no-reload。`);
   if (!searchRulesRecorded(provider)) ctx.out(searchRulesNote(provider));
@@ -1581,6 +1590,7 @@ function useProvider(ctx, cfg, name, flags) {
   if (!reset.ok) throw new CliError(`没有换接口：${SWITCH_REFUSALS[reset.reason] ?? reset.reason}`);
   if (reset.lifted) ctx.log('paid_resumed', { reason: reset.lifted, source: 'provider_switch' });
   writeConfig(ctx, next);
+  clearBotNotices(ctx);
   printWarnings(ctx, next);
   apply(ctx, next);
   // The models now in use changed: the lock history records it like any other model change.
@@ -1588,7 +1598,7 @@ function useProvider(ctx, cfg, name, flags) {
   ctx.log('cli_provider_use', { kind });
   ctx.out(`已换到接口 ${name}（${kind}）。`);
   if (reset.lifted) ctx.out(`旧接口的付费暂停 ${reset.lifted} 只有读到旧 Key 才能解除，换接口时已一并解除。`);
-  ctx.out(`回复所需的消息现在发给 ${RECIPIENTS[kind] ?? kind}。已清除每个群的“已告知”和 D3 记录：请你本人重新告知各群（告知草稿要写对接收方），再 clo group notice-done <群>，并重新 clo ack d3 <决定>。`);
+  ctx.out(`回复所需的消息现在发给 ${RECIPIENTS[kind] ?? kind}。已清除每个群的“已告知”和 D3 记录（包括 /clo notice 的记录和提示过的成员名单）：要按新的接收方重新告知各群：在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>；并重新 clo ack d3 <决定>。`);
   if (cfg.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
   const p = entryProvider(next, name);
   if (p.caps.keyReadable !== true) ctx.out(`这个接口读不到 Key：对账不可用，只有本地估算。进入 live 前要 clo ack hard-cap ${name}。`);

@@ -17,6 +17,7 @@ import { startMockQq } from '../harness/mock-qq.mjs';
 import { MODEL_IDS, startMockModel, testProvider } from '../harness/model-view.mjs';
 import { APP_ID, baseConfig, clo, configOf, effectiveOf, FAKE_KEY, makeRoot, NET_GUARD, readJson, recordProvider, withDb, withProviders, writePriceBook } from '../unit/_cli-helper.mjs';
 
+const MEMBER_LINE = JSON.parse(readFileSync(new URL('../../persona/group-notice-lines.zh.json', import.meta.url), 'utf8')).memberLine;
 const KIND = testProvider();
 const OPENROUTER_ONLY = KIND !== 'openrouter' && 'the OpenRouter catalog and Key; the Anthropic run has its own tests below';
 const ANTHROPIC_ONLY = KIND !== 'anthropic' && 'runs with CLO_TEST_PROVIDER=anthropic';
@@ -152,7 +153,8 @@ test('live preconditions, in README order, then a real @ gets a reply from the l
   assert.equal(rec.body.max_tokens, eff.models.primary.maxTokens);
   assert.deepEqual(rec.body.reasoning, { effort: eff.models.primary.effort });
   for (const k of ['fallbacks', 'models', 'tools']) assert.equal(rec.body[k], undefined, `no ${k}`);
-  assert.equal(JSON.parse(qq.messagePosts()[0].body).content, '收到。');
+  // A group added with clo group add has the member line on: a member's first reply ends with it (decision of 2026-12-14).
+  assert.equal(JSON.parse(qq.messagePosts()[0].body).content, `收到。\n${MEMBER_LINE}`);
   assert.equal(readJson(pidFile()).pid, botPid, 'refresh and live happened in the same bot process');
   assert.ok(pidAlive(botPid));
   const hold = await until(() => withDb(r.root, (store) => {

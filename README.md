@@ -434,7 +434,7 @@ bin/clo upgrade --abort
 7. `bin/clo move import <包目录>`。它把状态放进这个目录，写 `config.json`（dry-run，`runtime` 写 `own`），在迁移包里和 `~/.local/state/clo-qq/moves/` 记下“已导入”。导出超过 24 小时的包要你确认旧目录之后没有再运行过，再加 `--stale-ok`。
 8. **自己写 `.env`**（`cp -n .env.example .env && chmod 600 .env`，用编辑器填，键名和旧目录相同）。迁移包里没有 `.env`。Key 换了的话，在 dry-run 下重新 `clo ack hard-cap` / `clo ack search-cap`。
 9. `bin/clo apply`，然后 `bin/clo doctor`。
-10. 你本人重新做：确认服务器所在地区，按告知草稿改好后重新告知各群，再 `bin/clo group notice-done <群>`；重新判断协议 §4.2，再 `bin/clo ack d3 "<你的决定>"`。
+10. 你本人重新做：确认服务器所在地区，重新告知各群（live 后在群里 @可洛 发 `/clo notice`，或按告知草稿改好、你本人告知后 `bin/clo group notice-done <群>`）；重新判断协议 §4.2，再 `bin/clo ack d3 "<你的决定>"`。
 11. 装服务并启动：`bin/clo install --start`（这台机器第一次装），或 `bin/clo install --move --start`（换掉同一台机器上的旧目录）。导入后一直是 dry-run，所以这一步只连接、不回复。迁移包里锁存着 4914/4915 时先不要 `--start`：处理完平台那边的事，`bin/clo ack terminal`，再启动。然后照上面第 7 步开 linger。
 12. `bin/clo status`：看到已连接、心跳新鲜、READY 用户名正确，再 `bin/clo ack identity`。
 13. 这些都做完，才 `bin/clo mode live`。它照常逐项检查。
@@ -469,7 +469,7 @@ bin/clo upgrade --abort
 4. 问你 `y` 之后以 dry-run 启动（服务器版是 `clo install --start`，开发目录是 `clo start`），最多等 2 分钟 READY，显示遮住的 AppID 和 READY 用户名。**身份由你自己 `clo ack identity` 确认**，向导不替你确认。
 5. 开 15 分钟 ID 采集，请你在要接入的群里 @可洛 发一条消息，再从遮住的列表里按序号选群、起一个群名、选 owner（选你自己发消息的那一行）。写法和 `group add`、`owner add` 一样，插话、点名、显示名、搜索默认关。结束时清空采集。
 6. D3 没有记录时显示 QQ 协议 §4.2 要点，请你输入决定，输入 `y` 才记录。
-7. 停在 dry-run，列出还要你自己做的事：`ack identity`、`ack q0`、对话 Key 和 `model refresh`、Key 的每日限额（或 Anthropic 的 `ack hard-cap`）、告知各群和 `group notice-done`、`mode live`。
+7. 停在 dry-run，列出还要你自己做的事：`ack identity`、`ack q0`、对话 Key 和 `model refresh`、Key 的每日限额（或 Anthropic 的 `ack hard-cap`）、`mode live`，然后在每个群里 @可洛 发 `/clo notice`（或你本人告知后 `group notice-done`）。
 
 它只在终端里运行（没有终端就拒绝），live 下也拒绝。不运行 sudo，不记身份、Q0、告知和硬上限。**Windows 上：** `.\scripts\clo.ps1` 把控制台的输出经管道交给 PowerShell，控制台看不到终端，所以向导拒绝运行，D3 也不会在 `mode live` 时问，照下面的步骤逐条运行命令。
 
@@ -534,11 +534,18 @@ dry-run 不调用模型，也不发消息。
 
 ### 6. 告知群友
 
-准入群里的消息，部分会发给 OpenRouter 和模型提供方，连普通消息也可能要过一次判定。请你**亲自**告诉群友，机器人不会自己发声明。草稿在 [persona/group-notice.zh.md](persona/group-notice.zh.md)，发之前按里面的说明改。告知完记录一下：
+准入群里的消息，部分会发给 OpenRouter 和模型提供方，连普通消息也可能要过一次判定。告知有两种做法（你 2026-12-11 定的，见 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-14，告知、D3、安装向导和运维）”）：
+
+- **让可洛发：** 进入 live 之后，你（owner）在群里 @可洛 发 `/clo notice`。她用固定文字被动回复你这条消息，分两段，不经过模型，和别的回复走同一个出口（目标、内容规则、限额都照查）。文字按在用的对话接口和这个群的搜索状态选一套，在 [persona/group-notice-lines.zh.json](persona/group-notice-lines.zh.json)，**还是草稿，请你先看过再用**。每一段都确认发出后，这个群才记为已告知；有一段没发出或结果不确定，就不记，你再发一次 `/clo notice`。一段都没发出时（比如命中内容规则、这一分钟的发送额度满了）她只回一句“告知没有发出，原因见本机 clo status。”
+- **你自己告知：** 长草稿在 [persona/group-notice.zh.md](persona/group-notice.zh.md)，发之前按里面的说明改。告知完记录一下：
 
 ```powershell
 .\scripts\clo.ps1 group notice-done 测试群
 ```
+
+还没告知的群，`mode live` 不再拒绝（你 2026-12-14 定的“未告知的群只回 /clo notice”）：live 下这个群只回 owner 命令和 `/clo notice`，别的消息（包括 @ 她和危险的话）都不回、不调模型，也不进上下文；有人 @ 她时 `status` 里会有一条告警 `notice_pending_addressed`。dry-run 下什么都不发，`/clo notice` 也不发。
+
+**限制：** 发出的告知不等于群友同意（D5 还没定）。新进群的人看不到它：告知过的群里，每个人第一次 @ 她（或回复她、叫她名字被判定要回）时，回复末尾会多一行提示（文字也在上面那个文件里，也是草稿），之后不再加。谁已经看到过这一行，记在 `clo.db` 里，只有群和成员 ID 加盐算出的哈希，没有原始 ID、昵称和正文；不想要这一行可以 `clo group set <群> --member-line off`。换对话接口、打开或换搜索接口、打开这个群的搜索时，告知记录和这份名单一起清除，要重新告知。这些只做了离线测试，没有在真实 QQ 上发过。
 
 ### 7. 填 Key，锁定模型
 
@@ -565,13 +572,13 @@ dry-run 不调用模型，也不发消息。
 .\scripts\clo.ps1 mode live
 ```
 
-`mode live` 会逐条检查预算、目标、Key 限额、对账、心跳、运行中的可洛进程是否拿到了这个 Key、身份、告知、Q0、D3、内容策略、doctor，不满足就列出来并拒绝。D3 没有记录时它一定拒绝，也不会去访问 OpenRouter。**D3 也可以在这一步填：** 在终端里运行 `mode live` 时（Linux 和服务器版，不经管道），D3 没有记录就先显示 §4.2 要点，请你输入决定，回显后输入 `y` 才记录，然后照常逐条检查；直接回车或别的回答都不记录。`clo upgrade` 收尾时 D3 没有记录也这样问。没有终端时（systemd、管道、Windows 上的 `clo.ps1`）不问，照旧拒绝。这只做了离线测试。日预算低于一次必答预留时报 `daily_hold`。退回：`.\scripts\clo.ps1 mode dry-run`，不用重启。它先切到 dry-run 再改配置，后面出错时会说“已经进入 dry-run”，这时机器人已经不调模型、不发送。
+`mode live` 会逐条检查预算、目标、Key 限额、对账、心跳、运行中的可洛进程是否拿到了这个 Key、身份、Q0、D3、内容策略、doctor，不满足就列出来并拒绝。还没告知的群不拒绝，`mode live` 把它们列出来：live 下它们只回 owner 命令和 `/clo notice`（见第 6 步）。D3 没有记录时它一定拒绝，也不会去访问 OpenRouter。**D3 也可以在这一步填：** 在终端里运行 `mode live` 时（Linux 和服务器版，不经管道），D3 没有记录就先显示 §4.2 要点，请你输入决定，回显后输入 `y` 才记录，然后照常逐条检查；直接回车或别的回答都不记录。`clo upgrade` 收尾时 D3 没有记录也这样问。没有终端时（systemd、管道、Windows 上的 `clo.ps1`）不问，照旧拒绝。这只做了离线测试。日预算低于一次必答预留时报 `daily_hold`。退回：`.\scripts\clo.ps1 mode dry-run`，不用重启。它先切到 dry-run 再改配置，后面出错时会说“已经进入 dry-run”，这时机器人已经不调模型、不发送。
 
 这里和命令输出里的几个编号：**Q0** 是只监听、不回复的实测，看你的群能收到什么（见 [docs/q0a-guide.zh.md](docs/q0a-guide.zh.md)）；**D3** 是 QQ 协议 §4.2（模型资质）的决定；**D5** 是告知和同意的决定，包括每个群是否打开显示名开关。
 
 进入 live 后，先在群里 @ 她一次，看有没有回复，再看 `status` 的花费。点名和插话要单独打开，见下一节。
 
-live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项是空的，一律拒绝。要加群，先 `clo mode dry-run`，改好再 `clo mode live`。live 时去掉最后一个群也会被拒绝，要先退回 dry-run。
+live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认项是空的，一律拒绝；新群没告知不拒绝，它只回 owner 命令和 `/clo notice`。要加群，先 `clo mode dry-run`，改好再 `clo mode live`。live 时去掉最后一个群也会被拒绝，要先退回 dry-run。
 
 ## 日常使用
 
@@ -595,7 +602,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 .\scripts\clo.ps1 status --ack                   # 把当前告警标记为已读
 ```
 
-群里的 owner 也可以发 `/clo pause`、`/clo resume`、`/clo status`，回复只有一句，不含费用和模型。owner 还可以发 `/new`、`/reset`、`/stop`。普通成员发这些没有效果。只有首词像命令名（`/` 后面是字母开头的词）才算命令，其他以 `/` 开头的话（比如 `/usr/bin 是什么`）当普通文字，owner 发的也一样；带危险词的话不算命令。这些只用模拟环境验证过。
+群里的 owner 也可以发 `/clo pause`、`/clo resume`、`/clo status`，回复只有一句，不含费用和模型（`/clo status` 也说本群告知了没有）。owner 发 `/clo notice` 是让她发群告知（见第 6 步）。owner 还可以发 `/new`、`/reset`、`/stop`。普通成员发这些没有效果。只有首词像命令名（`/` 后面是字母开头的词）才算命令，其他以 `/` 开头的话（比如 `/usr/bin 是什么`）当普通文字，owner 发的也一样；带危险词的话不算命令。这些只用模拟环境验证过。
 
 `clo resume` 只接受上面这几种写法和不带参数，其他写法什么都不恢复。
 
@@ -645,13 +652,13 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 .\scripts\clo.ps1 model lock --provider anthropic --confirm-price     # 从 versions.lock.json 的价格表锁定，不联网
 .\scripts\clo.ps1 provider use anthropic --confirm --qq-platform-notified
 .\scripts\clo.ps1 ack hard-cap anthropic --kind workspace_monthly --usd 20 --prepaid-no-reload
-# 按新的接收方重新告知各群，再 clo group notice-done <群>，再 clo ack d3 "<你的决定>"
+# 按新的接收方重新告知各群：你本人告知后 clo group notice-done <群>，或 live 后在群里 @可洛 发 /clo notice；再 clo ack d3 "<你的决定>"
 .\scripts\start.ps1
 .\scripts\clo.ps1 provider show                   # 在用的接口、价格锁定、对账、上限和声明绑定的 Key
 .\scripts\clo.ps1 mode live
 ```
 
-- **换接口算一次模型变更。** 启用 QQ 时要加 `--qq-platform-notified`，表示你已向平台报告（QQ 协议 §4.2）。回复所需的消息换了接收方，所以它清除每个群的“已告知”和 D3 记录，你重新告知、重新记录之后 live 才会通过。告知草稿里“消息发给谁”那一句要按在用的接口填。
+- **换接口算一次模型变更。** 启用 QQ 时要加 `--qq-platform-notified`，表示你已向平台报告（QQ 协议 §4.2）。回复所需的消息换了接收方，所以它清除每个群的“已告知”（包括 `/clo notice` 的记录）和 D3 记录，你重新记录 D3 之后 live 才会通过；没重新告知的群在 live 下只回 owner 命令和 `/clo notice`。`/clo notice` 按在用的接口选文字；自己告知的话，长草稿里“消息发给谁”那一句要按在用的接口填。
 - **只能用 `clo provider use` 换：** 它在 `clo.db` 里记下换到的接口。手改 `config.json` 的 `activeProvider` 和 `acks.provider`，`clo apply`、`clo start` 和 `clo mode live` 都拒绝，dry-run 和 live 下一样，因为那样会跳过上一条的报告和清除。改回去，再用 `clo provider use` 换。只用模拟环境验证过
 - **什么时候拒绝换：** live 下；进程在跑，包括没有 PID 记录的；目标接口还没有锁定价格；启用 QQ 却没加 `--qq-platform-notified`；有判定熔断；还有预留中或未结算的记录；有付费暂停，下一条那四种除外。换回 OpenRouter 用 `clo provider use openrouter --confirm`，不需要硬上限声明。
 - **从 OpenRouter 换走时一并解除的付费暂停：** `key_read_failed`、`residual`、`openrouter_key_limit`、`provider_fail` 这四种只有再读到 OpenRouter 的 Key 才会解除，`clo budget clear-pause` 也不管它们；Key 被作废、账户关了时，换接口是唯一的出路。所以从 OpenRouter 换到别的接口时，它们会被删掉，残差计数、余额探测、限额记录、连败计数和读 Key 的状态也一起清掉，换完只打印一行“换接口时已一并解除”，日志记一条 `paid_resumed`。**`residual` 说明 OpenRouter 的 Key 上有本机账本解释不了的花费，可能是 Key 泄露了；换走不会替你查。换之前先去 OpenRouter 上看这个 Key 的用量，有疑问就作废它。** `status` 在 `residual` 那一行说“没有命令能提前解除”，从 OpenRouter 换走是这句话的例外。其他付费暂停（比如 `usage_missing`、`crash_unsettled`）照样拒绝换。只用模拟环境验证过
@@ -673,7 +680,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 .\scripts\clo.ps1 search lock --confirm-price     # 从 OpenRouter 目录锁定 perplexity/sonar-pro 的价格，不用 Key
 .\scripts\clo.ps1 search enable --confirm --qq-platform-notified
 .\scripts\clo.ps1 group set 测试群 --search on    # 每群一个开关，先只开测试群
-# 按告知草稿重新告知这个群，再 clo group notice-done 测试群，再 clo ack d3 "<你的决定>"
+# 重新告知这个群：你本人告知后 clo group notice-done 测试群，或 live 后在群里 @可洛 发 /clo notice；再 clo ack d3 "<你的决定>"
 .\scripts\clo.ps1 search show                     # 全局和各群的状态、价格、Key 填没填、日限额
 .\scripts\clo.ps1 search disable                  # 随时可以关，live 下、进程在跑时也行
 ```
@@ -692,7 +699,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
   - **硬上限：** Perplexity 没有按 Key 的限额，也没有每日上限，用量也读不到，程序从不向它发读 Key 的请求。它那边唯一的兜底是**关闭了自动充值的预付余额**，由你本人声明：`clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload`（要在 dry-run、进程停着时做）。声明绑定 `.env` 里现在这个 Key 的指纹；这个接口不用 `budget.searchKeyDailyLimitUsd`。**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。** 声明的是当天的余额，不是读数：充值、打开自动充值，或同一个 Perplexity 项目下别的 Key 在花同一份余额，程序都发现不了。充值后要按新的余额重新声明；打开了自动充值，这个声明就不成立了，余额不再是上限，不要用这个搜索接口。
   - **暂停：** 声明不全，或进程拿的 Key 不是声明绑定的那个，就不搜索（`search_hard_cap`），回答照常，只有重新 `clo ack search-cap` 才解除。Perplexity 返回 402（按文档是余额用完；真实的状态码没有见过，也可能是 401）时搜索暂停 `credits`，401、403 时暂停 `key_rejected`，都不自动重试，由你用 `clo budget clear-search-pause` 解除。在这个接口上，只有读 Key 才能解除的暂停（`key_limit` 等）也由这个命令解除，因为这里从不读 Key。
   - **怎么换：** `clo search enable --provider perplexity-search --confirm --qq-platform-notified`，换回去用 `--provider openrouter-sonar`。换搜索接口和打开搜索一样算一次模型变更：live 下拒绝，清除每个群的“已告知”和 D3 记录；还有预留中或未结算的搜索记录时拒绝，先 `clo budget accept-unsettled`。换过去之后，旧接口的搜索暂停和上一次读数会清掉。
-  - **可以 live（你 2026-12-05 定的）：** 这个接口打开时 `clo mode live` 照常逐项检查，`search_rules` 通过；live 检查里 `search_key_limit` 换成 `search_hard_cap`：没有 `clo ack search-cap` 的声明、或声明绑的不是 `.env` 里现在这个 Key，就拒绝。`search_key`、`search_lock`、`search_process_key`、D3 和每个群的告知也照常要。你定的时候依据只有一次探测（2026-12-03，一次样本），第一次真实使用先只在测试群开。2026-12-09 在测试群里跑过一次（一次样本）：机器人自己的请求（每次 5 条）HTTP 200，回来 3 条结果，回答用到了资料，加了来源行；来源行在 QQ 里实际什么样你还没有说，搜索失败、无来源、余额用完、每天 10 次用完都没有遇到。换到这个接口仍然算一次模型变更，要你本人向平台报告、重新告知各群、重新 `clo ack d3`。
+  - **可以 live（你 2026-12-05 定的）：** 这个接口打开时 `clo mode live` 照常逐项检查，`search_rules` 通过；live 检查里 `search_key_limit` 换成 `search_hard_cap`：没有 `clo ack search-cap` 的声明、或声明绑的不是 `.env` 里现在这个 Key，就拒绝。`search_key`、`search_lock`、`search_process_key` 和 D3 也照常要；没告知的群不拒绝，只回 owner 命令和 `/clo notice`。你定的时候依据只有一次探测（2026-12-03，一次样本），第一次真实使用先只在测试群开。2026-12-09 在测试群里跑过一次（一次样本）：机器人自己的请求（每次 5 条）HTTP 200，回来 3 条结果，回答用到了资料，加了来源行；来源行在 QQ 里实际什么样你还没有说，搜索失败、无来源、余额用完、每天 10 次用完都没有遇到。换到这个接口仍然算一次模型变更，要你本人向平台报告、重新告知各群、重新 `clo ack d3`。
   - **付费探测（跑过一次，2026-12-03，一次样本）：** `scripts/perplexity-probe.sh`（Windows 上 `scripts\perplexity-probe.ps1`）。不带 `--approve` 只打印要发的请求体和上限，不读 `.env`、不联网；带 `--approve --max-usd <上限> --balance-attested` 时读专用的 `CLO_TEST_PERPLEXITY_API_KEY`，最多发 3 次固定的搜索（上限 $0.015），只连 `api.perplexity.ai`，不重试，结果只记字段名、个数、数字和分类。单独的探测 Key 隔不开花费，它花的也是那份预付余额。跑过一次（上限 $0.05，那一版每次要 3 条结果）：3 次都是 HTTP 200，各 3 条；响应只有 `id` 和 `results`，没有用量或费用字段；9 条结果都有标题、网址、摘录和页面更新日期，发布日期只有 5 条有；摘录 77 到 4487 字；本地计数 $0.015，你看到的控制台余额是 $19.99。结果见 `DECISIONS.md`。现在的版本每次要 5 条，和机器人一样，还没有跑过。再跑要你先同意金额。
 - **付费探测：** `scripts\search-probe.ps1`（Linux 上 `scripts/search-probe.sh`）。不带 `-Approve` 只打印计划，不读 `.env`、不联网；带上时读专用的 `CLO_TEST_API_KEY`，它的每日限额不能高于 `-MaxUsd`，发一次带搜索 schema 的判定和一次 Sonar，按工具里写死的价格上限算最坏 $0.0619。跑过三次（上限 $0.10）：第一次停在读目录，第二次 Sonar 返回 404（探测 Key 当时只允许 Anthropic 的模型），第三次（2026-12-02）跑通，实际 $0.00715。结果见 `DECISIONS.md`。再跑要你先同意金额。
 
@@ -744,13 +751,13 @@ Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度�
 
 **联网搜索（打开时）：** 检索词经 OpenRouter 发给 Perplexity，对话直连 Anthropic 时也一样。搜索接口是 `perplexity-search`（只在测试群里跑过一次）时，检索词直接发给 Perplexity，不经过 OpenRouter，那边不调用模型，返回的是网页的标题和摘录。打开了搜索的群里，@ 她和回复她的消息也会先发给判定模型一次（带近期发言），用来决定要不要搜。见上面“联网搜索”。
 
-**告知群友：** 草稿在 [persona/group-notice.zh.md](persona/group-notice.zh.md)，机器人不会发。打开了搜索的群，告知要包括草稿里“联网搜索”那一条。
+**告知群友：** 你在群里 @可洛 发 `/clo notice`，她发固定文字（[persona/group-notice-lines.zh.json](persona/group-notice-lines.zh.json)，草稿）；或者你按长草稿 [persona/group-notice.zh.md](persona/group-notice.zh.md) 自己告知。打开了搜索的群，告知要包括“联网搜索”那一条（`/clo notice` 按这个群的搜索状态自动选）。
 
 **留在本机的：**
 
 | 层 | 内容 | 保留 |
 |---|---|---|
-| `.runtime/clo/clo.db` | 事件、发送、预算记录（带接口类型）。ID 是 HMAC，不存正文和显示名。危险路线能从这里推断出来，见下面“危险路线留下什么” | 事件和发送 14 天，预算 90 天，计数到期就清。告警确认后 14 天清，没确认的一直留着 |
+| `.runtime/clo/clo.db` | 事件、发送、预算记录（带接口类型）。ID 是 HMAC，不存正文和显示名。危险路线能从这里推断出来，见下面“危险路线留下什么” | 事件和发送 14 天，预算 90 天，计数到期就清。告警确认后 14 天清，没确认的一直留着。`/clo notice` 的记录（只有接口种类和时间）在群移除、换接口或打开搜索时清；第一次 @ 的提示名单（只有加盐哈希）90 天清，群移除或告知记录清除时一起清 |
 | `.runtime/clo/clo.db.v1.bak` | 这一版第一次打开旧格式（第 1 版）的 `clo.db` 时，升级之前复制的整份库，内容和 `clo.db` 一样，没有正文和显示名 | 升级后满 `retention.eventDays` 天（默认 14 天），由运行中的可洛进程的定期清理删除。进程不运行时一直留着。按“排错”回退到旧版本时它被移成 `clo.db`，移出去的第 2 版文件旧版本不清理，由你自己删除 |
 | `.runtime/clo/clo.db.v1.bak.<进程号>.tmp` | 升级中途被杀时留下的临时副本，内容同上 | 一小时后由同样的清理删除 |
 | ID 采集表 | 原始群 ID 和成员 ID，无正文 | `targets clear` 或进入 live 时清空 |

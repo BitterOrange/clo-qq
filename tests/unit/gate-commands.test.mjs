@@ -77,7 +77,7 @@ test('owner /status and /clo status: fixed one line, local only, no figures', as
   assert.equal(h.dispatched.length, 0, 'never reaches the model');
   assert.equal(h.exit.acks.length, 2);
   for (const { ackText } of h.exit.acks) {
-    assert.equal(ackText, '模式：正常运行。本群：未暂停。');
+    assert.equal(ackText, '模式：正常运行。本群：未暂停，已告知。');
     assert.doesNotMatch(ackText, /\d|\$|token|agent:|session|opus|haiku|usd/i);
     assert.equal(h.policy.check(ackText).hit, false);
   }
@@ -103,7 +103,7 @@ test('pause and resume: this group, then everything, and an owner can always res
   assert.equal(h.exit.fixed.length, 0, 'a pause sends no fixed line');
 
   await h.send(cmd(h, '/status'));
-  assert.equal(h.exit.acks.at(-1).ackText, '模式：正常运行。本群：已暂停。');
+  assert.equal(h.exit.acks.at(-1).ackText, '模式：正常运行。本群：已暂停，已告知。');
 
   await h.send(cmd(h, '/clo resume'));
   assert.equal(h.exit.acks.at(-1).ackText, '本群已恢复。');

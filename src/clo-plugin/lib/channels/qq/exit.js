@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { loadFixedLines } from '../../core/contentPolicy.js';
 import { crashpoint, hourBucket, shanghaiDay } from '../../core/ids.js';
 import { refShape } from '../../core/log.js';
+import { loadNoticeLines, NOTICE_FAILED_ACK, noticeKey } from '../../core/notice.js';
 import { checkFormForQq, clipToSentence, removeUrls, shapeForQq, splitParts } from './text.js';
 
 // The token alone, whatever punctuation or symbols wrap it. Shaping can reveal one from inside backticks, tildes or a code block.
@@ -75,6 +76,8 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
   let stopped = false;
   let lines = null;
   let linesFile = null;
+  let notices = null;
+  let noticesFile = null;
 
   const fixedLine = (eff, key) => {
     const file = eff.contentPolicy.linesFile;
@@ -83,6 +86,16 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       linesFile = file;
     }
     return lines[key];
+  };
+  // The notice texts, read again when the file named changes. A file that fails its checks throws.
+  const noticeLines = (eff) => {
+    const file = eff.contentPolicy?.noticeFile;
+    if (typeof file !== 'string' || !file) throw new Error('no notice file');
+    if (notices === null || noticesFile !== file) {
+      notices = loadNoticeLines(file);
+      noticesFile = file;
+    }
+    return notices;
   };
   const currentSecrets = () => (typeof secrets === 'function' ? secrets() : secrets) ?? [];
   // QQ switched off counts the same as the group coming off the list, as in the gate. The channel closes only after a running turn ends.
@@ -338,6 +351,114 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     return exemptFromCap ? sendWaitingOnce(ref, line, 'fixed_line') : sendOneLine(ref, line);
   }
 
+  // /clo notice (decision of 2026-12-14): the fixed parts for the variant, passive replies to the owner's message, through
+  // the same checks as any line. Every part is checked before any is sent; a hit sends nothing and is never reworded.
+  // {sent:true} only when every part is confirmed sent. Not pausable: the owner asked for it. A failure before any part
+  // went out gets one fixed ack; after an uncertain or partial send nothing more is said.
+  async function sendNotice(ref, variant) {
+    const fail = async (reason, alert = null, extra = {}) => {
+      if (alert) alertOnce(alert, ref, extra);
+      log('exit_drop', { eventKey: ref.eventKey, groupKey: ref.groupKey, reason, kind: 'notice' });
+      const ack = await sendAck(ref, NOTICE_FAILED_ACK);
+      log('command_ack', { eventKey: ref.eventKey, reason: ack?.reason ?? null });
+      return { sent: false, reason };
+    };
+    if (stopped) return { sent: false, reason: 'stopped' };
+    const eff = getEffective();
+    if (!eff) return { sent: false, reason: 'no_effective' };
+    if (eff.mode !== 'live') return { sent: false, reason: 'not_live' };
+    if (store.getControl('terminal_close') !== null) return { sent: false, reason: 'terminal' };
+    if (!accountOk(eff)) return { sent: false, reason: 'account' };
+    if (!groupOf(eff, ref.groupId)) return { sent: false, reason: 'not_admitted' };
+    if (tooLate(endOfWindow(ref))) return { sent: false, reason: 'deadline' };
+    let parts;
+    try {
+      parts = noticeLines(eff).variants[noticeKey(variant ?? {})];
+    } catch {
+      return fail('notice_unreadable', 'notice_unreadable');
+    }
+    if (!Array.isArray(parts) || parts.length === 0) return fail('unknown_variant');
+    const maxParts = Math.min(eff.qq.maxPartsGroup, eff.limits.sendGroupPerMin, eff.limits.sendAccountPerMin);
+    if (parts.length > maxParts || parts.some((p) => [...p].length > eff.qq.maxPartChars)) return fail('notice_too_long', 'notice_too_long');
+    const rawIds = [ref.groupId, ref.messageId, eff.qq.appId].filter(Boolean);
+    for (const part of parts) {
+      let hit;
+      try {
+        hit = policy.checkLeak(part, { secrets: currentSecrets(), rawIds });
+        if (!hit.hit) hit = policy.check(part);
+      } catch {
+        hit = { hit: true, ruleId: 'check_error' };
+      }
+      if (hit.hit) return fail('policy', 'notice_policy', { ruleId: hit.ruleId });
+    }
+    let inserted = insertParts(ref, 'notice', parts, eff);
+    if (!inserted.ok) {
+      const waitMs = store.sendWaitMs({ groupKey: ref.groupKey, need: parts.length, rate: rateOf(eff), now: now() });
+      if (Number.isFinite(waitMs) && !tooLate(endOfWindow(ref), waitMs)) {
+        log('exit_wait', { eventKey: ref.eventKey, groupKey: ref.groupKey, reason: 'notice', durationMs: waitMs });
+        await sleepUnless(waitMs);
+        const again = hardStop(ref, false);
+        if (again) return { sent: false, reason: again };
+        inserted = insertParts(ref, 'notice', parts, getEffective());
+      }
+    }
+    if (!inserted.ok) return fail('send_rate', 'notice_rate');
+    const { rows } = inserted;
+    for (let i = 0; i < parts.length; i += 1) {
+      const halt = hardStop(ref, false);
+      if (halt) {
+        abortRest(rows, i);
+        if (i > 0) alertOnce('notice_incomplete', ref);
+        return { sent: false, reason: halt };
+      }
+      const result = await postPart(ref, rows[i], parts[i], { pausable: false });
+      if (result.ok || result.action === 'continue') continue;
+      abortRest(rows, i + 1);
+      // A part QQ refused outright, with nothing before it out, is a failure before any part went out.
+      const outBefore = store.sendsForEvent(ref.eventKey).some((r) => r.kind === 'notice' && (r.state === 'sent' || r.state === 'uncertain'));
+      if (!outBefore) return fail(result.reason ?? 'send_failed');
+      if (i > 0 || result.reason !== 'send_uncertain') alertOnce('notice_incomplete', ref);
+      return { sent: false, reason: result.reason ?? 'send_failed' };
+    }
+    return { sent: true, reason: null };
+  }
+
+  // The one-line notice at the end of a member's first reply. It goes into the last part when it fits, or as a part of
+  // its own while there is room, or not at all. Checked on its own: a hit drops the line, never the reply.
+  function placeMemberLine(turn, parts, eff, maxParts) {
+    if (turn.memberLine !== true || parts.length === 0) return null;
+    let line;
+    try {
+      line = noticeLines(eff).memberLine;
+    } catch {
+      log('exit_drop', { eventKey: turn.eventKey, reason: 'member_line_unreadable' });
+      return null;
+    }
+    if (policyHit(line, turn, eff).hit) {
+      log('exit_drop', { eventKey: turn.eventKey, reason: 'member_line_policy' });
+      return null;
+    }
+    const last = parts.length - 1;
+    if ([...parts[last]].length + 1 + [...line].length <= eff.qq.maxPartChars) {
+      parts[last] = `${parts[last]}\n${line}`;
+      return { line, own: false };
+    }
+    if (parts.length < maxParts) {
+      parts.push(line);
+      return { line, own: true };
+    }
+    log('exit_drop', { eventKey: turn.eventKey, reason: 'member_line_no_room' });
+    return null;
+  }
+
+  // Whether the part that carried the line was confirmed sent, in its first form or after a URL-free resend.
+  function memberLineWentOut(turn, placed, parts) {
+    if (!placed) return false;
+    const carrier = parts.at(-1);
+    const shas = new Set([shaOf(carrier), shaOf(removeUrls(carrier))]);
+    return store.sendsForEvent(turn.eventKey).some((r) => r.state === 'sent' && shas.has(r.text_sha));
+  }
+
   function refOf(turn) {
     return { eventKey: turn.eventKey, groupKey: turn.groupKey, groupId: turn.groupId, messageId: turn.messageId, receivedAt: turn.receivedAt, msgTs: turn.msgTs };
   }
@@ -581,13 +702,21 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
         ? splitParts(plain, eff.qq.maxPartChars, maxParts)
         : clipToSentence(plain, Math.min(eff.qq.interjectMaxChars, eff.qq.maxPartChars));
       if (parts.length === 0) return finishEmpty(t, failed);
-      // Her posted words are kept in the group's memory ring, so the gate is told which ones went out.
+      const placed = turn.required ? placeMemberLine(turn, parts, eff, maxParts) : null;
+      // Her posted words are kept in the group's memory ring, so the gate is told which ones went out. The notice line is
+      // not her words, and stays out of it.
       const posted = [];
       const out = await deliver(turn, parts, 'reply', eff, ownerStopped, posted);
-      return posted.length > 0 ? { ...out, posted } : out;
+      const said = placed
+        ? posted.filter((p) => p !== placed.line).map((p) => (p.endsWith(`\n${placed.line}`) ? p.slice(0, -(placed.line.length + 1)) : p))
+        : posted;
+      const withLine = placed ? { ...out, memberLineSent: memberLineWentOut(turn, placed, parts) } : out;
+      return said.length > 0 ? { ...withLine, posted: said } : withLine;
     },
 
     sendFixed,
+
+    sendNotice,
 
     accountOk: () => accountOk(getEffective()),
 

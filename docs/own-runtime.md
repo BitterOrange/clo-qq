@@ -151,6 +151,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 | `qq-load.test.mjs` | 宿主加载插件的部分没有对应；改为证明 SDK 能载入、进程里没有宿主模块 | `qq-load.test.mjs` |
 | `qq-model-live.test.mjs` | 移植：`clo model refresh` 再 `clo mode live`，不生成宿主配置 | `qq-model-live.test.mjs` |
 | `qq-multi-payload.test.mjs` | 改写：一次请求、没有工具，出口最多收到一段完整文字 | `qq-multi-payload.test.mjs` |
+| `qq-notice.test.mjs` | 新加（2026-12-14）：没告知的群只回 owner 命令和 `/clo notice`；`/clo notice` 分段被动回复，不经模型；第一次 @ 的回复末尾加一行提示，重启后不重复；告知记录清除后又是没告知 | 没有 |
 | `qq-outbound-closed.test.mjs` | 证明这个面不存在：没有宿主和插件入口，没有监听，所有 POST 都是出口的被动回复 | `qq-outbound-closed.test.mjs` |
 | `qq-pending-history.test.mjs` | 移植 | `qq-pending-history.test.mjs` |
 | `qq-prompt-observation.test.mjs` | 观察，不是闸门：写出模型看到的请求 | `qq-prompt-observation.test.mjs` |

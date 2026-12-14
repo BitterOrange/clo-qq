@@ -296,6 +296,11 @@ test('export: a config naming the removed runtime exports nothing; a good one wr
 
 test('import: only into a fresh server release; a tampered, newer or dirty bundle is refused; a good one lands in dry-run', { skip: LINUX_ONLY }, async () => {
   const r = devRoot('imp');
+  withDb(r.root, (store) => {
+    store.markNotice(store.key(GROUP_ID), { chat: 'openrouter', search: 'none' });
+    store.markMemberNoticed(store.key(GROUP_ID), GROUP_ID, OWNER_ID);
+  });
+  assert.notEqual(withDb(r.root, (store) => store.noticeOf(store.key(GROUP_ID))), null, 'positive control: a /clo notice record to carry');
   const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
   assert.equal(ex.code, 0, ex.err);
   const id = /已导出迁移包 ([0-9a-f]{16})/.exec(ex.out)[1];
@@ -343,6 +348,8 @@ test('import: only into a fresh server release; a tampered, newer or dirty bundl
     assert.equal(store.getControl('global_paused'), '1', 'a pause travels');
     assert.equal(JSON.parse(store.getControl(MOVED_IN_CONTROL)).bundleId, id);
     assert.equal(store.q('SELECT COUNT(*) AS n FROM discovery').get().n, 0);
+    assert.equal(store.noticeOf(store.key(GROUP_ID)), null, 'the /clo notice record is cleared with the notices');
+    assert.equal(store.q('SELECT COUNT(*) AS n FROM notice_members').get().n, 0);
     for (const k of TRANSIENT_CONTROL_KEYS.filter((x) => x !== MOVED_IN_CONTROL)) assert.equal(store.getControl(k), null, k);
   });
   const show = await s.cli(['move', 'show']);

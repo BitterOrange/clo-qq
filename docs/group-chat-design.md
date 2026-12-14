@@ -561,6 +561,7 @@ G numbers keep their plan meaning. **Run in the order listed**, which differs fr
 | 7 | Context push | `policy.check(text)`. Clean and has user text: push. Hit or throw: not buffered, `prerule=true`. No hit record | continue |
 | 8 | G8 pause | `pauseState`. Global or group paused | `paused`. No fixed line |
 | 9 | G9 mode | Not `live`: evaluate rules read-only, write `dry_run` with `would_*`. No model, reservation, hold or send | `dry_run` |
+| 9a | Notice | Live, and the group is not told: no `noticeGiven` in config.json and no `/clo notice` record that covers the recipients in use (`core/notice.js` `noticeCovers`). Only owner commands and `/clo notice` (step 4) get through. Before the context push of step 7 is used: nothing said before the notice is uploaded later. An `at`, `reply_bot` or `name` raises alert `notice_pending_addressed` (`groupKey` only). No decision, hold, model call or send (owner decision of 2026-12-14, offline-tested only) | `skipped:notice_pending` |
 | 10 | G7 lane | `at`, `reply_bot`: addressed lane, state `queued`, never merged. `name`, `ordinary`: window lane, state `queued`. Over `maxPending`: `skipped:queue_full`, plus alert `crisis_queue_full` if the message matches the crisis list. A crisis-list message first gets the urgent room in GATE item 16 | as stated |
 | 11 | G10 window | First message opens a fixed 4 s window per group. At close: each sender's last `name` with user text, at most `nameWindowMax` senders, newest kept, each judged on its own (GATE item 22). No name: the last with user text that is not noise. Others `merged`. None: all `skipped:noise` | `merged` |
 | 12 | G11 local rules | See table below | `skipped:<reason>` |
@@ -639,7 +640,8 @@ Owner means sender is in `group.ownerMemberIds`, exact case. `qq.owner.dm` is no
 
 | Command | Handling | Reply |
 |---|---|---|
-| `/clo status`, `/status` | Local | Fixed one line: mode, this group paused or not. No cost, token, model, session key |
+| `/clo status`, `/status` | Local | Fixed one line: mode, this group paused or not, told or not. No cost, token, model, session key |
+| `/clo notice`, standalone only | In the gate: `exit.sendNotice(ref, variant)` with the variant `{chat, search}` in use for this group (`core/notice.js`). The fixed parts of `persona/group-notice-lines.zh.json` go as passive replies to the owner's message, never through the model. Every part must be confirmed sent before control `notice_sent:<groupKey>` = `{chat, search, at}` is written; then the group is told. Not pausable, like an ack. Sending it again re-marks. Owner decisions of 2026-12-11 and 2026-12-14; offline-tested only | The notice parts. When no part went out (content rule, rate, unreadable file), one fixed ack `告知没有发出，原因见本机 clo status。` and an alert (`notice_policy`, `notice_rate`, `notice_unreadable`, `notice_too_long`); after an uncertain or partial send nothing more, alerts `send_uncertain` or `notice_incomplete`. Event `completed:cmd_notice`, else `failed:notice_<reason>` |
 | `/clo pause`, `/clo resume` | Local, this group. `all` for global. `resume interject` clears the latch | Fixed ack |
 | `/new`, `/reset`, standalone only | In the gate, never forwarded: clears the group's memory ring. Bypasses the queue | Fixed ack |
 | `/stop`, standalone only | In the gate, never forwarded. Bypasses the queue and aborts the group's running turns through their signal. Messages older than it that have not started (real @, reply-to-bot, name, window representative) end `skipped:owner_stop` and spend nothing, because the gate refuses any turn no newer than `/stop`. Crisis-list messages still go on and get the failure line. An interjection route stops even with crisis words unless the model flagged crisis, and also when its timestamp is no newer than `/stop`'s. A reply waiting for send room stops too, unless written for a person in danger. A member's `/stop` has no effect | Same. The aborted turn finishes `failed:aborted` and an ordinary turn sends no fixed line. A running required turn for a person in danger (user decision, 2026-11-06): if no part of it went out, the gate posts `modelFailed` once through `sendFixed(..., { exemptFromCap: true })`, which skips the `failline` cap and spends no slot, and is still subject to pause, the passive window and send rate (it waits for room once, inside the window). Either way it raises alert `crisis_refused` with reason `owner_stop`, after the line attempt settles, with `state` `line_sent` or `line_refused` when a line was due. If a part already went out there is no line and the alert has no `state`. No other caller passes `exemptFromCap`. The stop time is kept in control `owner_stop:<groupKey>`, so after a restart a message strictly older than it counts as older than `/stop`, and one in the same second does not |
@@ -691,6 +693,10 @@ Text = buffer joined with `\n\n`. Then:
 Group route only: `/v2/groups/{encodeURIComponent(groupId)}/messages`. `msg_id` is always present. There is no code path without it. `kind:'c2c'` is not built in this build.
 
 `msg_seq` comes from the `sends` table: `MAX(msg_seq)+1` for the event, not a hash. Fixed lines and URL-stripped resends get a new seq.
+
+### 6.2a The member line
+
+A turn of class `at`, `reply_bot` or `name_addressed`, in a told group whose `memberLine` is on (default on; `clo group set <label> --member-line on|off`), not in danger, from a member whose salted hash is not in `notice_members`, carries `turn.memberLine:true`. After every policy check of the reply and the split, the exit checks the line itself (a hit drops the line, never the reply), then puts it at the end of the last part if that part stays within `maxPartChars`, as a part of its own while there are fewer than 4 parts, or drops it. `finishTurn` returns `memberLineSent` true only if the part carrying it was confirmed sent; the gate then writes the member's hash. The line is left out of `posted`, so it never enters her memory ring. Interjections, fixed lines, acks and the notice never get it. `notice_members(group_key, hash, at)`: `hash` is HMAC-SHA256 under meta `notice_salt` (not `hmac_salt`) of group id and member id; no raw id, nickname or text. Created at open with `CREATE TABLE IF NOT EXISTS`, so the schema stays at 2. The janitor deletes rows older than `retention.reservationDays` and, with the groups on the list, rows and `notice_sent:*` controls of any other group. Every clear of `noticeGiven` (`clo provider use`, `clo search enable`, `clo move import`, `clo upgrade` with changed recipients: all groups and a new salt; `clo group set --search on`, `clo group remove`: that group) clears these too. Offline-tested only.
 
 ### 6.3 Send results (SDK `ApiError`: `httpStatus`, `bizCode`)
 
@@ -795,7 +801,6 @@ The gate reads mode per message from `effective.json`. No restart needed. `clo m
 | `reconciled` | One successful reconcile |
 | `heartbeat` | `heartbeat_at` within 90 s and `last_ready_at` set |
 | `identity` | `acks.identityConfirmedAppId === qq.appId`. `clo status` shows masked appId and the READY username for the user to confirm with `clo ack identity` |
-| `notice` | Every group `noticeGiven:true`, set with `clo group notice-done <label>` |
 | `q0` | `acks.q0Recorded` true |
 | `d3` | `acks.d3` is non-empty. Each deployer records it with `clo ack d3` |
 | `policy` | `contentPolicy.enabled`, hash matches, rules and crisis list parse, `policy-ok` passes |
@@ -820,7 +825,7 @@ The host config, its tool deny list and the rules for it were removed with OpenC
 
 `scripts\clo.ps1` passes to `src/cli/clo.mjs`:
 
-`apply`; `mode show|dry-run|live`; `pause [--group <label>|--all]`; `resume [--group <label>|--all|--interject]`; `status`; `group list|add <label> --id <id>|remove <label>|set <label> --interject on|off --name-mention on|off|notice-done <label>`; `owner add <label> --id <id>`; `targets arm --minutes <n>|list [--reveal]|clear`; `budget show|accept-unsettled`; `policy test <file>|rule disable <id> --reason <text>|hash`; `model show|set-primary <id>|set-decision <id>|refresh|check` with `--confirm-price` and `--qq-platform-notified` (required for any model change when `qq.enabled`); `ack identity|q0|d3 <value>`; `doctor`; `start`; `stop`.
+`apply`; `mode show|dry-run|live`; `pause [--group <label>|--all]`; `resume [--group <label>|--all|--interject]`; `status`; `group list|add <label> --id <id>|remove <label>|set <label> --interject on|off --name-mention on|off --member-line on|off|notice-done <label>`; `owner add <label> --id <id>`; `targets arm --minutes <n>|list [--reveal]|clear`; `budget show|accept-unsettled`; `policy test <file>|rule disable <id> --reason <text>|hash`; `model show|set-primary <id>|set-decision <id>|refresh|check` with `--confirm-price` and `--qq-platform-notified` (required for any model change when `qq.enabled`); `ack identity|q0|d3 <value>`; `doctor`; `start`; `stop`.
 
 **Discovery:** group IDs and owner IDs must be learned somehow, and non-admitted traffic normally writes nothing. `targets arm` sets `discovery_until` (15 minutes at most, dry-run only). While armed, the gate writes raw `group_openid` and `member_openid` to `discovery`, no text or names. `list` masks unless `--reveal`. `clear` and any `mode live` wipe the table. This is the only place raw IDs rest in SQLite.
 
@@ -850,7 +855,7 @@ trigger=crisis_route：只判断 crisis，其余一律 skip。
 ```
 
 - `persona/policy-lines.zh.json`: `{ "policyDropped": <plan 过滤命中>, "modelFailed": <plan 预算耗尽或模型失败> }`, verbatim. Reminder lines are not included.
-- `persona/group-notice.zh.md`: draft for the user to tell members. States what is read, and that Haiku and Claude providers receive admitted text. The bot never posts it. It mentions only the queue-full alert that names the crisis route; `crisis_refused` and `crisis_dropped_on_stop` name it too, on the paths in GATE item 4. How the draft says so is the user's call and is open in `DEPLOYMENT.md`.
+- `persona/group-notice.zh.md`: the long draft for the user to tell members themselves. States what is read, and that Haiku and Claude providers receive admitted text. The bot never posts it. `persona/group-notice-lines.zh.json` holds the short fixed notice the bot posts on `/clo notice`, six variants (chat provider by search provider) of 1 to 4 parts, and the member line; a draft until the owner has seen it, pinned by `tests/fixtures/group-notice-lines.sha256`, never in the system prompt. It mentions only the queue-full alert that names the crisis route; `crisis_refused` and `crisis_dropped_on_stop` name it too, on the paths in GATE item 4. How the draft says so is the user's call and is open in `DEPLOYMENT.md`.
 
 `tests/fixtures/claude-md-7x.sha256` holds `98b6ea7587afd1e5387f8e0ca0ed5344fd269a6e607da3d19500d94d38a03320`: sha256 of the bytes of `CLAUDE.md` from `### 7.1 ` up to, not including, `### 7.6 `.
 

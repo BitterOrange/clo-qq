@@ -148,8 +148,10 @@ test('provider use: refused without --confirm, in live, without a lock, without 
   writeFileSync(join(s.root, 'config.json'), beforeLocked);
 
   // Control: with every condition met, the switch goes through.
+  withDb(s.root, (store) => store.markNotice(store.key(GROUP_ID), { chat: 'openrouter', search: 'none' }));
   const ok = await s.run(['provider', 'use', 'anthropic', '--confirm', '--qq-platform-notified']);
   assert.equal(ok.code, 0, printed(ok));
+  assert.equal(withDb(s.root, (store) => store.noticeOf(store.key(GROUP_ID))), null, 'the /clo notice record goes with the notices');
   noKeys(ok);
   const cfg = configOf(s.root);
   assert.equal(cfg.activeProvider, 'anthropic');

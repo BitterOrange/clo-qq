@@ -260,6 +260,8 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
         }
         // Optional: a config written before this switch means off.
         if (g.displayNames !== undefined && typeof g.displayNames !== 'boolean') err(`qq.groups.${g.label}.displayNames`, 'must be a boolean');
+        // Optional, on when left out: the one-line notice at the end of a member's first reply.
+        if (g.memberLine !== undefined && typeof g.memberLine !== 'boolean') err(`qq.groups.${g.label}.memberLine`, 'must be a boolean');
         // Optional, off when left out. It counts only while search is on globally.
         if (g.search !== undefined && typeof g.search !== 'boolean') err(`qq.groups.${g.label}.search`, 'must be a boolean');
         else if (g.search === true && !searchOnInConfig(cfg)) warnings.push({ path: `qq.groups.${g.label}.search`, message: '搜索没有全局打开，这个群的搜索开关现在不起作用' });
@@ -465,6 +467,7 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       nameMention: g.nameMention,
       noticeGiven: g.noticeGiven,
       displayNames: g.displayNames === true,
+      memberLine: g.memberLine !== false,
       cooldownMinutes: g.cooldownMinutes ?? cfg.interject.cooldownMinutes,
       perHour: g.perHour ?? cfg.interject.perHour,
       perDay: g.perDay ?? cfg.interject.perDay,
@@ -550,6 +553,7 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       rulesFile: atRepo(paths.repoRoot, cp.outputFilter.rulesFile),
       crisisFile: atRepo(paths.repoRoot, cp.crisis.routeTermsFile),
       linesFile: join(paths.repoRoot, 'persona', 'policy-lines.zh.json'),
+      noticeFile: join(paths.repoRoot, 'persona', 'group-notice-lines.zh.json'),
     },
     paths: {
       db: paths.db,
@@ -724,12 +728,11 @@ export function liveConfigProblems(cfg) {
   const failed = [];
   const qq = cfg?.qq ?? {};
   const allowed = Array.isArray(qq.allowedGroupIds) ? qq.allowedGroupIds : [];
-  const groups = isObj(qq.groups) ? qq.groups : {};
+  // A group not yet told is no refusal (decision of 2026-12-14): in live it answers only owner commands and /clo notice.
   if (!(isPos(cfg?.budget?.dailyUsd) && tiersValid(cfg.budget))) failed.push('budget');
   if (cfg?.contentPolicy?.enabled !== true) failed.push('policy');
   if (!(allowed.length > 0 && allowed.every((id) => ownersOf(qq, id).length > 0))) failed.push('targets');
   if (!(hasText(qq.appId) && cfg?.acks?.identityConfirmedAppId === qq.appId)) failed.push('identity');
-  if (!(allowed.length > 0 && allowed.every((id) => groups[id]?.noticeGiven === true))) failed.push('notice');
   if (cfg?.acks?.q0Recorded !== true) failed.push('q0');
   if (!hasText(cfg?.acks?.d3)) failed.push('d3');
   // Search turned on by hand while live, or moved by hand to a provider whose rules are not recorded, would spend
@@ -794,7 +797,6 @@ export function livePreconditions(cfg, facts = {}, { rulesRecorded = providerRul
   check('heartbeat', isNum(facts.heartbeatAt) && now - facts.heartbeatAt <= HEARTBEAT_FRESH_MS && isNum(facts.lastReadyAt));
   check('gateway_key', facts.gatewayKeyMatches === true);
   check('identity', !inConfig.includes('identity'));
-  check('notice', !inConfig.includes('notice'));
   check('q0', !inConfig.includes('q0'));
   check('d3', !inConfig.includes('d3'));
   check('policy', !inConfig.includes('policy') && facts.policyOk === true);

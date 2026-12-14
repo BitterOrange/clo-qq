@@ -30,6 +30,7 @@ export function parseCommand(text) {
 }
 
 // 'local' changes or reads pause state here. 'gate' is /new, /reset and /stop, which the gate carries out itself.
+// 'notice' is /clo notice: the gate sends the fixed group notice through the exit.
 export function commandRoute(cmd) {
   if (cmd.name === 'new' || cmd.name === 'reset' || cmd.name === 'stop') return cmd.standalone ? 'gate' : 'unknown';
   if (cmd.name === 'status') return cmd.standalone ? 'local' : 'unknown';
@@ -37,6 +38,7 @@ export function commandRoute(cmd) {
   const [verb, arg, extra] = cmd.args.map((a) => a.toLowerCase());
   if (extra !== undefined) return 'unknown';
   if (verb === 'status') return arg === undefined ? 'local' : 'unknown';
+  if (verb === 'notice') return arg === undefined ? 'notice' : 'unknown';
   if (verb === 'pause') return arg === undefined || arg === 'all' ? 'local' : 'unknown';
   if (verb === 'resume') return arg === undefined || arg === 'all' || arg === 'interject' ? 'local' : 'unknown';
   return 'unknown';
@@ -49,11 +51,12 @@ export function listedCommand(text) {
   return cmd && commandRoute(cmd) !== 'unknown' ? cmd : null;
 }
 
-export function runLocalCommand(cmd, { store, groupKey, effective }) {
+// noticed: whether this group counts as told (notice.js groupNoticed).
+export function runLocalCommand(cmd, { store, groupKey, effective, noticed = false }) {
   const [verb, arg] = cmd.name === 'status' ? ['status'] : cmd.args.map((a) => a.toLowerCase());
   if (verb === 'status') {
     const p = store.pauseState(groupKey);
-    return { ackText: `模式：${MODE_LABEL[effective.mode] ?? effective.mode}。本群：${p.global || p.group ? '已暂停' : '未暂停'}。` };
+    return { ackText: `模式：${MODE_LABEL[effective.mode] ?? effective.mode}。本群：${p.global || p.group ? '已暂停' : '未暂停'}，${noticed ? '已告知' : '未告知'}。` };
   }
   if (verb === 'pause') {
     if (arg === 'all') {

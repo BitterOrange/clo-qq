@@ -79,6 +79,7 @@ export function makeEffective(over = {}) {
       rulesFile: join(ROOT, 'policy', 'rules.json'),
       crisisFile: join(ROOT, 'policy', 'crisis-route.json'),
       linesFile: join(ROOT, 'persona', 'policy-lines.zh.json'),
+      noticeFile: join(ROOT, 'persona', 'group-notice-lines.zh.json'),
     },
     privacy: { replaceSystemPrompt: false },
     paths: { db: '', eventLog: '', systemPromptFile: '', decisionPromptFile: join(ROOT, 'persona', 'decision-prompt.zh.md') },
@@ -221,6 +222,12 @@ export function fakeExit(over = {}) {
     async commandAck(ref, ackText) {
       exit.acks.push({ ref, ackText });
       return { sent: true, reason: null };
+    },
+    notices: [],
+    noticeResult: null,
+    async sendNotice(ref, variant) {
+      exit.notices.push({ ref, variant });
+      return exit.noticeResult ?? { sent: true, reason: null };
     },
     result: null,
     ...over,

@@ -7,6 +7,7 @@ import { namePattern, routeDecision, shapeCurrentText } from './decision.js';
 import { checkDisplayName, speakerLabel } from './displayName.js';
 import { crashpoint, hourBucket, isQuietHours, shanghaiDay } from './ids.js';
 import { refShape } from './log.js';
+import { groupNoticed, noticeVariantOf } from './notice.js';
 import { settleMicros } from './providers/cost.js';
 import { HARD_CAP_PAUSE, hardCapPauseKey, PRICE_ALERT, PRICE_PAUSE, providerOfEffective } from './providers/registry.js';
 import { groupSearchOn } from './providers/searchRegistry.js';
@@ -50,6 +51,10 @@ const STORED_REASON = { prerule: 'rule', noise: 'rule', flood: 'rule' };
 const storedReason = (reason) => STORED_REASON[reason] ?? reason;
 // Reasons a message in danger can leave its own path for the crisis route, which pays and counts apart.
 const CRISIS_FALLBACK = new Set(['budget', 'decision_cap']);
+// Classes that get the one-line notice on a member's first reply (decision of 2026-12-14). Never an interjection.
+const MEMBER_LINE_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
+// Lines addressed to her: in a group not yet told, these raise an alert for the owner.
+const ADDRESSED_CLASSES = new Set(['at', 'reply_bot', 'name']);
 const WOULD = { at: 'would_at', reply_bot: 'would_reply_bot', name: 'would_name', crisis: 'would_window', name_addressed: 'would_name', interject: 'would_window' };
 
 class Refused extends Error {
@@ -302,6 +307,36 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     }
   }
 
+  // ---- the group notice ----
+
+  // Whether the group counts as told now: the owner's mark in config.json, or a /clo notice that still covers the
+  // recipients in use. A failed read counts as not told.
+  function noticedNow(rec, eff, group) {
+    if (group?.noticeGiven === true) return true;
+    try {
+      return groupNoticed(group, store.noticeOf(rec.groupKey), noticeVariantOf(eff, rec.evt.conversationId));
+    } catch {
+      return false;
+    }
+  }
+
+  // /clo notice: the fixed text for the recipients in use now, as passive parts through the exit. Marked told only once
+  // every part is confirmed sent. Not pausable, like an ack: the owner asked for it.
+  async function runNotice(rec, eff) {
+    const variant = noticeVariantOf(eff, rec.evt.conversationId);
+    if (!variant || typeof exit.sendNotice !== 'function') return end(rec, 'received', 'failed', 'notice_unknown_variant');
+    let out;
+    try {
+      out = await exit.sendNotice(refOf(rec), variant);
+    } catch {
+      out = { sent: false, reason: 'exit_refused' };
+    }
+    log('notice_send', { eventKey: rec.eventKey, groupKey: rec.groupKey, state: out?.sent === true ? 'sent' : 'not_sent', reason: out?.reason ?? null });
+    if (out?.sent !== true) return end(rec, 'received', 'failed', `notice_${out?.reason ?? 'failed'}`.slice(0, 64));
+    store.markNotice(rec.groupKey, variant);
+    return end(rec, 'received', 'completed', 'cmd_notice');
+  }
+
   // ---- owner commands ----
 
   const stopControl = (groupKey) => `owner_stop:${groupKey}`;
@@ -357,8 +392,9 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const route = commandRoute(cmd);
     if (route === 'unknown') return end(rec, 'received', 'ignored', 'cmd_unknown');
     if (!exit) return end(rec, 'received', 'failed', 'exit_refused');
+    if (route === 'notice') return runNotice(rec, eff);
     if (route === 'local') {
-      const { ackText } = runLocalCommand(cmd, { store, group, groupKey: rec.groupKey, effective: eff });
+      const { ackText } = runLocalCommand(cmd, { store, group, groupKey: rec.groupKey, effective: eff, noticed: noticedNow(rec, eff, group) });
       const ack = await exit.commandAck(refOf(rec), ackText);
       log('command_ack', { eventKey: rec.eventKey, reason: ack?.reason ?? null });
       return end(rec, 'received', 'completed', 'cmd_owner');
@@ -503,6 +539,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const reason = fin?.reason ?? (TERMINAL.has(fin?.state) ? fin.state : 'exit_refused');
     store.transition(rec.eventKey, ['dispatching', 'delivering'], state, { reason });
     log('turn_end', { eventKey: rec.eventKey, groupKey: rec.groupKey, state, reason, tier: turn.tier, durationMs: now() - started });
+    if (turn.memberLine === true && fin?.memberLineSent === true) tryQuietly(() => store.markMemberNoticed(rec.groupKey, rec.evt.conversationId, rec.evt.senderId));
     noteOwnTurn(rec, result, fin);
     if (retryRefused) {
       if (await noteRetryRefused(rec, turn, retryRefused.reason, ownerStopped())) rec.spoke = true;
@@ -862,7 +899,21 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         : context.history(rec.groupKey, rec.eventKey, now(), { hide }),
       speaker: displayName ? speakerLabel(code, displayName) : null,
     });
+    turn.memberLine = wantsMemberLine(rec, cls, eff);
     return runTurn(rec, turn, holdId, eff);
+  }
+
+  // The one-line notice at the end of a member's first reply in a told group. Not for a person in danger, and not once
+  // their salted hash is on the list. A failed read gives no line.
+  function wantsMemberLine(rec, cls, eff) {
+    if (!MEMBER_LINE_CLASSES.has(cls) || inDanger(rec, cls)) return false;
+    const group = groupOf(eff, rec.evt.conversationId);
+    if (group?.memberLine !== true || !noticedNow(rec, eff, group)) return false;
+    try {
+      return !store.memberNoticed(rec.groupKey, rec.evt.conversationId, rec.evt.senderId);
+    } catch {
+      return false;
+    }
   }
 
   // ---- addressed lane ----
@@ -1443,6 +1494,12 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       const p = store.pauseState(groupKey);
       if (p.global || p.group) return end(rec, 'received', 'paused', 'paused');
       if (eff.mode !== 'live') return end(rec, 'received', 'dry_run', dryRunReason(rec, eff, group));
+      // A group not yet told answers owner commands and /clo notice only (decision of 2026-12-14). Before the buffer, so
+      // nothing said before the notice is uploaded later. No decision, hold or model call.
+      if (!noticedNow(rec, eff, group)) {
+        if (ADDRESSED_CLASSES.has(rec.cls)) tryQuietly(() => store.addAlert('notice_pending_addressed', { groupKey }));
+        return end(rec, 'received', 'skipped', 'notice_pending');
+      }
 
       if (showsNames(group)) rec.displayName = readDisplayName(rawName, rec, eff);
 

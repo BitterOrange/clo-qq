@@ -105,7 +105,8 @@ export function beginRun({ store, getEffective, log, started, key }) {
   store.setControl('gateway_key', key ? store.key(key) : 'none', 'start');
   const recovered = store.recoverOnStart(started);
   log('recovery', { count: recovered.crash_unknown + recovered.restart_dropped, reason: recovered.paid_paused ? 'crash_unsettled' : null });
-  store.janitor(started, getEffective().retention);
+  const eff = getEffective();
+  store.janitor(started, eff.retention, { groupIds: Object.keys(eff.qq?.groups ?? {}) });
   return recovered;
 }
 
@@ -192,7 +193,7 @@ export function startControls({ store, ledger, getEffective, log, now = Date.now
   const janitor = setInterval(() => {
     try {
       const eff = getEffective();
-      if (eff) store.janitor(now(), eff.retention);
+      if (eff) store.janitor(now(), eff.retention, { groupIds: Object.keys(eff.qq?.groups ?? {}) });
     } catch {
       log('janitor_error', {});
     }

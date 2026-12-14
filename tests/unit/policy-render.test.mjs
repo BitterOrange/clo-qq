@@ -153,7 +153,8 @@ test('fixed lines are the plan lines, verbatim, with no reminder lines', () => {
 
 test('the group notice says what is read and who receives it, and never pretends to be sent by the bot', () => {
   const notice = read('persona/group-notice.zh.md');
-  assert.match(notice, /机器人不会发送/);
+  assert.match(notice, /机器人不会发送它/);
+  assert.match(notice, /\/clo notice/, 'the short fixed notice the bot sends on the owner\'s word');
   assert.match(notice, /OpenRouter/);
   assert.match(notice, /Haiku/);
   assert.match(notice, /Opus/);

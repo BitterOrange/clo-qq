@@ -1,0 +1,103 @@
+// /clo notice and the member line through the real exit and SDK against mock QQ (decisions of 2026-12-11 and 2026-12-14).
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import '../harness/net-guard.mjs';
+import { loadNoticeLines, NOTICE_FAILED_ACK } from '../../src/clo-plugin/lib/core/notice.js';
+import { assertEveryPostLegal, GROUP_A, makeEffective, MEMBER2, OWNER, ROOT, seamStack } from '../fixtures/inbound.mjs';
+
+const LINES = loadNoticeLines(join(ROOT, 'persona', 'group-notice-lines.zh.json'));
+const PARTS = LINES.variants['openrouter.none'];
+const untold = (over = {}) => makeEffective({ qq: { groups: { [GROUP_A]: { noticeGiven: false, memberLine: true, ...over } } } });
+const noticeCmd = (h) => h.event({ text: '/clo notice', senderId: OWNER, isRealAt: true });
+const contents = (h) => h.posts().map((p) => p.body.content);
+
+test('/clo notice: every part goes out as a passive reply to the owner\'s message, then the group is told', async () => {
+  const h = await seamStack({ effective: untold() });
+  const pending = await h.sendAndFlush(h.at());
+  assert.equal(h.state(pending), 'skipped:notice_pending');
+  assert.equal(h.posts().length, 0);
+
+  const n = await h.send(noticeCmd(h));
+  assert.equal(h.state(n), 'completed:cmd_notice');
+  assert.deepEqual(contents(h), PARTS, 'the fixed text, unchanged, in order');
+  for (const p of h.posts()) assert.equal(p.body.msg_id, n.messageId);
+  assert.equal(h.seen.length, 0, 'never through the model');
+  assert.notEqual(h.store.noticeOf(h.store.key(GROUP_A)), null);
+
+  h.nextTurn();
+  const e = await h.sendAndFlush(h.at());
+  assert.equal(h.state(e), 'completed:sent');
+  assert.equal(contents(h).at(-1), `${h.replyText}\n${LINES.memberLine}`, 'the first @ ends with the line');
+  h.nextTurn();
+  await h.sendAndFlush(h.at());
+  assert.equal(contents(h).at(-1), h.replyText, 'the second does not');
+  assert.ok(!h.seen.at(-1).history.some((l) => String(l.body ?? '').includes(LINES.memberLine)), 'the line is not in her memory ring');
+  assert.ok(h.seen.at(-1).history.some((l) => l.own === true && String(l.body ?? '').includes(h.replyText)), 'positive control: her reply is');
+  h.nextTurn();
+  await h.sendAndFlush(h.at({ senderId: MEMBER2 }));
+  assert.equal(contents(h).at(-1), `${h.replyText}\n${LINES.memberLine}`, 'another member\'s first @');
+  assertEveryPostLegal(h, { minPosts: 5 });
+  await h.close();
+});
+
+test('/clo notice with a part not confirmed: not marked, nothing more said', async () => {
+  const h = await seamStack({ effective: untold() });
+  h.mock.setSendScript(({ nth }) => (nth === 2 ? { body: {} } : null));
+  const n = await h.send(noticeCmd(h));
+  assert.equal(h.state(n), 'failed:notice_send_uncertain');
+  assert.equal(h.posts().length, 2, 'part 1 sent, part 2 uncertain, no ack after it');
+  assert.equal(h.store.noticeOf(h.store.key(GROUP_A)), null);
+  assert.ok(h.store.listAlerts().some((a) => a.kind === 'send_uncertain'));
+  assert.ok(h.store.listAlerts().some((a) => a.kind === 'notice_incomplete'));
+  h.mock.setSendScript(null);
+  h.nextTurn();
+  const e = await h.sendAndFlush(h.at());
+  assert.equal(h.state(e), 'skipped:notice_pending', 'the group stays pending');
+  await h.close();
+});
+
+test('/clo notice hit by a content rule: no part sent, never reworded, one fixed ack; without the rule it goes', async () => {
+  const h = await seamStack({ effective: untold() });
+  const check = h.policy.check.bind(h.policy);
+  h.policy.check = (text) => (String(text).includes('可洛说明') ? { hit: true, ruleId: 'test.notice', category: 'privacy' } : check(text));
+  const n = await h.send(noticeCmd(h));
+  assert.equal(h.state(n), 'failed:notice_policy');
+  assert.deepEqual(contents(h), [NOTICE_FAILED_ACK]);
+  assert.deepEqual(h.store.listAlerts().filter((a) => a.kind === 'notice_policy').map((a) => a.detail.ruleId), ['test.notice']);
+  assert.equal(h.store.noticeOf(h.store.key(GROUP_A)), null);
+  h.policy.check = check;
+  h.nextTurn();
+  const ok = await h.send(noticeCmd(h));
+  assert.equal(h.state(ok), 'completed:cmd_notice', 'positive control');
+  assert.deepEqual(contents(h).slice(1), PARTS);
+  await h.close();
+});
+
+test('/clo notice in a full minute waits for room once, then goes', async () => {
+  const h = await seamStack({ effective: untold() });
+  h.store.insertSendParts({ eventKey: 'OTHER', groupKey: h.store.key(GROUP_A), kind: 'reply', parts: [{ textSha: 'a' }, { textSha: 'b' }, { textSha: 'c' }], now: h.now() });
+  const n = await h.send(noticeCmd(h));
+  assert.equal(h.state(n), 'completed:cmd_notice');
+  assert.ok(h.logs.some((l) => l.event === 'exit_wait' && l.reason === 'notice'));
+  assert.deepEqual(contents(h), PARTS);
+  await h.close();
+});
+
+test('the member line: into the last part when it fits, its own part while there is room, else dropped and not marked', async () => {
+  const h = await seamStack({ effective: makeEffective({ qq: { maxPartChars: 60, groups: { [GROUP_A]: { memberLine: true } } } }) });
+  h.replyText = 'a'.repeat(100);
+  await h.sendAndFlush(h.at());
+  assert.deepEqual(contents(h), ['a'.repeat(60), 'a'.repeat(40), LINES.memberLine], 'its own part');
+  h.nextTurn();
+  h.replyText = 'b'.repeat(300);
+  await h.sendAndFlush(h.at({ senderId: MEMBER2 }));
+  assert.equal(contents(h).length, 7, 'four full parts, no line');
+  assert.ok(!contents(h).slice(3).includes(LINES.memberLine));
+  assert.equal(h.store.memberNoticed(h.store.key(GROUP_A), GROUP_A, MEMBER2), false, 'not marked');
+  h.nextTurn();
+  h.replyText = '好。';
+  await h.sendAndFlush(h.at({ senderId: MEMBER2 }));
+  assert.equal(contents(h).at(-1), `好。\n${LINES.memberLine}`, 'asked for again, and it fits now');
+  await h.close();
+});

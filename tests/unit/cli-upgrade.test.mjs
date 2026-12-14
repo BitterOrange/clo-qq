@@ -384,6 +384,7 @@ test('identity: a different READY username, or an ack made without a username, i
   {
     const m = machine('idname');
     const old = await oldRoot(m, { live: true });
+    m.db(old, (s) => s.markNotice(s.key(GROUP_ID), { chat: 'openrouter', search: 'none' }));
     m.bot.username = 'someone-else';
     const r = await m.cli(old, ['upgrade']);
     assert.equal(r.code, UPGRADE_EXIT.dryRun, `${r.out}\n${r.err}`);
@@ -392,6 +393,7 @@ test('identity: a different READY username, or an ack made without a username, i
     assert.equal(cfgOf(next).mode, 'dry-run');
     assert.match(r.out, /机器人身份确认没有保留：平台这次返回的 READY 用户名是 someone-else/);
     assert.equal(cfgOf(next).qq.groups[GROUP_ID].noticeGiven, true, 'the notices are a separate matter and stay');
+    assert.notEqual(m.db(next, (s) => s.noticeOf(s.key(GROUP_ID))), null, 'and so does the /clo notice record');
     // The owner looks, acknowledges, and goes live by hand.
     const ack = await m.cli(next, ['ack', 'identity']);
     assert.equal(ack.code, 0, ack.err);
@@ -414,6 +416,7 @@ test('identity: a different READY username, or an ack made without a username, i
 test('a changed recipient is a model change: refused without the flags, and with them notices and D3 are cleared and the mode is dry-run', { skip: LINUX_ONLY }, async () => {
   const m = machine('recip');
   const old = await oldRoot(m, { live: true });
+  m.db(old, (s) => s.markNotice(s.key(GROUP_ID), { chat: 'openrouter', search: 'none' }));
   // The version that ran rendered another primary model than the new one renders from the same config and locks.
   const eff = effOf(old);
   eff.models.primary.id = 'anthropic/claude-something-older';
@@ -435,6 +438,7 @@ test('a changed recipient is a model change: refused without the flags, and with
   const cfg = cfgOf(next);
   assert.equal(cfg.mode, 'dry-run');
   assert.equal(cfg.qq.groups[GROUP_ID].noticeGiven, false);
+  assert.equal(m.db(next, (s) => s.noticeOf(s.key(GROUP_ID))), null, 'the /clo notice record goes with the notices');
   assert.equal(cfg.acks.d3, '');
   assert.equal(cfg.acks.identityConfirmedAppId, APP_ID, 'identity is its own question and was kept');
   assert.match(r.out, /已按模型变更清除每个群的“已告知”和 D3 记录/);

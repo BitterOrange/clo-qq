@@ -249,7 +249,7 @@ function checklist(ctx) {
     '看过自己的群能收到什么之后 clo ack q0（docs/q0a-guide.zh.md）',
     '在 .env 填好对话 Key，重启可洛；clo model refresh 锁定型号（直连 Anthropic 见 README 的“模型接口”）',
     'OpenRouter：给 Key 设每日限额，写进 config.json 的 budget.keyDailyLimitUsd；直连 Anthropic：clo ack hard-cap',
-    '按告知草稿（persona/group-notice.zh.md）告知各群，再 clo group notice-done <群>',
+    'live 之后在每个群里 @可洛 发 /clo notice（没告知的群只回 owner 命令和 /clo notice）；或你本人按告知草稿（persona/group-notice.zh.md）告知后 clo group notice-done <群>',
     'clo mode live（会逐条检查，没满足的会列出来）',
   ];
   lines.forEach((l, i) => ctx.out(`  ${i + 1}. ${l}`));

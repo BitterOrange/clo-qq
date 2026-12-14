@@ -224,3 +224,36 @@ test('a group without an owner gets a Chinese reminder that names the next comma
   assert.equal(set.code, 0, set.err);
   assert.doesNotMatch(set.out, /还没有 owner/, 'with an owner there is no reminder');
 });
+
+test('the notice in the console: list shows how a group was told, --member-line switches the line, remove drops the records', async () => {
+  const { withDb } = await import('./_cli-helper.mjs');
+  const r = root('notice');
+  assert.equal((await clo(r, ['group', 'add', '测试群', '--id', GROUP_ID])).code, 0);
+  assert.equal((await clo(r, ['group', 'add', '第二群', '--id', 'SECONDGROUP0000AAAA'])).code, 0);
+  let list = (await clo(r, ['group', 'list'])).out;
+  assert.match(list, /测试群\t[^\n]*已告知 否\t提示行 开/, 'not told, and the line is on by default');
+  withDb(r, (store) => {
+    store.markNotice(store.key(GROUP_ID), { chat: 'openrouter', search: 'none' });
+    store.markMemberNoticed(store.key(GROUP_ID), GROUP_ID, OWNER_ID);
+  });
+  list = (await clo(r, ['group', 'list'])).out;
+  assert.match(list, /测试群\t[^\n]*已告知 是（\/clo notice）/);
+  assert.match(list, /第二群\t[^\n]*已告知 否/, 'positive control: the other group is still not told');
+
+  const off = await clo(r, ['group', 'set', '测试群', '--member-line', 'off']);
+  assert.equal(off.code, 0, off.err);
+  assert.equal(configOf(r).qq.groups[GROUP_ID].memberLine, false);
+  assert.equal(effectiveOf(r).qq.groups[GROUP_ID].memberLine, false);
+  assert.equal((await clo(r, ['group', 'set', '测试群', '--member-line', 'maybe'])).code, 1);
+
+  const done = await clo(r, ['group', 'notice-done', '第二群']);
+  assert.match(done.out, /\/clo notice/, 'it names both ways');
+  assert.doesNotMatch(done.out, /机器人自己不发声明/);
+
+  const gone = await clo(r, ['group', 'remove', '测试群']);
+  assert.equal(gone.code, 0, gone.err);
+  withDb(r, (store) => {
+    assert.equal(store.noticeOf(store.key(GROUP_ID)), null);
+    assert.equal(store.q('SELECT COUNT(*) AS n FROM notice_members').get().n, 0);
+  });
+});

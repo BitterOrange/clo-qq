@@ -547,10 +547,12 @@ export class ImportFailed extends Error {
 // that nothing runs here. A CliError means nothing landed and the bundle is unused; ImportFailed comes after the mark.
 //   transformConfig(cfg): what is written from the bundle's config (default importConfig).
 //   afterLand(store): rows written in the landed database, before the config.
+//   clearNotices: the landed database's /clo notice records and member list go, as config.json's notices do (default:
+//     yes, as importConfig clears every notice).
 //   replace: clo upgrade --rollback only. This root already holds a clo.db and a config.json, both older than the
 //     bundle; the bundle's state takes their place. The root's own moved-out lock file is the caller's to remove, last.
 // Returns { counts, dbInfo, cfg, importedAt, unmarked }.
-export function importBundle(ctx, dir, manifest, { apply, transformConfig = importConfig, afterLand = null, replace = false }) {
+export function importBundle(ctx, dir, manifest, { apply, transformConfig = importConfig, afterLand = null, replace = false, clearNotices = true }) {
   const { paths } = ctx;
   const id = manifest.bundleId;
   const reg = registryFile(ctx.env, id);
@@ -615,6 +617,7 @@ export function importBundle(ctx, dir, manifest, { apply, transformConfig = impo
     try {
       counts = previewRecovery(store);
       store.setControl(MOVED_IN_CONTROL, JSON.stringify({ bundleId: id, at: new Date(ctx.now()).toISOString() }), 'cli');
+      if (clearNotices) store.clearNotices(null);
       afterLand?.(store);
     } finally {
       store.close();
@@ -695,7 +698,7 @@ async function cmdImport(ctx, positional, flags, deps) {
     ctx.out(`已导入迁移包 ${id}（${ageHours(Math.max(0, age))} 小时前导出）。模式：dry-run。运行时：own。`);
     ctx.out('保留：账本和未结算额、去重、每日计数、4914/4915 锁存、暂停、告警、回复引用、Q0、hard-cap/search-cap 声明（绑定 Key 的指纹）。');
     ctx.out('已清除：每个群的“已告知”、D3 记录、机器人身份确认。运行的机器换成了服务器，数据放在主机商那里，所在地区也可能变了，这三样要你本人重新做：');
-    ctx.out('  确认服务器所在地区，按告知草稿改好后重新告知各群，再 clo group notice-done <群>；');
+    ctx.out('  确认服务器所在地区，重新告知各群（live 后在群里 @可洛 发 /clo notice，或按告知草稿改好、你本人告知后 clo group notice-done <群>）；');
     ctx.out('  重新判断 QQ 协议 §4.2 的问题，再 clo ack d3 <决定>；');
     ctx.out('  在服务器上看到 READY 用户名后，再 clo ack identity。');
     if (counts) {

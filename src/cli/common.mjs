@@ -9,6 +9,7 @@ import { createLog } from '../clo-plugin/lib/core/log.js';
 import { ensurePrivateDirs, tryNarrowMode } from '../clo-plugin/lib/core/private-fs.js';
 import { renderWorkspace, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { backupFileOf, openStore } from '../clo-plugin/lib/core/store.js';
+import { noticeCovers, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
 import { layoutOf } from './layout.mjs';
 import { IS_WINDOWS } from './platform.mjs';
 import { terminalOf } from './terminal.mjs';
@@ -450,6 +451,32 @@ export async function withStoreAsync(ctx, fn) {
   } finally {
     store.close();
   }
+}
+
+// Whether a /clo notice the bot sent still covers this group under the effective file given. A failed read is false.
+export function botNoticeCovers(store, effective, groupId) {
+  if (!effective) return false;
+  try {
+    return noticeCovers(store.noticeOf(store.key(groupId)), noticeVariantOf(effective, groupId));
+  } catch {
+    return false;
+  }
+}
+
+// Labels of the groups not yet told: no owner mark in config.json and no covering /clo notice.
+export function untoldGroups(ctx, cfg) {
+  const groups = Object.entries(cfg?.qq?.groups ?? {}).filter(([, g]) => g?.noticeGiven !== true);
+  if (groups.length === 0) return [];
+  const effective = readEffective(ctx);
+  if (!existsSync(ctx.paths.db)) return groups.map(([, g]) => g.label);
+  return withStore(ctx, (store) => groups.filter(([id]) => !botNoticeCovers(store, effective, id)).map(([, g]) => g.label));
+}
+
+// Clears what /clo notice recorded: one group (by raw id), or with null every group and the member list's salt. Nothing
+// to do while clo.db does not exist yet.
+export function clearBotNotices(ctx, groupId = null) {
+  if (!existsSync(ctx.paths.db)) return { notices: 0, members: 0 };
+  return withStore(ctx, (store) => store.clearNotices(groupId === null ? null : store.key(groupId)));
 }
 
 // Enough to recognise an ID, not enough to use it.

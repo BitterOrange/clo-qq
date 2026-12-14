@@ -184,7 +184,7 @@ test('buildEffective holds what the design lists, no secret, and exact-case IDs'
   assert.equal(e.version, 1);
   assert.equal(e.generatedAt, '1970-01-01T00:00:00.000Z');
   assert.equal(e.mode, 'dry-run');
-  assert.deepEqual(e.qq.groups.FAKE_GROUP_A, { label: '测试群', interject: false, nameMention: false, noticeGiven: false, displayNames: false, cooldownMinutes: 8, perHour: 6, perDay: 8, ownerMemberIds: ['FAKE_OWNER_A'] });
+  assert.deepEqual(e.qq.groups.FAKE_GROUP_A, { label: '测试群', interject: false, nameMention: false, noticeGiven: false, displayNames: false, memberLine: true, cooldownMinutes: 8, perHour: 6, perDay: 8, ownerMemberIds: ['FAKE_OWNER_A'] });
   assert.equal(e.qq.maxPartsGroup, 5);
   assert.equal(e.qq.interjectMaxChars, 400);
   assert.equal(e.qq.urlMode, 'names');
@@ -277,7 +277,6 @@ test('live preconditions: each code fails on its own', () => {
     heartbeat: [null, (f) => { f.heartbeatAt = NOW - 90001; }],
     gateway_key: [null, (f) => { f.gatewayKeyMatches = false; }],
     identity: [(c) => { c.acks.identityConfirmedAppId = 'OTHER'; }],
-    notice: [(c) => { c.qq.groups.FAKE_GROUP_A.noticeGiven = false; }],
     q0: [(c) => { c.acks.q0Recorded = false; }],
     d3: [(c) => { c.acks.d3 = '   '; }],
     policy: [null, (f) => { f.policyOk = false; }],
@@ -289,6 +288,10 @@ test('live preconditions: each code fails on its own', () => {
     no_paid_pause: [null, (f) => { f.paidPaused = 'residual'; }],
     models: [null, (f) => { f.modelsLocked = false; }],
   };
+  // A group not yet told is no refusal (decision of 2026-12-14): it answers only owner commands and /clo notice in live.
+  const untold = goodCfg();
+  untold.qq.groups.FAKE_GROUP_A.noticeGiven = false;
+  assert.deepEqual(livePreconditions(untold, goodFacts()).failed, [], 'a group not yet told');
   for (const [code, [mutateCfg, mutateFacts]] of Object.entries(cases)) {
     const cfg = goodCfg();
     const facts = goodFacts();
@@ -317,7 +320,7 @@ test('live preconditions: the finer cases', () => {
   const empty = goodCfg();
   empty.qq.allowedGroupIds = [];
   empty.qq.groups = {};
-  assert.deepEqual(livePreconditions(empty, goodFacts()).failed.sort(), ['notice', 'targets']);
+  assert.deepEqual(livePreconditions(empty, goodFacts()).failed.sort(), ['targets']);
 });
 
 const atUsd = (usd) => {
