@@ -13,6 +13,9 @@ import { APP_ID, clo, configOf, dbOf, effectiveOf, enabledConfig, FAKE_KEY, FAKE
 const roots = [];
 after(() => roots.forEach((r) => r.cleanup()));
 const IS_ROOT = process.getuid?.() === 0;
+// Export, cancel and verify run in a dev checkout, Windows too. Import runs in the server layout, which the console
+// refuses anywhere but Linux (exit 78), so the import halves run there only.
+const LINUX_ONLY = process.platform === 'linux' ? false : 'Linux only: the server layout';
 
 // A dev root that has run: clo.db with a ledger row, the leftovers a real one keeps, a hard-cap-free openclaw config.
 function devRoot(label, { mutate } = {}) {
@@ -253,7 +256,15 @@ test('cancel: wrong id, no --confirm refuse; the right one removes both copies a
   assert.doesNotMatch(reopened.err, /迁出/, 'start gets past the lock again');
   assert.match(reopened.err, /CLO_TEST_NODE_IMPORT/);
   assert.match((await clo(r.root, ['move', 'cancel', id, '--confirm', '--bundle-gone'])).err, /没有迁出锁/);
-  // A voided bundle never imports.
+});
+
+test('a voided bundle never imports', { skip: LINUX_ONLY }, async () => {
+  const r = devRoot('cancel-void');
+  const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
+  const id = /已导出迁移包 ([0-9a-f]{16})/.exec(ex.out)[1];
+  const ok = await clo(r.root, ['move', 'cancel', id, '--confirm', '--bundle', outDir(r)]);
+  assert.equal(ok.code, 0, ok.err);
+  assert.ok(existsSync(join(outDir(r), VOIDED_MARK)), 'control: the bundle is voided');
   const s = serverRoot('cancel-srv');
   const imp = await s.cli(['move', 'import', outDir(r)]);
   assert.equal(imp.code, 1);
@@ -261,13 +272,27 @@ test('cancel: wrong id, no --confirm refuse; the right one removes both copies a
   assert.equal(existsSync(dbOf(s.root)), false);
 });
 
-test('import: only into a fresh server release; a tampered, newer or dirty bundle is refused; a good one lands in dry-run', async () => {
+test('export: a config naming the removed runtime exports nothing; a good one writes the five files; the dev layout refuses import', async () => {
   // A config that still names the removed runtime is not a valid config, so nothing is exported from it.
   const old = devRoot('imp-old', { mutate: (cfg) => { cfg.runtime = 'openclaw'; } });
   const refused = await clo(old.root, ['move', 'export', '--out', outDir(old)]);
   assert.equal(refused.code, 1);
   assert.match(refused.err, /配置无效：\n\s+runtime: /);
   assert.equal(existsSync(outDir(old)), false, 'nothing was written');
+  const r = devRoot('exp-dev');
+  const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
+  assert.equal(ex.code, 0, ex.err);
+  assert.match(ex.out, /已导出迁移包 [0-9a-f]{16}/);
+  const b = outDir(r);
+  assert.deepEqual(readdirSync(b).sort(), ['SHA256SUMS', 'clo.db', 'config.json', 'models.json', 'move.json']);
+  // The dev layout refuses an import; the server layout is the control in the next test.
+  const dev = await clo(r.root, ['move', 'import', b]);
+  assert.equal(dev.code, 1);
+  assert.match(dev.err, /只能在服务器版发布目录里做/);
+  assert.equal(existsSync(join(b, IMPORTED_MARK)), false, 'a refused import does not consume the bundle');
+});
+
+test('import: only into a fresh server release; a tampered, newer or dirty bundle is refused; a good one lands in dry-run', { skip: LINUX_ONLY }, async () => {
   const r = devRoot('imp');
   const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
   assert.equal(ex.code, 0, ex.err);
@@ -361,7 +386,7 @@ test('import: only into a fresh server release; a tampered, newer or dirty bundl
   assert.ok(existsSync(join(r.root, MOVED_OUT_FILE)), 'still locked');
 });
 
-test('an import that did not finish can be redone with --again-from once its root is gone; a finished one cannot', async () => {
+test('an import that did not finish can be redone with --again-from once its root is gone; a finished one cannot', { skip: LINUX_ONLY }, async () => {
   const { cmdMove } = await import('../../src/cli/move.mjs');
   const { makeContext } = await import('../../src/cli/common.mjs');
   const { testEnv } = await import('./_cli-helper.mjs');
@@ -420,7 +445,7 @@ test('cancel after a half-done import whose root is gone is allowed; with that r
   assert.ok(existsSync(join(outDir(r), VOIDED_MARK)));
 });
 
-test('import checks the db: a newer schema, leftover lease rows, and a stale bundle without --stale-ok', async () => {
+test('import checks the db: a newer schema, leftover lease rows, and a stale bundle without --stale-ok', { skip: LINUX_ONLY }, async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const { createHash } = await import('node:crypto');
   const r = devRoot('imp-db');
@@ -480,7 +505,8 @@ test('import checks the db: a newer schema, leftover lease rows, and a stale bun
   assert.equal(control.code, 0, control.err);
 });
 
-test('the one-consumer refusals of export and import: systemd, an unknown or running bot, another root\'s unit, no HOME; each control passes', async () => {
+// What the one-consumer tests share: the console called in-process with stand-in deps, and a PID record of this process.
+async function consumerKit() {
   const { cmdMove } = await import('../../src/cli/move.mjs');
   const { makeContext } = await import('../../src/cli/common.mjs');
   const { testEnv } = await import('./_cli-helper.mjs');
@@ -494,7 +520,11 @@ test('the one-consumer refusals of export and import: systemd, an unknown or run
     mkdirSync(join(root, '.runtime', 'pids'), { recursive: true });
     writeFileSync(join(root, '.runtime', 'pids', 'gateway.json'), JSON.stringify({ pid: process.pid, startTime: info.startTime, commandDigest: digestOf(info.commandLine), port: null, runtime: 'own' }));
   };
+  return { cmdMove, brokenLookupEnv, ctxOf, depsWith, pidRecord };
+}
 
+test('the one-consumer refusals of export: systemd, a bot whose state is unknown; the control passes', async () => {
+  const { cmdMove, brokenLookupEnv, ctxOf, depsWith, pidRecord } = await consumerKit();
   // Export, server layout: systemd owns the bot.
   const r = devRoot('one-exp', { mutate: (cfg) => { cfg.runtime = 'own'; } });
   const srvCtx = ctxOf(r.root, { CLO_TEST_LAYOUT: 'server', HOME: join(r.base, 'home') });
@@ -509,6 +539,14 @@ test('the one-consumer refusals of export and import: systemd, an unknown or run
   rmSync(join(r.root, '.runtime', 'pids', 'gateway.json'));
   // Control: the same server-layout export with systemd not owning it and no PID record.
   assert.equal(await cmdMove(srvCtx, { positional: ['export'], flags: { '--out': outDir(r, 'ok') } }, depsWith()), 0);
+  assert.ok(existsSync(join(outDir(r, 'ok'), MANIFEST_FILE)));
+});
+
+test("the one-consumer refusals of import: another root's unit, an unknown or running bot, no HOME; the control passes", { skip: LINUX_ONLY }, async () => {
+  const { cmdMove, brokenLookupEnv, ctxOf, depsWith, pidRecord } = await consumerKit();
+  const r = devRoot('one-exp-imp', { mutate: (cfg) => { cfg.runtime = 'own'; } });
+  const ex = await clo(r.root, ['move', 'export', '--out', outDir(r, 'ok')]);
+  assert.equal(ex.code, 0, ex.err);
   const b = outDir(r, 'ok');
 
   // Import: another root's unit is active.
@@ -536,12 +574,24 @@ test('the one-consumer refusals of export and import: systemd, an unknown or run
   assert.ok(existsSync(dbOf(s.root)));
 });
 
-test('a latched close travels, and both outputs say so and drop --start', async () => {
+test('a latched close travels: the export says so', async () => {
   const r = devRoot('imp-latch');
   writeFileSync(`${dbOf(r.root)}.terminal_close`, '4914');
   const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
   assert.equal(ex.code, 0, ex.err);
   assert.match(ex.out, /锁存着关闭码 4914/);
+  // Control: without a latch the export does not say so.
+  const r2 = devRoot('exp-nolatch');
+  const ex2 = await clo(r2.root, ['move', 'export', '--out', outDir(r2)]);
+  assert.equal(ex2.code, 0, ex2.err);
+  assert.doesNotMatch(ex2.out, /锁存着关闭码/);
+});
+
+test('a latched close is imported, and the import says so and drops --start', { skip: LINUX_ONLY }, async () => {
+  const r = devRoot('imp-latch-l');
+  writeFileSync(`${dbOf(r.root)}.terminal_close`, '4914');
+  const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
+  assert.equal(ex.code, 0, ex.err);
   const s = serverRoot('imp-latch-srv');
   const imp = await s.cli(['move', 'import', outDir(r)]);
   assert.equal(imp.code, 0, imp.err);
@@ -557,10 +607,13 @@ test('a latched close travels, and both outputs say so and drop --start', async 
   assert.doesNotMatch(imp2.out, /锁存着关闭码/);
 });
 
-test('no Key and no raw ID in either output or in the bundle; the export names what stays behind', async () => {
-  const CANARY = 'sk-or-v1-MOVE-CANARY-NEVER-SHOWN';
-  const r = devRoot('imp-secret');
-  writeFileSync(join(r.root, '.env'), `CLO_QQ_APP_ID=${APP_ID}\nCLO_QQ_APP_SECRET=${FAKE_SECRET}\nCLO_CHAT_API_KEY=${CANARY}\n`, { mode: 0o600 });
+const MOVE_CANARY = 'sk-or-v1-MOVE-CANARY-NEVER-SHOWN';
+const SECRETS = [MOVE_CANARY, FAKE_SECRET, APP_ID, GROUP_ID, OWNER_ID, 'RAWGROUPID-CANARY', 'RAWMEMBER-CANARY', 'GATEWAY-TOKEN-CANARY'];
+
+// A dev root with a Key canary in .env, the leftovers that stay behind and an old Gateway token, exported.
+async function exportedSecretRoot(label) {
+  const r = devRoot(label);
+  writeFileSync(join(r.root, '.env'), `CLO_QQ_APP_ID=${APP_ID}\nCLO_QQ_APP_SECRET=${FAKE_SECRET}\nCLO_CHAT_API_KEY=${MOVE_CANARY}\n`, { mode: 0o600 });
   for (const f of ['q0-salt', 'q0b-dm-target']) writeFileSync(join(r.root, '.runtime', f), 'x');
   mkdirSync(join(r.root, '.runtime', 'logs'), { recursive: true });
   writeFileSync(join(r.root, '.runtime', 'logs', 'events.jsonl'), '{}\n');
@@ -568,19 +621,21 @@ test('no Key and no raw ID in either output or in the bundle; the export names w
   mkdirSync(join(r.root, '.runtime', 'pkg'), { recursive: true });
   writeFileSync(join(r.root, '.runtime', 'clo', 'gateway.token'), 'GATEWAY-TOKEN-CANARY', { mode: 0o600 });
   // Controls: the canary is in the old .env, the IDs are in the config that travels.
-  assert.ok(readFileSync(join(r.root, '.env'), 'utf8').includes(CANARY));
+  assert.ok(readFileSync(join(r.root, '.env'), 'utf8').includes(MOVE_CANARY));
   const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
   assert.equal(ex.code, 0, ex.err);
   assert.ok(readFileSync(join(outDir(r), 'config.json'), 'utf8').includes(GROUP_ID), 'control: the raw group ID travels in config.json');
-  const s = serverRoot('imp-secret-srv');
-  const imp = await s.cli(['move', 'import', outDir(r)]);
-  assert.equal(imp.code, 0, imp.err);
-  for (const text of [ex.out, ex.err, imp.out, imp.err]) {
-    for (const bad of [CANARY, FAKE_SECRET, APP_ID, GROUP_ID, OWNER_ID, 'RAWGROUPID-CANARY', 'RAWMEMBER-CANARY']) assert.ok(!text.includes(bad), bad);
+  return { r, ex };
+}
+
+test('no Key and no raw ID in the export output or in the bundle; the export names what stays behind', async () => {
+  const { r, ex } = await exportedSecretRoot('exp-secret');
+  for (const text of [ex.out, ex.err]) {
+    for (const bad of SECRETS) assert.ok(!text.includes(bad), bad);
   }
   for (const f of readdirSync(outDir(r))) {
     const bytes = readFileSync(join(outDir(r), f));
-    for (const bad of [CANARY, FAKE_SECRET, 'RAWGROUPID-CANARY', 'RAWMEMBER-CANARY']) assert.ok(!bytes.includes(bad), `${f}: ${bad}`);
+    for (const bad of [MOVE_CANARY, FAKE_SECRET, 'RAWGROUPID-CANARY', 'RAWMEMBER-CANARY']) assert.ok(!bytes.includes(bad), `${f}: ${bad}`);
   }
   // The old db still holds the capture (control for the scan above), and the export says what stays.
   const old = readFileSync(dbOf(r.root));
@@ -590,8 +645,18 @@ test('no Key and no raw ID in either output or in the bundle; the export names w
   for (const item of ['.runtime/state/', '.runtime/pkg/', '.runtime/clo/gateway.token', '程序不会删']) assert.ok(ex.out.includes(item), item);
   assert.ok(!ex.out.includes('.runtime/workspace/'), 'only what exists is named');
   assert.equal(readFileSync(join(r.root, '.runtime', 'clo', 'gateway.token'), 'utf8'), 'GATEWAY-TOKEN-CANARY', 'control: the token is still there');
-  for (const text of [ex.out, ex.err, imp.out, imp.err]) assert.ok(!text.includes('GATEWAY-TOKEN-CANARY'));
   assert.ok(existsSync(join(r.root, '.runtime', 'pkg')) && existsSync(join(r.root, '.runtime', 'state')));
+});
+
+test('no Key and no raw ID in the import output; the import names what stays behind', { skip: LINUX_ONLY }, async () => {
+  const { r } = await exportedSecretRoot('imp-secret');
+  const s = serverRoot('imp-secret-srv');
+  const imp = await s.cli(['move', 'import', outDir(r)]);
+  assert.equal(imp.code, 0, imp.err);
+  assert.ok(readFileSync(join(s.root, 'config.json'), 'utf8').includes(GROUP_ID), 'control: the raw group ID arrived in config.json');
+  for (const text of [imp.out, imp.err]) {
+    for (const bad of SECRETS) assert.ok(!text.includes(bad), bad);
+  }
   for (const item of ['q0-salt', 'q0b-dm-target', '.env', 'OpenClaw 状态', '两边各删一份']) assert.ok(imp.out.includes(item), item);
 });
 

@@ -210,13 +210,13 @@ test('clo install spawns only systemctl --user and loginctl show-user, never set
   assert.doesNotMatch('/x/.exec(text)', otherStart, 'negative control: a regex exec');
   assert.ok(!otherStart.test(text), 'no other way to start a process');
   assert.ok(!/import-environment|set-environment/.test(text));
-  // sudo only inside the hint, never as a command.
-  const sudo = text.split('\n').filter((l) => /\bsudo\b/.test(l) && !/^\s*\/\//.test(l));
+  // sudo only inside the hint, never as a command. A Windows checkout may give this .mjs CRLF line ends.
+  const sudo = text.split(/\r?\n/).filter((l) => /\bsudo\b/.test(l) && !/^\s*\/\//.test(l));
   assert.equal(sudo.length, 2, sudo.join('\n'));
   assert.match(sudo[0], /^const LINGER_HINT = .*`.*sudo loginctl enable-linger \$\{user\}`;$/);
   assert.match(sudo[1], /^const BUS_HINT = '.*sudo -u 不会带上用户实例。';$/);
   // .env is never read here: only its existence is checked for --move.
-  const env = text.split('\n').filter((l) => /envFile|\.env\b/.test(l) && !/^\s*\/\//.test(l));
+  const env = text.split(/\r?\n/).filter((l) => /envFile|\.env\b/.test(l) && !/^\s*\/\//.test(l));
   assert.ok(env.length >= 1, 'positive control');
   for (const l of env) assert.ok(!/readFileSync|parseEnvFile|openSync/.test(l), l);
   assert.ok(!/parseEnvFile/.test(text));

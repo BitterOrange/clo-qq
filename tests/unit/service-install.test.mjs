@@ -114,6 +114,10 @@ test('the golden unit: restart policy, no secrets, no sandboxing a user manager 
   assert.match(golden, /^UMask=0077$/m);
   assert.match(golden, /^ExecStart=\/srv\/clo\/clo-server-0000000\/bin\/clo run --supervised-by clo-qq\.service$/m);
   assert.throws(() => unitText({ root: '/srv/a b', node: '/usr/bin/node', noRestart: NO_RESTART_EXITS }));
+});
+
+// The path is built with the platform's separators, and only a Linux user manager ever reads it.
+test('the unit path is under HOME/.config/systemd/user', { skip: LINUX_ONLY }, () => {
   // The unit lives where the user manager reads it, whatever the shell's XDG_CONFIG_HOME says.
   assert.equal(unitPath({ HOME: '/h/u' }), '/h/u/.config/systemd/user/clo-qq.service');
   assert.equal(unitPath({ HOME: '/h/u', XDG_CONFIG_HOME: '/h/u/dots' }), '/h/u/.config/systemd/user/clo-qq.service');

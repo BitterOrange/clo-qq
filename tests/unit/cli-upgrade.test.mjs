@@ -15,6 +15,7 @@ import { importConfig, TRANSIENT_CONTROL_KEYS } from '../../src/cli/move.mjs';
 import { unitRootOf } from '../../src/cli/service.mjs';
 import { adoptConfig, CHAIN_CONTROL, compareVersions, INSTALLER_REL, PENDING_CONTROL, UPGRADE_EXIT, UPGRADE_FLAGS, upgradeLockFile, workDirOf } from '../../src/cli/upgrade.mjs';
 import { CONSUMER_LEASE_KEY } from '../../src/clo-plugin/lib/channels/qq/lease.js';
+import { validateBusinessConfig } from '../../src/clo-plugin/lib/core/config.js';
 import { MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutAtRoot, movedOutText } from '../../src/clo-plugin/lib/core/moved.js';
 import { ACTIVE_PROVIDER_CONTROL } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { recipientsOf, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
@@ -1104,7 +1105,7 @@ test('a rollback that fails halfway: --abort puts the previous directory back as
   assert.equal(m.db(old, (s) => s.getControl('interject_paused')), 'newer');
 });
 
-test('the READY username of an identity ack: a string or absent in config.json, and it never rides a move or an adopt', async () => {
+test('the READY username of an identity ack: a string or absent, and it never rides a move or an adopt', () => {
   const cfg = baseConfig();
   assert.equal(cfg.acks.identityConfirmedUsername, USERNAME, 'positive control: the fixture carries one');
   for (const next of [importConfig(cfg), adoptConfig(cfg, { recipientsChanged: false }), adoptConfig(cfg, { recipientsChanged: true })]) {
@@ -1115,6 +1116,17 @@ test('the READY username of an identity ack: a string or absent in config.json, 
   assert.equal(adoptConfig(cfg, { recipientsChanged: false }).acks.d3, 'test-only decision');
   assert.equal(adoptConfig(cfg, { recipientsChanged: true }).acks.d3, '');
   assert.equal(cfg.acks.identityConfirmedUsername, USERNAME, 'the input is not changed');
+  // The field is checked the same in either layout: a string or absent.
+  const paths = (c) => validateBusinessConfig(c, { env: {} }).errors.map((e) => e.path);
+  assert.ok(!paths(cfg).includes('acks.identityConfirmedUsername'), 'control: a string is valid');
+  const numbered = structuredClone(cfg);
+  numbered.acks.identityConfirmedUsername = 5;
+  assert.ok(paths(numbered).includes('acks.identityConfirmedUsername'));
+  delete numbered.acks.identityConfirmedUsername;
+  assert.ok(!paths(numbered).includes('acks.identityConfirmedUsername'), 'absent is valid');
+});
+
+test('the READY username of an identity ack in config.json of a release: a number is refused by apply, absent is valid', { skip: LINUX_ONLY }, async () => {
   const m = machine('cfg');
   const root = await oldRoot(m, { install: false });
   const bad = cfgOf(root);

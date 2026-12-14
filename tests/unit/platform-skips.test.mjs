@@ -51,7 +51,7 @@ function skipsIn(text) {
 // - LINUX_ONLY: everywhere but Linux. The test reads /proc, or runs a .sh through bash (the Linux install and the
 //   console wrappers, whose start and stop look processes up in /proc), or is the server layout's clo run and launcher,
 //   which are Linux only, or the server release, its installer (server/install.sh), clo install and clo move into a
-//   built release, Linux only too.
+//   built release, Linux only too, or runs another command in the server layout, which the console refuses off Linux.
 // - t.skip(...): at run time, only when the machine cannot show the case (the reason is the text).
 // - OPENROUTER_ONLY, ANTHROPIC_ONLY, PROVIDER: by the provider the run was started for, on every platform.
 // - existsSync(...), seam: only while a file the test needs is not on disk.
@@ -168,6 +168,21 @@ const INVENTORY = [
   ['tests/unit/cli-upgrade.test.mjs', 'a clo mode the owner runs after the switch is the later word: --continue does not put live back', 'LINUX_ONLY'],
   ['tests/unit/upgrade-release-e2e.test.mjs', 'v1.0.0 installed from its tarball -> bin/clo upgrade --file v1.0.1 -> bin/clo upgrade --rollback, each release running its own code', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'for bin/clo upgrade: --print-top names the verified top-level directory, --no-next-steps leaves the first-install steps out', 'LINUX_ONLY'],
+  ['tests/unit/cli-mode.test.mjs', 'the heartbeat hint in the server layout names the start command by whether the unit of this directory is installed', 'LINUX_ONLY'],
+  ['tests/unit/cli-mode.test.mjs', 'ack terminal in the server layout names bin/clo install, --move or systemctl by the unit installed', 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'a voided bundle never imports', 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'import: only into a fresh server release; a tampered, newer or dirty bundle is refused; a good one lands in dry-run', 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'an import that did not finish can be redone with --again-from once its root is gone; a finished one cannot', 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'import checks the db: a newer schema, leftover lease rows, and a stale bundle without --stale-ok', 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', "the one-consumer refusals of import: another root's unit, an unknown or running bot, no HOME; the control passes", 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'a latched close is imported, and the import says so and drops --start', 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'no Key and no raw ID in the import output; the import names what stays behind', 'LINUX_ONLY'],
+  ['tests/unit/server-layout.test.mjs', 'server layout: a config that names another runtime is refused; own, named or not, applies and doctor passes', 'LINUX_ONLY'],
+  ['tests/unit/server-layout.test.mjs', 'doctor in the server layout: node_engines instead of private_node; CLAUDE.md and .gitignore are not checked', 'LINUX_ONLY'],
+  ['tests/unit/server-layout.test.mjs', 'the release smoke test only requires doctor checks that the server layout runs', 'LINUX_ONLY'],
+  ['tests/unit/server-layout.test.mjs', 'the env-proxy refusal names bin/clo in the server layout (a release has no scripts/) and scripts/clo.sh in dev', 'LINUX_ONLY'],
+  ['tests/unit/service-install.test.mjs', 'the unit path is under HOME/.config/systemd/user', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'the READY username of an identity ack in config.json of a release: a number is refused by apply, absent is valid', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh removes a tarball whose checksum differs and installs nothing; one that matches is installed', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh is repeatable, and --tests installs the test tooling from its lockfile', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh stops when an installed lockfile entry differs from versions.lock.json', 'LINUX_ONLY'],
@@ -237,8 +252,11 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // reader is Linux only), 1 for clo move into a built release (move-release-e2e), and 1 for the release workflow's
   // scripts run through bash (release-workflow), and 27 for clo upgrade: 25 in cli-upgrade (stub systemctl and a stub
   // installer run through bash), 1 between two built releases (upgrade-release-e2e) and 1 for the installer's two
-  // flags (server-install).
-  assert.equal(count('LINUX_ONLY'), 93);
+  // flags (server-install). And 15 for commands run in the server layout, which the console refuses anywhere but Linux
+  // (exit 78): 2 in cli-mode (the heartbeat hint and ack terminal there), 7 in cli-move (clo move import), 4 in
+  // server-layout, 1 in service-install (the unit path, built with the platform's separators) and 1 in cli-upgrade
+  // (apply in a release root). The dev-layout half of each of those still runs on Windows as a test of its own.
+  assert.equal(count('LINUX_ONLY'), 108);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

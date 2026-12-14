@@ -13,6 +13,9 @@ import { FAKE_ANTHROPIC_KEY } from '../harness/fake-keys.mjs';
 import { IS_WINDOWS, withheldCmdlinePid } from '../harness/platform.mjs';
 import { APP_ID, baseConfig, clo, configOf, dbOf, effectiveOf, enabledConfig, fakeProvider, FAKE_KEY, FAKE_SECRET, GROUP_ID, makeRoot, markRunning, OWNER_ID, readJson, readyForLive, recordProvider, ROOT, testEnv, withDb, withProviders, writePriceBook } from './_cli-helper.mjs';
 
+// The server layout refuses to run anywhere but Linux (clo.mjs, exit 78), so its halves of these tests run there only.
+const LINUX_ONLY = process.platform === 'linux' ? false : 'Linux only: the server layout';
+
 const roots = [];
 const root = (label, cfg) => {
   const r = makeRoot(label, cfg);
@@ -767,7 +770,14 @@ test('the heartbeat hint names the bot process and the command that starts it he
   assert.match(own.out, /heartbeat：可洛进程没有在运行，或还没收到过 READY（先在 dry-run 下 clo start）/);
   assert.doesNotMatch(own.out.split('\n').find((l) => /heartbeat：/.test(l)), /Gateway/);
   assert.equal(effectiveOf(r).mode, 'dry-run');
-  // The server layout names its own start command, by whether this directory's unit is installed.
+});
+
+test('the heartbeat hint in the server layout names the start command by whether the unit of this directory is installed', { skip: LINUX_ONLY }, async () => {
+  const r = spacelessRoot('ownheartbeatsrv');
+  const provider = fakeProvider();
+  await readyForLive(r, provider);
+  markRunning(r, Date.now() - 91000);
+  editConfig(r, (c) => { c.runtime = 'own'; });
   const home = join(dirname(r), 'home');
   mkdirSync(home, { recursive: true });
   const serverEnv = { ...ownEntryEnv(r), CLO_TEST_LAYOUT: 'server', HOME: home };
@@ -940,6 +950,17 @@ const writeOwnUnit = (home, unitRoot) => {
 
 test('ack terminal names the start command of the layout', async () => {
   const r = spacelessRoot('acktermlayout', enabledConfig());
+  await clo(r, ['apply']);
+  const file = `${dbOf(r)}.terminal_close`;
+  writeFileSync(file, '4914');
+  const dev = await clo(r, ['ack', 'terminal']);
+  assert.match(dev.out, /已解除关闭码 4914/);
+  assert.match(dev.out, /下次 clo start 会再连接/, 'the dev layout says clo start');
+  assert.equal(existsSync(file), false, 'the latch is cleared');
+});
+
+test('ack terminal in the server layout names bin/clo install, --move or systemctl by the unit installed', { skip: LINUX_ONLY }, async () => {
+  const r = spacelessRoot('acktermlayoutsrv', enabledConfig());
   await clo(r, ['apply']);
   const file = `${dbOf(r)}.terminal_close`;
   writeFileSync(file, '4914');

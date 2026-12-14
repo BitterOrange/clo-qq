@@ -31,6 +31,9 @@ const temp = (label) => {
 const quiet = { write() {} };
 const ctxOf = (root, env = {}) => makeContext({ env: testEnv(root, { CLO_TEST_NODE_IMPORT: NET_GUARD, ...env }), fetch: () => { throw new Error('no network'); }, stdout: quiet, stderr: quiet });
 const SERVER = { CLO_TEST_LAYOUT: 'server' };
+// The console refuses the server layout anywhere but Linux (exit 78), so a test that runs a command there runs on Linux
+// only. The layout detection, the Node range and doctor called in-process are not commands and run everywhere.
+const LINUX_ONLY = process.platform === 'linux' ? false : 'Linux only: the server layout';
 
 test('layout: the marker or a missing scripts/ makes the server layout; test mode alone may ask for it', () => {
   const dev = temp('dev');
@@ -90,7 +93,23 @@ test('runtimeNode: the system Node (this process) in the server layout, the priv
   }
 });
 
-test('server layout: a config that names another runtime is refused; own, named or not, applies and doctor passes', async () => {
+test('dev layout: a config that names another runtime is refused by apply; own applies', async () => {
+  const r = makeRoot('hostdev', enabledConfig());
+  roots.push(r);
+  const env = { CLO_TEST_NODE_IMPORT: NET_GUARD };
+  const cfg = configOf(r.root);
+  cfg.runtime = 'openclaw';
+  writeFileSync(join(r.root, 'config.json'), JSON.stringify(cfg, null, 2));
+  const refused = await clo(r.root, ['apply'], { env });
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.err, /runtime/);
+  cfg.runtime = 'own';
+  writeFileSync(join(r.root, 'config.json'), JSON.stringify(cfg, null, 2));
+  const own = await clo(r.root, ['apply'], { env });
+  assert.equal(own.code, 0, `control: own applies in the dev layout: ${own.err}`);
+});
+
+test('server layout: a config that names another runtime is refused; own, named or not, applies and doctor passes', { skip: LINUX_ONLY }, async () => {
   const r = makeRoot('host', enabledConfig());
   roots.push(r);
   const env = { CLO_TEST_NODE_IMPORT: NET_GUARD, ...SERVER };
@@ -117,7 +136,7 @@ test('server layout: a config that names another runtime is refused; own, named 
   assert.deepEqual(ownReport.failed, [], formatDoctor(ownReport));
 });
 
-test('doctor in the server layout: node_engines instead of private_node; CLAUDE.md and .gitignore are not checked', async () => {
+test('doctor in the server layout: node_engines instead of private_node; CLAUDE.md and .gitignore are not checked', { skip: LINUX_ONLY }, async () => {
   const r = makeRoot('doctorserver', { ...enabledConfig(), runtime: 'own' });
   roots.push(r);
   assert.equal((await clo(r.root, ['model', 'refresh'], { fetch: fakeProvider().fetch, env: SERVER })).code, 0);
@@ -138,7 +157,7 @@ test('doctor in the server layout: node_engines instead of private_node; CLAUDE.
   assert.equal(check('release_manifest').severity, 'warn', 'a manifest problem never stops a start');
 });
 
-test('the release smoke test only requires doctor checks that the server layout runs', async () => {
+test('the release smoke test only requires doctor checks that the server layout runs', { skip: LINUX_ONLY }, async () => {
   // tests/smoke/server-release-smoke.sh runs in the release workflow, not here; a check id it needs that doctor no
   // longer has would only fail on a tag. So its list is read and held against the checks doctor runs.
   const script = readFileSync(join(ROOT, 'tests', 'smoke', 'server-release-smoke.sh'), 'utf8');
@@ -156,7 +175,7 @@ test('the release smoke test only requires doctor checks that the server layout 
   assert.ok(!ids.includes('server_runtime'), 'the removed check is not run');
 });
 
-test('the env-proxy refusal names bin/clo in the server layout (a release has no scripts/) and scripts/clo.sh in dev', async () => {
+test('the env-proxy refusal names bin/clo in the server layout (a release has no scripts/) and scripts/clo.sh in dev', { skip: LINUX_ONLY }, async () => {
   const r = makeRoot('proxyhint', { ...enabledConfig(), runtime: 'own' });
   roots.push(r);
   assert.equal((await clo(r.root, ['model', 'refresh'], { fetch: fakeProvider().fetch, env: SERVER })).code, 0);
