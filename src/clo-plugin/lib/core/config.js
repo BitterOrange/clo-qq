@@ -38,6 +38,13 @@ const LEGACY_EFFECTIVE_RUNTIME = 'openclaw';
 // What validation says to a config.json that still names it (R3). Not a reason to fall back to dry-run: the recipients
 // of the messages are the same, so the notices and D3 still hold.
 export const RUNTIME_REMOVED_MESSAGE = '这一版已经没有 OpenClaw 运行时。把 config.json 里的 "runtime": "openclaw" 改成 "own"（或者删掉这一行），再运行 clo apply';
+// What the owner is told when the bot refuses an effective.json that names another runtime, or none (an older build
+// that ran the OpenClaw Gateway wrote it): the file stays readable, the bot does not connect on it, and clo apply is
+// the fix (owner's decision, 2026-12-14, item A). clo start and clo run apply before they start, so only a bot started
+// some other way, or a file changed under a running bot, gets here.
+export const EFFECTIVE_RUNTIME_STALE_MESSAGE = 'effective.json 不是这一版的 clo apply 写的（里面的 "runtime" 是 "openclaw"，或者没有写），可洛进程不在它上面连接。运行 clo apply，按 config.json 重新生成 effective.json；config.json 里还写着 "runtime": "openclaw" 的话，clo apply 会拒绝，并说明怎么改。clo start 和 clo run 启动前会自己先 clo apply';
+/** True for an effective file this build's bot refuses for its runtime: one that names another runtime, or none. */
+export const effectiveRuntimeStale = (eff) => eff !== null && typeof eff === 'object' && eff.runtime !== 'own';
 // Keys an older config.json may still carry that no longer do anything here. doctor names the ones present.
 // claudeModel.cacheRetention is still validated (only 'short'); the bot always sends the 5-minute cache mark, so the key
 // changes nothing it sends or holds (owner's decision, 2026-12-14, item 4).

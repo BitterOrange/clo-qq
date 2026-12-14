@@ -198,11 +198,12 @@ test('settlement: 400, 401, 429, 500, a timeout and an abort stay counted at the
   await l.search('E1');
   assert.deepEqual(searchRows(l.store).map((r) => r.status), ['unsettled'], 'a lost connection: counted');
   l.store.close();
-  // Control: a connection that never opened sent nothing, so its row is released and costs nothing.
+  // Control: a connection that never opened sent nothing, so its row is released and costs nothing. Its one retry took
+  // a hold of its own (search_retry), and never opened either: released too.
   const c = setup();
   c.answer = async () => { throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED', syscall: 'connect' }) }); };
   await c.search('E1');
-  assert.deepEqual(searchRows(c.store).map((r) => r.status), ['released']);
+  assert.deepEqual(searchRows(c.store).map((r) => [r.category, r.status]).sort(), [['search', 'released'], ['search_retry', 'released']]);
   assert.equal(c.ledger.spent().byTier.search, 0);
   c.store.close();
 });

@@ -104,7 +104,10 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
   // The adapter of the provider the client sends to. A client without one is an OpenRouter client.
   const adapter = client?.adapter ?? openrouterAdapter;
 
-  return async function dispatchTurn(turn, { signal } = {}) {
+  // reserveRetry: the gate's second hold for the client's one connect retry (gate.js reserveRetryHold), asked after
+  // beforeRetry agrees; the retry goes only when both say true. Without it, beforeRetry alone decides, as for a runner
+  // used outside the gate.
+  return async function dispatchTurn(turn, { signal, reserveRetry = null } = {}) {
     const started = now();
     const { eventKey } = turn;
     // A standalone owner command needs no model: the exit acknowledges it.
@@ -189,7 +192,10 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     log('turn_start', { eventKey, groupKey: turn.groupKey, tier: turn.tier });
     let r;
     try {
-      r = await client.post(body, { signal, deadlineAt: abortAt, ...(beforeRetry ? { beforeRetry: () => beforeRetry(turn) } : {}) });
+      const mayRetry = beforeRetry || reserveRetry
+        ? { beforeRetry: async () => (!beforeRetry || (await beforeRetry(turn)) === true) && (!reserveRetry || (await reserveRetry()) === true) }
+        : {};
+      r = await client.post(body, { signal, deadlineAt: abortAt, ...mayRetry });
     } catch {
       // The client does not throw. If it ever does, whether a request left is unknown, so the turn counts as having run.
       log('turn_model', { eventKey, kind: 'error', reason: 'client_error', durationMs: now() - started });

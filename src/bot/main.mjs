@@ -4,6 +4,7 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { EFFECTIVE_RUNTIME_STALE_MESSAGE } from '../clo-plugin/lib/core/config.js';
 import { createGate } from '../clo-plugin/lib/core/gate.js';
 import {
   accountMismatch, beginRun, checkMovedOut, checkStartLatch, claimConsumerLease, connectAccount, holdsConsumerLease, pidAlive, releaseConsumerLease,
@@ -291,6 +292,8 @@ export async function main({ factories } = {}) {
   }
   const { code, reason } = await runBot({ signal: stop.signal, ...(factories ? { factories } : {}) });
   if (code !== EXIT.ok) process.stderr.write(`clo-bot: ended (${reason})\n`);
+  // A file that names another runtime, or none: what to do about it, in the owner's words (clo run's journal, the log).
+  if (reason === 'runtime') process.stderr.write(`clo-bot: ${EFFECTIVE_RUNTIME_STALE_MESSAGE}\n`);
   // Handles left by fetch or the SDK must not keep a stopped bot alive. The log is written synchronously.
   process.exit(code);
 }

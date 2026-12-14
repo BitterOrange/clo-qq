@@ -92,6 +92,7 @@ const INVENTORY = [
   ['tests/unit/cli-run.test.mjs', 'the bot\'s codes pass through; the PID record goes and the connection reads down afterwards', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'refusals before the spawn: 78 for definitive ones, with no spawn', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'a second clo run of the same directory is refused while the first runs; a kill from outside gives 72', 'LINUX_ONLY'],
+  ['tests/unit/cli-run.test.mjs', 'a stale effective.json: clo run applies before the spawn; a file changed to openclaw under the bot gets the same words as the bot (control: a plain 3 does not)', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'transient refusals give 75 with no spawn: lookup failed, start lock held, lease unreadable, live untracked lease', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'the daily start cap: at 100 the run is refused with 79 and an alert; at 99 it starts and takes the last slot', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'refusals that waiting cannot change come before the clock wait: a manual run beside the service, a moved-out directory', 'LINUX_ONLY'],
@@ -246,7 +247,7 @@ test('every skip in tests/ is in the inventory, with its test and its condition'
 test('the platform skips are the ones counted: seven PowerShell wrapper tests, the /proc tests, nine bash script tests and the server layout tests', () => {
   const count = (when) => INVENTORY.filter((r) => r[2] === when).length;
   assert.equal(count('WINDOWS_ONLY'), 7);
-  // 14 earlier, plus 14 for clo run (cli-run), 5 for the server launcher (server-launcher), 12 for the release
+  // 14 earlier, plus 15 for clo run (cli-run), 5 for the server launcher (server-launcher), 12 for the release
   // (release-server: GNU tar, file modes and symlinks), 11 for its installer (server-install: bash and GNU tar), 7 for
   // clo install (service-install: systemd user units) and 1 for the unit lifetime warning (lifecycle-own: the cgroup
   // reader is Linux only), 1 for clo move into a built release (move-release-e2e), and 1 for the release workflow's
@@ -257,7 +258,7 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // server-layout and 1 in cli-upgrade (apply in a release root); the dev-layout half of each of those still runs on
   // Windows as a test of its own. And 1 in service-install for the systemd unit path, which is built with the
   // platform's path separators and compared with a POSIX path (the server version is Linux only).
-  assert.equal(count('LINUX_ONLY'), 108);
+  assert.equal(count('LINUX_ONLY'), 109);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

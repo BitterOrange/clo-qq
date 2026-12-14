@@ -174,7 +174,8 @@ export function keyUseAllowed({ getEffective, store, ledger, provider, key }) {
 
 /**
  * Before the client's one retry of a request that never left: the turn may go on only while the bot is live and
- * nothing it belongs to is paused. Any failure to read says no.
+ * nothing it belongs to is paused. Any failure to read says no. When this says yes, the retry still needs a hold of
+ * its own: the gate's reserveRetry for a turn, the ledger's claimSearchRetry for a search call.
  */
 export function retryAllowed({ getEffective, store }, turn) {
   try {

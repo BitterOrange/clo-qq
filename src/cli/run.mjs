@@ -8,7 +8,7 @@ import { takeRestartSlot } from '../clo-plugin/lib/channels/qq/restartCap.js';
 import { movedOutAtRoot, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { CliError, isTestMode, withStore } from './common.mjs';
 import { isServerLayout } from './layout.mjs';
-import { noteBotDown, readPidRecord, withStartLock } from './lifecycle.mjs';
+import { noteBotDown, readPidRecord, staleRuntimeNote, withStartLock } from './lifecycle.mjs';
 import { SUPERVISED_FLAG, supervisorOf, UNIT_NAME } from './service.mjs';
 
 export const RUN_EXIT = Object.freeze({
@@ -241,5 +241,8 @@ async function runInner(ctx, flags, deps, run) {
   const code = exitCodeOf(exit, run);
   ctx.log('run_ended', { code, kind: exit.signal ?? 'exit' });
   ctx.out(`可洛进程已退出（${exit.signal ? `信号 ${exit.signal}` : `退出码 ${exit.code}`}），clo run 退出码 ${code}。`);
+  // The bot refused the file for its runtime (it was changed after clo run applied it): the same words the bot wrote.
+  const note = code === RUN_EXIT.refused ? staleRuntimeNote(ctx.paths) : null;
+  if (note) ctx.err(note);
   return code;
 }

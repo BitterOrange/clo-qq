@@ -592,4 +592,4 @@ Probe plan 2 (`--plan 2`, cap $0.30) ran once on 2026-12-04 (one sample, bound p
 - the decision effort limited to `none`;
 - the model line limited to Opus, Sonnet and Haiku.
 
-**Open:** whether 401 and 404 should pause at once instead of counting toward the streak. Separately, and not changed by this layer: the own runtime's connect retry runs under the turn's one hold, while the user decided on a separate hold; that is listed in `DECISIONS.md` (待定) for the user.
+**Open:** whether 401 and 404 should pause at once instead of counting toward the streak. Separately, and not part of this layer: the own runtime's connect retry takes a hold of its own before it goes (the gate's `reserveRetryHold`, on both kinds), as the user decided; the code follows that since 2026-12-14 (`DECISIONS.md`).

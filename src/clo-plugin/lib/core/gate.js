@@ -404,7 +404,14 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // fin is how the turn ended. A turn that produced nothing because the provider or an abort stopped it
   // leaves its hold unsettled, and only the failure streak pauses paid work (plan: repeated failures).
   // An abort after a part went out is not that case: a reply reached the group and its cost is unknown.
-  function settleReply(turn, holdId, result, eff, fin) {
+  // retryHoldId: the hold of the client's one connect retry, if it took one (reserveRetryHold). A retry goes only after
+  // the first request provably never left, which is the proof a turn that did not start is released on, so the first
+  // hold is released and the retry's hold is settled from what the retry reports, as the one hold would be.
+  function settleReply(turn, holdId, result, eff, fin, retryHoldId = null) {
+    if (retryHoldId) {
+      ledger.release(holdId);
+      holdId = retryHoldId;
+    }
     if (result.started === false) {
       ledger.release(holdId);
       return;
@@ -427,7 +434,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   async function runTurn(rec, turn, holdId, eff) {
     const started = now();
     // The signal belongs to the gate: /stop, gate.stop() and the turn's deadline abort it.
-    const flight = { aborted: false, replyBeforeStop: false, turnId: turn.turnId, rec, cls: turn.cls, droppedOnStop: false, controller: new AbortController() };
+    const flight = { aborted: false, replyBeforeStop: false, turnId: turn.turnId, rec, cls: turn.cls, droppedOnStop: false, controller: new AbortController(), retryHoldId: null, retryRefusal: null };
     if (!flights.has(rec.groupKey)) flights.set(rec.groupKey, new Set());
     flights.get(rec.groupKey).add(flight);
     context.touch(rec.groupKey, started);
@@ -484,21 +491,79 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       flights.get(rec.groupKey)?.delete(flight);
     }
     if (refusal) return endAfterSearch(rec, turn, holdId, refusal);
-    if (hostRefused) fin = { state: 'skipped', reason: result.reason ?? 'ingress' };
+    // The first request never left and its retry was refused its own hold: the turn ends as a refused first hold ends it.
+    const retryRefused = hostRefused && flight.retryRefusal ? flight.retryRefusal : null;
+    if (retryRefused) fin = { state: retryRefused.state, reason: retryRefused.reason };
+    else if (hostRefused) fin = { state: 'skipped', reason: result.reason ?? 'ingress' };
     rec.spoke = fin?.state === 'completed' || wentOut(rec.eventKey);
     rec.contentDropped = fin?.state === 'policy_dropped' || fin?.reason === 'platform_violation';
     crashpoint('before_settle');
-    settleReply(turn, holdId, result ?? { started: true, usage: null }, eff, fin);
+    settleReply(turn, holdId, result ?? { started: true, usage: null }, eff, fin, flight.retryHoldId ?? null);
     const state = TERMINAL.has(fin?.state) ? fin.state : 'failed';
     const reason = fin?.reason ?? (TERMINAL.has(fin?.state) ? fin.state : 'exit_refused');
     store.transition(rec.eventKey, ['dispatching', 'delivering'], state, { reason });
     log('turn_end', { eventKey: rec.eventKey, groupKey: rec.groupKey, state, reason, tier: turn.tier, durationMs: now() - started });
     noteOwnTurn(rec, result, fin);
-    if (hostRefused) {
+    if (retryRefused) {
+      if (await noteRetryRefused(rec, turn, retryRefused.reason, ownerStopped())) rec.spoke = true;
+    } else if (hostRefused) {
       if (await noteHostRefused(rec, turn, reason, ownerStopped())) rec.spoke = true;
     } else if (inDanger(rec, turn.cls) && !flight.droppedOnStop && await noteDangerLost(rec, turn, reason, stopAborts())) {
       rec.spoke = true;
     }
+  }
+
+  // Before the client's one connect retry of this turn's request: a second worst-case hold for that call, through the
+  // same checks and in one transaction, as approveAndRun takes the first (decision of 2026-11-06, followed since
+  // 2026-12-14). The first hold stays held until the turn settles. Refused, the client does not retry, and the turn ends
+  // as approveAndRun ends a turn refused its hold (flight.retryRefusal). A failed read refuses, as budget.
+  function reserveRetryHold(rec, turn, flight) {
+    if (flight.retryHoldId || flight.retryRefusal) return false;
+    const refuse = (state, reason) => {
+      flight.retryRefusal = { state, reason };
+      log('retry_hold', { eventKey: rec.eventKey, tier: turn.tier, state: 'refused', reason });
+      return false;
+    };
+    const plan = REPLY_PLANS[turn.cls];
+    if (!plan) return refuse('skipped', 'budget');
+    let heldMicros;
+    let eff;
+    try {
+      eff = getEffective();
+      heldMicros = ledger.holdMicros(plan.hold);
+    } catch {
+      return refuse('skipped', 'budget');
+    }
+    if (!eff) return refuse('skipped', 'no_effective');
+    if (eff.mode !== 'live') return refuse('dry_run', WOULD[turn.cls] ?? 'dry_run');
+    let held;
+    try {
+      held = attempt(store, () => {
+        const p = store.pauseState(rec.groupKey);
+        if (p.global || p.group || p.terminal) throw new Refused('paused');
+        if (turn.cls === 'interject' && p.interject) throw new Refused('interject_latch');
+        const r = ledger.reserve({ tier: plan.tier, category: 'reply_retry', heldMicros, eventKey: rec.eventKey, model: eff.models.primary.id });
+        if (!r.ok) throw new Refused(pausedRefusal(r.reason) ? 'paid_paused' : 'budget');
+        return r.id;
+      });
+    } catch {
+      return refuse('skipped', 'budget');
+    }
+    if (!held.ok) return refuse(held.reason === 'paused' ? 'paused' : 'skipped', held.reason);
+    flight.retryHoldId = held.value;
+    log('retry_hold', { eventKey: rec.eventKey, tier: turn.tier, state: 'held', heldMicros });
+    return true;
+  }
+
+  // What approveAndRun's refusal does once the event has ended: a budget or paid pause tells the operator when the
+  // person is in danger, and a required turn gets the failure line. A pause says nothing.
+  async function noteRetryRefused(rec, turn, reason, ownerStopped) {
+    if (reason !== 'budget' && reason !== 'paid_paused') return false;
+    if (inDanger(rec, turn.cls)) alertRefused(rec, reason);
+    if (!turn.required || !exit || ownerStopped) return false;
+    const fixed = await exit.sendFixed(refOf(rec), 'modelFailed');
+    log('fixed_line', { eventKey: rec.eventKey, kind: 'modelFailed', reason: fixed?.reason ?? null });
+    return fixed?.sent === true;
   }
 
   // What approveAndRun refuses a turn for, read again now: null when the turn may go on, else { state, reason } as
@@ -575,7 +640,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const { signal } = flight.controller;
     let run;
     try {
-      run = Promise.resolve(dispatchTurn(turn, { signal }));
+      // reserveRetry: asked before the client's one connect retry, which goes only if it says true.
+      run = Promise.resolve(dispatchTurn(turn, { signal, reserveRetry: () => reserveRetryHold(flight.rec, turn, flight) }));
     } catch (err) {
       run = Promise.reject(err);
     }

@@ -333,7 +333,8 @@ test('what was not checked in Q7 and after is still stated', () => {
   assert.match(interject, /都是同一个账号发的/);
   assert.match(interject, /其他成员的消息、真实群聊里判定准不准没有验证/);
   assert.match(DEPLOYMENT, /预留和预算还没有按真实数字调整/);
-  assert.match(DEPLOYMENT, /确认没发出去的连接错误在期限内重试一次（不另外预留/);
+  assert.match(DEPLOYMENT, /确认没发出去的连接错误在期限内重试一次（重试前单独预留/);
+  assertGone(DEPLOYMENT, ['不另外预留，见下面', '这次重试不另外预留'], 'DEPLOYMENT');
   assert.match(DEPLOYMENT, /一个成员的所有行共用最新的标签/);
   assert.match(README, /一个成员的所有行共用最新的名字/);
 });
@@ -686,8 +687,9 @@ test('the user decisions of 2026-11-06 on Q5 and cost are recorded, and the unco
   // The rejected static plan is priced at the adopted max_tokens, and the unreproducible figures are gone.
   assert.match(user, /两个静态界限的回合（`max_tokens` 1200）/);
   assertGone(DECISIONS, ['$0.1426', '$0.0964'], 'DECISIONS');
-  // The connect retry: the user decided on a separate hold, the code uses the turn's one hold. The user's row keeps
-  // the user's words, and the departure is a developer row marked unconfirmed, not a rewrite of the user's decision.
+  // The connect retry: the user decided on a separate hold (2026-11-06); the code used the turn's one hold until the
+  // user's decision of 2026-12-14 to follow the original one. The user's row keeps the user's words, and the developer
+  // row says the code follows it now, keeping its old words as history.
   const checkRetryRecord = (text) => {
     const userStart = text.indexOf('## 去掉 OpenClaw，改用自己的运行时（2026-11-06，用户定的）');
     const devStart = text.indexOf('## 自己的运行时里和上一节不一致的地方（开发时定的，用户还没有确认）');
@@ -699,17 +701,27 @@ test('the user decisions of 2026-11-06 on Q5 and cost are recorded, and the unco
     assert.ok(!userRow.includes('不另外预留'), 'the user row does not carry the code\'s behaviour');
     const devRow = text.slice(devStart, devEnd).split('\n').find((l) => l.startsWith('| 连接重试的预留'));
     assert.ok(devRow, 'the departure has a developer row');
-    assert.match(devRow, /重试不另外预留，用的是这个回合原来的那一份预留/);
-    assert.match(devRow, /用户定的是“并单独预留”，代码没有照做，这是开发时的选择/);
+    assert.match(devRow, /\*\*2026-12-14 起照上一节用户定的“并单独预留”做\*\*/);
+    assert.match(devRow, /`reserveRetryHold`/);
     assert.match(devRow, /`retryAllowed`/);
+    assert.match(devRow, /原来这一行是开发时的选择：“重试不另外预留，用的是这个回合原来的那一份预留”/, 'the old choice is kept as history');
+    assert.match(devRow, /回合结束时第一份释放，重试那一份按重试自己的用量结算/);
   };
   checkRetryRecord(DECISIONS);
   // Positive control: the user's row rewritten to match the code is caught.
   const rewritten = DECISIONS.replace('在期限内重试一次，并单独预留 |', '在期限内重试一次。重试不另外预留，用的是这个回合原来的那一份预留 |');
   assert.notEqual(rewritten, DECISIONS, 'positive control: the planted rewrite applied');
   assert.throws(() => checkRetryRecord(rewritten), /keeps the user's decision/);
-  assert.match(OWN_DOC, /用户定的是重试单独预留，这里没有照做，是开发时的选择，用户还没有确认/);
-  assert.match(DESIGN_DOC, /The user decided on a separate hold for the retry; this is a developer choice that departs from it and is not confirmed by the user/);
+  assert.match(OWN_DOC, /回合程序的一次连接重试单独预留（2026-12-14 起照用户原来的决定做）/);
+  assert.match(DESIGN_DOC, /The user decided on a separate hold for the retry \(2026-11-06\); the code follows that since 2026-12-14/);
+  for (const [name, text] of [['own-runtime', OWN_DOC], ['design', DESIGN_DOC], ['README', README], ['DEPLOYMENT', DEPLOYMENT], ['CLAUDE.md', read('CLAUDE.md')], ['search contract', read('docs/search-contract.md')], ['provider contract', read('docs/provider-contract.md')]]) {
+    assertGone(text, ['这次重试不另外预留', '一次连接重试不另外预留', 'The retry takes no hold of its own', 'it takes no hold of its own', "runs under the turn's one hold"], name);
+  }
+  // Positive control: the scan catches the old sentence when planted.
+  assert.throws(() => assertGone(`${OWN_DOC}\n回合程序的一次连接重试不另外预留。`, ['一次连接重试不另外预留'], 'planted'), /still says/);
+  const gate = read('src/clo-plugin/lib/core/gate.js');
+  assert.match(gate, /category: 'reply_retry'/, 'the code takes the retry\'s own hold');
+  assert.match(read('src/clo-plugin/lib/core/ledger.js'), /category: 'search_retry'/);
   const services = read('src/bot/services.mjs');
   assert.match(services, /eff\.mode !== 'live' \|\| eff\.qq\?\.enabled !== true/, 'positive control: the retry check reads mode and qq.enabled');
   assert.match(services, /p\.global \|\| p\.group \|\| p\.terminal \|\| p\.paid/, 'and the pauses');
@@ -761,8 +773,8 @@ test('the design contract marks its host sections as openclaw only, and records 
   assert.match(own, /ran once against real OpenRouter in the paid probe \(Q5, two turns, one sample\)/);
   assert.match(own, /the probe has no gate, exit or ledger/);
   assert.match(own, /Since then the bot has also run on real QQ in one test group \(Q3, Q4, Q6 and Q7 on 2026-11-17/);
-  // The connect retry has no hold of its own, as in the code.
-  assert.match(own, /The retry takes no hold of its own/);
+  // The connect retry takes a hold of its own, as in the code since 2026-12-14.
+  assert.match(own, /The retry takes a hold of its own/);
   assert.match(own, /no `tools` field/);
   assert.match(own, /same second as `\/stop` is skipped/);
 });
@@ -799,15 +811,17 @@ test('DECISIONS records the provider decisions: the user section, the unconfirme
   assert.ok(old, 'positive control: the old row is still there');
   assert.match(old, /现在不做接口抽象/, 'its words are kept');
   assert.match(old, /已被下面“用户定的（2026-11-07，Provider）”的共用接口层取代/, 'and it points at the new decision');
-  // The retry departure stays open for the user, under the open items, and keeps the user's words.
+  // The retry departure was settled on 2026-12-14 by following the user's original decision: the open items say so,
+  // keep the user's words, and no line says the user accepted the old behaviour.
   const open = DECISIONS.slice(DECISIONS.indexOf(OPEN), DECISIONS.indexOf('## 已废弃的结论'));
   assert.ok(open.length > 0, 'positive control: the open section was found');
-  assert.match(open, /连接重试不另外预留.*“在期限内重试一次，并单独预留”.*还没有定/);
+  assert.match(open, /连接重试的预留已定（2026-12-14）.*“在期限内重试一次，并单独预留”.*照原来的决定改，代码已经照做/);
   assert.match(open, /自己的运行时里和上一节不一致的地方/);
-  // Positive control: a planted line that reports the open item as settled is caught.
-  const settled = ['连接重试的预留已经确认', '用户已同意不另外预留'];
-  assert.throws(() => assertGone(`${open}\n用户已同意不另外预留。`, settled, 'planted'), /still says/);
-  assertGone(DECISIONS, settled, 'DECISIONS');
+  assert.doesNotMatch(open, /还没有定。$/m);
+  // Positive control: a planted line that reports the old behaviour as accepted is caught.
+  const accepted = ['连接重试的预留已经确认', '用户已同意不另外预留'];
+  assert.throws(() => assertGone(`${open}\n用户已同意不另外预留。`, accepted, 'planted'), /still says/);
+  assertGone(DECISIONS, accepted, 'DECISIONS');
 });
 
 test('CLAUDE.md describes both providers in sections 4, 6 and 8.2, and still excludes other OpenAI-compatible endpoints', () => {
@@ -1624,4 +1638,102 @@ test('clo upgrade is documented as offline-tested only, with the user\'s five de
   const ran = ['已在服务器上升级', '在真实服务器上升级过', '已完成部署', 'was run on a server', 'verified on a server'];
   assert.throws(() => assertGone(`${section}已在服务器上升级过一次`, ran, 'planted'), /still says/, 'positive control');
   for (const [name, text] of [['README', section], ['contract', contract], ['DECISIONS', user + dev], ['DEPLOYMENT', depRow]]) assertGone(text, ran, name);
+});
+
+// R9 done (owner's decision of 2026-12-14, item B): the design contract's host-only parts are short paragraphs marked
+// Host (deleted) that point at the tag, and every file it names outside them exists now.
+const designPathMissing = (text) => {
+  const tracked = new Set();
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      // Only the project's own files: no packages, and no hidden folder (a local worktree or runtime state) but CI's.
+      if (e.name === 'node_modules' || (e.name.startsWith('.') && e.name !== '.github')) continue;
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else tracked.add(e.name);
+    }
+  };
+  walk(ROOT);
+  const resolves = (tok) => {
+    const t = tok.replace(/[.,;:)]+$/, '');
+    const tries = [t, join('docs', t)];
+    if (t.startsWith('lib/')) tries.push(join('src/clo-plugin', t));
+    if (t.startsWith('tests/')) tries.push(`${t}.test.mjs`);
+    if (/^(core|channels)\//.test(t)) tries.push(join('src/clo-plugin/lib', t));
+    if (t.startsWith('providers/')) tries.push(join('src/clo-plugin/lib/core', t));
+    for (const d of ['unit/', 'e2e-own/', 'seam/', 'harness/', 'fixtures/', 'tooling/', 'smoke/']) {
+      if (t.startsWith(d)) tries.push(join('tests', t), join('tests', `${t}.test.mjs`), join('tests', `${t}.mjs`));
+    }
+    if (t.startsWith('e2e/')) return false;
+    return tries.some((x) => existsSync(join(ROOT, x)));
+  };
+  const missing = [];
+  // Paragraphs and headings marked as deleted host parts name what is at the tag; everything else must exist.
+  const live = text.split('\n').filter((l) => !/Host \(deleted\)|\(deleted\)$/.test(l));
+  let inBlock = false;
+  for (const line of live) {
+    if (line.startsWith('```')) {
+      inBlock = !inBlock;
+      continue;
+    }
+    const tokens = [...line.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]);
+    // The file lists of section 1 are code blocks: every path-like word there counts.
+    if (inBlock) tokens.push(...line.split(/\s+/).filter((w) => /\.(m?js|json|md|txt|ps1|sha256)$/.test(w) || /^(tests|lib|persona|policy|scripts|src)\//.test(w)));
+    for (const tok of tokens) {
+      if (/[*<{$\\]/.test(tok) || tok.startsWith('.') || tok.startsWith('http')) continue;
+      const pathLike = /^(lib|src|tests|unit|e2e|e2e-own|seam|harness|fixtures|scripts|persona|policy|docs|core|channels|providers)\//.test(tok);
+      const named = /\.(m?js|json|md|txt|ps1|sh|sha256)$/.test(tok);
+      if (!pathLike && !named) continue;
+      if (!pathLike && ['effective.json', 'config.json', 'system-prompt.md', 'events.jsonl'].includes(tok)) continue;
+      if (!pathLike ? tracked.has(tok) : resolves(tok)) continue;
+      missing.push(tok);
+    }
+  }
+  return missing;
+};
+
+test('the design contract names only files that exist outside its Host (deleted) paragraphs, each of which points at the tag', () => {
+  assert.deepEqual(designPathMissing(DESIGN_DOC), []);
+  // Positive controls: a deleted host test in the test map, a deleted channel file in a section 1 list.
+  assert.deepEqual(designPathMissing(`${DESIGN_DOC}\n| TQ12 | \`e2e/qq-group-reply\` | In scope |`), ['e2e/qq-group-reply']);
+  assert.deepEqual(designPathMissing(`${DESIGN_DOC}\n\`\`\`text\nlib/channels/qq/hooks.js  hostNotices.js\n\`\`\``), ['lib/channels/qq/hooks.js', 'hostNotices.js']);
+  const host = DESIGN_DOC.split('\n').filter((l) => /Host \(deleted\)/.test(l));
+  assert.ok(host.length >= 8, `the host parts are labelled (${host.length})`);
+  for (const line of host) {
+    if (line.startsWith('**One runtime now.**')) continue;
+    assert.match(line, /`openclaw-last`/, `points at the tag: ${line.slice(0, 80)}`);
+  }
+  for (const gone of ['| Reaches host |', 'CLO_TEST_GATEWAY_ENTRY', '`renderOpenclaw`', 'hostNotices.js', '(deleted with the host, tag', '`tool_round` | `1 × callWorst`', '`2 × callWorst`']) {
+    assert.ok(!DESIGN_DOC.includes(gone), `the design contract still says: ${gone}`);
+  }
+  // The hold table says what the code holds now.
+  assert.match(DESIGN_DOC, /\| `reply_required` \| `1 × callWorst`/);
+  assert.match(DESIGN_DOC, /category `reply_retry`; a search call's is `search_retry`/);
+  // The wiring trial stays history, under its header line.
+  const trial = read('docs/wiring-trial.md');
+  assert.match(trial.split('\n').slice(0, 4).join('\n'), /> \*\*历史记录。\*\* OpenClaw 已经在 2026-12-13 从项目里删除，这里说的代码在标签 `openclaw-last` 上，下文不描述现在的代码。/);
+});
+
+test('DECISIONS records the owner\'s 2026-12-14 words on the rest, A to C as applied, and nothing left "仍没有定"', () => {
+  const D = DECISIONS_TEXT();
+  const head = '## 用户定的（2026-12-14，剩下的待定事项）';
+  const start = D.indexOf(head);
+  assert.ok(start > D.indexOf('## 用户定的（2026-12-14，删除 OpenClaw 之后的 8 项）') && start < D.indexOf('## 待定（决策点 D）'), 'after the 8 items, before the open items');
+  const sec = D.slice(start, D.indexOf('## 待定（决策点 D）'));
+  assert.match(sec, /用户原话：“剩下的都按你的建议来。”/);
+  for (const id of ['A', 'B', 'C']) assert.ok(sec.split('\n').some((l) => l.startsWith(`| ${id} |`)), `row ${id}`);
+  assert.match(sec, /全部只做了离线测试/);
+  assert.match(sec, /`EFFECTIVE_RUNTIME_STALE_MESSAGE`/);
+  assert.match(sec, /`reserveRetryHold`/);
+  assert.match(sec, /`claimSearchRetry`/);
+  assert.ok(!D.includes('（仍没有定）'), 'no item is still marked 仍没有定');
+  assert.throws(() => assertGone(`${D}\n- **x**（仍没有定）`, ['（仍没有定）'], 'planted'), /still says/);
+  assert.match(D, /写着 `runtime: "openclaw"` 的旧 `effective\.json`（已定，2026-12-14/);
+  assert.match(D, /里保留的旧内容（已定，2026-12-14/);
+  // The bot's words are the ones the code writes.
+  assert.match(read('src/clo-plugin/lib/core/config.js'), /export const EFFECTIVE_RUNTIME_STALE_MESSAGE = 'effective\.json 不是这一版的 clo apply 写的/);
+  // CLAUDE.md section 8.2 says the code follows the decision.
+  const claude = read('CLAUDE.md');
+  assert.ok(!claude.includes('这次重试不另外预留（开发时的选择，待定'), 'CLAUDE.md 8.2 no longer calls it a pending developer choice');
+  assert.match(claude, /重试之前为这次调用单独预留一份最坏数，和第一份走同样的检查，预留不下就不重试（用户定的；2026-12-14 起代码照做/);
 });

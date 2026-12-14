@@ -346,7 +346,7 @@ gate 在自写通道里，模型调用之前运行，不给任何上游代码打
 Key 限额低于本地预算不算错误，只是每天实际花费先碰到它。`budget.keyDailyLimitUsd` 按实际限额写；实际限额和配置不符时 `clo mode live` 拒绝、读 Key 时告警，这条已经实现，只在模拟环境验证过。没写 `budget.searchKeyDailyLimitUsd` 就不能打开 `openrouter-sonar` 的搜索。搜索接口是 `perplexity-search` 时，搜索花费只是本地计数，没法对账，出错时最多可能把声明的余额花完，`status` 和 `budget` 要照实写；声明绑定的 Key 换了、或没有声明，就不搜索（回答照常），只有重新 `clo ack search-cap` 才解除；余额用完（402）单独暂停搜索，owner 解除。这些只离线验证过。
 
 - 要求 live 前配置非零预算。OpenRouter 上 Key 要可读且有每日限额；Anthropic 上要有绑定在用 Key 的硬上限声明，可洛进程和 `clo start` 每次启动都重新核对，Key 换了就不启动或暂停付费（`hard_cap_unverified`），只有重新声明才解除。否则只运行不调用模型的 dry-run。
-- 单次输出、token 和并发都有上限（请求里没有工具，也就没有工具轮数）。回复前按最坏情况预留。这个预留不是回合费用的上限：回合程序对确认没发出去的连接错误会在期限内重试一次，这次重试不另外预留（开发时的选择，待定，见 `DECISIONS.md`）。真正的硬上限在 OpenRouter 上是 Key 的日限额，在 Anthropic 上是声明的工作区月度上限，而月度上限意味着出错的一天最多可能花到它。报告费用时要说清本地估算的精度。
+- 单次输出、token 和并发都有上限（请求里没有工具，也就没有工具轮数）。回复前按最坏情况预留。回合程序对确认没发出去的连接错误会在期限内重试一次，重试之前为这次调用单独预留一份最坏数，和第一份走同样的检查，预留不下就不重试（用户定的；2026-12-14 起代码照做，见 `DECISIONS.md`）。这些预留是本地估算，不是回合费用的硬上限：真正的硬上限在 OpenRouter 上是 Key 的日限额，在 Anthropic 上是声明的工作区月度上限，而月度上限意味着出错的一天最多可能花到它。报告费用时要说清本地估算的精度。
 - 不要把上游没返回 usage 当作免费。回复发出却没有用量数字、可洛进程被杀：暂停新增付费请求。单次模型拒答、`/stop`、回合超时只影响这一个回合，预留额记成未结算，主模型连续 3 次失败才暂停。OpenRouter 上没有 Key 扣费的未结算行 15 分钟且至少读 3 次 Key 后按 0 结清。Anthropic 上读不到 Key，未结算行一直按预留额计入，直到 owner 用 `clo budget accept-unsettled` 结清。这是用户确认的取舍（`DECISIONS.md`）。
 - OpenRouter 上，对账残差超过阈值或读不到 Key 时暂停付费。Anthropic 上不对账，也不放 Admin Key，`status` 显示“对账：不可用（本地估算）”；它的付费暂停（`provider_fail`、`anthropic_*`）由 owner 用 `clo budget clear-pause` 解除，原因还在就立刻再暂停。
 

@@ -346,7 +346,8 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     return store.tx(() => {
       if (eventKey) {
         // 'held' too: the turn has closed, and the gate may not have reached its settlement yet.
-        const row = q("SELECT id FROM reservations WHERE event_key=? AND status IN ('unsettled','held') ORDER BY category='reply' DESC, created_at LIMIT 1").get(eventKey);
+        const row = q(`SELECT id FROM reservations WHERE event_key=? AND status IN ('unsettled','held')
+                       ORDER BY CASE category WHEN 'reply_retry' THEN 0 WHEN 'reply' THEN 1 ELSE 2 END, created_at LIMIT 1`).get(eventKey);
         if (row) {
           setSettled(row.id, actualMicros, source, model);
           resumeIfSettled();
@@ -727,6 +728,44 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
         if (!store.bumpCounter(searchDayCounter(shanghaiDay(at)), searchDayExpiry(at), search.perDay).ok) throw new SearchRefused('day_cap');
         // admitSearch has decided about the search pause, a failure pause's trial included.
         const r = reserveRow({ tier: SEARCH_TIER, category: 'search', heldMicros, eventKey, model: rowModel, provider: SEARCH_ROW_PROVIDER }, { searchAdmitted: true });
+        if (!r.ok) throw new SearchRefused(r.reason);
+        return { ok: true, id: r.id, heldMicros };
+      });
+    } catch (err) {
+      if (err instanceof SearchRefused) return { ok: false, reason: err.reason };
+      throw err;
+    }
+  }
+
+  // The hold of one search call's connect retry: the same price, cap and budget checks as claimSearch, in one
+  // transaction, so the call never runs on a hold it did not take. The retry is the same call again, after the first
+  // request provably never left: the per-answer and daily counts already took that call, and are not bumped again.
+  // Any search pause refuses it, a failure pause's trial included. The first claim's hold stays as it is; the caller
+  // settles both (search.js).
+  // -> { ok: true, id, heldMicros } | { ok: false, reason } with the reasons claimSearch gives, counts aside.
+  function claimSearchRetry({ eventKey, model = null } = {}) {
+    if (typeof eventKey !== 'string' || !eventKey) throw new TypeError('ledger.claimSearchRetry: eventKey');
+    const eff = getEffective();
+    const search = searchOfEffective(eff);
+    if (!search) return { ok: false, reason: 'search_off' };
+    let heldMicros;
+    try {
+      heldMicros = holdMicros('search');
+    } catch {
+      return { ok: false, reason: 'price' };
+    }
+    const capCode = searchCapProblem(eff, search);
+    if (capCode !== null) {
+      pauseSearchCap(search.provider, capCode, 'request');
+      return { ok: false, reason: SEARCH_CAP_PAUSE };
+    }
+    const rowModel = search.model ? model ?? search.model : SEARCH_LOCK_ID[search.provider] ?? null;
+    try {
+      return store.tx(() => {
+        if (store.getControl('paid_paused') !== null) throw new SearchRefused('paid_paused');
+        if (searchCapPauseOf(search) !== null) throw new SearchRefused(SEARCH_CAP_PAUSE);
+        if (store.getControl(SEARCH_PAUSE_KEY) !== null) throw new SearchRefused('search_paused');
+        const r = reserveRow({ tier: SEARCH_TIER, category: 'search_retry', heldMicros, eventKey, model: rowModel, provider: SEARCH_ROW_PROVIDER }, { searchAdmitted: true });
         if (!r.ok) throw new SearchRefused(r.reason);
         return { ok: true, id: r.id, heldMicros };
       });
@@ -1190,6 +1229,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
 
     // Search.
     claimSearch,
+    claimSearchRetry,
     searchRoom,
     searchRoomReason,
     settleSearch,

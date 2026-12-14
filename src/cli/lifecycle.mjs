@@ -5,7 +5,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, r
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { activeKindOf } from '../clo-plugin/lib/core/config.js';
+import { activeKindOf, createEffectiveReader, EFFECTIVE_RUNTIME_STALE_MESSAGE, effectiveRuntimeStale } from '../clo-plugin/lib/core/config.js';
 import { CHILD_KEY, DEFAULT_BASE, KEY_ENV } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CHILD_KEY, SEARCH_KEY_ENVS, SEARCH_KEY_TAG, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ensurePrivateDirs, openAppendPrivate } from '../clo-plugin/lib/core/private-fs.js';
@@ -499,7 +499,10 @@ async function spawnRecorded(ctx, { runtime, args, childEnv, port, lookup, foreg
   if (state.spawnError && child.pid === undefined) throw new CliError(`${label} 启动失败：${state.spawnError.code ?? '未知错误'}`);
   if (state.exit && foreground) return { child, pid: child.pid, earlyExit: state.exit, exited };
   if (state.spawnError) throw new CliError(`${label} 启动失败：${state.spawnError.code ?? '未知错误'}`);
-  if (state.exit) throw new CliError(`${label} 启动后立刻退出，退出码 ${state.exit.code}。详情见日志：${paths.gatewayLog}`);
+  if (state.exit) {
+    const note = state.exit.code === 3 ? staleRuntimeNote(paths) : null;
+    throw new CliError(`${label} 启动后立刻退出，退出码 ${state.exit.code}。${note ? `${note}。` : ''}详情见日志：${paths.gatewayLog}`);
+  }
   let record;
   try {
     record = recordChild(ctx, { child, runtime, port, lookup, supervisor: foreground ? (supervisor ?? 'foreground') : null });
@@ -523,6 +526,16 @@ export function noteBotDown(ctx, stoppedPid = null) {
     store.delControl('heartbeat_at');
     if (stoppedPid !== null) releaseLeaseOfPid({ store, pid: stoppedPid });
   });
+}
+
+// The bot's runtime refusal, told the owner where clo start or clo run reports a refused bot: the message when the
+// effective.json on disk now names another runtime, or none; null otherwise, and when it cannot be read.
+export function staleRuntimeNote(paths) {
+  try {
+    return effectiveRuntimeStale(createEffectiveReader(paths.effectiveJson)()) ? EFFECTIVE_RUNTIME_STALE_MESSAGE : null;
+  } catch {
+    return null;
+  }
 }
 
 const sleepSync = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };

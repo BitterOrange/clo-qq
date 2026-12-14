@@ -59,6 +59,15 @@ const BOTS = {
   now0: BOT('process.exit(0);'),
   now4: BOT('process.exit(4);'),
   ...Object.fromEntries([0, 2, 3, 4, 5, 70].map((c) => [`late${c}`, BOT(`setTimeout(() => process.exit(${c}), 1800); setInterval(() => {}, 1000);`)])),
+  // Notes the runtime of the file it was started on, then has the file name openclaw under it, as an older build's
+  // file would, and refuses it as the bot does (exit 3, reason runtime).
+  stale3: BOT(`
+import { readFileSync as r } from 'node:fs';
+const p = process.env.CLO_EFFECTIVE_PATH;
+const eff = JSON.parse(r(p, 'utf8'));
+writeFileSync(join(root, 'seen-runtime.txt'), String(eff.runtime));
+setTimeout(() => { writeFileSync(p, JSON.stringify({ ...eff, runtime: 'openclaw' })); process.exit(3); }, 1800);
+setInterval(() => {}, 1000);`),
 };
 
 // Stubs found through PATH. timedatectl answers from clock.txt one line per call (the last line repeats); systemctl
@@ -176,6 +185,31 @@ test("the bot's codes pass through; the PID record goes and the connection reads
   s.reset();
   const killed = await s.run(['run'], {}, 'selfkill');
   assert.equal(killed.code, RUN_EXIT.foreignSignal, 'a signal clo run did not send');
+});
+
+test('a stale effective.json: clo run applies before the spawn; a file changed to openclaw under the bot gets the same words as the bot (control: a plain 3 does not)', { timeout: 120000, skip: LINUX_ONLY }, async () => {
+  const s = await stack('stale');
+  const effPath = s.ctx().paths.effectiveJson;
+  // An effective.json an older build wrote: clo run rewrites it from config.json before it starts the bot.
+  const applied = JSON.parse(readFileSync(effPath, 'utf8'));
+  writeFileSync(effPath, JSON.stringify({ ...applied, runtime: 'openclaw' }));
+  const r = await s.run(['run'], {}, 'stale3');
+  assert.equal(r.code, 3, r.err);
+  assert.equal(readFileSync(join(s.root, 'seen-runtime.txt'), 'utf8'), 'own', 'the bot was started on a file clo run had just applied');
+  assert.match(r.err, /effective\.json 不是这一版的 clo apply 写的（里面的 "runtime" 是 "openclaw"，或者没有写），可洛进程不在它上面连接。运行 clo apply/);
+  // Control: a bot that refuses for another reason leaves the file as applied, and nothing about the runtime is said.
+  s.reset();
+  const plain = await s.run(['run'], {}, 'late3');
+  assert.equal(plain.code, 3);
+  assert.doesNotMatch(plain.err, /不是这一版的 clo apply 写的/);
+  // A config.json that still names openclaw is refused before the spawn, with what to change.
+  s.reset();
+  const cfgPath = join(s.root, 'config.json');
+  writeFileSync(cfgPath, JSON.stringify({ ...JSON.parse(readFileSync(cfgPath, 'utf8')), runtime: 'openclaw' }, null, 2));
+  const removed = await s.run(['run'], {}, 'late0');
+  assert.equal(removed.code, RUN_EXIT.refusedStart);
+  assert.equal(s.spawned(), false);
+  assert.match(removed.err, /没有 OpenClaw 运行时。把 config\.json 里的 "runtime": "openclaw" 改成 "own"（或者删掉这一行），再运行 clo apply/);
 });
 
 test('refusals before the spawn: 78 for definitive ones, with no spawn', { timeout: 120000, skip: LINUX_ONLY }, async () => {

@@ -38,6 +38,7 @@ const { CONSUMER_LEASE_KEY, LEASE_STALE_MS, stopRun } = await import('../../src/
 const { openBotServices } = await import('../../src/bot/services.mjs');
 const { openStore } = await import('../../src/clo-plugin/lib/core/store.js');
 const { replyHoldMicros } = await import('../../src/clo-plugin/lib/core/ledger.js');
+const { EFFECTIVE_RUNTIME_STALE_MESSAGE } = await import('../../src/clo-plugin/lib/core/config.js');
 
 const MAIN = fileURLToPath(new URL('../../src/bot/main.mjs', import.meta.url));
 const KEY = 'FAKE-CHAT-KEY-0001';
@@ -715,6 +716,34 @@ registerHooks({ resolve(s, c, n) { try { return n(s, c); } catch (e) { if (e?.co
 `);
   return file;
 }
+
+// A bot started some other way than clo start or clo run (which apply first): on an effective.json that names
+// openclaw, or no runtime, it refuses and says what to do.
+test('a direct start on a stale effective.json refuses with exit 3 and tells the owner to run clo apply (control: another refusal says nothing of it)', { timeout: 60000 }, async () => {
+  const qq = await mockQq();
+  const spawnMain = (s) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [MAIN], { cwd: s.dir, env: { ...baseChildEnv(), ...envFor(s) }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.stdout.resume();
+    child.on('exit', (code) => resolve({ code, stderr }));
+  });
+  for (const runtime of ['openclaw', null]) {
+    const s = site(qq, { runtime });
+    const r = await spawnMain(s);
+    assert.equal(r.code, EXIT.refused, `${runtime}: ${r.stderr}`);
+    assert.match(r.stderr, /clo-bot: ended \(runtime\)/);
+    assert.ok(r.stderr.includes(EFFECTIVE_RUNTIME_STALE_MESSAGE), `${runtime}: the owner is told what to do`);
+    assert.match(r.stderr, /运行 clo apply，按 config\.json 重新生成 effective\.json/);
+    assert.ok(events(s).some((e) => e.event === 'start_refused' && e.reason === 'runtime'));
+  }
+  const control = site(qq, { over: { qq: { enabled: false } } });
+  const c = await spawnMain(control);
+  assert.equal(c.code, EXIT.refused);
+  assert.match(c.stderr, /clo-bot: ended \(qq_disabled\)/, 'positive control: this run reached the same refusal step');
+  assert.equal(c.stderr.includes(EFFECTIVE_RUNTIME_STALE_MESSAGE), false);
+  assert.equal(qq.opened(), 0, 'no connection');
+});
 
 test('a failed connection start keeps the process up for its retry, and a stop request still ends it cleanly', { timeout: 60000 }, async () => {
   const qq = await mockQq();

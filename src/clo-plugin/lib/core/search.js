@@ -171,8 +171,9 @@ const refusedAll = () => ({ status: 'refused', items: [{ status: 'refused' }], s
 
 /**
  * The search step. client: the search client (providers/modelChat.js over the search adapter). ledger: claimSearch,
- * settleSearch, releaseSearch, markUnsettled, noteSearchError, noteSearchOk. secrets: () => the process's secrets.
- * beforeRetry: (groupKey) => whether a connect retry may go, asked by the client before its one retry.
+ * claimSearchRetry, settleSearch, releaseSearch, markUnsettled, noteSearchError, noteSearchOk. secrets: () => the process's secrets.
+ * beforeRetry: (groupKey) => whether a connect retry may go, asked by the client before its one retry. When it says
+ * yes, the retry also needs a hold of its own (ledger.claimSearchRetry), or it does not go.
  */
 export function createSearchStep({ client, ledger, policy, getEffective, log = () => {}, now = Date.now, secrets = () => [], beforeRetry = null }) {
   const adapter = client?.adapter ?? defaultAdapter;
@@ -241,20 +242,37 @@ export function createSearchStep({ client, ledger, policy, getEffective, log = (
       return { status: 'failed' };
     }
     let r;
+    // The connect retry's own hold (ledger.claimSearchRetry), taken only once beforeRetry agrees. Refused, there is no
+    // retry, and the call ends as a call whose first request never left.
+    let retry = null;
+    const reserveRetry = async () => {
+      if (beforeRetry && (await beforeRetry(groupKey)) !== true) return false;
+      const c = ledger.claimSearchRetry({ eventKey });
+      if (!c.ok) {
+        log('search_retry_hold', { eventKey, state: 'refused', reason: c.reason });
+        return false;
+      }
+      retry = c;
+      log('search_retry_hold', { eventKey, state: 'held', heldMicros: c.heldMicros });
+      return true;
+    };
     try {
       const body = adapter.searchBody({ model: search.model, maxTokens: search.maxTokens, query });
-      r = await client.post(body, {
-        signal,
-        deadlineAt: started + search.searchMs,
-        ...(beforeRetry ? { beforeRetry: () => beforeRetry(groupKey) } : {}),
-      });
+      r = await client.post(body, { signal, deadlineAt: started + search.searchMs, beforeRetry: reserveRetry });
     } catch {
       // The client does not throw. If it ever does, whether a request left is unknown: it counts as sent.
       r = { kind: 'error', reason: 'network', status: null, usage: null, info: null };
     }
     let actualMicros = null;
     try {
-      actualMicros = settleCall(claim.id, r, search.price);
+      // A retry went only after the first request provably never left, the proof a call not sent is released on: the
+      // first hold goes back, and the retry's hold is settled from what the retry reports.
+      let holdId = claim.id;
+      if (retry) {
+        ledger.releaseSearch(claim.id);
+        holdId = retry.id;
+      }
+      actualMicros = settleCall(holdId, r, search.price);
       noteHealth(r);
     } catch {
       log('ledger_error', { reason: 'search_settle' });

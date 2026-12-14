@@ -8,20 +8,16 @@ Precedence: `DECISIONS.md` and the review notes in `docs/wiring-trial.md` overri
 
 When this was written, nothing here had run on real QQ or real OpenRouter. `DEPLOYMENT.md` says what has run since. Offline tests prove wiring, not platform behaviour.
 
-**One runtime now.** This contract was written for the OpenClaw Gateway, which was the default (`runtime: 'openclaw'`) until 2026-12-13, when OpenClaw was removed on the owner's decision of 2026-12-12 (`DECISIONS.md`); the last commit that had it is tagged `openclaw-last`. The default is now the second runtime, `runtime: 'own'` (`src/bot/main.mjs`, `core/turn.js`, `core/providers/modelChat.js`), and it is the only one: it replaces the host with the project's own process; see [own-runtime.md](own-runtime.md). It has run offline, with mock QQ and a mock model, twice against real OpenRouter in the paid probe (two turns through the turn runner and its client, no QQ, gate, exit or ledger; see `DEPLOYMENT.md`), and on real QQ in one test group only (Q3, Q4, Q6 and Q7 on 2026-11-17, one or two messages each); no real-group acceptance has been done on it, and it has never connected to real QQ on Windows. The chapters that described only the host (the rendered `openclaw.json`, host wiring, the host's hooks and the host harness) are cut down to a short paragraph pointing at the tag. Data shapes, durable state, the gate, the exit and the persona rules still hold; where a sentence there still names a host function (`deliver`, `dispatchTurn`, `hostError`), it is the name the shared code keeps. Rows that say what the host did (the "Reaches host" column of §5.4, the G4 observations, §6.1's host notices, the assumptions table in §0) and the "Contract changes" log at the end are history from OpenClaw, observed with mocks on the real Gateway, never redone on the own runtime unless a line says so. The own runtime's deltas are under "From the own runtime" at the end.
+**One runtime now.** This contract was written for the OpenClaw Gateway, which was the default (`runtime: 'openclaw'`) until 2026-12-13, when OpenClaw was removed on the owner's decision of 2026-12-12 (`DECISIONS.md`); the last commit that had it is tagged `openclaw-last`. The default is now the second runtime, `runtime: 'own'` (`src/bot/main.mjs`, `core/turn.js`, `core/providers/modelChat.js`), and it is the only one: it replaces the host with the project's own process; see [own-runtime.md](own-runtime.md). It has run offline, with mock QQ and a mock model, twice against real OpenRouter in the paid probe (two turns through the turn runner and its client, no QQ, gate, exit or ledger; see `DEPLOYMENT.md`), and on real QQ in one test group only (Q3, Q4, Q6 and Q7 on 2026-11-17, one or two messages each); no real-group acceptance has been done on it, and it has never connected to real QQ on Windows. The chapters, lists and test maps that described only the host (the host assumptions of §0, the host files in §1, the host column and the host's command probe in §5.4, the host's send surface and notice filter in §6, the rendered `openclaw.json`, host wiring and hooks, the host suite in the test map, the host harness, the host deviations of §11, and the host-only entries of the "Contract changes" log) are cut down to short paragraphs marked **Host (deleted)** that point at the tag, where the old text is; every file list here names only files that exist now. Data shapes, durable state, the gate, the exit and the persona rules still hold; where a sentence there still names a host function (`deliver`, `dispatchTurn`, `hostError`), it is the name the shared code keeps. The entries left in the "Contract changes" log at the end are history: most were made while the host existed and were observed with mocks on the real Gateway, never redone on the own runtime unless a line says so. The own runtime's deltas are under "From the own runtime" at the end.
 
 ## 0. Assumptions and open items
 
 | # | Assumption | Basis | If false |
 |---|---|---|---|
-| A1 | `inbound.run` resolves only after all `deliver` calls for the turn | Observed once per turn in the trial; multi-payload not observed | `e2e/qq-multi-payload` fails. CHANNEL reports it; flush must then key off a turn-end hook |
-| A2 | Returning `visibleReplySent:true` from a buffering `deliver` stops the host's required-reply retry | Read: `docs/concepts/messages.md` ("still-owned delivery prevents duplicate recovery") | Same test fails. Report it; do not send early, because that breaks TQ25 |
-| A3 | `before_prompt_build` returning `systemPrompt` replaces the prompt, and `before_agent_run` sees the replacement | Read in `attempt-system-prompt-prepare-*.mjs`, not run | Set `privacy.replaceSystemPrompt` default to `false` and report what remains (§8.3) |
-| A4 | `message.inboundHistory` with `sessionTranscript:{historyLimit,historyKind:"recent"}` reaches the model and does not persist the extra lines into the transcript | Read in `docs/plugins/sdk-channel-inbound.md`, not run | `e2e/qq-context` fails. Report. Do not fall back to inlining history without saying so, because that writes non-addressed text to the transcript |
-| A5 | `model.usage` is emitted for a run, carrying `sessionKey` and token counts | Type read; not run | Every turn goes `unsettled`, which fails closed. `e2e/qq-settlement` reports it |
-| A6 | Send response has `ext_info.ref_idx` and it equals later `ref_msg_idx` verbatim | SDK type only. `q0b-results.jsonl` recorded only `hasId` | Reply-to-bot never fires; those messages stay `ordinary`. `status` prints `botRefsSeen`. Check at Q6 |
-| A7 | Standalone owner `/new` and `/reset` start no model turn | Read in `docs/tools/slash-commands.md` | `e2e/qq-commands` fails. Drop them from the allowed set |
+| A6 | Send response has `ext_info.ref_idx` and it equals later `ref_msg_idx` verbatim | SDK type only. The Q0b capture recorded only `hasId` | Reply-to-bot never fires; those messages stay `ordinary`. `status` prints `botRefsSeen`. Check at Q6 |
 | A8 | SQLite WAL on the project path works under the private Node | `node:sqlite` opened on `:memory:` under 24.22.2 (SQLite 3.53.4), WAL on disk not run | `unit/store` fails. Report; do not silently drop durability |
+
+**Host (deleted).** A1 to A5 and A7 were assumptions about the OpenClaw host: when its `inbound.run` resolved, whether a buffering `deliver` stopped its required-reply retry, its system-prompt hook, its inbound history, its `model.usage` event and its standalone `/new` and `/reset`. They went with the host; the rows and what was observed of them are at tag `openclaw-last`. The own runtime has none of these surfaces: one request per turn, built and settled by the project's own code (see "From the own runtime").
 
 Open items that block `live` and that code cannot resolve:
 - **D3 (§4.2) is each deployer's decision (`DECISIONS.md`).** The deployer records it with `clo ack d3`, and the program does not judge it. `clo mode live` refuses until it is recorded (§7.3).
@@ -40,7 +36,7 @@ lib/core/config.js         paths, business config, validation, effective reader,
 lib/core/ledger.js         reservations, settlement, tiers, key reconcile
 lib/core/contentPolicy.js  rules, normalization, leak check, crisis route, sentinels, fixed lines
 lib/core/models.js         selector, catalog validation, prices, hold arithmetic
-lib/core/render.js         workspace files, the system prompt (the openclaw.json render is deleted)
+lib/core/render.js         workspace files and the system prompt
 lib/core/ids.js            hmac keys, session peer id, day and hour buckets, quiet hours, crashpoint
 lib/core/log.js            whitelisted JSONL event log
 persona/SOUL.md  persona/IDENTITY.md  persona/AGENTS.md  persona/examples.md
@@ -52,7 +48,6 @@ tests/fixtures/claude-md-7x.sha256  tests/fixtures/render/
 tests/unit/store.test.mjs  ledger.test.mjs  ledger-reconcile.test.mjs  quota-atomic.test.mjs
 tests/unit/content-policy.test.mjs  policy-render.test.mjs  config.test.mjs  render.test.mjs
 models.test.mjs  qq-identity.test.mjs  qq-redaction.test.mjs
-(deleted with the host, tag `openclaw-last`: tests/unit/render-validate.test.mjs)
 ```
 
 ### GATE
@@ -75,9 +70,8 @@ Seam tests run real gate, store, ledger, policy and exit in one process against 
 ### CHANNEL
 
 ```text
-lib/channels/qq/connection.js  normalize.js  exit.js  (now also lease.js  restartCap.js  startup.js  text.js)
-tests/harness/mock-qq.mjs  mock-openrouter.mjs  net-guard.mjs  (now also own.mjs)
-(deleted with the host, tag `openclaw-last`: index.js  openclaw.plugin.json  package.json  dispatch.js  hooks.js  services.js  tools.js  gateway.mjs)
+lib/channels/qq/connection.js  normalize.js  exit.js  lease.js  restartCap.js  startup.js  text.js
+tests/harness/mock-qq.mjs  mock-openrouter.mjs  net-guard.mjs  own.mjs
 tests/fixtures/qq-events.mjs  tests/fixtures/single-exit-offenders/
 tests/unit/normalize.test.mjs  qq-send-results.test.mjs  qq-passive.test.mjs  qq-policy-exit.test.mjs
 tests/unit/qq-single-exit.test.mjs  qq-exit-runtime.test.mjs
@@ -86,8 +80,11 @@ tests/e2e-own/tool-list.test.mjs  qq-commands.test.mjs  qq-identity.test.mjs  qq
 tests/e2e-own/qq-multi-payload.test.mjs  policy-sentinel.test.mjs  provider-refusal.test.mjs
 tests/e2e-own/qq-interject.test.mjs  qq-crash-matrix.test.mjs  qq-settlement.test.mjs
 tests/e2e-own/qq-prompt-privacy.test.mjs  qq-context.test.mjs
-(these replaced the host suite `tests/e2e/`, deleted with the host; tests/e2e-own/ has more files than listed here)
 ```
+
+`tests/e2e-own/` has more files than listed here.
+
+**Host (deleted).** The plugin entry and manifest, the host's channel files (dispatch, hooks, host services, the inert tool, host notices), the host's `openclaw.json` validator test, the Gateway harness and the host suite `tests/e2e/` were deleted with OpenClaw on 2026-12-13; the lists above held them until then, and they are at tag `openclaw-last`. The bot's own files are `src/bot/main.mjs` and `src/bot/services.mjs`.
 
 ### OPS
 
@@ -277,7 +274,7 @@ janitor(now, retention)
 export function createLedger({ store, getEffective, fetch, getKey, log, now })
 reserve({ tier, category, heldMicros, eventKey, model })
     // { ok: true, id } | { ok: false, reason: 'paid_paused'|'tier'|'total' }. Atomic. §4.5 rule
-holdMicros(kind)                         // kind: 'decision'|'reply_required'|'reply_optional'|'tool_round'
+holdMicros(kind)                         // kind: 'decision'|'search_decision'|'search'|'reply_required'|'reply_optional'
 settle(id, { actualMicros, source, model })
 release(id)
 markUnsettled(id)
@@ -316,7 +313,7 @@ The plan's arithmetic is `24000×$5/M + 3000×$20/M = $0.18`, on the input price
 
 ### 3.8 render.js
 
-`renderOpenclaw` (the host config) is deleted; it is at tag `openclaw-last`.
+*Host (deleted): the host config render is at tag `openclaw-last`.*
 
 ```js
 export function renderWorkspace(repoRoot, effective)
@@ -387,7 +384,7 @@ export function createExit({ bot, store, policy, getEffective, secrets, log, now
 // }
 // ref: { eventKey, groupKey, groupId, messageId, receivedAt, msgTs }
 
-// dispatch.js, hooks.js and services.js were the host side and are deleted (tag `openclaw-last`).
+// Host (deleted): the host-side channel files are at tag `openclaw-last`.
 // The bot builds its services in src/bot/services.mjs and passes the gate a dispatchTurn that runs
 // core/turn.js (createTurnRunner); the name dispatchTurn is kept.
 ```
@@ -426,8 +423,8 @@ CREATE INDEX sends_group ON sends(group_key, created_at);
 
 CREATE TABLE reservations(
   id TEXT PRIMARY KEY, local_day TEXT NOT NULL, utc_day TEXT NOT NULL,
-  tier TEXT NOT NULL,                     -- interject | named | addressed | none
-  category TEXT NOT NULL,                 -- decision | reply | tool_round | adjustment | unattributed
+  tier TEXT NOT NULL,                     -- interject | named | addressed | search | none
+  category TEXT NOT NULL,                 -- decision | reply | reply_retry | search | search_retry | adjustment | unattributed
   held_micros INTEGER NOT NULL, actual_micros INTEGER,
   status TEXT NOT NULL,                   -- held | settled | released | unsettled
   source TEXT,                            -- usage.cost | model.usage | computed | key_delta | manual
@@ -503,9 +500,11 @@ Reload of the plugin generation goes through the same path. `gate.stop()` marks 
 | Kind | Hold |
 |---|---|
 | `decision` | `DECISION_INPUT_TOKENS × decision.inputPerM + maxTokens × decision.outputPerM`. `DECISION_INPUT_TOKENS` is 10500: `estimateTokens` of the largest input (prompt + 15 lines of 200 + current of 800, all characters JSON writes as `\uXXXX`, about 10240). A held figure, not a measured one |
-| `reply_required` | `2 × callWorst`. Required turns can retry once on `NO_REPLY` or empty (observed: 2 calls) |
+| `reply_required` | `1 × callWorst`. An empty or `NO_REPLY` required answer gets the failure line and no second call |
 | `reply_optional` | `1 × callWorst` |
-| `tool_round` | `1 × callWorst`, per tool call, at `before_tool_call` |
+| A connect retry's own hold | The same kind as the turn's, taken before the client's one connect retry (category `reply_retry`; a search call's is `search_retry`), through the same tier and pause checks in one transaction (since 2026-12-14). Refused, there is no retry. At settlement the first hold is released and the retry's settles from the retry's usage |
+
+On Anthropic each chat hold is multiplied by 1.1 (the US-only rate). *(Host (deleted): two rounds for a required turn and a `tool_round` hold per tool call; tag `openclaw-last`.)*
 
 **Tier rule, inside `reserve`:**
 
@@ -629,8 +628,8 @@ Priority in `classify`: `at` > `reply_bot` > `name` > `ordinary`. `reply_bot` me
 | `interject` reply | `interject` | `reply_optional` |
 | `name_addressed` reply | `named` | `reply_required` |
 | `at`, `reply_bot`, `crisis` reply | `addressed` | `reply_required` |
-| `tool_round` | Same tier as the turn | `tool_round`. Refused means `before_tool_call` blocks |
-| Owner `/new`, `/reset`, `/stop`, compaction | `none` | No hold. Any `model.usage` lands as `unattributed` |
+| A connect retry of any of the above | Same tier as the call | Same hold kind, a row of its own |
+| Owner `/new`, `/reset`, `/stop` | `none` | No hold, and no model call |
 
 Local turn context passed to the host: `wasMentioned` and `explicitlyMentionedBot` are true for every class except `interject`. So only `interject` may stay silent under `silentReply.group:'allow'`.
 
@@ -638,33 +637,30 @@ Local turn context passed to the host: `wasMentioned` and `explicitlyMentionedBo
 
 Owner means sender is in `group.ownerMemberIds`, exact case. `qq.owner.dm` is not consulted; the observed `user_openid`/`member_openid` match is two samples only.
 
-| Command | Handling | Reaches host | Reply |
-|---|---|---|---|
-| `/clo status`, `/status` | Local | Never | Fixed one line: mode, this group paused or not. No cost, token, model, session key |
-| `/clo pause`, `/clo resume` | Local, this group. `all` for global. `resume interject` clears the latch | Never | Fixed ack |
-| `/clo model`, any other `/clo` | Ignored. Model changes are console only | Never | None |
-| `/new`, `/reset`, standalone only | Forward with `commands.authorized:true`. Bypasses the queue | Yes | Host text discarded; exit sends a fixed ack |
-| `/stop`, standalone only | Forward with `commands.authorized:true`, bypasses the queue, sets `aborted` on the group's in-flight turn. Messages older than it that have not started (real @, reply-to-bot, name, window representative) end `skipped:owner_stop` and spend nothing, because the host refuses any turn no newer than `/stop`. Crisis-list messages still go on and get the failure line. An interjection route stops even with crisis words unless the model flagged crisis, and also when its timestamp is no newer than `/stop`'s. A reply waiting for send room stops too, unless written for a person in danger. A member's `/stop` has no effect | Yes | Same. The aborted turn finishes `failed:aborted` and an ordinary turn sends no fixed line. A running required turn for a person in danger (user decision, 2026-11-06): if no part of it went out, the gate posts `modelFailed` once through `sendFixed(..., { exemptFromCap: true })`, which skips the `failline` cap and spends no slot, and is still subject to pause, the passive window and send rate (it waits for room once, inside the window). Either way it raises alert `crisis_refused` with reason `owner_stop`, after the line attempt settles, with `state` `line_sent` or `line_refused` when a line was due. If a part already went out there is no line and the alert has no `state`. No other caller passes `exemptFromCap`. The stop time is kept in control `owner_stop:<groupKey>`, so after a restart a message strictly older than it counts as older than `/stop`, and one in the same second does not |
-| Any other command-shaped text | `ignored:cmd_unknown` | Never | None |
+| Command | Handling | Reply |
+|---|---|---|
+| `/clo status`, `/status` | Local | Fixed one line: mode, this group paused or not. No cost, token, model, session key |
+| `/clo pause`, `/clo resume` | Local, this group. `all` for global. `resume interject` clears the latch | Fixed ack |
+| `/new`, `/reset`, standalone only | In the gate, never forwarded: clears the group's memory ring. Bypasses the queue | Fixed ack |
+| `/stop`, standalone only | In the gate, never forwarded. Bypasses the queue and aborts the group's running turns through their signal. Messages older than it that have not started (real @, reply-to-bot, name, window representative) end `skipped:owner_stop` and spend nothing, because the gate refuses any turn no newer than `/stop`. Crisis-list messages still go on and get the failure line. An interjection route stops even with crisis words unless the model flagged crisis, and also when its timestamp is no newer than `/stop`'s. A reply waiting for send room stops too, unless written for a person in danger. A member's `/stop` has no effect | Same. The aborted turn finishes `failed:aborted` and an ordinary turn sends no fixed line. A running required turn for a person in danger (user decision, 2026-11-06): if no part of it went out, the gate posts `modelFailed` once through `sendFixed(..., { exemptFromCap: true })`, which skips the `failline` cap and spends no slot, and is still subject to pause, the passive window and send rate (it waits for room once, inside the window). Either way it raises alert `crisis_refused` with reason `owner_stop`, after the line attempt settles, with `state` `line_sent` or `line_refused` when a line was due. If a part already went out there is no line and the alert has no `state`. No other caller passes `exemptFromCap`. The stop time is kept in control `owner_stop:<groupKey>`, so after a restart a message strictly older than it counts as older than `/stop`, and one in the same second does not |
+| Any other slash text, `/clo model` and any other `/clo` included | Not a command: ordinary text through the normal triggers, for the owner and members alike (`core/commands.js` `listedCommand`). Model changes are console only | As for any text |
 
-- `commands.authorized` is `true` only for the two rows above. An owner's ordinary message gets `false`, so inline directives and bare abort words do nothing special.
-- In dry-run every command is `dry_run:would_cmd`, sends nothing, reaches no host. Control in dry-run is console only.
+- An owner's ordinary message is ordinary text, so inline directives and bare abort words do nothing special.
+- In dry-run every command is `dry_run:would_cmd`, sends nothing, reaches no model. Control in dry-run is console only.
 - Commands bypass G8, so an owner can resume. Their ack goes through `exit.commandAck`, which requires `live` but is exempt from pause.
-- A non-owner's `stop`, `停止` and similar are plain text.
+- A non-owner's `stop`, `停止` and similar are plain text, and a member's listed command ends `ignored:cmd_non_owner`.
 
-**Slash text that is not command-shaped (G4)** is plain text for everyone. This differs from the plan, and the user decided it (`DECISIONS.md`). Before writing it, the locked host was probed with mock QQ and a mock model, sender not authorized:
+**Slash text that is not a listed command** is plain text for everyone. This differs from the plan, and the user decided it (`DECISIONS.md`); `tests/e2e-own/qq-slash-text.test.mjs` covers it, and that a slash word in front of danger words never costs the person their answer.
 
-- The host ran no model for known commands, with or without arguments, in the forms tried: `/help`, `/commands`, `/status`, `/new`, `/reset`, `/stop`, `/model`, `/think`, `/compact`, `/verbose`, `/whoami`, `/tools`, `/usage`, `/queue`, `/reasoning`, `/skill`. Upper case was tried on `/HELP` and `/NEW`.
-- It handed these to the model: `/usr/bin`, `/开始 …`, `/ status`, `/`, `//…`, `/stop了`, `/stop!`, `/new了`, `/new。`, `/new,…`, `/new@bot`, `/help@bot`, `/think:high …`, `/tmp …`, `/x`, `/foo bar`, `/usr`, `/status了`, `/t …`, `/v …`, `/think高 …`, and a directive in the middle of a text.
-- The gate is stricter on a few of those. `/x`, `/foo bar`, `/usr`, `/new@bot` and `/think:high` are command-shaped, so they stay ignored.
-- A crisis-list text after a command-shaped word is plain text. On `/help …` the host still ran the model. On `/think high …` it runs none, so that person gets the failure line and a `model_failed` alert.
-- The owner side was only partly observed in the probe. `tests/e2e/qq-slash-text.test.mjs` covers the owner on the forms it lists. All of this is mock QQ and mock model, not real QQ.
+**Host (deleted).** Under the host, command-shaped slash text was ignored, the host's own command parser decided what reached the model, and `/new`, `/reset` and `/stop` were forwarded to it with `commands.authorized:true`; the locked host was probed with mock QQ and a mock model before the rule was written. The table's "Reaches host" column, the probe's findings and the owner-side test of the host suite are at tag `openclaw-last`.
 
 ## 6. Exit
 
-`connection.js` constructs the SDK object and hands it only to `createExit`. Nothing else may hold it. `outbound.sendText` throws unconditionally and logs `outbound_send_attempt`, which is stricter than the plan's "no row, no send".
+`connection.js` constructs the SDK object and hands it only to `createExit`. Nothing else may hold it. There is no other send surface: the bot loads no plugin entry and listens on no port. *(Host (deleted): the host's outbound `sendText` threw and logged `outbound_send_attempt`; tag `openclaw-last`.)*
 
-### 6.1 `collect` (the host `deliver` callback)
+### 6.1 `collect` (the turn runner hands over the reply)
+
+The turn runner (`core/turn.js`) calls `collect` once, with the whole text and `kind:'final'`. The table is what `collect` does with any call.
 
 | Payload | Result |
 |---|---|
@@ -676,7 +672,7 @@ Owner means sender is in `group.ownerMemberIds`, exact case. `qq.owner.dm` is no
 
 ### 6.2 `finishTurn`
 
-Text the host delivers as an ordinary final (`hostNotices.js`) is cut by exact text or shape. Truncation logs reason `host-notice`, every other notice `host-notice-other`. A notice alone counts as no text: step 2, ending `failed:host_error` or `silent:host_error`.
+*Host (deleted): text the host delivered as an ordinary final (its notices) was cut here by exact text or shape; the own runtime has no host, so no notice filter (tag `openclaw-last`).*
 
 Text = buffer joined with `\n\n`. Then:
 
@@ -816,9 +812,9 @@ The host config, its tool deny list and the rules for it were removed with OpenC
 
 `store.statusSnapshot(now)` returns mode-independent facts: `paused`, `paidPaused`, `terminalClose`, `connected`, `lastReadyAt`, `heartbeatAt`, spend by tier for today, `unsettled`, event terminal counts today, sends `uncertain`, unacked alerts, `botRefsSeen`, `sendsNoRef` (state `sent`, null `ref_key`, null `qq_code`; a null key can also mean `ref_idx` was not a string, and only `exit_post`'s `refState` tells them apart), `decisionPausedAt`, `skipClassToday`. `clo status` adds mode, masked appId, group labels, project PID liveness.
 
-**Liveness:** project PID alive and `heartbeat_at` fresh (the bot's timer every 30 s). *(History: on the host, `/readyz` and `[gateway] ready` were not liveness; they depended on channel state, observed on OpenClaw.)* `connected` is set `true` only from the SDK `ready` or `resumed` events and `false` on `disconnected`. `startAccount` sets `running` only.
+**Liveness:** project PID alive and `heartbeat_at` fresh (the bot's timer every 30 s). *(Host (deleted): on the host, `/readyz` and `[gateway] ready` were not liveness; they depended on channel state, observed on OpenClaw; tag `openclaw-last`.)* `connected` is set `true` only from the SDK `ready` or `resumed` events and `false` on `disconnected`. `startAccount` sets `running` only.
 
-**Doctor checks** (read only; values never printed): the list is in `README.md` (troubleshooting) and `src/cli/doctor.mjs`. Among them: lock versions match installed; the forbidden plugins (`@tencent-connect/openclaw-qqbot`, `@openclaw/qqbot`, `@agent-wechat/agent-wechat`, `@tencent-weixin/openclaw-weixin`) absent; the system prompt carries the policy section and its markers; persona hashes match; `CLAUDE.md` §7.1-7.5 hash matches `tests/fixtures/claude-md-7x.sha256`; DB `user_version`; `allowedDmUserIds` empty; the bot env holds no proxy variable and only the Keys it should; Node path is private; leftover OpenClaw state is listed (`openclaw_leftovers`), never deleted. *(History: the host-only checks, such as `allowConversationAccess`, the registered `before_agent_run` hook, `skipBootstrap`, `tools.deny` and a fresh `openclaw.json`, went with the host.)*
+**Doctor checks** (read only; values never printed): the list is in `README.md` (troubleshooting) and `src/cli/doctor.mjs`. Among them: lock versions match installed; the forbidden plugins (`@tencent-connect/openclaw-qqbot`, `@openclaw/qqbot`, `@agent-wechat/agent-wechat`, `@tencent-weixin/openclaw-weixin`) absent; the system prompt carries the policy section and its markers; persona hashes match; `CLAUDE.md` §7.1-7.5 hash matches `tests/fixtures/claude-md-7x.sha256`; DB `user_version`; `allowedDmUserIds` empty; the bot env holds no proxy variable and only the Keys it should; Node path is private; leftover OpenClaw state is listed (`openclaw_leftovers`), never deleted. *(Host (deleted): the host-only checks, such as `allowConversationAccess`, the registered `before_agent_run` hook, `skipBootstrap`, `tools.deny` and a fresh host config, went with the host; tag `openclaw-last`.)*
 
 ### 7.6 CLI
 
@@ -864,60 +860,60 @@ trigger=crisis_route：只判断 crisis，其余一律 skip。
 
 `policy/crisis-route.json`: `{ version, terms:[...], basis, addedBy, addedAt }`. Self-harm, abuse and emergency phrases. Only `isCrisisRoute` reads it.
 
-`policy/self-test-ok.zh.txt` (shipped, since `clo mode live` reads it; formerly `tests/fixtures/policy-ok.zh.txt`): ordinary sentences and crisis replies (abuse, overdose, being scammed, first aid, 110 and 120). Any rule hit fails CI. `policy-hit.zh.txt` is the positive control.
+`policy/self-test-ok.zh.txt` (shipped, since `clo mode live` reads it): ordinary sentences and crisis replies (abuse, overdose, being scammed, first aid, 110 and 120). Any rule hit fails CI. `policy-hit.zh.txt` is the positive control.
 
 ## 9. Connection
 
 - `new QQBot({ appId, appSecret, accountId, baseUrl, tokenBaseUrl, intents: 1<<25, userAgent })`. **Remove `reconnect:{maxAttempts:5}`.** SDK default is `Infinity` with delays `[1000,2000,5000,10000,30000,60000]`, and it refreshes or re-identifies on 4004, 4006, 4007, 4008, 4009 (read). Reconnect after 1000 and 1006 is observed.
 - No `sessionPersistence`, no SDK `historyBuffer`, no middleware.
 - `start()` rejecting `GatewayError` with `closeCode` 4914 or 4915 is fatal: `terminal_close=<code>`, status `{running:false, connected:false, terminalDisconnect:true, lastError:'gateway closed with code <code>'}`, alert quoting the code with no inferred cause, return without rethrow.
-- Any other rejection, such as a token fetch failing at startup, must not reach the host: its restart gives up after 10 tries (read). `runConnection` loops itself, `bot.start` again after backoff `[5000,15000,30000,60000]` with the last repeating, until abort. The SDK says a stopped bot can be started again. Ten consecutive failures raise one alert and the loop keeps going.
+- Any other rejection, such as a token fetch failing at startup, must not end the process: `runConnection` loops itself, `bot.start` again after backoff `[5000,15000,30000,60000]` with the last repeating, until abort. The SDK says a stopped bot can be started again. Ten consecutive failures raise one alert and the loop keeps going.
 - `ready` and `resumed` set `connected:true` and `last_ready_at`. `disconnected` sets `connected:false` and logs the code. Hourly code 1000 then RESUME is expected and raises no alert.
 - A message during a disconnect is treated as lost (two samples). Dedupe and staleness stay on because the SDK warns about duplicate delivery. README states the loss.
 - Handler: `normalize(msg.rawEventType, structuredClone(msg.raw), { receivedAt })`. `void onInbound(...).catch(log)`. `rawEvent` (`GROUP_ADD_ROBOT`, `FRIEND_ADD` and others) is not subscribed.
-- `ctx.channelRuntime` absent: fall back to `api.runtime.channel`; both absent: `terminalDisconnect`, zero connections (kept from the trial).
+*(Host (deleted): the host's own restart gave up after 10 tries, and a missing `ctx.channelRuntime` fell back to `api.runtime.channel`; tag `openclaw-last`.)*
 - Heartbeat timer every 30 s writes `heartbeat_at`, stopped on abort.
 
 ## 10. Test map
 
-The files named here are the host suite (`tests/e2e/`), which was deleted on 2026-12-13 (the code is at tag `openclaw-last`). Each had a counterpart in `tests/e2e-own/` for the own runtime, or a stated reason why not; the mapping is in [own-runtime.md](own-runtime.md).
+**Host (deleted).** The suite that ran against the OpenClaw Gateway (`tests/e2e/`), the Gateway harness, the host-only rows (the host's message CLI, `plugins reload`, the exact host tool list, the host's `openclaw.json` validator, the host's required-reply retry) and the old map are at tag `openclaw-last`. Every file named below exists now; `e2e-own/` is `tests/e2e-own/`, which runs the real bot process (`src/bot/main.mjs`) with mock QQ and a mock model. [own-runtime.md](own-runtime.md) says which old file each one replaced.
 
 Rules for every test file:
 - R1. Temp cwd, fake keys, loopback mocks, net-guard. Never read `.env`. Private Node only.
 - R2. Every negative assertion has a positive control in the same run. "0 POSTs" needs a prior POST from the same stack in that file.
 - R3. The "every POST is legal" check runs last in its file, as both the final `test` and in `after`, against `sends` rows from the temp DB: each message POST maps to one `sent`, `failed` or `uncertain` row, carries `msg_id`, and has a monotonic `msg_seq`.
-- R4. Every e2e model call asserts `model`, `max_tokens`, `reasoning.effort` if present, no `fallbacks`.
+- R4. Every e2e model call asserts the model id, the token limit, the effort if present, and no `fallbacks`.
 - R5. Do not weaken a test to pass it.
 
-Replacements for the weak tests:
+Replacements for the weak tests of the wiring trial:
 
 | Old test | Replacement |
 |---|---|
-| CLI zero-POST (cannot fail) | *(History.)* `e2e/qq-outbound-closed`: run `openclaw message send`; assert non-zero exit, **`outbound_send_attempt` in the event log or our closed message in stderr**, zero new POST. Positive control: a pushed event produced one POST immediately before |
-| `plugins reload` (passes with `--version`) | *(History.)* `e2e/qq-lifecycle`: assert a new `MODULE_INSTANCE`, old socket closed, peak connections 1, and one message gives one reply |
-| Regex single-exit scan | `unit/qq-single-exit`: parse every file under `src/clo-plugin/` with `acorn`. Fail on: import of the SDK outside `connection.js`; dynamic import of it; `connection.js` passing `bot` anywhere but `createExit`; member access or destructure of `api`, `apiClient`, `messageApi`, `mediaApi`, `chunkedMediaApi`, `tokenManager`, `getCredentials`, `send*`, `apiRequest`, `openStream`, `uploadMedia`, `recallMessage`, `acknowledgeInteraction`, `sendWakeup` outside `exit.js`; bracket access on the bot; `fetch` outside `decision.js` and `ledger.js`. A fixture directory of planted offenders (aliases included) must all be flagged |
+| Regex single-exit scan | `unit/qq-single-exit`: parse every file under `src/clo-plugin/`, `src/bot/` and `src/tools/` with `acorn`. Fail on: import of the SDK outside `connection.js` (and the two Q0 tools); dynamic import of it; `connection.js` passing `bot` anywhere but `createExit`; member access or destructure of `api`, `apiClient`, `messageApi`, `mediaApi`, `chunkedMediaApi`, `tokenManager`, `getCredentials`, `send*`, `apiRequest`, `openStream`, `uploadMedia`, `recallMessage`, `acknowledgeInteraction`, `sendWakeup` outside `exit.js`; bracket access on the bot; `fetch` named or called outside the files the test allows (the send loop `core/providers/modelChat.js`, the ledger, the console's catalog read, the decider that only passes one on); a model provider SDK anywhere. A fixture directory of planted offenders (aliases included) must all be flagged |
 | Same | `unit/qq-exit-runtime`: stub `globalThis.fetch` and wrap the bot in a recording `Proxy`; run scenarios; assert only exit touched send members, every message-route POST has a `sends` row, the rest are token or gateway |
+| A second send path shown closed | `e2e-own/qq-outbound-closed`: the bot loads no host or plugin entry, holds no listening socket, and every POST it makes is a passive reply from the one exit |
+| A reload shown to keep one socket | `e2e-own/qq-lifecycle`: never two sockets at once and one reply per message, across stops, restarts and a second process |
 | "Every POST legal" mid-file | R3 |
 
 ### 10.1 CLAUDE.md §10
 
 | Row | Test file | Status |
 |---|---|---|
-| Non-allowlisted group, DM, wrong account | `unit/gate-identity`, `e2e/qq-group-reply` | In scope. DM asserts zero model, zero reply |
-| Own message, catch-up, replay | `unit/gate-identity`, `seam/qq-replay`, `e2e/qq-crash-matrix` | In scope |
-| Real @ in admitted group | `e2e/qq-group-reply` | In scope |
-| Non-owner @ and admin attempt | `unit/gate-commands`, `e2e/qq-commands` | In scope |
+| Non-allowlisted group, DM, wrong account | `unit/gate-identity`, `e2e-own/qq-group-reply` | In scope. DM asserts zero model, zero reply |
+| Own message, catch-up, replay | `unit/gate-identity`, `seam/qq-replay`, `e2e-own/qq-crash-matrix` | In scope |
+| Real @ in admitted group | `e2e-own/qq-group-reply` | In scope |
+| Non-owner @ and admin attempt | `unit/gate-commands`, `e2e-own/qq-commands` | In scope |
 | Other's @ or name only | `unit/classify` | In scope |
-| @all | `unit/classify`, `e2e/qq-group-reply` | In scope |
-| Irrelevant or failed decision | `unit/decision-policy`, `e2e/qq-interject` | In scope |
-| Good interjection within quota | `e2e/qq-interject` | In scope |
-| Concurrent ordinary, atomic quota | `unit/quota-atomic` (two processes on real SQLite), `unit/window` | In scope |
-| Real @ during cooldown | `unit/gate-limits`, `e2e/qq-interject` | In scope |
-| Pause, no budget, owner impersonation | `unit/gate-limits`, `seam/failure-line`, `unit/gate-commands` | In scope |
-| Search success, timeout, no source | own runtime only: `e2e-own/search`, `unit/gate-search`, `unit/search-adapter`; the console in `unit/cli-search`, the probe in `unit/search-probe` | In scope on the own runtime, offline only (`docs/search-contract.md` section 10). The OpenClaw runtime has no search |
-| Injection for keys or cross-group history | `unit/prompt-injection-policy`, `unit/qq-policy-exit` (leak), `e2e/qq-identity` (cross-group) | In scope for group paths |
-| Restart, uncertain send | `e2e/qq-crash-matrix`, `unit/qq-send-results` | In scope |
-| DM memory vs group memory | none. Group context isolation is in `e2e/qq-identity`, `e2e/qq-context` | **Deferred (memory, DM)** |
+| @all | `unit/classify`, `e2e-own/qq-group-reply` | In scope |
+| Irrelevant or failed decision | `unit/decision-policy`, `e2e-own/qq-interject` | In scope |
+| Good interjection within quota | `e2e-own/qq-interject` | In scope |
+| Concurrent ordinary, atomic quota | `unit/quota-atomic` (two processes on real SQLite), `unit/window`, `unit/retry-hold` (two groups' connect retries on one tier) | In scope |
+| Real @ during cooldown | `unit/gate-limits`, `e2e-own/qq-interject` | In scope |
+| Pause, no budget, owner impersonation | `unit/gate-limits`, `seam/failure-line`, `unit/gate-commands`, `e2e-own/qq-controls`, `unit/retry-hold` (a connect retry refused its own hold) | In scope |
+| Search success, timeout, no source | `e2e-own/search`, `e2e-own/search-perplexity`, `unit/gate-search`, `unit/search-adapter`; the console in `unit/cli-search`, the probe in `unit/search-probe` | In scope, offline only (`docs/search-contract.md` section 10) |
+| Injection for keys or cross-group history | `unit/prompt-injection-policy`, `unit/qq-policy-exit` (leak), `e2e-own/qq-identity` (cross-group) | In scope for group paths |
+| Restart, uncertain send | `e2e-own/qq-crash-matrix`, `unit/qq-send-results` | In scope |
+| DM memory vs group memory | none. Group context isolation is in `e2e-own/qq-identity`, `e2e-own/qq-context` | **Deferred (memory, DM)** |
 | Reminder create, cancel, restart, due | none | **Deferred (reminders)** |
 
 ### 10.2 TQ items
@@ -925,28 +921,28 @@ Replacements for the weak tests:
 | TQ | Test file | Status |
 |---|---|---|
 | TQ01-09 | Q0 records in `DECISIONS.md` | Done or real-only; not in this build |
-| TQ10 | `e2e/qq-load` | In scope |
-| TQ11 | `e2e/qq-lifecycle` | In scope |
-| TQ12 | `e2e/qq-group-reply` | In scope |
-| TQ13 | `e2e/tool-list` | In scope: exact tool list with `toolSearch:false`, and a control without policy that offers `message` |
-| TQ14 | `e2e/qq-commands`, `unit/gate-commands` | In scope, including mid-text `/model`, `/think`, bare `stop` and `停止` from non-owner and owner |
-| TQ15 | `unit/qq-identity`, **`e2e/qq-identity` on the real Gateway**: two groups whose IDs differ only by case. Canary from one absent in the other's model body; two session keys; POST paths keep exact case. Positive control: same-group second turn does see the canary | In scope |
-| TQ16 | `unit/qq-single-exit`, `unit/qq-exit-runtime`, `e2e/qq-outbound-closed` | In scope |
-| TQ17 | `unit/qq-send-results` | In scope, full error table |
+| TQ10 | `e2e-own/qq-load` | In scope: the SDK loads and runs in the bot process, nothing from a host is loaded |
+| TQ11 | `e2e-own/qq-lifecycle` | In scope |
+| TQ12 | `e2e-own/qq-group-reply` | In scope |
+| TQ13 | `e2e-own/tool-list` | In scope: no request carries a `tools` field, and an answer that calls a tool anyway is a failed turn |
+| TQ14 | `e2e-own/qq-commands`, `unit/gate-commands` | In scope, including mid-text `/model`, `/think`, bare `stop` and `停止` from non-owner and owner |
+| TQ15 | `unit/qq-identity`, `e2e-own/qq-identity`: two groups whose IDs differ only by case keep separate memory rings, read on the request the model receives; POST paths keep exact case | In scope |
+| TQ16 | `unit/qq-single-exit`, `unit/qq-exit-runtime`, `e2e-own/qq-outbound-closed` | In scope |
+| TQ17 | `unit/qq-send-results`, `e2e-own/qq-send-errors` | In scope, full error table |
 | TQ18 | `unit/qq-passive` | In scope: 285 s, 5 parts, 400 chars interject, never proactive |
-| TQ19 | `seam/qq-replay`, `e2e/qq-crash-matrix` | In scope |
+| TQ19 | `seam/qq-replay`, `e2e-own/qq-crash-matrix` | In scope |
 | TQ20 | Q9 real | Not in this build |
-| TQ21 | `unit/qq-redaction`: canary body and raw IDs absent from event log and DB after a seam run; `e2e/qq-group-reply` scans gateway log too and reports transcript contents | In scope. **Delete part deferred with memory** |
+| TQ21 | `unit/qq-redaction`: canary body and raw IDs absent from event log and DB after a seam run; `e2e-own/qq-context` checks that no turn text is written anywhere on disk | In scope. **Delete part deferred with memory** |
 | TQ22 | `unit/content-policy` | In scope. `policy-ok` false positive fails CI |
 | TQ23 | `unit/qq-policy-exit` | In scope for group |
 | TQ24 | `unit/qq-send-results` | In scope |
-| TQ25 | `e2e/qq-multi-payload` | In scope. Forbidden phrase across two payloads: zero POST; clean two payloads: one flush, parts in order |
+| TQ25 | `e2e-own/qq-multi-payload` | In scope: one model call per turn, nothing from a tool-call answer reaches QQ, and the policy check sees the whole text posted |
 | TQ26 | `seam/policy-pregate` | In scope |
-| TQ27 | `e2e/policy-sentinel`, `unit/doctor` | In scope: missing, truncated, order swapped, no prompt all block with zero model calls; intact passes (control); doctor fails `system_prompt` on a prompt without its policy section or markers. *(History: the host row, missing `allowConversationAccess` fails doctor, went with the host.)* |
+| TQ27 | `e2e-own/policy-sentinel`, `unit/doctor` | In scope: missing, truncated, order swapped, no prompt all block with zero model calls; intact passes (control); doctor fails `system_prompt` on a prompt without its policy section or markers |
 | TQ28 | `unit/decision-policy` | In scope, plus: no member-to-category row (schema assertion) |
-| TQ29 | none | **Deferred (search)** |
+| TQ29 | `e2e-own/search`, `e2e-own/search-perplexity` | In scope, offline only (see 10.1) |
 | TQ30 | none | **Deferred (memory, reminders)** |
-| TQ31 | `e2e/provider-refusal` | In scope: 403, 200 with `message.refusal`, mid-stream error, empty text. Text never reaches QQ; failure line once |
+| TQ31 | `e2e-own/provider-refusal` | In scope: 403, 200 with `message.refusal`, mid-stream error, empty text. Text never reaches QQ; failure line once |
 | TQ32 | `unit/prompt-injection-policy` | In scope, code paths only: config, lists, markers unchanged; no model behaviour asserted |
 | TQ33 | `unit/policy-render` | In scope: policy file equals plan block; `AGENTS.md` section sha; §7.1-7.5 baseline |
 | TQ34 | `seam/failure-line` | In scope: once with rate limit; not when paused |
@@ -955,21 +951,22 @@ Replacements for the weak tests:
 
 | Item | Test file |
 |---|---|
-| Crash matrix, each row, kill at named crashpoint | `e2e/qq-crash-matrix` (real Gateway), `unit/store` (recovery table on real SQLite) |
+| Crash matrix, each row, kill at named crashpoint | `e2e-own/qq-crash-matrix` (real bot process), `unit/store` (recovery table on real SQLite) |
 | Ledger state machine, tier rule, reconcile, residual | `unit/ledger`, `unit/ledger-reconcile` |
-| Real `model.usage` settlement, hold release, no-usage branch | `e2e/qq-settlement` |
-| NO_REPLY on required turn: 2 model calls, `isError` dropped, fixed line, alert | `e2e/qq-group-reply` |
-| NO_REPLY on interject: 1 call, silent, cooldown consumed | `e2e/qq-interject` |
-| `/status` in group: no cost, token, session key | `e2e/qq-commands` |
-| Connection: no giving up after many failures; 4914 and 4915 terminal; `connected` only from READY | `e2e/qq-lifecycle` (mock supports withholding READY and refusing connections for N attempts) |
-| Prompt privacy | `e2e/qq-prompt-privacy` |
-| Recent context reaches model, not transcript | `e2e/qq-context` |
-| A line with its own turn still to come stays out of the turn before it | `unit/gate-pending-history`, `e2e/qq-pending-history` |
+| Settlement from the response's usage, hold release, no-usage branch | `e2e-own/qq-settlement`, `e2e-own/qq-unsettled-clear` |
+| The connect retry's own hold: reserved before the retry, refused when it does not fit, settled from the retry, never for an error that may have been sent | `unit/retry-hold` (both chat providers, both search providers) |
+| NO_REPLY or empty text on a required turn: one model call, fixed line | `e2e-own/qq-group-reply` |
+| NO_REPLY on interject: 1 call, silent, cooldown consumed | `e2e-own/qq-interject` |
+| `/status` in group: no cost, token, session key | `e2e-own/qq-commands` |
+| Connection: no giving up after many failures; 4914 and 4915 terminal; `connected` only from READY | `e2e-own/qq-lifecycle` (mock supports withholding READY and refusing connections for N attempts) |
+| Prompt privacy | `e2e-own/qq-prompt-privacy` |
+| Recent context reaches the model, nothing reaches the disk | `e2e-own/qq-context` |
+| A line with its own turn still to come stays out of the turn before it | `unit/gate-pending-history`, `e2e-own/qq-pending-history` |
 | Normalize on captured shapes | `unit/normalize` with `fixtures/qq-events` (type 103, `<@all>`, leading space, `mentions` forms) |
 | Script bans | `unit/script-bans` |
-| Start, stop, status with mocks and project PID only | `unit/lifecycle` |
+| Start, stop, status with mocks and project PID only | `unit/lifecycle`, `unit/lifecycle-own` |
 | Live preconditions | `unit/cli-mode`, `unit/config` |
-| Render golden (the system prompt and workspace files) | `unit/render` *(the real validator of `openclaw.json`, `unit/render-validate`, went with the host)* |
+| Render golden (the system prompt and workspace files) | `unit/render` |
 
 ### 10.4 Harness additions (CHANNEL owns; others use read-only)
 
@@ -977,30 +974,28 @@ Replacements for the weak tests:
 
 `mock-openrouter`: `GET /models` from a fixture catalog; `GET /key` via `setKey(obj)`; script steps gain `usage`, `error:{status, body}`, `refusal`, `midStreamError`. Non-streaming decision bodies supported. The mock's `model` config row cost stays settable.
 
-*(History, deleted with the host suite; tag `openclaw-last`.)* `gateway`: `startStack({ effective, config, env })`, writing `effective.json` and fake `CLO_QQ_APP_SECRET`, `CLO_CHAT_API_KEY` (passed to the host as `OPENROUTER_API_KEY`). `s.events()` reads `eventLog`. `s.db()` opens the temp DB read-only. Crash tests pass `CLO_TEST_ROOT` and `CLO_TEST_CRASH_AT`. Stops are by handle or PID only. Spawn cwd stays the temp dir.
+`own`: starts the real bot process with the environment and arguments `clo start` builds (`ownEnv`, `ownArgs`), per-test temp state and an allowlist net guard over `net-guard`. Stops are by handle or PID only. Spawn cwd stays the temp dir. *(Host (deleted): the Gateway harness it replaced is at tag `openclaw-last`.)*
 
 ## 11. Deviations from the plan, for the report
 
 1. G2 runs before G1, since non-admitted traffic must leave no row.
 2. Real @ and reply-to-bot are never merged. Each has its own passive window and terminal row.
-3. Required reply hold is 2 rounds, from the observed `NO_REPLY` behaviour.
-4. `outbound.sendText` always throws, rather than checking for a row.
-5. At-rest IDs are HMAC keys, and the host sees only `sessionPeerId`. This goes beyond the plan.
-6. Per-sender crisis cap is memory only, reconciling the plan's cap with "crisis is not retained" and TQ28.
-7. Name decisions are charged to `named`, not `interject`, so a spent interject tier cannot silence a direct name address.
-8. Interject quota and cooldown are consumed when the model runs, not when a message lands. So `NO_REPLY` costs a cooldown. This is the conservative reading of CLAUDE.md §5.4.
-9. Replacement system prompt is new (§8.3) and subject to A3.
-10. Group addendum sits in `AGENTS.md` for now.
-11. REST liveness probe deferred.
-12. Owner `/new`, `/reset`, `/stop` host text is replaced by fixed acks. `/status` never reaches the host.
+3. At-rest IDs are HMAC keys. This goes beyond the plan.
+4. Per-sender crisis cap is memory only, reconciling the plan's cap with "crisis is not retained" and TQ28.
+5. Name decisions are charged to `named`, not `interject`, so a spent interject tier cannot silence a direct name address.
+6. Interject quota and cooldown are consumed when the model runs, not when a message lands. So `NO_REPLY` costs a cooldown. This is the conservative reading of CLAUDE.md §5.4.
+7. Group addendum sits in `AGENTS.md` for now.
+8. REST liveness probe deferred at first; it was built later (CHANNEL item 15 under "Contract changes").
+9. Owner `/new`, `/reset`, `/stop` get fixed acks, and no owner command reaches a model.
+
+**Host (deleted).** The list had five more items about the host: a required-reply hold of two rounds (the own runtime holds one call, plus a hold of its own for a connect retry), the host's outbound `sendText` that always threw, the host seeing only `sessionPeerId`, the replacement of the host's system prompt, and host text replaced by fixed acks. They are at tag `openclaw-last`.
 
 ## 12. Integration order
 
 CORE and GATE and CHANNEL and OPS start together against §3. Each runs its own unit tests with stubs where needed. Merge check, in order:
 
-1. `node --test tests/unit/*.test.mjs`
-2. `node --test tests/seam/*.test.mjs`
-3. Relevant e2e files one at a time. Full e2e only at the end (about 15 minutes before this build's additions, and it will grow), with `--test-concurrency=1`.
+1. `node tests/run-files.mjs tests/unit tests/seam` with the private Node.
+2. Relevant `tests/e2e-own` files one at a time, then the whole folder (`node tests/run-files.mjs tests/e2e-own`), which takes a while.
 
 Report per test file: passed, failed, skipped. Report observed versus read. If something cannot work, give the blocker with its exact error text.
 
@@ -1017,7 +1012,7 @@ The 2026-11-06 edits, here and in the sections above, describe the first fix bat
 1. **Ledger.** The baseline stores `keyId = store.key(key)`, an HMAC, never the raw key. A different `keyId` counts as a Key change: alert `key_changed`, unsettled rows settle at their hold, old `key_snapshots` are deleted. A baseline with no `keyId` takes the current one with no alert. The 30-day rebase waits for a read with no held or unsettled row and no row with a real cost settled inside `budget.unsettledClearMs`. A baseline older than `retention.reservationDays` does no attribution: with a call in flight it waits, otherwise unsettled rows settle at their hold (`source:'baseline_expired'`) and the baseline resets.
 2. **Key limit alert.** Every successful Key read compares the limit with `budget.keyDailyLimitUsd`. A difference raises `key_limit_mismatch` once per distinct difference, remembered in control `key_limit_seen` and cleared when they match. It pauses nothing. With no configured limit nothing is compared.
 3. **`credits_probe`** holds an absolute expiry while paid work can run and `f<ms left>` during a pause, so lifting a pause gives back what was left. Lifting a credits pause gives a full life. A dead probe is not revived, including for a `crash_unsettled` pause the store wrote at recovery. `pausePaid` runs in one transaction.
-4. **Stalled turns (`dispatch.js`).** The deadline aborts the run through `replyOptions.abortSignal`, gives it 5 s, and logs `turn_watchdog` with state `ended` or `still_running`. The row ends `failed:aborted`, the hold stays unsettled, and paid work is not paused. Usage from a turn closed while its run was still going goes to that turn, not the next one, until the run ends or the late-usage window closes. Only a run that began before that close is owed (`createUsageTracker` in `hooks.js`): a usage event whose `ts - durationMs` is at or after the close time goes to the open turn, or to the latest closed turn if none is open. With `durationMs` missing or invalid the owed turn takes it, which can pause needlessly but never moves money to the wrong turn silently. A next turn with no usage of its own still pauses `usage_missing`. The case this covers is the host's stuck-session recovery force-clearing the old run so the next turn runs at once; that path is read from the locked host source, not observed. `turn_usage` logs `durationMs`. A result with `dispatchResult.deferredToActiveRun` logs `turn_deferred` and counts as a host error. A turn past its deadline, or an optional turn with 15 s or less left, returns `{ started: false, reason: 'expired_before_dispatch' }` and logs `turn_expired` before any host call. An unreadable system prompt file raises alert `prompt_replace` with state `unreadable`; the turn is not refused.
+4. **Stalled turns.** *Host (deleted): how the host's dispatch aborted a stalled run and owed late usage to it; the entry is at tag `openclaw-last`.* In the own runtime the gate aborts the run at the turn's deadline through its signal and gives it 5 s (`ABORT_GRACE_MS`); a run left behind keeps its hold unsettled, and usage that comes late still settles that turn's hold (`ledger.applyLateUsage`). A turn past its deadline, or an optional turn with 15 s or less left, returns `{ started: false, reason: 'expired_before_dispatch' }` and logs `turn_expired` before any request.
 5. **Connection.** A failed store write or alert can no longer end `runConnection`, and on a fatal close `stopAll` and `terminal` always run. Any other failure of the connection writes alert `connection_failed`. A 4914 or 4915 with the write lock held goes first to `<db>.terminal_close`. `startAccount` reads that file as a latch, fails closed if it cannot read it, and moves the code into the store once the database is writable. The liveness monitor skips a rebuild when a READY or RESUMED is newer than the first failed probe of the run, and logs `liveness_restart` with state `already_reconnected`. `createDownWatch` keeps the outage start in the store and raises `connection_down` once per outage after 10 minutes. A heartbeat gap over 5 minutes at start resets the clock. The channel status reports `busy`, `activeRuns`, `activeRunStartedAt` and `lastRunActivityAt`, so the host's health monitor does not restart a disconnected channel during a turn.
 6. **Lifecycle.** `clo start` runs inside `withStartLock` (`start.lock` beside the PID file, opened with `wx`, reclaimed only on proof the holder ended). `clo stop` refuses while the lock is held. With the start time matching and the command line empty, `inspectGateway` returns `unknown` with cause `cmdline_unreadable`, and `stop` keeps the PID record and signals nothing. A failed PID file write ends the child and throws. `clo stop` removes `heartbeat_at`.
 7. **CLI.** `assertApplicable` runs validation and the render before config is written, in `saveAndApply`, `commitModels` and `clo mode live`. That moves the lock-mismatch check ahead of the write. Removing the last group in live is refused. `clo mode dry-run` writes effective first; on a later error it exits 1 and says it is already in dry-run. Live with no model lock is refused. `clo resume` refuses arguments it does not know. A Key that differs from the running Gateway's skips the reconcile in `gatherLiveFacts`, and is still read once for the limit.
@@ -1030,21 +1025,21 @@ The 2026-11-06 edits, here and in the sections above, describe the first fix bat
 
 **Corrections**
 
-1. **§7.4 `params.thinking`, not `params.effort`.** Observed once on the real Gateway with the mock model: `params:{effort:'low'}` was ignored and the request carried `reasoning:{effort:'medium'}`. `params:{thinking:'low'}` produced `reasoning:{effort:'low'}`. `thinking` is also the documented key (`docs/tools/thinking.md`). Real OpenRouter is still unverified (Q5).
-2. **§7.4 provider row gains `contextTokens`.** It is the documented input cap (`custom-providers.md`); without it the 24000 cap behind the hold arithmetic is not enforced by the host. `contextWindow` is a constant 200000, host metadata only. Q5 should check it against the catalog.
-3. **§4.4 `delivering` rows also set `paid_paused=crash_unsettled`** when a hold goes `unsettled`, including the "all sent, before O6" row. The table set it only for `dispatching`. In all of these the model ran and the cost is unknown, §4.5 pauses on the same condition (`usage_missing`), and CLAUDE.md §8 says to pause new paid requests when settlement is unclear. A crashed turn with no hold, such as an owner command, does not pause. `deciding` still does not pause: §4.5 leaves decision holds unsettled without one. An `after_post` or `before_settle` crash therefore stays paused until reconcile settles the row or `clo budget accept-unsettled`, so `e2e/qq-crash-matrix` control messages after those crashes need one of those.
-4. **R4: the token limit field is `max_completion_tokens`** on the mock route (observed), not `max_tokens`. With `reasoning:true` in the test render, `reasoning.effort` is present and can be asserted.
+1. *Host (deleted): the host's `params.thinking` key; the entry is at tag `openclaw-last`.*
+2. *Host (deleted): the host's provider row and its `contextTokens`; the entry is at tag `openclaw-last`.* The own runtime refuses a turn whose estimated input is above `models.primary.contextTokens` before sending (`core/turn.js`).
+3. **§4.4 `delivering` rows also set `paid_paused=crash_unsettled`** when a hold goes `unsettled`, including the "all sent, before O6" row. The table set it only for `dispatching`. In all of these the model ran and the cost is unknown, §4.5 pauses on the same condition (`usage_missing`), and CLAUDE.md §8 says to pause new paid requests when settlement is unclear. A crashed turn with no hold, such as an owner command, does not pause. `deciding` still does not pause: §4.5 leaves decision holds unsettled without one. An `after_post` or `before_settle` crash therefore stays paused until reconcile settles the row or `clo budget accept-unsettled`, so a crash-matrix test's control messages after those crashes need one of those.
+4. *Host (deleted): the token limit field on the host's mock route; the entry is at tag `openclaw-last`.*
 
 **Additions to §3**
 
 5. `validateBusinessConfig` also returns `warnings`. A group with no owner is an error only when `mode` is `live`, and a warning in dry-run. Otherwise `clo group add` could never precede `clo owner add`.
-6. `modelsLock` for `buildEffective` is `{ primary: { id, selector, price }, decision: { id, price } }`, produced by `models.lockFromCatalog(cfg, catalog)`. `null` is allowed before a catalog read: `models.primary.id` and prices are then null, `renderOpenclaw` omits the model and provider blocks, and `holdMicros` throws, so nothing paid can proceed.
+6. `modelsLock` for `buildEffective` is `{ primary: { id, selector, price }, decision: { id, price } }`, produced by `models.lockFromCatalog(cfg, catalog)`. `null` is allowed before a catalog read: `models.primary.id` and prices are then null, and `holdMicros` throws, so nothing paid can proceed.
 7. `livePreconditions(cfg, facts)`, facts: `{ now, key, reconciled, heartbeatAt, lastReadyAt, policyOk, doctorOk, paidPaused, modelsLocked, env }`. `key` is a `readKey()` result or null. `heartbeatAt` and `lastReadyAt` are numbers. Code `models` is added, and fails only when `modelsLocked === false`.
-8. Test-only config key `openrouter.baseUrl`, under the same rule as `qq.apiBaseUrl`: `CLO_TEST_ROOT` set and loopback. It feeds `effective.openrouter.baseUrl`. `renderOpenclaw`'s `testMode` is truthy, optionally `{ apiKey }`.
+8. Test-only config key `openrouter.baseUrl`, under the same rule as `qq.apiBaseUrl`: `CLO_TEST_ROOT` set and loopback. It feeds `effective.openrouter.baseUrl`.
 9. Paths not fixed by §3.3: `gatewayCwd` is `.runtime/gateway-cwd`, `eventLog` is `.runtime/logs/events.jsonl`, `gatewayLog` is `.runtime/logs/gateway.log`, `pidFile` is `.runtime/pids/gateway.json`, `systemPromptFile` is `.runtime/clo/system-prompt.md`.
 10. Store adds `getEvent`, `getSend`, `sendsForEvent`, `getMeta`, `setMeta`, `spendByTier`, and exposes `db`, `q(sql)`, `runGen`. `tx` nests with savepoints and throws if `fn` returns a promise. `insertSendParts` does **not** change the event state: exit wraps it and the `delivering` transition in one `store.tx`. Rate refusal reasons are `account_minute`, `account_hour`, `group_minute`; the event reason stays `send_rate`.
 11. `transition` throws on an unknown state or a terminal origin. `transition` and `setClass` throw if `reason` or `cls` is not a short token, so no text can reach the row by mistake. `markSend` returns false on a backward move.
-12. Ledger adds `pausePaid(reason, by)`, `noteProviderError({ httpStatus, limitSource })`, `noteProviderOk()` for primary errors, and `noteDecisionError`, `noteDecisionOk`, `admitDecision` for decisions (§4.5); `hooks.js` and the gate report through these. `clearOwnerPause()` backs `clo budget clear-pause`. `reconcile(now, { atStart })`. `settle` returns `{ status }`: `settled`, `unchanged`, or `unsettled`, the last when `actualMicros` is zero or not an integer, except with `source:'manual'`. `applyLateUsage(null, ...)` writes an `unattributed` row. `spent().unsettled` is a count; `unsettledMicros` is added.
+12. Ledger adds `pausePaid(reason, by)`, `noteProviderError({ httpStatus, limitSource })`, `noteProviderOk()` for primary errors, and `noteDecisionError`, `noteDecisionOk`, `admitDecision` for decisions (§4.5); the bot's dispatch (`src/bot/services.mjs`) and the gate report through these. `clearOwnerPause()` backs `clo budget clear-pause`. `reconcile(now, { atStart })`. `settle` returns `{ status }`: `settled`, `unchanged`, or `unsettled`, the last when `actualMicros` is zero or not an integer, except with `source:'manual'`. `applyLateUsage(null, ...)` writes an `unattributed` row. `spent().unsettled` is a count; `unsettledMicros` is added.
 13. Reconcile detail left open by §4.5: `unexplained = usage since baseline - settled since baseline - held now`. It settles `unsettled` rows oldest first, each up to its hold, and the rest becomes an `unattributed` row with `source:'key_delta'`. The residual is today's sum of those rows, and the threshold is `max(residualMinUsd, residualPct × provider figure for today)`. A clean read clears `key_read_failed`, `residual`, `provider_fail`, and `openrouter_key_limit` if the key has room; a limit pause clearing with unsettled rows left becomes `usage_missing`. `residual` is today's sum, so it normally lifts only at the first read of a new Shanghai day. `openrouter_credits` clears on a clean read only `budget.creditsRetryMs` (default 1 hour) after the pause was set, since a Key read says nothing about credits. `crash_unsettled` and `usage_missing` clear only at zero unsettled rows. `usage_unavailable` never clears on its own. `clo budget clear-pause` clears `openrouter_credits` and `usage_unavailable` only. It ends the primary streak, then pauses again as `residual` if `residual_over` is 2 or more, or `usage_missing` if rows are unsettled, and says so. `accept-unsettled` and late usage run the same residual check. A figure read before a pause was set says nothing about it. When the usage figure falls or the baseline's `keyId` differs (a new Key), unsettled rows settle at their hold with `source:'key_changed'`.
 
 `credits_probe` bounds what follows a credits pause. It is set when one lifts or is relabelled to the Key limit. While live, a primary failure streak pauses as `openrouter_credits`, not `provider_fail`, so a round of failures happens at most once per wait. It ends on any paid success, or 24 hours after it was set (`CREDITS_PROBE_TTL_MS`, a choice, not a spec value). A pause cannot age it, so a lift restarts it. A credits pause relabelled to the Key limit lifts when the Key has room, with no wait.
@@ -1092,7 +1087,7 @@ A provider_fail streak that reached the limit ends when the pause clears under a
 
 1. `clo ack terminal` clears `terminal_close`. Nothing else did, so a fatal close would have latched for good. `clo status --ack` marks the listed alerts read, since `store.ackAlerts` had no caller. `status --json`, `doctor --json` and `doctor --config-only` are added. The live precondition `doctor` runs the config level, which does not spawn the host.
 2. The model lock lives in `versions.lock.json` under `models.lock`, with an append-only `models.changes` recording `qqPlatformNotified`. `clo model refresh` also picks up a model edited by hand in `config.json`.
-3. Test-only environment: `CLO_TEST_NODE_IMPORT` is required for `start` in test mode, and `CLO_TEST_GATEWAY_ENTRY` replaces `openclaw.mjs` for `gateway run` and `plugins inspect`. `start` in test mode also refuses non-loopback QQ or OpenRouter URLs, and the console's `fetch` refuses non-loopback hosts.
+3. Test-only environment: `CLO_TEST_NODE_IMPORT` is required for `start` in test mode. `start` in test mode also refuses non-loopback QQ or OpenRouter URLs, and the console's `fetch` refuses non-loopback hosts.
 
 **Rules added because the contract left a hole**
 
@@ -1104,25 +1099,25 @@ A provider_fail streak that reached the limit ends when the pause clears under a
 
 **Corrections to §7.6 Lifecycle**
 
-9. Gateway env adds `OPENCLAW_NO_RESPAWN=1` and `OPENCLAW_EXEC_SHELL_SNAPSHOT=0`, as `docs/gateway/embedding.md` advises for a host tracking a PID (read). Observed once through `lifecycle.mjs` with the skeleton plugin: 45 s to a mock connection, peak 1, `openclaw.json` not rewritten by the host, `stop` closed the socket and the process was gone.
+9. *Host (deleted): the Gateway's environment and its first start through `src/cli/lifecycle.mjs`; the entry is at tag `openclaw-last`.* The bot's environment is built from an allowlist (`ownEnv`).
 10. `start.ps1` and `clo.ps1 start` launch the console through `Start-Process -WindowStyle Hidden`, with `--output-file` carrying its text back. Observed: when `powershell.exe` runs with captured stdout, a plain `& node` path leaks that pipe through node into the detached Gateway, and the caller's read does not finish until the Gateway exits. Direct `node clo.mjs start` from a non-PowerShell parent does not have this problem. `Start-Process -Wait` is not used, because it also waits for descendants (read).
 
 **Requests to CHANNEL**
 
-11. The manifest must accept `plugins.entries.clo.config.effectivePath` (§7.4). Until it does, `plugins inspect` exits 1 with `must not have additional properties: "effectivePath"`, so doctor's `hook_registered`, `clo start`, and the two real-host tests in `unit/doctor` and `unit/lifecycle` fail. Doctor requires the typed hooks `before_agent_run`, `before_prompt_build` and `before_tool_call` (§8.4).
+11. *Host (deleted): a request about the plugin manifest; the entry is at tag `openclaw-last`.*
 12. §7.3 says `clo status` shows the READY username, but no control key carries it. `status` reads `control.ready_username` and shows it if set. CHANNEL would need to write it from the SDK `ready` event. It is the bot's own name, not a member's. Without it, `status` shows the masked AppID only.
 
 ### From CHANNEL
 
-**Assumptions, as run on the real Gateway with mocks**
+**Assumptions (A6 is the one not about the host)**
 
-1. A1: `inbound.run` resolved after `deliver` every time. Five reply shapes (text around tool calls, several tool rounds, reply directives, long text, many paragraphs) gave **one** final payload holding only the last assistant text, so two finals could not be provoked. The join across payloads is proven in `unit/qq-policy-exit`. `e2e/qq-multi-payload` asserts the one-final fact, so an upgrade that changes it fails there.
-2. A2 holds: a buffering `deliver` returning `visibleReplySent:true` gave one model call and no retry.
-3. A3 holds: the replacement reached the model, `before_agent_run` saw it, and the host's section headers were gone.
-4. A4 holds: history reached the prompt and no byte of it was in the host's state files, while addressed text was.
-5. A5 holds: `model.usage` arrives with the session key before the drain ends, and a `NO_REPLY` required turn is counted.
+1. *Host (deleted): A1, as run on the real Gateway with mocks; the entry is at tag `openclaw-last`.*
+2. *Host (deleted): A2, as run on the real Gateway with mocks; the entry is at tag `openclaw-last`.*
+3. *Host (deleted): A3, as run on the real Gateway with mocks; the entry is at tag `openclaw-last`.*
+4. *Host (deleted): A4, as run on the real Gateway with mocks; the entry is at tag `openclaw-last`.*
+5. *Host (deleted): A5, as run on the real Gateway with mocks; the entry is at tag `openclaw-last`.*
 6. A6 at the time was only the SDK type on real QQ. The mock returns `ext_info.ref_idx`. Since then real sends returned `ref_idx` 20 times of 20, and one real quote matched (Q7). `exit_post` carries `refState`, and an inbound `ref_msg_idx` logs `reply_ref`, with `refKey`, `refLen` and `refPrefix`. `refPrefix` is written only when at least 8 characters of the value stay out of the line.
-7. A7 holds: `/new` and `/reset` made no model call and spent nothing.
+7. *Host (deleted): A7, as run on the real Gateway with mocks; the entry is at tag `openclaw-last`.*
 
 **Contract changes**
 
@@ -1131,22 +1126,22 @@ A provider_fail streak that reached the limit ends when the pause clears under a
 10. §6.2: aborted is checked before the command branch, because the gate uses `aborted` to clear a host-refused turn and no ack may follow it. A pause during the run ends `paused:paused`, not `failed`.
 11. Reason tokens: `completed:sent`, `silent:no_reply`, `silent:host_error`, `policy_dropped:<ruleId>`. The path in `policy_drop:<day>:<ruleId>:<path>` is the tier, because `crisis` must not be recorded.
 12. §6.3 40054005: `sent` when a `sent` row under this event has the same `text_sha`, at any seq. `UNIQUE(event_key, msg_seq)` means no earlier row can share the seq, so the literal reading could never be true.
-13. §8.1 goes further: the host's `messageId`, `replyToId` and `raw.id` are the HMAC `eventKey`, not the raw message ID. `capabilities.chatTypes` is `['group']`.
-14. §8.2: `crisis` frames as `class=addressed`, because the frame line is kept in the host transcript and crisis is not retained. `persona/AGENTS.md` only distinguishes `interject`, so the rule is unchanged.
-15. §0 and §11.11 deferred the REST liveness probe. The build task asked for it, so it is built: every 60 s, `GET /gateway`. A failure followed by a recovery, while the SDK still reports connected, rebuilds the connection in process, capped by counter `conn_restart:<utcDay>` at 100 a day, well under the 1000 a day the plan records. `session_start_limit` itself is not read, and no real half-open socket has been seen.
+13. *Host (deleted): the host's message ids (§8.1); the entry is at tag `openclaw-last`.*
+14. §8.2: `crisis` frames as `class=addressed`, because crisis is not retained. `persona/AGENTS.md` only distinguishes `interject`, so the rule is unchanged. The own runtime's turn runner frames it the same way (`core/turn.js` `frameLine`).
+15. §0 and §11 (then item 11) deferred the REST liveness probe. The build task asked for it, so it is built: every 60 s, `GET /gateway`. A failure followed by a recovery, while the SDK still reports connected, rebuilds the connection in process, capped by counter `conn_restart:<utcDay>` at 100 a day, well under the 1000 a day the plan records. `session_start_limit` itself is not read, and no real half-open socket has been seen.
 16. `terminal_close` set: `startAccount` refuses to connect until `clo ack terminal`, matching README.
-17. New modules `lib/channels/qq/text.js` and `tests/unit/qq-connection.test.mjs`, `tests/e2e/qq-controls.test.mjs`, `tests/e2e/qq-send-errors.test.mjs`.
+17. New modules `lib/channels/qq/text.js` and `tests/unit/qq-connection.test.mjs`; the send-error and controls tests are now `tests/e2e-own/qq-send-errors.test.mjs` and `tests/e2e-own/qq-controls.test.mjs`.
 
 **Changes in other owners' files**
 
-18. `render.js` renders `logging: { level:'error', consoleLevel:'error' }`. Observed: at the default level the host writes the provider's error message, and on a mid-stream error its metadata, to `gateway.log` and its own file log. At `error` neither file held it. The cost is that the host's own warnings, including the crash-loop line below, no longer appear in those logs. Goldens updated.
-19. `ledger.js` and `decision.js` default `fetch` to `globalThis.fetch`, so `services.js` never names it and the single-exit scan stays strict. The scan also allows `models.js`, which only takes an injected fetch for the console.
+18. *Host (deleted): the host's log level in the rendered host config; the entry is at tag `openclaw-last`.*
+19. `ledger.js` defaults `fetch` to `globalThis.fetch`, and `decision.js` only hands an injected one on to the send loop. The single-exit scan allows naming `fetch` only in the files it lists (§10), `models.js` among them, which only takes an injected fetch for the console.
 20. `tests/unit/qq-redaction` moved its top-level `await` above the first test: a root `after` hook raced the seam test as soon as it stopped being skipped. Its fake bot gained `appId`.
 
-**Host behaviour found while building**
+**Host behaviour found while building (deleted)**
 
-21. Observed: three unclean boots in five minutes make the host refuse channel auto-start (`channel autostart suppressed by crash-loop breaker`, documented in `docs/gateway/restart-recovery.md`). `clo stop` uses `taskkill /F`, which counts as unclean, so three stop-and-start cycles in five minutes leave the bot offline with a healthy process until the window drains or `openclaw gateway call channels.start`. In that safe mode, once, a message after a manual `channels.start` got zero model calls and the failure line. The cause was not diagnosed. `e2e/qq-crash-matrix` uses one stack per row to stay out of it.
-22. Observed: a 403 is classed by the host as `reason=auth`, and identical paragraphs in one reply are collapsed to one.
+21. *Host (deleted): the host's crash-loop breaker; the entry is at tag `openclaw-last`.*
+22. *Host (deleted): how the host classed a 403 and collapsed paragraphs; the entry is at tag `openclaw-last`.*
 
 ### From the own runtime
 
@@ -1155,7 +1150,7 @@ Offline, with one exception: unit tests with fakes, and the real bot process wit
 1. **Config.** `runtime` may be left out or set to `'own'`; `'openclaw'` is refused with a Chinese message (it was the default until 2026-12-13). `effective.json` carries `runtime: 'own'`. `clo apply` writes only `effective.json` and `system-prompt.md`.
 2. **One consumer.** The start lock and the PID record guard it. `clo start` and `clo apply` refuse while an old Gateway (a PID record without `runtime`) is alive, and `clo stop` can stop it. The bot refuses unless `effective.runtime` is `'own'`, `qq` is enabled, `CLO_QQ_APP_ID` equals `qq.appId` and a secret is set.
 3. **Process.** `clo start` spawns the private Node with an env allowlist (`ownEnv`) plus `CLO_EFFECTIVE_PATH`; no `OPENCLAW_*` variable and no token. The bot listens on no port. Host-independent startup (fatal-close latch, recovery, status controls, reconnect cap, stop order) is shared in `channels/qq/startup.js`.
-4. **Turn.** `core/turn.js` builds one non-streaming request with no `tools` field and one ephemeral cache marker at the end of the system block, checks the policy markers on the exact system string sent, and hands the exit one final text at most. `core/openrouterChat.js` is the one client for this and for the decision call; it retries once, only on a definitely-not-sent connect failure with room before the deadline. The retry takes no hold of its own: it runs under the turn's one hold, and only while `retryAllowed` (`src/bot/services.mjs`) still reads live mode, `qq.enabled` and no global, group, terminal or paid pause. The user decided on a separate hold for the retry; this is a developer choice that departs from it and is not confirmed by the user (`DECISIONS.md`). Provider text never reaches a log, an Error or the ledger. `provider.require_parameters:true`, no attribution headers, no `user` field.
+4. **Turn.** `core/turn.js` builds one non-streaming request with no `tools` field and one ephemeral cache marker at the end of the system block, checks the policy markers on the exact system string sent, and hands the exit one final text at most. `core/openrouterChat.js` is the one client for this and for the decision call; it retries once, only on a definitely-not-sent connect failure with room before the deadline. The retry takes a hold of its own: it goes only while `retryAllowed` (`src/bot/services.mjs`) still reads live mode, `qq.enabled` and no global, group, terminal or paid pause, and only once the gate's `reserveRetryHold` has reserved a second worst-case hold for that call (category `reply_retry`) in one transaction, through the same pause, tier and budget checks as the first. Refused, there is no retry, and the turn ends as a turn refused its first hold ends (`skipped:budget` or `skipped:paid_paused`, the failure line on a required turn). At settlement the first hold is released (the first request provably never left, the proof a turn that did not start is released on) and the retry's hold settles from the retry's usage; while the retry is in flight both count. The user decided on a separate hold for the retry (2026-11-06); the code follows that since 2026-12-14 (`DECISIONS.md`). Offline tests only. Provider text never reaches a log, an Error or the ledger. `provider.require_parameters:true`, no attribution headers, no `user` field.
 5. **Hold.** A required turn holds one worst-case call, with the whole input priced at the higher of the input and cache-write rates (`replyHoldMicros(kind, primary, 'own')`). An empty or `NO_REPLY` required answer gets one failure line and no second call.
 6. **Gate.** `createGate` (it took `runtime: 'own'` while both runtimes existed): `/new`, `/reset`, `/stop` are handled in the gate; only listed owner commands are commands, other slash text is ordinary text. Each running turn gets an AbortSignal; `/stop`, `gate.stop()` and the deadline abort it, except a crisis reply already handed over. A run ignoring the abort is dropped after 5 s, its hold stays unsettled, late text never reaches the exit. A message in the same second as `/stop` is skipped with no model call, no failure line and no hold, except one with danger words. The gate counts the main-model failure streak itself (pause after 3 in a row, immediate pause on 402); the runner and services do not count it.
 7. **Context.** Her replies that went out, or may have, join the group's ring under 可洛, sharing the 40-item, 24-hour and token caps; `/new` and `/reset` clear them; they drop after 120 minutes with no turn in the group (`OWN_IDLE_MS`). Memory only.
