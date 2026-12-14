@@ -182,7 +182,8 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
 
   validateModelBlock(cfg.claudeModel, 'claudeModel', err);
   if (isObj(cfg.claudeModel) && !isPosInt(cfg.claudeModel.contextTokens)) err('claudeModel.contextTokens', 'must be a positive integer');
-  // Holds are priced from the locked cache-write rate, which is the short one.
+  // Holds are priced from the locked cache-write rate, which is the short one. Both adapters always send the short
+  // (5-minute, no ttl) cache marker; nothing reads this key to choose it, so 'short' only states what is sent.
   if (cfg.claudeModel?.cacheRetention !== undefined && cfg.claudeModel.cacheRetention !== 'short') err('claudeModel.cacheRetention', 'must be short');
   validateModelBlock(cfg.decisionModel, 'decisionModel', err);
   if (cfg.decisionModel?.id === 'opus-latest') err('decisionModel.id', 'the selector is for the primary model only');

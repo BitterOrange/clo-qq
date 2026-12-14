@@ -138,6 +138,24 @@ test('doctor in the server layout: node_engines instead of private_node; CLAUDE.
   assert.equal(check('release_manifest').severity, 'warn', 'a manifest problem never stops a start');
 });
 
+test('the release smoke test only requires doctor checks that the server layout runs', async () => {
+  // tests/smoke/server-release-smoke.sh runs in the release workflow, not here; a check id it needs that doctor no
+  // longer has would only fail on a tag. So its list is read and held against the checks doctor runs.
+  const script = readFileSync(join(ROOT, 'tests', 'smoke', 'server-release-smoke.sh'), 'utf8');
+  const m = script.match(/const need = (\[[^\]]*\]);/);
+  assert.ok(m, 'the smoke script has a need list');
+  const need = JSON.parse(m[1]);
+  assert.ok(need.length >= 5 && need.includes('config_valid'), `control: the list was read: ${need}`);
+  const r = makeRoot('smokeneed', { ...enabledConfig(), runtime: 'own' });
+  roots.push(r);
+  assert.equal((await clo(r.root, ['model', 'refresh'], { fetch: fakeProvider().fetch, env: SERVER })).code, 0);
+  const report = runDoctor(ctxOf(r.root, SERVER), { level: CONFIG_LEVEL });
+  const ids = report.checks.map((c) => c.id);
+  assert.ok(ids.includes('node_engines'), 'control: this is the server layout');
+  for (const id of need) assert.ok(ids.includes(id), `doctor in the server layout runs ${id}, which the smoke test needs`);
+  assert.ok(!ids.includes('server_runtime'), 'the removed check is not run');
+});
+
 test('the env-proxy refusal names bin/clo in the server layout (a release has no scripts/) and scripts/clo.sh in dev', async () => {
   const r = makeRoot('proxyhint', { ...enabledConfig(), runtime: 'own' });
   roots.push(r);

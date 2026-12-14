@@ -5,7 +5,7 @@ OpenClaw 已经删除（用户 2026-12-12 定的，见 [DECISIONS.md](../DECISIO
 ## 现状
 
 - **配置：** `config.example.json` 不写 `runtime`，没写就是这个运行时；写 `"runtime": "own"` 照旧接受（服务器配置和 `clo move` 的包里写着它）；写 `"openclaw"` 被拒绝，按中文提示改掉再 `clo apply`。旧配置里的 `gatewayPort`、`privacy.replaceSystemPrompt` 接受但不起作用，doctor 提醒一句；`gatewayPort` 只剩 `clo start` 端口检查这一个用处。
-- **真实 QQ 上只在一个测试群里做过 Q3、Q4、Q6、Q7**（2026-11-17，用户的 Ubuntu 机器，每种情况只看了一两条消息，见 `DECISIONS.md`），后来又在那里试过搜索（2026-12-03）和直连 Anthropic 加 `perplexity-search`（2026-12-09）。它的 Q5 阶段没有做，真实群验收（Q8 到 Q10）没有做。**在 Windows 上它从来没有连过真实 QQ。** 真实模型和真实 OpenRouter 另有两次付费探测（2026-11-07、2026-11-17，两个回合，不接 QQ，见下面“付费探测”）。除了这些，下面所有的“已观察”都是离线的：mock QQ、mock OpenRouter、临时目录、假密钥。
+- **真实 QQ 上只在一个测试群里做过 Q3、Q4、Q6、Q7**（2026-11-17，用户的 Ubuntu 机器，每种情况只看了一两条消息，见 `DECISIONS.md`；Q3 只看了连接和 READY，名单为空时的丢弃没有在这个运行时上看过，只在 OpenClaw 上看过），后来又在那里试过搜索（2026-12-03）和直连 Anthropic 加 `perplexity-search`（2026-12-09）。它的 Q5 阶段没有做，真实群验收（Q8 到 Q10）没有做。**在 Windows 上它从来没有连过真实 QQ。** 真实模型和真实 OpenRouter 另有两次付费探测（2026-11-07、2026-11-17，两个回合，不接 QQ，见下面“付费探测”）。除了这些，下面所有的“已观察”都是离线的：mock QQ、mock OpenRouter、临时目录、假密钥。
 - **以前的真实记录不算这里的验证。** DEPLOYMENT 阶段表里 Windows 上的 Q3 到 Q7、Q5 的第一次付费探测、显示名开关、内存数字，都是在 OpenClaw Gateway 上得到的，对这个运行时不算数。
 - **模型接口：** 可以走 OpenRouter（默认），也可以换成直连 Anthropic，见下面“模型接口”。直连 Anthropic 先在离线测试（mock Anthropic）里跑过，**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过**；付费探测跑通过一次（2026-12-03，一次样本）。
 

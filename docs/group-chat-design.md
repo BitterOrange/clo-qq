@@ -51,7 +51,8 @@ policy/self-test-ok.zh.txt  tests/fixtures/policy-hit.zh.txt
 tests/fixtures/claude-md-7x.sha256  tests/fixtures/render/
 tests/unit/store.test.mjs  ledger.test.mjs  ledger-reconcile.test.mjs  quota-atomic.test.mjs
 tests/unit/content-policy.test.mjs  policy-render.test.mjs  config.test.mjs  render.test.mjs
-tests/unit/render-validate.test.mjs  models.test.mjs  qq-identity.test.mjs  qq-redaction.test.mjs
+models.test.mjs  qq-identity.test.mjs  qq-redaction.test.mjs
+(deleted with the host, tag `openclaw-last`: tests/unit/render-validate.test.mjs)
 ```
 
 ### GATE
@@ -80,11 +81,12 @@ tests/harness/mock-qq.mjs  mock-openrouter.mjs  net-guard.mjs  (now also own.mjs
 tests/fixtures/qq-events.mjs  tests/fixtures/single-exit-offenders/
 tests/unit/normalize.test.mjs  qq-send-results.test.mjs  qq-passive.test.mjs  qq-policy-exit.test.mjs
 tests/unit/qq-single-exit.test.mjs  qq-exit-runtime.test.mjs
-tests/e2e/qq-load.test.mjs  qq-lifecycle.test.mjs  qq-group-reply.test.mjs  qq-prompt-observation.test.mjs
-tests/e2e/tool-list.test.mjs  qq-commands.test.mjs  qq-identity.test.mjs  qq-outbound-closed.test.mjs
-tests/e2e/qq-multi-payload.test.mjs  policy-sentinel.test.mjs  provider-refusal.test.mjs
-tests/e2e/qq-interject.test.mjs  qq-crash-matrix.test.mjs  qq-settlement.test.mjs
-tests/e2e/qq-prompt-privacy.test.mjs  qq-context.test.mjs
+tests/e2e-own/qq-load.test.mjs  qq-lifecycle.test.mjs  qq-group-reply.test.mjs  qq-prompt-observation.test.mjs
+tests/e2e-own/tool-list.test.mjs  qq-commands.test.mjs  qq-identity.test.mjs  qq-outbound-closed.test.mjs
+tests/e2e-own/qq-multi-payload.test.mjs  policy-sentinel.test.mjs  provider-refusal.test.mjs
+tests/e2e-own/qq-interject.test.mjs  qq-crash-matrix.test.mjs  qq-settlement.test.mjs
+tests/e2e-own/qq-prompt-privacy.test.mjs  qq-context.test.mjs
+(these replaced the host suite `tests/e2e/`, deleted with the host; tests/e2e-own/ has more files than listed here)
 ```
 
 ### OPS
@@ -97,7 +99,7 @@ tests/unit/script-bans.test.mjs  cli-mode.test.mjs  cli-group.test.mjs  cli-mode
 tests/unit/doctor.test.mjs  lifecycle.test.mjs
 ```
 
-Do not touch: `CLAUDE.md`, the plan, the research notes, `src/tools/qq-listener.mjs`, `src/tools/qq-send-probe.mjs`, `captures/`, `.env`, `.runtime/q0-salt`, `.runtime/q0b-dm-target`, `scripts/q0-*.ps1`. `scripts/setup.ps1` stays as is. `src/tools/qq-shape.mjs` stays unused by the build. No new npm packages. `tests/unit/qq-single-exit` may import `acorn` from `.runtime/pkg/node_modules` (already installed with OpenClaw; not a project dependency).
+Do not touch: `CLAUDE.md`, the plan, the research notes, `src/tools/qq-listener.mjs`, `src/tools/qq-send-probe.mjs`, `captures/`, `.env`, `.runtime/q0-salt`, `.runtime/q0b-dm-target`, `scripts/q0-*.ps1`. `scripts/setup.ps1` stays as is. `src/tools/qq-shape.mjs` stays unused by the build. No new npm packages. `tests/unit/qq-single-exit` may import `acorn` from `tests/tooling/node_modules` (a test-only package with its own lockfile, installed by `scripts/setup.sh --tests`; not a runtime dependency). *(History: it came from `.runtime/pkg/node_modules`, installed with OpenClaw.)*
 
 ## 2. Data shapes
 
@@ -940,7 +942,7 @@ Replacements for the weak tests:
 | TQ24 | `unit/qq-send-results` | In scope |
 | TQ25 | `e2e/qq-multi-payload` | In scope. Forbidden phrase across two payloads: zero POST; clean two payloads: one flush, parts in order |
 | TQ26 | `seam/policy-pregate` | In scope |
-| TQ27 | `e2e/policy-sentinel`, `unit/doctor` | In scope: missing, truncated, order swapped, no prompt all block with zero model calls; intact passes (control); missing `allowConversationAccess` fails doctor and observes no hook |
+| TQ27 | `e2e/policy-sentinel`, `unit/doctor` | In scope: missing, truncated, order swapped, no prompt all block with zero model calls; intact passes (control); doctor fails `system_prompt` on a prompt without its policy section or markers. *(History: the host row, missing `allowConversationAccess` fails doctor, went with the host.)* |
 | TQ28 | `unit/decision-policy` | In scope, plus: no member-to-category row (schema assertion) |
 | TQ29 | none | **Deferred (search)** |
 | TQ30 | none | **Deferred (memory, reminders)** |
@@ -967,7 +969,7 @@ Replacements for the weak tests:
 | Script bans | `unit/script-bans` |
 | Start, stop, status with mocks and project PID only | `unit/lifecycle` |
 | Live preconditions | `unit/cli-mode`, `unit/config` |
-| Render golden, real validator | `unit/render`, `unit/render-validate` |
+| Render golden (the system prompt and workspace files) | `unit/render` *(the real validator of `openclaw.json`, `unit/render-validate`, went with the host)* |
 
 ### 10.4 Harness additions (CHANNEL owns; others use read-only)
 

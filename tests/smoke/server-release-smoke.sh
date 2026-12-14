@@ -83,7 +83,7 @@ inside() {
     process.stdin.on("data", (d) => { text += d; }).on("end", () => {
       const r = JSON.parse(text);
       const failed = r.checks.filter((c) => !c.ok && c.severity === "error").map((c) => c.id);
-      const need = ["config_valid", "server_runtime", "node_engines", "lock_versions", "release_manifest"];
+      const need = ["config_valid", "effective_runtime", "node_engines", "lock_versions", "release_manifest"];
       const missing = need.filter((id) => !r.checks.some((c) => c.id === id && c.ok));
       if (r.ok !== true || r.layout !== "server" || r.runtime !== "own" || failed.length || missing.length) {
         console.error(`doctor: ok=${r.ok} layout=${r.layout} runtime=${r.runtime} failed=${failed.join(",")} missing=${missing.join(",")}`);
