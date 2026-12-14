@@ -906,7 +906,11 @@ test('start lock across real processes: one wins, the rest are refused, and a ki
   for (const l of losers) {
     const { code, out } = await l.exit;
     assert.equal(code, 3);
-    assert.match(out(), /另一个 clo start 正在运行/);
+    // On Windows the holder is looked up through PowerShell (30 s limit). On a loaded runner, with three contenders
+    // looking it up at once, that lookup can fail, and then the lock is kept and the start refused with the
+    // lookup_failed text instead (seen once on GitHub Actions, 2026-12-14). Both are the same refusal. Each text has
+    // its own stubbed test above; off Windows the lookup reads /proc and the running text is required.
+    assert.match(out(), IS_WINDOWS ? /另一个 clo start 正在运行|查不到持有启动锁的进程 \d+ 的状态/ : /另一个 clo start 正在运行/);
   }
   assert.equal(winners().length, 1);
 
