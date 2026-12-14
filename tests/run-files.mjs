@@ -2,8 +2,13 @@
 // prints one line per file and a total. Used by CI and usable by hand. Run it with the private Node:
 //   .runtime/node/bin/node tests/run-files.mjs [options] <folder or file>...
 // Options:
-//   --shard K/N        only every N-th file of the sorted list, starting at the K-th (1-based)
-//   --exclude FILE     leave this file out (repeatable)
+//   --shard K/N        only the K-th of N shards (1-based). The files are split by recorded duration so the shards take
+//                      about as long: tests/shard-times.json, under the key for this platform and --provider
+//                      (windows, linux-openrouter, linux-anthropic); see tests/tools/shards.mjs for the method and
+//                      tests/tools/shard-times.mjs for how to rebuild the table from CI logs
+//   --exclude FILE     leave this file out (repeatable). With --shard the split is made over the full list first and the
+//                      excluded files are dropped afterwards, so excluding a file never moves another between shards
+//   --list             print the selected files with their recorded seconds and exit without running anything
 //   --provider NAME    sets CLO_TEST_PROVIDER for the files (openrouter or anthropic)
 //   --timeout SECONDS  per file, default 900
 //   --out DIR          where the per-file TAP goes, default .runtime/test-results
@@ -14,6 +19,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assignShards, envKey, readTable, timesFor } from './tools/shards.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const IS_WINDOWS = process.platform === 'win32';
@@ -24,7 +30,7 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const opts = { shard: null, exclude: new Set(), provider: null, timeout: 900, out: join(ROOT, '.runtime', 'test-results'), paths: [] };
+  const opts = { shard: null, list: false, exclude: new Set(), provider: null, timeout: 900, out: join(ROOT, '.runtime', 'test-results'), paths: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const value = () => {
@@ -37,6 +43,7 @@ function parseArgs(argv) {
       if (!m || Number(m[1]) < 1 || Number(m[1]) > Number(m[2])) fail('--shard takes K/N with 1 <= K <= N');
       opts.shard = { k: Number(m[1]), n: Number(m[2]) };
     } else if (a === '--exclude') opts.exclude.add(rel(value()));
+    else if (a === '--list') opts.list = true;
     else if (a === '--provider') {
       opts.provider = value();
       if (!['openrouter', 'anthropic'].includes(opts.provider)) fail('--provider takes openrouter or anthropic');
@@ -106,13 +113,27 @@ function totals(tapFile) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-let files = testFiles(opts.paths).filter((f) => !opts.exclude.has(f));
-if (opts.shard) files = files.filter((_, i) => i % opts.shard.n === opts.shard.k - 1);
+const TIMES_FILE = 'tests/shard-times.json';
+const timesKey = envKey(process.platform, opts.provider);
+let files = testFiles(opts.paths);
+const { times, fallback } = timesFor(files, readTable(join(ROOT, TIMES_FILE)), timesKey);
+if (opts.shard) files = assignShards(files, times, opts.shard.n)[opts.shard.k - 1].files;
+files = files.filter((f) => !opts.exclude.has(f));
 if (files.length === 0) fail('No test files selected.');
+const expected = Math.round(files.reduce((sum, f) => sum + times.get(f), 0));
+const shardNote = opts.shard
+  ? `, shard ${opts.shard.k}/${opts.shard.n} by recorded duration (${TIMES_FILE}, key ${timesKey}, unknown files ${fallback} s), expected about ${expected} s`
+  : '';
+
+if (opts.list) {
+  console.log(`${files.length} file(s)${shardNote}`);
+  for (const f of files) console.log(`${String(times.get(f)).padStart(6)} s  ${f}`);
+  process.exit(0);
+}
 mkdirSync(opts.out, { recursive: true });
 
 const env = childEnv(opts.provider);
-console.log(`Node ${process.version}, ${files.length} file(s)${opts.shard ? `, shard ${opts.shard.k}/${opts.shard.n}` : ''}${opts.provider ? `, CLO_TEST_PROVIDER=${opts.provider}` : ''}, temp ${tmpdir()}`);
+console.log(`Node ${process.version}, ${files.length} file(s)${shardNote}${opts.provider ? `, CLO_TEST_PROVIDER=${opts.provider}` : ''}, temp ${tmpdir()}`);
 const results = [];
 for (const file of files) {
   const tap = join(opts.out, `${file.replace(/[\\/]/g, '__')}.tap`);

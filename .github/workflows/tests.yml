@@ -33,11 +33,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # unit, seam and e2e-own on the default mock (OpenRouter), in two shards (about 9 minutes each here).
+          # Shards are split by recorded duration (tests/shard-times.json, from the logs of two CI runs; run-files
+          # prints the expected seconds of each shard). Estimates from those two runs, test time only, before setup:
+          # unit, seam and e2e-own on the default mock (OpenRouter), two shards of about 7 minutes each.
           - { label: mock OpenRouter (1/2), provider: openrouter, shard: 1, of: 2, paths: tests/e2e-own tests/seam tests/unit }
           - { label: mock OpenRouter (2/2), provider: openrouter, shard: 2, of: 2, paths: tests/e2e-own tests/seam tests/unit }
-          # e2e-own again with CLO_TEST_PROVIDER=anthropic: the provider-aware files switch to mock Anthropic.
-          - { label: 'mock Anthropic, e2e only', provider: anthropic, shard: 1, of: 1, paths: tests/e2e-own }
+          # e2e-own again with CLO_TEST_PROVIDER=anthropic: the provider-aware files switch to mock Anthropic. Two
+          # shards of about 6 minutes each (about 12 minutes as one).
+          - { label: 'mock Anthropic, e2e only (1/2)', provider: anthropic, shard: 1, of: 2, paths: tests/e2e-own }
+          - { label: 'mock Anthropic, e2e only (2/2)', provider: anthropic, shard: 2, of: 2, paths: tests/e2e-own }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,5 +84,6 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        # Windows has never been timed under this runner; 30 minutes per file.
+        # 30 minutes per file. The three shards are split by recorded duration too, about 6 minutes of tests each
+        # (an estimate from two runs, as above).
         run: .\.runtime\node\node.exe tests/run-files.mjs --timeout 1800 --shard ${{ matrix.shard }}/3 ${{ matrix.paths }}
