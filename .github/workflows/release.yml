@@ -64,7 +64,7 @@ concurrency:
 
 jobs:
   build:
-    name: build and smoke
+    name: Release · build and smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
@@ -129,7 +129,7 @@ jobs:
         run: bash tests/smoke/server-release-smoke.sh "$RUNNER_TEMP/assets"
 
   publish:
-    name: publish the GitHub release
+    name: Release · publish
     needs: build
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
