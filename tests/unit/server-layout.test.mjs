@@ -157,6 +157,17 @@ test('doctor in the server layout: node_engines instead of private_node; CLAUDE.
   assert.equal(check('release_manifest').severity, 'warn', 'a manifest problem never stops a start');
 });
 
+test('doctor in the dev layout: private_node, CLAUDE.md and .gitignore are checked; node_engines and release_manifest are not', async () => {
+  // The dev half of the test above, which runs on Windows too (the server half needs a console that only runs on Linux).
+  const r = makeRoot('doctordev', { ...enabledConfig(), runtime: 'own' });
+  roots.push(r);
+  assert.equal((await clo(r.root, ['model', 'refresh'], { fetch: fakeProvider().fetch })).code, 0);
+  const dev = runDoctor(ctxOf(r.root), { level: CONFIG_LEVEL }).checks.map((c) => c.id);
+  assert.ok(dev.includes('config_valid'), 'control: doctor ran its checks');
+  for (const id of ['claude_md_baseline', 'gitignore', 'private_node']) assert.ok(dev.includes(id), `dev runs ${id}`);
+  for (const id of ['node_engines', 'release_manifest']) assert.ok(!dev.includes(id), `dev does not run ${id}`);
+});
+
 test('the release smoke test only requires doctor checks that the server layout runs', { skip: LINUX_ONLY }, async () => {
   // tests/smoke/server-release-smoke.sh runs in the release workflow, not here; a check id it needs that doctor no
   // longer has would only fail on a tag. So its list is read and held against the checks doctor runs.

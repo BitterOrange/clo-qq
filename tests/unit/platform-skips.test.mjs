@@ -252,10 +252,11 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // reader is Linux only), 1 for clo move into a built release (move-release-e2e), and 1 for the release workflow's
   // scripts run through bash (release-workflow), and 27 for clo upgrade: 25 in cli-upgrade (stub systemctl and a stub
   // installer run through bash), 1 between two built releases (upgrade-release-e2e) and 1 for the installer's two
-  // flags (server-install). And 15 for commands run in the server layout, which the console refuses anywhere but Linux
+  // flags (server-install). And 14 for commands run in the server layout, which the console refuses anywhere but Linux
   // (exit 78): 2 in cli-mode (the heartbeat hint and ack terminal there), 7 in cli-move (clo move import), 4 in
-  // server-layout, 1 in service-install (the unit path, built with the platform's separators) and 1 in cli-upgrade
-  // (apply in a release root). The dev-layout half of each of those still runs on Windows as a test of its own.
+  // server-layout and 1 in cli-upgrade (apply in a release root); the dev-layout half of each of those still runs on
+  // Windows as a test of its own. And 1 in service-install for the systemd unit path, which is built with the
+  // platform's path separators and compared with a POSIX path (the server version is Linux only).
   assert.equal(count('LINUX_ONLY'), 108);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
