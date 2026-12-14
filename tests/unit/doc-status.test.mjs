@@ -31,13 +31,14 @@ test('the status text matches the recorded runs up to Q6, and still says what ha
     assert.match(text, /Q3、Q4/);
     assert.match(text, /dry-run/);
     assert.match(text.slice(0, 800), /只在一个测试群里运行，还没有进真实的群/, 'the top of the file says how far it has gone, and no further');
-    assert.match(text.slice(0, 800), /打开了点名和插话/);
+    assert.match(text.slice(0, 800), /Q3、Q4、Q6、Q7/, 'the top says which stages ran on the runtime this version has');
   }
-  assert.match(DEPLOYMENT, /真实 QQ 上的 `start` \| 已运行：dry-run（Q3、Q4），以及 live（Q6，只有测试群）/);
+  assert.match(DEPLOYMENT, /真实 QQ 上的 `start` \| OpenClaw 上：dry-run（Q3、Q4）和 live（Q6，只有测试群），Windows。现在的运行时：dry-run 和 live，只在 Ubuntu 的测试群；\*\*Windows 上没有\*\* \|/);
   assert.match(DEPLOYMENT, /Q6 测试群 @ \| 退出标准达到/);
   assert.match(DEPLOYMENT, /分群暂停、拒答、内容过滤命中、有回合在跑时重启都没有验证/, 'what Q6 did not show stays stated until it is shown');
-  assert.match(README, /`\/new` 也不会删除旧内容/);
-  assert.match(DEPLOYMENT, /Q5 付费探测 \| 已运行一次/);
+  // The session store went with OpenClaw; what is left of it is listed, not called deleted.
+  assert.match(README, /\*\*这一版没有 OpenClaw，也不再写会话库。\*\*/);
+  assert.match(DEPLOYMENT, /\| Q5 付费探测（真实模型加 mock QQ） \| 已运行一次，实际 \$0\.0559 \| \*\*未做\*\*/, 'Q5 ran on OpenClaw only');
   assert.match(DEPLOYMENT, /人设效果\*\*仍未观察\*\*/, 'one probe says nothing about reply quality');
 });
 
@@ -83,9 +84,10 @@ test('the spend text says what bounds it, and does not lean on the old assumptio
   assert.match(README, /真正的硬上限是 Key 的每日限额/);
   assert.match(DEPLOYMENT, /高于 `-MaxUsd` 时工具拒绝启动/);
   assert.match(README, /这个预留不是回合费用的上限/, 'the production hold rests on the same two calls');
-  assert.match(DEPLOYMENT, /正式运行的回合没有请求上限/);
-  assert.match(DEPLOYMENT, /真实路线只验证到连接被拒绝这一步/);
-  assert.match(DEPLOYMENT, /真实路线只离线验证到“连接被拒绝”这一步/);
+  // The host's retries are gone: one request a turn, one retry only for a connect error that surely did not go out.
+  assert.match(DEPLOYMENT, /现在的运行时每回合一次请求，确认没发出去的连接错误在期限内重试一次/);
+  assert.match(DEPLOYMENT, /一个回合里的第二次请求在发出前就被拒绝/);
+  assert.match(DEPLOYMENT, /那套计划、守卫和它们的测试都随 OpenClaw 删除了，在标签 `openclaw-last` 上/);
 });
 
 test('the region text does not call a guess confirmed', () => {
@@ -108,7 +110,8 @@ test('it does not claim a complete list of production changes, which nothing her
 
 test('the probe text separates the state it isolates from the programs it runs', () => {
   assertGone(DEPLOYMENT, ['不读真实的 `.runtime` 和 `config.json`'], 'DEPLOYMENT');
-  assert.match(DEPLOYMENT, /不读真实的 `\.runtime` 状态和 `config\.json`，只用项目 `\.runtime` 里的私有 Node 和宿主程序/);
+  assert.match(DEPLOYMENT, /\*\*接触不到 QQ：\*\* 不启动可洛进程，也没有 mock QQ/);
+  assert.match(read('src/tools/q5-probe.mjs'), /config\.json is neither read nor changed/, 'positive control: the probe says so itself');
 });
 
 test('the display name text states what real QQ showed, and only for the one account tested', () => {
@@ -120,8 +123,8 @@ test('the display name text states what real QQ showed, and only for the one acc
   assert.match(README, /用一个账号测过：它跟着 \*\*QQ 昵称\*\*变.*\*\*没有观察过\*\*/);
   assert.match(DEPLOYMENT, /跟着 QQ 昵称变.*延迟没有测准/);
   assert.match(DEPLOYMENT, /\*\*没有验证：\*\* 其他账号上是否一样、字段会不会缺失/);
-  assert.match(README, /回复里写到的显示名一定跟着回复存进去/, 'the session store is not called clean');
-  assert.match(DEPLOYMENT, /要 Gateway 重启一次才生效/);
+  assert.match(README, /可洛回复里写到的显示名跟着回复存进去（当时在 mock 上看到）/, 'the old session store is not called clean');
+  assert.match(DEPLOYMENT, /改了代码都要重启一次可洛进程才生效/);
 });
 
 test('the display name text says what the filter does not do, and how a name still gets stored', () => {
@@ -133,8 +136,8 @@ test('the display name text says what the filter does not do, and how a name sti
   assert.match(DEPLOYMENT, /在真实的群打开之前，要先用真实模型查一次/);
   assert.match(README, /相邻的文字仍可能碰到内容规则/);
   assert.match(DEPLOYMENT, /相邻的文字仍可能碰到内容规则/);
-  assert.match(README, /`flagged_input`.*里面的显示名也会存进去/);
-  assert.match(DEPLOYMENT, /`flagged_input`.*里面的名字也存进去/);
+  assert.match(README, /`flagged_input`）里的也会存进去/);
+  assert.match(DEPLOYMENT, /`flagged_input`）里的名字都存了进去/);
   assertGone(README, ['思考文字里写到的也会'], 'README');
   assertGone(DEPLOYMENT, ['关掉后立刻停'], 'DEPLOYMENT');
   assert.match(DEPLOYMENT, /进行中的回合和它的重试不受影响/);
@@ -150,13 +153,19 @@ test('the group notice does not claim what has not been observed, and is honest 
   assert.match(notice, /目前测到的是 QQ 昵称，不是群名片（只用一个账号测过）/);
   assert.match(notice, /不一定是本人起的/);
   assert.match(notice, /显示名（这个群现在：<开\/关>）/, 'names are per group, so the notice says which state this group is in');
-  assert.match(notice, /只在模拟环境里验证过/);
-  assert.match(notice, /模型服务方报错时返回的内容里也可能带上/);
+  // R5: the session-store line follows the code and says it was not confirmed; the old store is the deployer's.
+  assert.match(notice, /按程序代码，这个版本不再把它回答过的消息、它的回答和模型的思考过程写进本机的会话记录；这一点没有用抓包或真实运行确认过/);
+  assert.match(notice, /以前的版本留下的会话记录可能还在运行它的电脑上[^\n]*程序不会删它，由部署者决定/);
 });
 
-test('the temp-root text says what happens when it cannot be deleted', () => {
-  assert.match(DEPLOYMENT, /临时目录里有文字/);
-  assert.match(DEPLOYMENT, /进程被强杀时删不掉/);
+test('the temp-root text of the deleted host probe is not presented as the current probe', () => {
+  // The temp root held the host's session store; the current probe starts no host and keeps no text on disk.
+  const current = DEPLOYMENT.slice(DEPLOYMENT.indexOf('**现在的计划：'), DEPLOYMENT.indexOf('**Anthropic 版本'));
+  assert.ok(current.length > 500, 'positive control: the current plan was found');
+  const hostOnly = ['临时目录里有文字', '下次运行这个工具（包括只看计划）时清理'];
+  assert.throws(() => assertGone(`${current}\n- **临时目录里有文字。**`, hostOnly, 'planted'), /still says/);
+  assertGone(current, hostOnly, 'DEPLOYMENT current probe');
+  assert.match(DEPLOYMENT, /\*\*以前的 OpenClaw 版本（已删除）。\*\*/);
 });
 
 // The repo is public. These hold what was decided for the public text.
@@ -269,7 +278,8 @@ test('the Q0 guide tells a reader from step 5 what differs, before anything that
   const guide = read('docs/q0a-guide.zh.md');
   const section = guide.slice(guide.indexOf('## 从 README 第 5 步过来'), guide.indexOf('## 一、准备'));
   assert.ok(section.length > 0 && guide.indexOf('复制 `.env.example` 为') > guide.indexOf('## 一、准备'), 'the note comes first');
-  assert.match(section, /先停 Gateway.*stop\.ps1/);
+  assert.match(section, /先停可洛进程.*stop\.ps1/);
+  assert.doesNotMatch(section, /先停 Gateway/, "the running process is the bot now, not a Gateway");
   assert.match(section, /不要再复制 `\.env\.example`/);
   assert.match(section, /没有测过/, 'what two connections do on real QQ is not claimed');
   assert.match(section, /start\.ps1/);
@@ -322,23 +332,26 @@ test('what was not checked in Q7 and after is still stated', () => {
   assert.match(named, /转发、夜间点名没有验证/);
   assert.match(interject, /都是同一个账号发的/);
   assert.match(interject, /其他成员的消息、真实群聊里判定准不准没有验证/);
-  assert.match(DEPLOYMENT, /预留和预算还没有按 Q5、Q6 的真实数字调整/);
-  assert.match(DEPLOYMENT, /连续失败的暂停拦不住同一回合内已经开始的重试/);
+  assert.match(DEPLOYMENT, /预留和预算还没有按真实数字调整/);
+  assert.match(DEPLOYMENT, /确认没发出去的连接错误在期限内重试一次（不另外预留/);
   assert.match(DEPLOYMENT, /一个成员的所有行共用最新的标签/);
   assert.match(README, /一个成员的所有行共用最新的名字/);
 });
 
-test('the /stop same-second case says it was seen only on a fake host, and what it left behind', () => {
+test('the /stop same-second case says what the current runtime does and how far it was checked', () => {
   for (const text of [README, DEPLOYMENT]) {
-    assert.match(text, /假宿主跑过一次 @，还留下一个 `model_failed` 告警和一行未结算/);
+    assert.match(text, /跳过[：，]不调模型，不发失败句，不预留/);
+    assert.match(text, /只离线测过/);
   }
-  assert.match(DEPLOYMENT, /等待发送空位的部分只有单元测试，没有在真实 Gateway 上跑过/);
+  assert.match(DEPLOYMENT, /OpenClaw 上同一秒的消息到宿主、结束为失败句，那是删除之前的情况/);
+  assert.match(DEPLOYMENT, /等待发送空位的部分只有单元测试/);
 });
 
-test('the path limit is stated with how it was measured', () => {
-  assert.match(README, /项目路径要短/);
-  assert.match(README, /`hook_registered：插件 clo 没有加载`/);
-  assert.match(README, /没有在真实部署上量过/);
+test('the path limit is stated as the deleted host\'s, and no longer as a requirement', () => {
+  assert.match(README, /以前对项目路径长度的要求是 OpenClaw/);
+  const gone = ['**项目路径要短。**', '`hook_registered：插件 clo 没有加载`', '**Linux 上项目路径也要短'];
+  assert.throws(() => assertGone(`${README}\n**项目路径要短。**`, gone, 'planted'), /still says/);
+  assertGone(README, gone, 'README');
 });
 
 test('DECISIONS says what CLAUDE.md is', () => {
@@ -414,32 +427,34 @@ test('fixed gaps have left the open lists, and what still awaits a decision stay
 const OWN_DOC = read('docs/own-runtime.md');
 const DESIGN_DOC = read('docs/group-chat-design.md');
 
-test('the own runtime is described as the default, tried in one test group only, and without its Q5 stage', () => {
+test('the project\'s own runtime is the only one, tried in one test group only, never on Windows, and without its Q5 stage', () => {
   const template = JSON.parse(read('config.example.json'));
   assert.equal(typeof template.mode, 'string', 'positive control: the template was read');
   assert.equal('runtime' in template, false, 'the template names no runtime, which means own');
   for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['own-runtime', OWN_DOC]]) {
-    assert.match(text, /runtime: "own"/, `${name} names the switch`);
-    assert.match(text, /默认值现在是 `own`|现在是 `own`|现在是默认（2026-12-13 起）|从 2026-12-13 起是默认/, `${name} says what the default is`);
-    assertGone(text, ['。默认仍是 `openclaw`', '| 默认 | 仍是 `openclaw`', '配置的默认值仍是', '还不是默认'], name);
+    assert.match(text, /OpenClaw 已经删除/, `${name} says OpenClaw is gone`);
+    assert.match(text, /`openclaw-last`/, `${name} names the tag that keeps it`);
+    assertGone(text, ['。默认仍是 `openclaw`', '| 默认 | 仍是 `openclaw`', '配置的默认值仍是', '还不是默认', '**切到 own：**', '**回退到 openclaw：**'], name);
   }
+  // R8: the runtime this version has never connected to real QQ on Windows, and every doc says so.
+  assert.match(README, /\*\*在 Windows 上它从来没有连过真实 QQ/);
+  assert.match(OWN_DOC, /\*\*在 Windows 上它从来没有连过真实 QQ。\*\*/);
+  assert.match(DEPLOYMENT, /\| 在 Windows 上连真实 QQ \| 做过（上面各行） \| \*\*从来没有做过\*\*/);
+  assert.match(DESIGN_DOC, /it has never connected to real QQ on Windows/);
+  // What OpenClaw showed is labelled as OpenClaw's.
+  assert.match(DEPLOYMENT, /\*\*不是现在这个运行时的验证\*\*/);
+  assert.match(OWN_DOC, /都是在 OpenClaw Gateway 上得到的，对这个运行时不算数/);
   // 2026-11-17: Q3, Q4, Q6 and Q7 ran on own in one test group; its Q5 stage and the real-group stages did not.
-  assert.match(README, /own 运行时在测试群里走过了 Q3、Q4、Q6、Q7，Q5 探测工具又跑了一次（不接 QQ，不算 own 的 Q5 阶段/);
-  assert.match(DEPLOYMENT, /\| 自己的运行时（own）上的 Q3 到 Q7 \| 2026-11-17 在用户的 Ubuntu 机器上、测试群里做了 Q3、Q4（dry-run）、Q6（live，只回应真实 @）、Q7（点名、插话）[^|]*own 的 Q5 阶段\*\*未做\*\*/);
-  assert.match(DEPLOYMENT, /\| own 的付费探测（Q5 探测工具，不接 QQ） \| 跑过一次（2026-11-07），真实 OpenRouter/);
+  assert.match(README, /只在用户的 Ubuntu 机器上的一个测试群里走过 Q3、Q4、Q6、Q7（2026-11-17[^）]*）[^\n]*它的 Q5 阶段没有做/);
+  assert.match(DEPLOYMENT, /\| Q5 付费探测（真实模型加 mock QQ） \| [^|]* \| \*\*未做\*\*。只有两次不接 QQ、没有 gate、出口和账本的探测/);
+  assert.match(OWN_DOC, /它的 Q5 阶段没有做，真实群验收（Q8 到 Q10）没有做/);
   // The probe has no QQ, gate, exit or ledger, so it is not stage Q5 on own: no doc may carve Q5 out of the undone
   // Q3 to Q7 or list own Q5 as a finished stage. Positive control: the scan catches the carve-out when planted.
   const ownQ5Done = ['Q3 到 Q7（Q5 除外）', '（own）上的 Q5 | 已运行', 'own 的 Q5 已做', 'own 上的 Q5 已'];
   assert.throws(() => assertGone(`${DEPLOYMENT}\n| 自己的运行时（own）上的 Q3 到 Q7（Q5 除外） | **未做** |`, ownQ5Done, 'DEPLOYMENT with a planted carve-out'), /still says/);
   for (const [name, text] of [['DEPLOYMENT', DEPLOYMENT], ['own-runtime', OWN_DOC], ['README', README], ['DECISIONS', DECISIONS_TEXT()], ['design', DESIGN_DOC]]) assertGone(text, ownQ5Done, name);
-  assert.match(DEPLOYMENT, /下一行的探测不算 own 的 Q5，Q5 要真实模型加 mock QQ/);
   assert.match(OWN_DOC, /这次探测也不算其中的 Q5：Q5 要真实模型加 mock QQ/);
   assert.match(DECISIONS_TEXT(), /这次探测不算 own 的 Q5 阶段（Q5 要真实模型加 mock QQ），Q3 到 Q7 在 own 上都没有做/);
-  assert.match(DEPLOYMENT, /\| 真实 QQ \| 只在一个测试群里做过 Q3、Q4、Q6、Q7（2026-11-17[^|]*真实群没有跑过 \|/);
-  assert.match(DEPLOYMENT, /\| 真实模型、真实 OpenRouter \| 测试群里 Q6、Q7 的回合（2026-11-17[^|]*加两次付费探测/);
-  assert.match(OWN_DOC, /新运行时在真实 QQ 上只在一个测试群里做过 Q3、Q4、Q6、Q7/);
-  assert.match(OWN_DOC, /own 的 Q5 阶段没有做，真实群验收（Q8 到 Q10）没有做/);
-  assert.match(OWN_DOC, /改默认不是新的实测/);
   assert.match(DESIGN_DOC, /which was the default \(`runtime: 'openclaw'`\) until 2026-12-13/);
   assert.match(DESIGN_DOC, /The default is now the second runtime, `runtime: 'own'`/);
   assert.match(DESIGN_DOC, /on real QQ in one test group only \(Q3, Q4, Q6 and Q7 on 2026-11-17[^)]*\); no real-group acceptance has been done on it/);
@@ -448,24 +463,23 @@ test('the own runtime is described as the default, tried in one test group only,
   assert.throws(() => assertGone(`${README}\nown 运行时在测试群里走过了 Q3 到 Q7`, ownAllDone, 'README with a planted claim'), /still says/);
   for (const [name, text] of [['DEPLOYMENT', DEPLOYMENT], ['own-runtime', OWN_DOC], ['README', README], ['DECISIONS', DECISIONS_TEXT()]]) assertGone(text, ownAllDone, name);
   for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['own-runtime', OWN_DOC], ['design', DESIGN_DOC]]) {
-    assertGone(text, ['默认是 `own`', '已切换到 own', 'own 运行时已上线', 'own 已验收', 'default is `own`'], name);
+    assertGone(text, ['已切换到 own', 'own 运行时已上线', 'own 已验收', '在 Windows 上连过真实 QQ（现在的运行时）'], name);
   }
 });
 
-test('the switch and the rollback are written out, with the steps the console needs', () => {
-  const sw = OWN_DOC.slice(OWN_DOC.indexOf('**切到 own：**'), OWN_DOC.indexOf('**回退到 openclaw：**'));
-  const back = OWN_DOC.slice(OWN_DOC.indexOf('**回退到 openclaw：**'), OWN_DOC.indexOf('几点要知道'));
-  assert.ok(sw.length > 0 && back.length > 0, 'positive control: both blocks were found');
-  for (const block of [sw, back]) {
-    const order = ['stop.ps1', 'clo.ps1 apply', 'doctor.ps1', 'start.ps1'].map((step) => block.indexOf(step));
-    assert.ok(order.every((i) => i >= 0), 'every step is there');
-    assert.deepEqual([...order].sort((a, b) => a - b), order, 'stop, then apply, then doctor, then start');
-  }
-  assert.match(sw, /"runtime": "own"/);
-  assert.match(back, /"runtime": "openclaw"/);
-  assert.match(OWN_DOC, /切到 own 不会删掉任何旧数据/);
-  // The refusal the text promises is the console's.
-  assert.match(read('src/cli/lifecycle.mjs'), /不能在它运行时把运行时换成/);
+test('there is no runtime switch any more: a config naming openclaw is refused, and an old Gateway is still caught', async () => {
+  const { RUNTIME_REMOVED_MESSAGE } = await import('../../src/clo-plugin/lib/core/config.js');
+  // The console's refusal tells the user what to change, and the docs say the same.
+  assert.match(RUNTIME_REMOVED_MESSAGE, /改成 "own"（或者删掉这一行），再运行 clo apply/);
+  assert.match(OWN_DOC, /写 `"openclaw"` 被拒绝，按中文提示改掉再 `clo apply`/);
+  assert.match(DEPLOYMENT, /写 `"own"` 照旧接受，写 `"openclaw"`/);
+  // An old Gateway from before the removal still blocks a start, and clo stop can stop it.
+  assert.match(OWN_DOC, /没有 `runtime` 字段的 PID 记录是带 OpenClaw 的版本写的，按 Gateway 处理：它还在跑时 `clo start` 和 `clo apply` 拒绝，`clo stop` 能停它/);
+  assert.match(read('src/cli/lifecycle.mjs'), /不能在它运行时把运行时换成/, 'positive control: the console still has the refusal the text promises');
+  // The old switch and rollback blocks are gone; a planted copy would be caught.
+  const oldBlocks = ['**切到 own：**', '**回退到 openclaw：**', '切到 own 不会删掉任何旧数据'];
+  assert.throws(() => assertGone(`${OWN_DOC}\n**回退到 openclaw：**`, oldBlocks, 'planted'), /still says/);
+  assertGone(OWN_DOC, oldBlocks, 'own-runtime');
 });
 
 test('what the own runtime changes is stated with how far it was checked', () => {
@@ -474,42 +488,50 @@ test('what the own runtime changes is stated with how far it was checked', () =>
   assert.match(OWN_DOC, /重启后丢失，`\/new`、`\/reset` 清空，这个群 120 分钟没有回合也清空/);
   assert.equal(read('src/clo-plugin/lib/core/context.js').match(/OWN_IDLE_MS = (\d+) \* 60000/)[1], '120', 'the idle figure is the code\'s');
   assert.match(OWN_DOC, /\*\*只在离线测试里量过\*\*：Windows，私有 Node，mock QQ，mock 模型/);
-  assert.match(DEPLOYMENT, /\*\*自己的运行时（own）：\*\* 同样的离线条件、一次样本/);
-  assert.match(OWN_DOC, /这些都只是离线结果，真实运行里还没有确认/);
+  assert.match(DEPLOYMENT, /\*\*只在离线测试里量过\*\*：Windows，私有 Node，mock QQ，mock 模型，一次样本/);
+  assert.match(OWN_DOC, /\*\*这些都只是离线结果，没有用真实运行或抓包确认过。\*\*/);
   assert.match(OWN_DOC, /没有一项在真实 QQ 或真实模型上看过/);
+  // The weaker spot the removal left is stated where the change is listed.
+  assert.match(OWN_DOC, /\| 第二层工具禁用 \| [^|]* \| 没有这一层，只剩请求里不带工具。这是删除后变弱的地方 \|/);
 });
 
-test('the clawhub.ai, session-store and deletion gaps stay open during the dual-runtime period', () => {
-  // Still stated for the path that runs.
-  assert.match(README, /Gateway 每次启动都会尝试连接 `clawhub\.ai`/);
-  assert.match(README, /这一版\*\*没有\*\*删除接口，`\/new` 也不会删除旧内容/);
-  assert.match(README, /\*\*没有实现按成员删除数据的功能/);
-  assert.match(README, /所以上面的会话库和 `clawhub\.ai` 两条照样成立，告知草稿也不改/);
-  assert.match(OWN_DOC, /所以 README 和告知草稿里的这几条缺口都\*\*没有关闭\*\*/);
-  assert.match(DEPLOYMENT, /\*\*缺口都没有关闭\*\*/);
+test('the clawhub.ai, session-store and deletion lines follow the code (R5) and say they were not confirmed', () => {
   const notice = read('persona/group-notice.zh.md');
-  assert.match(notice, /clawhub\.ai/, 'the notice draft still names it, until a real run shows otherwise');
-  for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['own-runtime', OWN_DOC]]) {
-    assertGone(text, ['不再访问 `clawhub.ai`（已确认）', '会话库的缺口已关闭', '已经可以按成员删除', '缺口已关闭'], name);
-  }
+  assert.match(README, /按代码，可洛进程不连 `clawhub\.ai`，她的回复只在内存上下文里，不落盘。这一点只在离线测试里看过，没有用真实运行或抓包确认过/);
+  assert.match(README, /\*\*没有实现按成员删除数据的功能/);
+  assert.match(OWN_DOC, /`clawhub\.ai`：这一版没有 OpenClaw，按代码不再连那里，没有用抓包确认过/);
+  assert.match(DEPLOYMENT, /按代码不写会话库，也不访问 `clawhub\.ai`，离线测试里也没看到；\*\*没有用真实运行或抓包确认过\*\*/);
+  assert.match(notice, /按程序代码，它不再连接 clawhub\.ai（OpenClaw 的插件目录）；这一点没有用抓包确认过/);
+  // R4: the old store may still be on disk, and the program does not delete it.
+  assert.match(README, /`openclaw_leftovers`/);
+  assert.match(OWN_DOC, /程序不删（规则“不直接删除未知上游数据库文件”），doctor 列出来（`openclaw_leftovers`）/);
+  // No doc calls this confirmed, or still says the current version connects at each start. Positive control: planted.
+  const claims = ['不再访问 `clawhub.ai`（已确认）', '已确认不再连', '会话库的缺口已关闭', '已经可以按成员删除', '缺口已关闭', '`clawhub.ai`（OpenClaw 的插件目录），没有找到开关', '每次启动时会尝试连接 clawhub.ai'];
+  assert.throws(() => assertGone(`${notice}\n运行它的程序每次启动时会尝试连接 clawhub.ai`, claims, 'planted'), /still says/);
+  for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['own-runtime', OWN_DOC], ['notice', notice]]) assertGone(text, claims, name);
 });
 
 test('the host e2e suite is gone and said to be, and every own e2e file is in the mapping and exists', () => {
   assert.equal(existsSync(join(ROOT, 'tests', 'e2e')), false, 'the host suite was deleted');
   assert.equal(existsSync(join(ROOT, 'tests', 'harness', 'gateway.mjs')), false);
-  assert.match(OWN_DOC, /这个目录和 `tests\/harness\/gateway\.mjs` 已经删除（2026-12-13），删除前的代码在标签 `openclaw-last` 上/);
-  assert.match(OWN_DOC, /下表左列是已经删除的文件，留作对照/);
+  assert.match(OWN_DOC, /以前启动真实 OpenClaw Gateway 的 `tests\/e2e\/` 和 `tests\/harness\/gateway\.mjs` 已经删除（2026-12-13），删除前的代码在标签 `openclaw-last` 上/);
+  assert.match(OWN_DOC, /下表右列只留作对照/);
   const own = readdirSync(join(ROOT, 'tests', 'e2e-own')).filter((f) => f.endsWith('.test.mjs'));
   assert.ok(own.length >= 20, 'positive control: the own suite was found');
-  const table = OWN_DOC.slice(OWN_DOC.indexOf('| `tests/e2e/` | `tests/e2e-own/` |'), OWN_DOC.indexOf('只在宿主上有意义'));
-  const rows = table.split('\n').filter((l) => /^\| (`[^`]+`|没有) \| (`[^`]+`|没有) \|/.test(l) && !l.startsWith('| `tests/')).map((l) => l.split('|').map((c) => c.trim().replace(/`/g, '')));
-  const left = rows.map((r) => r[1]).filter((c) => c !== '没有');
-  const right = rows.map((r) => r[2]).filter((c) => c !== '没有');
-  assert.equal(left.length, 29, 'the left column keeps the 29 deleted host files');
-  assert.equal(new Set(left).size, left.length, 'each once');
-  for (const f of right) assert.ok(own.includes(f), `the mapping names tests/e2e-own/${f}, which does not exist`);
-  assert.deepEqual([...right].sort(), [...own].sort(), 'every own file is in the mapping');
-  for (const r of rows) if (r[2] === '没有') assert.ok(r[3].length > 0, `${r[1]} says why it has no counterpart`);
+  const table = OWN_DOC.slice(OWN_DOC.indexOf('| `tests/e2e-own/` | 查什么 | 删除前 `tests/e2e/` 里对应的文件 |'), OWN_DOC.indexOf('只在宿主上有意义'));
+  assert.ok(table.length > 1000, 'positive control: the table was found');
+  const rows = table.split('\n').filter((l) => /^\| `[^`]+` \| .* \| (`[^`]+`|没有) \|$/.test(l) && !l.startsWith('| `tests/')).map((l) => l.split('|').map((c) => c.trim().replace(/`/g, '')));
+  const mine = rows.map((r) => r[1]);
+  const deleted = rows.map((r) => r[r.length - 2]).filter((c) => c !== '没有');
+  for (const f of mine) assert.ok(own.includes(f), `the mapping names tests/e2e-own/${f}, which does not exist`);
+  assert.deepEqual([...mine].sort(), [...own].sort(), 'every own file is in the mapping, once');
+  // 29 deleted host files: 27 have a counterpart in the table, 2 are named below it with the reason.
+  const without = OWN_DOC.slice(OWN_DOC.indexOf('删除前的 `tests/e2e/` 里有、这里没有对应文件的两个：'));
+  const named = ['host-log-dir.test.mjs', 'q5-probe.test.mjs'];
+  for (const f of named) assert.match(without, new RegExp(`\`${f.replace(/\./g, '\\.')}\`（[^）]+）`), `${f} is named with why it has no counterpart`);
+  assert.equal(new Set(deleted).size, deleted.length, 'each deleted file once');
+  assert.equal(deleted.length + named.length, 29, 'the 29 deleted host files are all accounted for');
+  for (const f of named) assert.ok(!deleted.includes(f), `${f} is not also in the table`);
 });
 
 test('the own probe figures are the ones its plan prints, and its one real run is recorded as one run, not as QQ acceptance', () => {
@@ -542,9 +564,11 @@ test('the own probe figures are the ones its plan prints, and its one real run i
   assert.match(ps1, /\[ValidateSet\('own'\)\]\s*\[string\]\$Runtime = 'own'/, 'the ps1 still takes -Runtime own, the only value, so the documented command works');
   assert.match(ps1, /'--runtime', \$Runtime/);
   for (const [name, text] of [['own-runtime', OWN_DOC], ['DEPLOYMENT', DEPLOYMENT], ['README', README]]) {
-    assert.ok(text.includes('-Runtime own'), `${name} names the switch`);
     assert.ok(text.includes('CLO_TEST_API_KEY'), `${name} names the probe Key`);
   }
+  // -Runtime own is still accepted, as the only value; the docs that name it say it changes nothing.
+  assert.ok(OWN_DOC.includes('`-Runtime own`（`--runtime own`）还接受，和不写一样'), 'own-runtime says what -Runtime own does now');
+  assert.ok(DEPLOYMENT.includes('`-Runtime own` 还接受，和不写一样'), 'DEPLOYMENT says what -Runtime own does now');
   // The gaps that A closed are gone, and the old plan is not presented as the current one.
   for (const [name, text] of [['own-runtime', OWN_DOC], ['DEPLOYMENT', DEPLOYMENT]]) {
     assertGone(text, ['还没有传 `--runtime` 的参数', '还不能选运行时', '不能选运行时', '照这个计划跑不了', '照现在的计划跑不了', '最多 7 次模型调用'], name);
@@ -563,7 +587,7 @@ test('the own probe figures are the ones its plan prints, and its one real run i
   }
   // The one paid run on real OpenRouter: recorded once, as one sample, with no QQ, and the same figures everywhere.
   assert.match(OWN_DOC, /\*\*在真实 OpenRouter 上跑过一次（2026-11-07），一次样本，不接 QQ。\*\*/);
-  assert.match(DEPLOYMENT, /\*\*own 版本（`-Runtime own`）：在真实 OpenRouter 上跑过一次（2026-11-07），一次样本，不接 QQ。\*\*/);
+  assert.match(DEPLOYMENT, /\*\*现在的计划：在真实 OpenRouter 上跑过两次（2026-11-07；2026-11-17，Ubuntu），各一次样本，不接 QQ。\*\*/);
   assert.match(README, /它在真实 OpenRouter 上跑过一次（2026-11-07，不接 QQ），两个回合合计 \$0\.0338，只是一次样本/);
   assert.match(DECISIONS_TEXT(), /\| own 的 Q5 真实探测（2026-11-07，上海时间；一次样本） \|/);
   for (const [name, text] of [['own-runtime', OWN_DOC], ['DEPLOYMENT', DEPLOYMENT], ['DECISIONS', DECISIONS_TEXT()]]) {
@@ -721,14 +745,18 @@ test('cost-options says plainly that nothing in it is implemented, and keeps Fas
 });
 
 test('the design contract marks its host sections as openclaw only, and records the own deltas as offline', () => {
-  assert.match(DESIGN_DOC, /## 8\. Host wiring\n\nApplies to `runtime: 'openclaw'` only/);
+  // The host chapters are cut to a paragraph that points at the tag.
+  assert.match(DESIGN_DOC, /## 8\. Host wiring \(deleted\) and the files both runtimes used\n\nSections 8\.1 to 8\.4 described how the OpenClaw host saw a turn[^\n]*at tag `openclaw-last`/);
+  assert.match(DESIGN_DOC, /### 7\.4 Rendered `openclaw\.json` \(deleted\)\n\n[^\n]*The host's second layer of tool denial is gone/);
+  assertGone(DESIGN_DOC, ['### 8.4 Hooks', 'tools: { allow:[\'clo_feature_status\']', '### 8.3 System prompt privacy'], 'design');
   const own = DESIGN_DOC.slice(DESIGN_DOC.indexOf('### From the own runtime'));
   assert.ok(own.length > 100, 'positive control: the section exists');
   assert.match(own, /^Offline, with one exception/m);
-  assert.match(own, /Nothing here has run on real QQ\./);
+  assert.match(own, /When this list was started nothing here had run on real QQ\./);
+  assert.match(own, /never on Windows, never in a real group/);
   assert.match(own, /ran once against real OpenRouter in the paid probe \(Q5, two turns, one sample\)/);
   assert.match(own, /the probe has no gate, exit or ledger/);
-  assert.match(own, /The rest has not met a real model/);
+  assert.match(own, /Since then the bot has also run on real QQ in one test group \(Q3, Q4, Q6 and Q7 on 2026-11-17/);
   // The connect retry has no hold of its own, as in the code.
   assert.match(own, /The retry takes no hold of its own/);
   assert.match(own, /no `tools` field/);
@@ -813,13 +841,13 @@ test('no doc says the Anthropic path ran for real, and each says how to configur
     assert.doesNotMatch(text, /可洛本身还没有接过真实 Anthropic/, `${name} still says the bot never talked to Anthropic`);
   }
   assert.match('**可洛本身还没有接过真实 Anthropic**', /可洛本身还没有接过真实 Anthropic/, 'positive control: the old phrase would be caught');
-  assert.match(DEPLOYMENT, /\| own 上直连 Anthropic \| \*\*只在测试群里跑过一次（2026-12-09，一次样本，三条消息[^\n]*\*\*，真实群未做/);
+  assert.match(DEPLOYMENT, /\| 直连 Anthropic \| 没有 \| \*\*只在测试群里跑过一次（2026-12-09，一次样本，三条消息[^\n]*\*\*，真实群未做/);
   assert.match(DEPLOYMENT, /\*\*Anthropic 版本（`scripts\\q5-anthropic\.ps1`）：跑通过一次（2026-12-03，Linux，一次样本）。\*\*/);
   assert.match(DESIGN_DOC, /12\. \*\*Model providers\*\*.*the bot itself used real Anthropic once, in the test group on 2026-12-09 \(one sample/);
   assert.match(CONTRACT_DOC, /the bot itself ran on the real Anthropic API once, in the test group on 2026-12-09 \(one sample/);
   for (const [name, text] of [['design', DESIGN_DOC], ['contract', CONTRACT_DOC]]) assert.doesNotMatch(text, /has not been connected to (the )?real Anthropic/, name);
   // README: the steps, in order, with the commands the console has.
-  const block = README.slice(README.indexOf('### 模型接口（只在新运行时）'), README.indexOf('### 在线条件和重启'));
+  const block = README.slice(README.indexOf('### 模型接口'), README.indexOf('### 在线条件和重启'));
   const steps = ['mode dry-run', 'stop.ps1', 'provider add anthropic', 'CLO_ANTHROPIC_API_KEY', 'model lock --provider anthropic', 'provider use anthropic --confirm', 'ack hard-cap anthropic --kind workspace_monthly', 'notice-done', 'ack d3', 'start.ps1', 'mode live'].map((x) => block.indexOf(x));
   assert.ok(steps.every((i) => i >= 0), 'every step is there');
   assert.deepEqual([...steps].sort((a, b) => a - b), steps, 'in the order the console needs');
@@ -833,7 +861,7 @@ test('no doc says the Anthropic path ran for real, and each says how to configur
   assert.match(README, /\| \[docs\/provider-contract\.md\]\(docs\/provider-contract\.md\) \|/, 'the README docs table lists the contract');
   // The data path per provider.
   assert.match(README, /直连 Anthropic 时，这些消息直接发给 Anthropic，不经过 OpenRouter/);
-  assert.ok(README.split('\n').some((l) => l.startsWith('| Anthropic（新运行时直连时） |')), 'the retention table has the Anthropic row');
+  assert.ok(README.split('\n').some((l) => l.startsWith('| Anthropic（直连时） |')), 'the retention table has the Anthropic row');
 });
 
 test('the Anthropic probe figures in DEPLOYMENT are the ones its plan prints, with the US-only factor in the bound', () => {
@@ -989,8 +1017,9 @@ test('the low findings stay fixed: the probe bound wording, the reload timing, M
   const probe = read('src/tools/q5-probe.mjs');
   assert.ok(!probe.includes('always enough for the run to start'), 'the q5-probe comment');
   assert.match(probe, /Not always enough/);
-  // The plugin reload figure says how it was measured.
-  assert.match(README, /离线测试里、机器负载高时量过一次：4 个文件并发时，插件换代/);
+  // The plugin reload figure was the host's (tests/e2e, deleted with it); README no longer gives it as current.
+  assert.throws(() => assertGone(`${README}\n插件换代从单独跑的约 11 秒变成约 87 秒`, ['插件换代'], 'planted'), /still says/);
+  assertGone(README, ['插件换代'], 'README');
   // M4: the own runtime's shutdown alert for a danger turn, as the gate has it.
   const m4 = DESIGN_DOC.split('\n').find((l) => l.startsWith('11. **A danger turn cut off at shutdown.**'));
   assert.ok(m4, 'the design has the item');
@@ -1066,7 +1095,7 @@ test('CLAUDE.md section 6 and DECISIONS.md record the decided search path, own r
   const plan = sectionOf(CLAUDE, '### 默认搜索方案', '### 搜索行为');
   const behaviour = sectionOf(CLAUDE, '### 搜索行为', '## 7. ');
   assert.ok(plan.length > 0 && behaviour.length > 0, 'positive control: both sections were found');
-  for (const item of ['用户定的（2026-11-17）', '`docs/search-contract.md`', 'own 运行时', `\`${SEARCH_MODEL['openrouter-sonar']}\``, `\`${SEARCH_KEY_ENV}\``, '不经过 `web_search` 工具', '`@openclaw/perplexity-plugin`', '主模型的请求里仍然没有工具', '对话直连 Anthropic', '`--qq-platform-notified`', '`qq.groups[id].search`', '插话这一版不搜', '“来源：…”', '核实到哪一步', '用户定的（2026-12-02，搜索）', '2026-12-03 在一个测试群里试过一次', '真实群没有跑过']) {
+  for (const item of ['用户定的（2026-11-17）', '`docs/search-contract.md`', '以前的 OpenClaw 运行时没有搜索', `\`${SEARCH_MODEL['openrouter-sonar']}\``, `\`${SEARCH_KEY_ENV}\``, '搜索不是模型工具', '主模型的请求里仍然没有工具', '对话直连 Anthropic', '`--qq-platform-notified`', '`qq.groups[id].search`', '插话这一版不搜', '“来源：…”', '核实到哪一步', '用户定的（2026-12-02，搜索）', '2026-12-03 在一个测试群里试过一次', '真实群没有跑过']) {
     assert.ok(plan.includes(item), `the search plan has ${item}`);
   }
   for (const item of ['每次回答最多 2 次搜索调用，每天最多 10 次', '“这个我不查”', '由主模型说', '过出口内容策略', '挡不住语义上不必要的词']) assert.ok(behaviour.includes(item), `search behaviour has ${item}`);
@@ -1075,7 +1104,7 @@ test('CLAUDE.md section 6 and DECISIONS.md record the decided search path, own r
   assert.throws(() => assertGone(`${CLAUDE}\n启用时只走一种路径：\`web_search\` → \`@openclaw/perplexity-plugin\`。`, oldPath, 'planted'), /still says/);
   assertGone(CLAUDE, oldPath, 'CLAUDE.md');
   const keyRow = CLAUDE.split('\n').find((l) => l.startsWith(`| \`${SEARCH_KEY_ENV}\` |`));
-  assert.ok(keyRow.includes(`\`${SEARCH_CHILD_KEY}\``) && keyRow.includes('Gateway 永远拿不到它') && keyRow.includes('不能和对话 Key、探测 Key 等别的 Key 相同') && keyRow.includes('搜索接口是 `perplexity-search` 时不交'), 'the key table row');
+  assert.ok(keyRow.includes(`\`${SEARCH_CHILD_KEY}\``) && keyRow.includes('别的进程拿不到它') && keyRow.includes('不能和对话 Key、探测 Key 等别的 Key 相同') && keyRow.includes('搜索接口是 `perplexity-search` 时不交'), 'the key table row');
   assert.match(sectionOf(CLAUDE, '### 8.2 预算', '### 8.3 '), /\| 搜索 Key 日限额（OpenRouter，搜索打开时） \| 由用户定。示例值 \$0\.40\/UTC 日.*`budget\.searchKeyDailyLimitUsd`/);
 
   const DECISIONS = DECISIONS_TEXT();
@@ -1111,14 +1140,14 @@ test('the console and the notice draft are described as not run on real QQ, the 
   const CONTRACT = read('docs/search-contract.md');
   const notice = read('persona/group-notice.zh.md');
   // What the console and the probe are now.
-  const searchSection = sectionOf(README, '### 联网搜索（只在新运行时）', '### 在线条件和重启');
+  const searchSection = sectionOf(README, '### 联网搜索', '### 在线条件和重启');
   assert.ok(searchSection.length > 0, 'positive control: README has the search section');
   for (const item of ['**只在一个测试群里试过。**', '真实群也没有跑过', '一次样本', 'clo.ps1 search enable --confirm --qq-platform-notified', 'group set 测试群 --search on', 'search disable', '`search_key_limit`', '拦不住人名或私事', '第三次（2026-12-02）跑通，实际 $0.00715', '再跑要你先同意金额。']) {
     assert.ok(searchSection.includes(item), `README search section has ${item}`);
   }
-  assert.match(README, /\| OpenRouter、Perplexity（新运行时打开搜索时） \| 检索词和一句固定的说明 \|/, 'a data-retention row for the new recipients');
-  assert.match(README, /\| 搜索在本机留下的（新运行时打开搜索时） \|[^\n]*没有扫过真实运行留下的文件 \|/, 'and for what stays on this machine');
-  assert.match(DEPLOYMENT, /\| own 上的联网搜索 \| \*\*只在一个测试群里试过一次[^\n]*真实群未做[^\n]*一次样本/);
+  assert.match(README, /\| OpenRouter、Perplexity（打开搜索时） \| 检索词和一句固定的说明 \|/, 'a data-retention row for the new recipients');
+  assert.match(README, /\| 搜索在本机留下的（打开搜索时） \|[^\n]*没有扫过真实运行留下的文件 \|/, 'and for what stays on this machine');
+  assert.match(DEPLOYMENT, /\| 联网搜索 \| OpenClaw 上没有搜索 \| \*\*只在一个测试群里试过一次[^\n]*真实群未做[^\n]*一次样本/);
   // The notice: the search item per group, who receives the terms, and what the program cannot hold back.
   assert.match(notice, /- \*\*联网搜索（这个群现在：<开\/关>）：\*\*/);
   assert.match(notice, /经 OpenRouter 发给 Perplexity/);
@@ -1167,10 +1196,10 @@ test('perplexity-search is described as offline only, live allowed since 2026-12
   const s82 = sectionOf(CLAUDE, '### 8.2 预算', '### 8.3 ');
   for (const key of [keyName, probeKey]) assert.ok(CLAUDE.split('\n').some((l) => l.startsWith(`| \`${key}\` |`)), `section 4 lists ${key}`);
   const keyRow = CLAUDE.split('\n').find((l) => l.startsWith(`| \`${keyName}\` |`));
-  for (const item of ['可以 live（用户定的，2026-12-05）', '机器人在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过', '探测工具跑过一次（2026-12-03，一次样本）', '`clo ack search-cap`', 'Gateway 永远拿不到它', '`CLO_SEARCH_API_KEY` 不给']) assert.ok(keyRow.includes(item), `the key row has ${item}`);
+  for (const item of ['可以 live（用户定的，2026-12-05）', '机器人在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过', '探测工具跑过一次（2026-12-03，一次样本）', '`clo ack search-cap`', '别的进程拿不到它', '`CLO_SEARCH_API_KEY` 不给']) assert.ok(keyRow.includes(item), `the key row has ${item}`);
   const probeRow = CLAUDE.split('\n').find((l) => l.startsWith(`| \`${probeKey}\` |`));
   assert.ok(probeRow.includes('探测跑过一次（2026-12-03，一次样本'), 'the probe Key row says the probe ran once');
-  assert.match(s4, /`openrouter-sonar` 和 `perplexity-search` 都只在 own 运行时，同一时间只用一个；后者可以 live（用户定的，2026-12-05），机器人在测试群里用它跑过一次（2026-12-09，一次样本，三条消息），真实群没有跑过/);
+  assert.match(s4, /`openrouter-sonar` 和 `perplexity-search` 同一时间只用一个；后者可以 live（用户定的，2026-12-05），机器人在测试群里用它跑过一次（2026-12-09，一次样本，三条消息），真实群没有跑过/);
   for (const item of ['**第二个搜索接口 `perplexity-search`（可以 live，机器人在测试群里跑过一次，2026-12-09，一次样本；真实群没有跑过）：**', '“规则已记录”标记原来是 false', '用户 2026-12-05 定了可以 live', '`search_rules` 现在通过', '其他 live 检查都不变：`search_hard_cap`', '`clo search lock --provider perplexity-search --confirm-price`', '`POST https://api.perplexity.ai/search`', '只有 `query` 和 `max_results`', `\`${keyName}\``, '不经过 OpenRouter', '不调用模型', '$0.005', '从不向它发 `/key` 请求', '`search_rules`', '`clo search enable --provider <接口> --confirm`', '跑过一次（2026-12-03，一次样本，每次 `max_results` 3）', '机器人自己的请求（`max_results` 5）在测试群里发过一次（2026-12-09，一次样本）：HTTP 200，3 条结果', '核实不了', '来源行只在回答用到了资料时才加（用户定的，2026-12-03，只改 `perplexity-search`）', '`[[CLO_SRC]]`', '没写标记就不加，模型忘了写时宁可少一行来源', '标记在任何回复里都会删掉，不会发到 QQ。Sonar 不变。这一条只离线验证过，另外在测试群里见过一次真实模型写标记']) {
     assert.ok(s6.includes(item), `section 6 has ${item}`);
   }
@@ -1193,14 +1222,14 @@ test('perplexity-search is described as offline only, live allowed since 2026-12
   assert.ok(existsSync(join(ROOT, 'tests/fixtures/provider-golden/sonar-search-body.json')), 'the Sonar body golden');
 
   // README, DEPLOYMENT, own-runtime.
-  const searchSection = sectionOf(README, '### 联网搜索（只在新运行时）', '### 在线条件和重启');
+  const searchSection = sectionOf(README, '### 联网搜索', '### 在线条件和重启');
   for (const item of ['**第二个搜索接口 `perplexity-search`（可以 live，机器人在测试群里跑过一次，2026-12-09，一次样本；真实群没有跑过）：**', '**可以 live（你 2026-12-05 定的）：**', '机器人自己的请求（每次 5 条）HTTP 200，回来 3 条结果', '没有 `clo ack search-cap` 的声明、或声明绑的不是 `.env` 里现在这个 Key，就拒绝', '换到这个接口仍然算一次模型变更', `\`${keyName}\``, 'clo search lock --provider perplexity-search --confirm-price', 'clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload', '**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。**', '`search_key_limit` 换成 `search_hard_cap`', '**付费探测（跑过一次，2026-12-03，一次样本）：**', '你看到的控制台余额是 $19.99', '现在的版本每次要 5 条，和机器人一样，还没有跑过', '**结果不一定相关：**', '**来源行只在回答用到了资料时才加（你 2026-12-03 定的，只改这个接口）：**', '宁可少加', `\`${probeKey}\``, '上限 $0.015', '会多算']) {
     assert.ok(searchSection.includes(item), `README search section has ${item}`);
   }
   for (const key of [keyName, probeKey]) assert.ok(README.split('\n').some((l) => l.startsWith(`| \`${key}\` |`)), `README .env table lists ${key}`);
-  assert.match(README, /\| Perplexity（新运行时，搜索接口是 `perplexity-search` 时；只在测试群里跑过一次） \| 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter \|[^\n]*没有核实它保留多久 \|/, 'a data-retention row of its own');
-  assert.match(README, /\| OpenRouter、Perplexity（新运行时打开搜索时） \| 检索词和一句固定的说明 \|/, 'positive control: the Sonar row stays');
-  assert.match(DEPLOYMENT, /\| own 上的第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API） \| \*\*只在测试群里跑过一次（2026-12-09，一次样本[^\n]*\*\*，真实群未做[^\n]*付费探测[^\n]*跑过一次（2026-12-03，一次样本[^\n]*用户 2026-12-05 定了可以 live[^\n]*`search_rules` 通过，`search_hard_cap` 等检查不变/);
+  assert.match(README, /\| Perplexity（搜索接口是 `perplexity-search` 时；只在测试群里跑过一次） \| 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter \|[^\n]*没有核实它保留多久 \|/, 'a data-retention row of its own');
+  assert.match(README, /\| OpenRouter、Perplexity（打开搜索时） \| 检索词和一句固定的说明 \|/, 'positive control: the Sonar row stays');
+  assert.match(DEPLOYMENT, /\| 第二个搜索接口 `perplexity-search` \| 没有 \| \*\*只在测试群里跑过一次（2026-12-09，一次样本[^\n]*\*\*，真实群未做[^\n]*付费探测[^\n]*跑过一次（2026-12-03，一次样本[^\n]*用户 2026-12-05 定了可以 live[^\n]*`search_rules` 通过，`search_hard_cap` 等检查不变/);
   assert.match(DEPLOYMENT, /\*\*Perplexity Search API 版本（`scripts\/perplexity-probe\.sh`，Windows 上 `scripts\\perplexity-probe\.ps1`）：跑过一次（2026-12-03，一次样本）。\*\*[^\n]*控制台余额显示 \$19\.99[^\n]*核实不了确切数[^\n]*现在的版本每次要 5 条，和机器人一样，还没有跑过/);
   assert.match(OWN_DOC, /- \*\*第二个搜索接口 `perplexity-search`（可以 live，可洛进程在测试群里用它跑过一次，2026-12-09，一次样本；真实群没有跑过）：\*\*/);
   // No current status line still says the bot never used it. DECISIONS keeps dated history, so it is checked by its rows below.
@@ -1208,7 +1237,7 @@ test('perplexity-search is described as offline only, live allowed since 2026-12
   assert.throws(() => assertGone(`${README}\n但机器人没有用它发过真实请求。`, neverUsed, 'planted'), /still says/, 'positive control: the old status is caught');
   for (const name of ['CLAUDE.md', 'README.md', 'DEPLOYMENT.md', 'docs/own-runtime.md', 'docs/search-contract.md', '.env.example']) assertGone(read(name), neverUsed, name);
   assert.match(OWN_DOC, /- \*\*可以 live（2026-12-05）：\*\* 这个接口打开时 `clo mode live` 照常逐项检查，`search_rules` 通过/);
-  assert.match(OWN_DOC, /\| 没有 \| `search-perplexity\.test\.mjs` \|[^\n]*只有 mock，这个测试里可洛进程不连真实接口[^\n]*只在测试模式生效的入口把“规则已记录”注入成 false/);
+  assert.match(OWN_DOC, /\| `search-perplexity\.test\.mjs` \| 新增：[^\n]*只有 mock，这个测试里可洛进程不连真实接口[^\n]*只在测试模式生效的入口把“规则已记录”注入成 false[^\n]*\| 没有 \|$/m);
   for (const f of ['scripts/perplexity-probe.sh', 'scripts/perplexity-probe.ps1', 'src/tools/perplexity-probe.mjs', 'tests/e2e-own/search-perplexity.test.mjs']) assert.ok(existsSync(join(ROOT, f)), `${f} exists, as the docs say`);
 
   // The notice: one paragraph per search provider, and the Sonar wording stays.
@@ -1313,7 +1342,7 @@ test('the server version is described as offline only, with the user steps, and 
     assert.ok(text.includes('普通用户') && text.includes('不是 root'), `${name}: the steps say to use a non-root user`);
     assert.match(text, /Node 换了位置[^\n]*重新运行 `bin\/clo install`/, `${name}: a moved Node needs clo install again`);
   }
-  assert.match(DEPLOYMENT, /\| 服务器版（[^|]*） \| \*\*未做\*\*。只做了离线测试/);
+  assert.match(DEPLOYMENT, /\| 服务器版（[^|]*） \| 不适用 \| \*\*未做\*\*。只做了离线测试/);
   // DECISIONS: the user's section, and the developer's choices apart from it.
   const decided = sectionOf(DECISIONS, '## 用户定的（2026-12-03，服务器版）', '## 开发时定的，用户还没有确认（2026-12-03，服务器版）');
   for (const item of ['Debian 12', '`systemctl --user`', 'enable-linger', '`>=24.22.1 <25`', '只支持 own 运行时', '用户自己装', '先把要删的清单给用户看', '先给当前版本打标签']) assert.ok(decided.includes(item), `the decision has ${item}`);

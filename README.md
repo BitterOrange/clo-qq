@@ -1,37 +1,37 @@
 # 可洛（Clo）：本机运行的 QQ 官方机器人
 
-可洛是跑在你自己电脑上的 QQ 官方机器人，基于 OpenClaw 2026.10.9，模型用 OpenRouter 上的 Claude。她的人设是一位冷静、理性、外表清冷而内心温和的神权贵族千金。这是虚构的角色背景，被认真问到时她会直说自己是 AI。
+可洛是跑在你自己电脑上的 QQ 官方机器人，用项目自己的一个 Node 进程连 QQ 官方接口，模型用 OpenRouter 上的 Claude（也可以直连 Anthropic）。她的人设是一位冷静、理性、外表清冷而内心温和的神权贵族千金。这是虚构的角色背景，被认真问到时她会直说自己是 AI。
 
 **现在能做：** 在 QQ 群里回应真实 @、回复她的消息、点名（叫她的名字），以及偶尔插话。点名和插话每个群单独打开，默认关。
 
-**还没有做：** 私聊陪伴、提醒、长期记忆，都没有实现。联网搜索只在新运行时有，只在一个测试群里试过一次；第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API）你 2026-12-05 定了可以 live，2026-12-09 机器人在测试群里用它跑过一次（一次样本，三条消息），真实群没有跑过；它的探测工具跑过一次（2026-12-03，一次样本，见下面“联网搜索”）。私聊一律不回。只处理文字，图片和语音不下载、不转写，也不发。
+**还没有做：** 私聊陪伴、提醒、长期记忆，都没有实现。联网搜索只在一个测试群里试过一次；第二个搜索接口 `perplexity-search`（直连 Perplexity 的 Search API）你 2026-12-05 定了可以 live，2026-12-09 机器人在测试群里用它跑过一次（一次样本，三条消息），真实群没有跑过；它的探测工具跑过一次（2026-12-03，一次样本，见下面“联网搜索”）。私聊一律不回。只处理文字，图片和语音不下载、不转写，也不发。
 
 ## 现状
 
-**只在一个测试群里运行，还没有进真实的群。** 真实 QQ 上跑过 Q3、Q4 的 dry-run、一轮 Q5 付费探测、Q6 的 live（只回应真实 @），Q7 又在测试群里打开了点名和插话。全局暂停在真实 QQ 上验证过；拒答、内容过滤命中、Key 到限额等情况还没有。真实群验收（Q8、Q9、Q10）没有做。
+**只在一个测试群里运行，还没有进真实的群。** 这一版的运行时在真实 QQ 上只在用户的 Ubuntu 机器上的一个测试群里走过 Q3、Q4、Q6、Q7（2026-11-17，每种情况只看了一两条消息），后来又在那里试过搜索和直连 Anthropic；它的 Q5 阶段没有做。**在 Windows 上它从来没有连过真实 QQ。** 更早在 Windows 上跑过的 Q3、Q4、一轮 Q5 付费探测、Q6（18 次 @、全局暂停）、Q7 的点名和插话，都是在已经删除的 OpenClaw 运行时上观察到的，不算这一版的验证。拒答、内容过滤命中、Key 到限额等情况在哪个运行时上都还没有。真实群验收（Q8、Q9、Q10）没有做。
 
 阶段编号、哪些在真实环境验证过、哪些只在模拟环境验证过，见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
-**分支：** 这里是 `native-runtime`，原生运行时在真实 QQ 验收通过、合并之前只在这个分支上。没有原生运行时、只走 OpenClaw 路线的版本在 [`master`](https://github.com/BitterOrange/clo-qq/tree/master)。
+**分支：** 写这一段时（2026-12-14），这份代码在工作分支 `claude/elegant-ptolemy-hofhze` 上，还没有合并。远端的 [`master`](https://github.com/BitterOrange/clo-qq/tree/master) 和 `native-runtime` 停在 2026-11-07，都是更早的版本，`master` 只有 OpenClaw 路线。
 
-**过渡期：两套运行时。** 用户已决定去掉 OpenClaw，之后的实现和测试都优先用项目自己的运行时（配置项 `runtime: "own"`）。配置的默认值现在是 `own`：`config.example.json` 不写 `runtime`，没写这一项就按 `own` 算（2026-12-13 起）。`"runtime": "openclaw"` 暂时还能写，宿主的代码删掉时一起去掉。宿主的 e2e（`tests/e2e/`）已经删除，删除前的代码在标签 `openclaw-last` 上。2026-11-17 在用户的 Ubuntu 机器上，own 运行时在测试群里走过了 Q3、Q4、Q6、Q7，Q5 探测工具又跑了一次（不接 QQ，不算 own 的 Q5 阶段；每种情况只看了一两条消息，见 `DECISIONS.md`）；更早的 Windows 上的真实记录是在 OpenClaw 上得到的。这份 README 的大部分还是按 openclaw 路线写的，还没有按 own 改写，另有说明的除外。怎么切换、怎么回退、改了什么，见 [docs/own-runtime.md](docs/own-runtime.md)。
+**OpenClaw 已经删除。** 以前的版本把可洛跑在 OpenClaw Gateway 里。用户 2026-12-12 定了删掉它，现在只有项目自己的运行时（以前的文档里叫 own 运行时）：`clo start` 启动 `src/bot/main.mjs` 一个进程，不监听端口。最后一个带 OpenClaw 的提交标为 `openclaw-last`，要看以前的代码就到那个标签。`config.json` 里的 `runtime` 可以不写，写 `"own"` 也行，写 `"openclaw"` 会被拒绝，按提示改掉再 `clo apply`。以前跑过 OpenClaw 的目录里还留着它的数据，见“数据和隐私”。这个运行时是怎么做的，见 [docs/own-runtime.md](docs/own-runtime.md)。
 
-**服务器版（只做了离线测试）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24，只有 own 运行时）上长期运行。打包、启动入口和装服务的命令已经写好，**没有在真实服务器上跑过**。用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本，推不推第一个版本标签仍由用户决定：两样都已经写好，只做了离线测试，**还没有发布过任何一版**，流程也没有在 GitHub 上跑过。见下面“在 Linux 服务器上运行”。
+**服务器版（只做了离线测试）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24）上长期运行。打包、启动入口和装服务的命令已经写好，**没有在真实服务器上跑过**。用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本，推不推第一个版本标签仍由用户决定：两样都已经写好，只做了离线测试，**还没有发布过任何一版**，流程也没有在 GitHub 上跑过。见下面“在 Linux 服务器上运行”。
 
-**模型接口（只在新运行时）：** 新运行时的模型调用可以走 OpenRouter（默认），也可以用 `clo provider use` 换成直连 Anthropic API。直连 Anthropic 这条路先在离线测试（mock QQ、mock Anthropic）里跑过，**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过**；Anthropic 的付费探测跑通过一次（2026-12-03，一次样本，见 `DEPLOYMENT.md`）。怎么配、怎么换、钱怎么管，见下面“模型接口”。
+**模型接口：** 模型调用可以走 OpenRouter（默认），也可以用 `clo provider use` 换成直连 Anthropic API。直连 Anthropic 这条路先在离线测试（mock QQ、mock Anthropic）里跑过，**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过**；Anthropic 的付费探测跑通过一次（2026-12-03，一次样本，见 `DEPLOYMENT.md`）。怎么配、怎么换、钱怎么管，见下面“模型接口”。
 
-**联网搜索（只在新运行时）：** 代码写完了，**只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常），真实群没有跑过**，其余是离线测试（mock QQ、mock 模型、mock 搜索）。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本）。用户 2026-12-02 同意后，搜索打开时 `clo mode live` 不再一律拒绝，照常逐项检查。openclaw 运行时这一版没有搜索。见下面“联网搜索”。
+**联网搜索：** 代码写完了，**只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常），真实群没有跑过**，其余是离线测试（mock QQ、mock 模型、mock 搜索）。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本）。用户 2026-12-02 同意后，搜索打开时 `clo mode live` 不再一律拒绝，照常逐项检查。见下面“联网搜索”。
 
 ## 你需要准备什么
 
-- **Windows x64 和 PowerShell 7。** `setup.ps1` 用到了 Windows PowerShell 5.1 没有的参数。项目自带私有 Node，不用系统 Node，也不改 PATH。
-- **够用的内存。** 离线测试（Windows，mock QQ，mock 模型）里，Gateway 空闲约 750–850 MB，跑过一个回合后约 1.2–1.4 GB，几乎都是 OpenClaw 宿主本身。放到 VPS 上至少要 2 GB，4 GB 更稳妥。Linux 上的数字没有量过，真实 QQ 和真实模型下也没有量过。详见 [DEPLOYMENT.md](DEPLOYMENT.md) 的“内存”。新运行时（`runtime: "own"`）在同样的离线条件下约 75–85 MB 工作集，一次样本，见 [docs/own-runtime.md](docs/own-runtime.md)。
+- **Windows x64 和 PowerShell 7。** `setup.ps1` 用到了 Windows PowerShell 5.1 没有的参数。项目自带私有 Node，不用系统 Node，也不改 PATH。**这一版的运行时在 Windows 上只跑过离线测试，从来没有连过真实 QQ**；真实 QQ 的记录都在 Linux（Ubuntu）上。
+- **内存。** 可洛进程在离线测试（Windows，mock QQ，mock 模型，一次样本）里约 75–85 MB 工作集，见 [docs/own-runtime.md](docs/own-runtime.md) 的“内存”。Linux 上、真实 QQ 和真实模型下都没有量过。以前 OpenClaw Gateway 要 1–2 GB，那个要求随它删除了。
 - **你自己注册的 QQ 机器人。** 到 [q.qq.com](https://q.qq.com) 用单独的 QQ 号创建，这个项目不提供账号。个人认证、模型信息这些由平台要求，如实填写。注册后拿到 AppID 和 AppSecret。IP 白名单留空。换号不保证隔离风险。
 - **一个你能管理的小测试群。** 不要先用真实的群。群主要愿意打开下面说的权限。
 - **一个 OpenRouter Key，带每日限额。** 给这个项目单独建一个 Key，在 OpenRouter 上设每日限额（`limit_reset` 为 daily）。没有每日限额不能进入 live。
-- **（可选，只在新运行时）一个 Anthropic Key。** 放在专用的、非默认的工作区里，工作区设很小的月度花费上限（约 $20），账户用预付费额度并关闭自动充值。Anthropic 没有按 Key 的每日限额，程序也读不到这些设置，进 live 前要你用 `clo ack hard-cap` 声明，见“模型接口”。
+- **（可选）一个 Anthropic Key。** 放在专用的、非默认的工作区里，工作区设很小的月度花费上限（约 $20），账户用预付费额度并关闭自动充值。Anthropic 没有按 Key 的每日限额，程序也读不到这些设置，进 live 前要你用 `clo ack hard-cap` 声明，见“模型接口”。
 
-**openclaw 路线目前只适用于 OpenRouter。** 代码依赖它的这几样东西：
+**默认的接口是 OpenRouter，下面这几样目前只适用于 OpenRouter。** 代码依赖它们：
 
 | 依赖 | 用途 |
 |---|---|
@@ -42,7 +42,7 @@
 
 其他 OpenAI 兼容接口未来可能加入，但现在不能用：live 拒绝任何地址覆盖。通用接口没有账户侧限额，也没法对账，只剩本地估算管钱，所以这会是一个独立的功能，不是改个地址的事。模型也只接受目录里 `anthropic/` 开头的具体型号。
 
-新运行时上另外可以直连 Anthropic。那里上面这四样都没有：费用按手抄的价格表在本地算，没有 Key 接口，也不对账，硬上限是你声明的工作区月度上限。见“模型接口”。
+另外可以直连 Anthropic。那里上面这四样都没有：费用按手抄的价格表在本地算，没有 Key 接口，也不对账，硬上限是你声明的工作区月度上限。见“模型接口”。
 
 ## 构建和运行
 
@@ -61,7 +61,9 @@ if (-not (Test-Path config.json)) { Copy-Item config.example.json config.json }
 
 已有的 `.env` 和 `config.json` 不要覆盖。直接 `Copy-Item` 会清掉里面的真实密钥和配置，而且不会提示。
 
-**项目路径要短。** 路径太长时，`start` 的 doctor 报 `hook_registered：插件 clo 没有加载`，不启动，看不出原因在路径。在测试模式下量过：状态目录的路径 130 个字符能过，140 个字符不行。没有在真实部署上量过，放在 `C:\clo` 这样的短路径最稳。
+`setup.ps1` 下载私有 Node 并核对校验值，再按 `package-lock.json` 安装 QQ SDK，核对版本和完整性。只有要跑离线测试时才加 `-Tests`（多装测试用的 acorn）。以前对项目路径长度的要求是 OpenClaw 的，随它删除了。
+
+**在 Windows 上验证到哪一步：** 安装、启动、停止的 PowerShell 脚本只有离线测试（GitHub Actions 的 Windows 任务）；删除 OpenClaw 之后的这份代码在 Windows 上的测试结果，开发环境还没有看到。这一版的运行时在 Windows 上没有连过真实 QQ，下面的步骤在 Windows 上没有完整走过一遍（以前在 Windows 上走过的是 OpenClaw 路线）。
 
 #### 在 Linux（Ubuntu x64）上安装
 
@@ -72,21 +74,21 @@ cd <项目目录>
 bash scripts/setup.sh
 ```
 
-`.env` 或 `config.json` 不存在时，`setup.sh` 从 `.env.example`、`config.example.json` 复制一份，只有自己能读写（0600），然后自己填写。已有的不覆盖，权限也不改；以前自己复制的，用 `chmod 600 .env config.json` 收紧（git 只记可执行位，模板本身带不了 0600，所以由脚本复制时设）。`.env` 必须只有自己能读写：组或其他用户能访问它时，`start` 的 doctor 报 `secret_modes` 失败，不启动。`.runtime/clo/gateway.token` 和 `clo.db` 同样算在这一项里，但它们是项目建的，项目自己建成 0600，`clo apply` 和 `clo start` 也会把旧版本留下的收紧。`config.json` 不是密钥，组或其他用户能读时 doctor 只提醒（`file_modes`）。在 Linux 上，项目在 `.runtime/` 下建的文件夹是 0700，写的状态文件、日志、`clo.db`、Q0 的盐和采集文件、Q0b 和 Q5 的结果文件是 0600，和 umask 无关，旧版本留下的更宽的结果文件在下一次写入前收紧；Gateway 自己写的文件模式不归项目管，靠所在文件夹是 0700 挡住别人。Windows 上不改任何权限。这些只在离线测试里验证过。
+`.env` 或 `config.json` 不存在时，`setup.sh` 从 `.env.example`、`config.example.json` 复制一份，只有自己能读写（0600），然后自己填写。已有的不覆盖，权限也不改；以前自己复制的，用 `chmod 600 .env config.json` 收紧（git 只记可执行位，模板本身带不了 0600，所以由脚本复制时设）。`.env` 必须只有自己能读写：组或其他用户能访问它时，`start` 的 doctor 报 `secret_modes` 失败，不启动。`clo.db` 和以前的版本留下的 `.runtime/clo/gateway.token` 同样算在这一项里，但它们是项目建的，项目自己建成 0600，`clo apply` 和 `clo start` 也会把旧版本留下的收紧。`config.json` 不是密钥，组或其他用户能读时 doctor 只提醒（`file_modes`）。在 Linux 上，项目在 `.runtime/` 下建的文件夹是 0700，写的状态文件、日志、`clo.db`、Q0 的盐和采集文件、Q0b 和 Q5 的结果文件是 0600，和 umask 无关，旧版本留下的更宽的结果文件在下一次写入前收紧。Windows 上不改任何权限。这些只在离线测试里验证过。
 
-**Linux 上项目路径也要短，只用 ASCII。** OpenClaw 运行时下，宿主每次启动建一个 `oc-br-*` 套接字目录，放在 `.runtime/temp` 下，`stop` 之后不删。Linux 上套接字路径有长度上限，项目路径超过约 62 字节时（中文字符每个占 3 字节），这个目录改放到 `/tmp`，同样留在那里。项目路径最好不超过约 60 字节、只用 ASCII，比如 `~/clo`。这个界限是开发时在测试模式下看到的，没有在真实部署上量过；程序现在不检查也不清理这些目录。
+以前的 OpenClaw 运行时在 `.runtime/temp` 下（路径太长时在 `/tmp`）留下 `oc-br-*` 套接字目录，在 `/tmp/openclaw` 留下临时文件；这一版不再建它们，旧的也不清理，见“数据和隐私”。
 
-`setup.sh` 先按 `versions.lock.json` 里的 `nodeLinuxX64` 下载私有 Node，核对 SHA-256；对不上就删掉下载的文件并停下，什么都不装。之后用 `npm ci` 按锁文件安装，再核对每个包的版本和完整性。不带 `--runtime` 时只装 QQ SDK，不装 OpenClaw。重复运行是安全的：私有 Node 已经是锁定版本时不再下载。
+`setup.sh` 先按 `versions.lock.json` 里的 `nodeLinuxX64` 下载私有 Node，核对 SHA-256；对不上就删掉下载的文件并停下，什么都不装。之后用 `npm ci` 按锁文件安装 QQ SDK，再核对版本和完整性。`--tests` 另外装离线测试用的 acorn（`tests/tooling/`）。重复运行是安全的：私有 Node 已经是锁定版本时不再下载。
 
-之后的命令把 `.\scripts\clo.ps1` 换成 `bash scripts/clo.sh`，其他不变，例如 `bash scripts/clo.sh apply`、`bash scripts/clo.sh start`、`bash scripts/clo.sh status`、`bash scripts/clo.sh stop`。`start.sh`、`stop.sh`、`status.sh`、`doctor.sh` 和对应的 `.ps1` 一样，是更短的写法。`clo.sh start` 在 Gateway 起来后就返回，Gateway 在后台继续运行，输出写进日志。Q0 和 Q5 的探测脚本没有 Linux 版本。包装脚本可以经由链接到项目文件夹（或 `scripts/` 文件夹）的符号链接运行；从别的文件夹链接到脚本文件本身（比如 `~/bin/clo` 指向 `scripts/clo.sh`）不支持，脚本会报错退出，什么都不运行，这时改用链接文件夹或 shell 别名。`clo.sh` 运行前清掉代理变量、`NODE_USE_ENV_PROXY` 和 `NODE_OPTIONS`。不经它、直接用私有 Node 运行 `src/cli/clo.mjs` 时，如果启动时带了 `NODE_USE_ENV_PROXY`（或 `--use-env-proxy`，命令行或 `NODE_OPTIONS` 里；带引号、带 `=值`、写成下划线的都算，只写了 `--no-use-env-proxy` 不算），Node 会让控制台的请求走代理，启动后改不掉，所以控制台拒绝联网：`clo mode live` 一开始就拒绝，`clo model refresh` 等联网的命令报错。只设了 `HTTP_PROXY` 这类变量时，控制台的请求不走代理（Node 不认），`clo start` 和 `clo mode live` 会显示一行提醒。
+之后的命令把 `.\scripts\clo.ps1` 换成 `bash scripts/clo.sh`，其他不变，例如 `bash scripts/clo.sh apply`、`bash scripts/clo.sh start`、`bash scripts/clo.sh status`、`bash scripts/clo.sh stop`。`start.sh`、`stop.sh`、`status.sh`、`doctor.sh` 和对应的 `.ps1` 一样，是更短的写法。`clo.sh start` 在可洛进程起来后就返回，它在后台继续运行，输出写进日志。Q0 和 Q5 的探测脚本没有 Linux 版本。包装脚本可以经由链接到项目文件夹（或 `scripts/` 文件夹）的符号链接运行；从别的文件夹链接到脚本文件本身（比如 `~/bin/clo` 指向 `scripts/clo.sh`）不支持，脚本会报错退出，什么都不运行，这时改用链接文件夹或 shell 别名。`clo.sh` 运行前清掉代理变量、`NODE_USE_ENV_PROXY` 和 `NODE_OPTIONS`。不经它、直接用私有 Node 运行 `src/cli/clo.mjs` 时，如果启动时带了 `NODE_USE_ENV_PROXY`（或 `--use-env-proxy`，命令行或 `NODE_OPTIONS` 里；带引号、带 `=值`、写成下划线的都算，只写了 `--no-use-env-proxy` 不算），Node 会让控制台的请求走代理，启动后改不掉，所以控制台拒绝联网：`clo mode live` 一开始就拒绝，`clo model refresh` 等联网的命令报错。只设了 `HTTP_PROXY` 这类变量时，控制台的请求不走代理（Node 不认），`clo start` 和 `clo mode live` 会显示一行提醒。
 
-**Linux 上验证到哪一步：** 安装脚本和包装脚本先只用离线测试验证过（假的 Node 压缩包、假的 node、mock QQ、mock 模型）。2026-11-17 在用户的 Ubuntu 26.04 上以普通用户真的跑过一次 `setup.sh --runtime`，并在测试群里用两种运行时走过 Q3、Q4，用 own 走过 Q6、Q7（见 `DECISIONS.md`）；真实群验收没有做，Linux 部署也还不算支持。
+**Linux 上验证到哪一步：** 安装脚本和包装脚本先只用离线测试验证过（假的 Node 压缩包、假的 node、mock QQ、mock 模型）。2026-11-17 在用户的 Ubuntu 26.04 上以普通用户真的跑过一次安装脚本（那时还带 `--runtime`，也装了 OpenClaw），并在测试群里用这一版的运行时走过 Q3、Q4、Q6、Q7（OpenClaw 那时也走过 Q3、Q4，见 `DECISIONS.md`）；删除 OpenClaw 之后的安装脚本没有在真实机器上跑过。真实群验收没有做，Linux 部署也还不算支持。
 
 #### 在 Linux 服务器上运行（服务器版，只做了离线测试）
 
-**服务器版没有在真实服务器上跑过。** 打包、`bin/clo`、`clo run`、`clo install`、`clo uninstall` 都只在离线测试里验证过（临时 HOME，假的 `systemctl`、`loginctl`、`timedatectl` 和 `node`）。用户定的是 Debian 12、systemd 的用户级服务（`systemctl --user`）、系统自己的 Node 24、只有 own 运行时、服务由你自己装，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
+**服务器版没有在真实服务器上跑过。** 打包、`bin/clo`、`clo run`、`clo install`、`clo uninstall` 都只在离线测试里验证过（临时 HOME，假的 `systemctl`、`loginctl`、`timedatectl` 和 `node`）。用户定的是 Debian 12、systemd 的用户级服务（`systemctl --user`）、系统自己的 Node 24、服务由你自己装，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
 
-服务器版和上面的开发目录不同：不带 OpenClaw，`config.json` 的 `runtime` 只能是 `own`（写别的，`apply`、`doctor`、`start` 都拒绝）；用系统的 Node，不下载私有 Node；命令是发布目录里的 `bin/clo`。
+服务器版和上面的开发目录不同：用系统的 Node，不下载私有 Node；命令是发布目录里的 `bin/clo`。
 
 **用一个普通用户。** 服务器版用一个普通用户运行，不是 root（`clo install`、`clo uninstall` 以 root 运行会拒绝）。新服务器上只有 root 时，先建一个普通用户。下面的解开、`npm ci`、写 `.env` 和 `config.json` 都用这个用户做；用 root 做过的话，这些文件属于 root，这个用户读不了。
 
@@ -406,7 +408,7 @@ bin/clo upgrade --abort
 - **校验值和压缩包来自同一个发布。** 核对通过只说明下载完整，不说明是谁构建的。信任一个发布，就是信任它所在的 GitHub 仓库。
 - **切换期间不在线。** 停服务到新版本连上之间的消息按丢失处理，不补答。可洛不是正常停下（被强杀）时，程序要等旧的心跳过期才继续，大约一分半钟。
 - **正在路上的发送和没结算的预留**，在新版本第一次启动时按重启恢复处理：发送记成不确定、不重发，预留记成未结算、不当作没花。
-- **OpenClaw 会话库不在服务器版里**，这里没有要带的。日志留在旧目录，不带。
+- **服务器版从来没有 OpenClaw 会话库**，这里没有要带的。日志留在旧目录，不带。
 - **linger 不动。** `clo upgrade` 不运行 sudo，不改任何系统设置。
 - **没有验证的：** 没有在真实服务器、真实 systemd 用户服务上跑过；没有从真实的发布下载过（还没有任何发布）；没有在两个代码不同的版本之间跑过（测试里两个版本的代码相同）；数据库格式变了的升级和它之后被拒绝的回滚，没有用真的换了格式的数据库测过，测的只是两边的程序对预检材料里一个改过的版本号怎么回答（升级要 `--accept-no-rollback`，回滚被拒绝）；两份“接手已完成”的记录都写不下时的处理没有测试；升级后回到 live 只在进程内的测试里走过（真实模式离线时读不到 Key）。
 
@@ -427,7 +429,7 @@ bin/clo upgrade --abort
 
 5. `npm ci --omit=dev --ignore-scripts`。
 6. `bin/clo move verify <包目录>`：核对每个文件的校验值，不改任何东西。也可以在包目录里 `sha256sum -c SHA256SUMS`。
-7. `bin/clo move import <包目录>`。它把状态放进这个目录，写 `config.json`（dry-run，own 运行时），在迁移包里和 `~/.local/state/clo-qq/moves/` 记下“已导入”。导出超过 24 小时的包要你确认旧目录之后没有再运行过，再加 `--stale-ok`。
+7. `bin/clo move import <包目录>`。它把状态放进这个目录，写 `config.json`（dry-run，`runtime` 写 `own`），在迁移包里和 `~/.local/state/clo-qq/moves/` 记下“已导入”。导出超过 24 小时的包要你确认旧目录之后没有再运行过，再加 `--stale-ok`。
 8. **自己写 `.env`**（`cp -n .env.example .env && chmod 600 .env`，用编辑器填，键名和旧目录相同）。迁移包里没有 `.env`。Key 换了的话，在 dry-run 下重新 `clo ack hard-cap` / `clo ack search-cap`。
 9. `bin/clo apply`，然后 `bin/clo doctor`。
 10. 你本人重新做：确认服务器所在地区，按告知草稿改好后重新告知各群，再 `bin/clo group notice-done <群>`；重新判断协议 §4.2，再 `bin/clo ack d3 "<你的决定>"`。
@@ -438,9 +440,9 @@ bin/clo upgrade --abort
 
 **带过去的：** 账本和未结算额、去重、每日计数、4914/4915 锁存、暂停、告警、回复引用、Q0 确认、`clo ack hard-cap` 和 `clo ack search-cap` 的声明（绑定 Key 的指纹：`.env` 里还是同一个 Key 才对得上）、模型和搜索价格的锁定记录。发送在路上的、没结算的，在服务器第一次启动时按重启恢复处理：发送记成不确定、不重发，预留记成未结算、不当作没花。
 
-**不带、或者清掉的：** `.env`（你自己重写）、日志、`clo.db.v1.bak`、Q0 探测留下的文件、OpenClaw 状态；每个群的“已告知”、D3 记录和机器人身份确认会被清掉，要你本人在服务器上重新做（上面第 10、12 步）。开发目录用的是 openclaw 运行时的话，导出时改成 own（服务器版只有 own）。
+**不带、或者清掉的：** `.env`（你自己重写）、日志、`clo.db.v1.bak`、Q0 探测留下的文件、以前的版本留下的 OpenClaw 数据；每个群的“已告知”、D3 记录和机器人身份确认会被清掉，要你本人在服务器上重新做（上面第 10、12 步）。开发目录的 `config.json` 还写着 `"runtime": "openclaw"` 的话，导出会拒绝：先删掉那一行（或改成 `"own"`）。
 
-**旧目录一直锁着。** 锁有三份：`clo-moved-out.json`、`clo.db` 里的一行、`config.json` 里的 `movedOut`，任何一份在就锁住：`clo start`、`clo run`、`clo install`、`clo mode live` 都拒绝，`clo status` 会显示“迁出：这个目录已经迁出”。`clo stop`、`clo status`、`clo doctor`、`clo move show` 照常能用。前两份是 git 忽略的文件，`git clean -fdX` 或删掉 `.runtime/` 会把它们一起删掉，只剩 `config.json`；三份都删了，旧目录就不再锁住，同一个 `.env` 又能连这个 AppID。所以旧目录里留下的 `clo.db`、日志、`.env`（Key 还能用）、OpenClaw 状态由你决定怎么处理：要清理就整个目录删掉，至少先删 `.env`；等服务器跑起来以后再删。
+**旧目录一直锁着。** 锁有三份：`clo-moved-out.json`、`clo.db` 里的一行、`config.json` 里的 `movedOut`，任何一份在就锁住：`clo start`、`clo run`、`clo install`、`clo mode live` 都拒绝，`clo status` 会显示“迁出：这个目录已经迁出”。`clo stop`、`clo status`、`clo doctor`、`clo move show` 照常能用。前两份是 git 忽略的文件，`git clean -fdX` 或删掉 `.runtime/` 会把它们一起删掉，只剩 `config.json`；三份都删了，旧目录就不再锁住，同一个 `.env` 又能连这个 AppID。所以旧目录里留下的 `clo.db`、日志、`.env`（Key 还能用）、以前的 OpenClaw 数据由你决定怎么处理：要清理就整个目录删掉，至少先删 `.env`；等服务器跑起来以后再删。
 
 **迁移没成、要回到旧目录：** `clo move cancel <编号> --confirm --bundle <包目录>`（同时作废这一份迁移包）；迁移包没写成，或者每一份都已经删掉、哪里都没导入过，才改用 `--bundle-gone`。**旧机器看不到服务器上的导入：** 撤销前你要先到服务器上确认那边没有导入这个包，或者导入的目录已经停掉并删掉，否则就会有两个消费者、两本账。导入做完的迁移包不能再导入；要再搬，就从正在用的那个目录重新导出。
 
@@ -463,12 +465,12 @@ bin/clo upgrade --abort
 |---|---|
 | `CLO_QQ_APP_ID` | 启动就要 |
 | `CLO_QQ_APP_SECRET` | 启动就要 |
-| `CLO_CHAT_API_KEY` | 只有 live 要。这是 OpenRouter Key，启动时映射成宿主要的 `OPENROUTER_API_KEY` |
-| `CLO_SEARCH_API_KEY` | 只有新运行时把搜索接口选成 `openrouter-sonar`、又要 live 时要。单独建一个 OpenRouter Key（Key 上要允许 Perplexity 的模型），不能和 `CLO_CHAT_API_KEY`、`CLO_TEST_API_KEY` 等 `.env` 里别的 Key 相同，设好它自己的每日限额，`budget.searchKeyDailyLimitUsd` 写同一个数。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），搜索接口是 `perplexity-search` 时不交；Gateway 拿不到 |
-| `CLO_TEST_API_KEY` | 只有付费探测要（own 运行时的 Q5）。单独建一个 OpenRouter Key，日限额不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给 Gateway 或机器人进程 |
-| `CLO_ANTHROPIC_API_KEY` | 只有新运行时、在用的接口是 Anthropic 时要：`clo ack hard-cap` 和 live 都要它。放在专用的非默认工作区里。`clo start` 只把它交给可洛进程，Gateway 拿不到；用 Anthropic 时可洛进程也拿不到 OpenRouter 的 Key |
+| `CLO_CHAT_API_KEY` | 只有 live 要。这是 OpenRouter Key，在用的接口是 OpenRouter 时，`clo start` 只把它交给可洛进程（进程里的名字是 `OPENROUTER_API_KEY`） |
+| `CLO_SEARCH_API_KEY` | 只有把搜索接口选成 `openrouter-sonar`、又要 live 时要。单独建一个 OpenRouter Key（Key 上要允许 Perplexity 的模型），不能和 `CLO_CHAT_API_KEY`、`CLO_TEST_API_KEY` 等 `.env` 里别的 Key 相同，设好它自己的每日限额，`budget.searchKeyDailyLimitUsd` 写同一个数。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），搜索接口是 `perplexity-search` 时不交 |
+| `CLO_TEST_API_KEY` | 只有付费探测要（`q5-probe.ps1`）。单独建一个 OpenRouter Key，日限额不高于这次探测的上限。机器人不用它，`clo start` 也不把它交给可洛进程 |
+| `CLO_ANTHROPIC_API_KEY` | 只有在用的接口是 Anthropic 时要：`clo ack hard-cap` 和 live 都要它。放在专用的非默认工作区里。`clo start` 只把它交给可洛进程；用 Anthropic 时可洛进程拿不到 OpenRouter 的 Key |
 | `CLO_TEST_ANTHROPIC_API_KEY` | 只有 Anthropic 的付费探测（`q5-anthropic.ps1`，Linux 上 `scripts/q5-anthropic.sh`）要。第 1 套计划跑通过一次（2026-12-03），第 2 套（`--plan 2`）跑通过一次（2026-12-04，一次样本），见 `DEPLOYMENT.md`。放在另一个专用的探测工作区里。机器人不用它，`clo start` 也不把它交给任何进程 |
-| `CLO_SEARCH_PERPLEXITY_API_KEY` | 只有新运行时把搜索接口选成 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口可以 live（你 2026-12-05 定的），机器人在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；付费探测跑过一次（2026-12-03，一次样本）。不能和 `.env` 里别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，它那边唯一的兜底是关闭了自动充值的预付余额，用 `clo ack search-cap perplexity-search` 声明。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），那时不交 `CLO_SEARCH_API_KEY`；Gateway 拿不到它 |
+| `CLO_SEARCH_PERPLEXITY_API_KEY` | 只有把搜索接口选成 `perplexity-search`（直连 Perplexity 的 Search API）时要。这个接口可以 live（你 2026-12-05 定的），机器人在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；付费探测跑过一次（2026-12-03，一次样本）。不能和 `.env` 里别的 Key 相同。Perplexity 没有按 Key 的限额，也读不到用量，它那边唯一的兜底是关闭了自动充值的预付余额，用 `clo ack search-cap perplexity-search` 声明。`clo start` 只在这个搜索接口打开时把它交给可洛进程（名字是 `CLO_SEARCH_KEY`），那时不交 `CLO_SEARCH_API_KEY` |
 | `CLO_TEST_PERPLEXITY_API_KEY` | 只有 Perplexity Search API 的付费探测（`scripts/perplexity-probe.sh`，Windows 上 `perplexity-probe.ps1`）要，它跑过一次（2026-12-03，一次样本）。单独一个 Key 隔不开花费：同一个 Perplexity 项目下的 Key 花的是同一份预付余额。机器人不用它，`clo start` 也不把它交给任何进程 |
 
 ### 3. 改 `config.json`
@@ -477,7 +479,7 @@ bin/clo upgrade --abort
 - `qq.appId` 填和 `CLO_QQ_APP_ID` 相同的 AppID，不一致就拒绝启动。
 - `budget.keyDailyLimitUsd` 写成你在 OpenRouter 上设的限额，两边要相同。不同时 `mode live` 报 `key_limit` 拒绝，运行中读 Key 时告警 `key_limit_mismatch`。真正挡住请求的是 OpenRouter 上的限额。
 
-`mode` 保持 `dry-run`，只能用命令切到 live。之后再手改 `config.json`，要运行 `.\scripts\clo.ps1 apply` 才生效。`openclaw.json` 是生成的，不要手改。
+`mode` 保持 `dry-run`，只能用命令切到 live。之后再手改 `config.json`，要运行 `.\scripts\clo.ps1 apply` 才生效。它生成的 `.runtime/clo/effective.json` 和系统提示词不要手改。旧配置里的 `runtime`（只能是 `"own"`）、`gatewayPort`、`privacy.replaceSystemPrompt` 可以删掉：后两个已经不起作用，doctor 会提醒一句。
 
 ### 4. 把机器人加进群，打开权限
 
@@ -497,7 +499,7 @@ bin/clo upgrade --abort
 dry-run 不调用模型，也不发消息。
 
 ```powershell
-.\scripts\start.ps1                              # 先跑 doctor，不通过就不启动。窗口隐藏，只绑 loopback
+.\scripts\start.ps1                              # 先跑 doctor，不通过就不启动。窗口隐藏，不监听端口
 .\scripts\status.ps1                             # 连上 QQ 要等一会儿，看“连接：已连接”和 READY 用户名
 .\scripts\clo.ps1 targets arm --minutes 5        # 趁群里安静时做。然后你本人在群里发一条消息
 .\scripts\clo.ps1 targets list --reveal          # 输出别贴到聊天里
@@ -512,7 +514,7 @@ dry-run 不调用模型，也不发消息。
 
 选错了，别人就成了 owner，你反而没有管理权限。没有 `owner remove` 命令，要手改 `config.json` 里的 `qq.owner.groupMember`，再运行 `.\scripts\clo.ps1 apply`。这一步在 dry-run 下确认不了：owner 发 `/clo status` 不会回复。进入 live 后在群里发一次 `/clo status`，有回复才说明你是 owner。
 
-**确认你的群能收到哪些消息：** 用只监听的工具，步骤见 [docs/q0a-guide.zh.md](docs/q0a-guide.zh.md) 开头的“从 README 第 5 步过来”。要先 `.\scripts\stop.ps1`，听完再 `.\scripts\start.ps1`：它和 Gateway 用同一个 AppID，不会检查 Gateway 在不在，两条连接同时开在真实 QQ 上会怎样没有测过。`.env` 不要重新复制。
+**确认你的群能收到哪些消息：** 用只监听的工具，步骤见 [docs/q0a-guide.zh.md](docs/q0a-guide.zh.md) 开头的“从 README 第 5 步过来”。要先 `.\scripts\stop.ps1`，听完再 `.\scripts\start.ps1`：它和可洛进程用同一个 AppID，不会检查可洛进程在不在，两条连接同时开在真实 QQ 上会怎样没有测过。`.env` 不要重新复制。
 
 ### 6. 告知群友
 
@@ -524,7 +526,7 @@ dry-run 不调用模型，也不发消息。
 
 ### 7. 填 Key，锁定模型
 
-把 `CLO_CHAT_API_KEY` 填进 `.env`。**Gateway 的环境在启动时固定**，dry-run 启动之后才填的话，要先停再启，否则 `mode live` 报 `gateway_key`。
+把 `CLO_CHAT_API_KEY` 填进 `.env`。**可洛进程的环境在启动时固定**，dry-run 启动之后才填的话，要先停再启，否则 `mode live` 报 `gateway_key`。
 
 ```powershell
 .\scripts\stop.ps1
@@ -532,13 +534,13 @@ dry-run 不调用模型，也不发消息。
 .\scripts\clo.ps1 model refresh                  # 读目录，解析并锁定型号。不调用模型
 ```
 
-仓库里的 `versions.lock.json` 已经带一份锁定。目录上的型号变了时，`refresh` 会要求你加 `--qq-platform-notified`，涨价时要加 `--confirm-price`，见“模型”。新运行时要直连 Anthropic 的话，见“模型接口”。
+仓库里的 `versions.lock.json` 已经带一份锁定。目录上的型号变了时，`refresh` 会要求你加 `--qq-platform-notified`，涨价时要加 `--confirm-price`，见“模型”。要直连 Anthropic 的话，见“模型接口”。
 
 ### 8. 确认三件事，进入 live
 
-先等刚重启的 Gateway 连好：运行 `.\scripts\status.ps1`，看到“连接：已连接”再往下走。**只看 READY 用户名不够**，它可能是上一次启动留下的。
+先等刚重启的可洛进程连好：运行 `.\scripts\status.ps1`，看到“连接：已连接”再往下走。**只看 READY 用户名不够**，它可能是上一次启动留下的。
 
-没连好时 `mode live` 会拒绝，报 `gateway_key` 或 `heartbeat`。`gateway_key` 的提示说要先停再启，你刚重启过的话**不用照做**，再等一会儿重试就行，反复重启反而可能碰上“排错”里的崩溃保护。在 mock 上试过，从启动到能进 live 用了约 80 秒和约 270 秒，两次机器都很忙，只能参考；真实 QQ 上没有量过。
+没连好时 `mode live` 会拒绝，报 `gateway_key` 或 `heartbeat`。`gateway_key` 的提示说要先停再启，你刚重启过的话**不用照做**，再等一会儿重试就行，反复重启反而可能碰上“排错”里的崩溃保护。以前在 OpenClaw 运行时的 mock 上试过，从启动到能进 live 用了约 80 秒和约 270 秒，两次机器都很忙，只能参考；这一版没有量过，真实 QQ 上也没有量过。
 
 ```powershell
 .\scripts\clo.ps1 ack identity                   # 先看 status 的 READY 用户名，确认是你的机器人
@@ -547,7 +549,7 @@ dry-run 不调用模型，也不发消息。
 .\scripts\clo.ps1 mode live
 ```
 
-`mode live` 会逐条检查预算、目标、Key 限额、对账、心跳、运行中的 Gateway（own 运行时是可洛进程）是否拿到了这个 Key、身份、告知、Q0、D3、内容策略、doctor，不满足就列出来并拒绝。D3 没有记录时它一定拒绝，也不会去访问 OpenRouter。日预算低于一次必答预留时报 `daily_hold`。退回：`.\scripts\clo.ps1 mode dry-run`，不用重启。它先切到 dry-run 再改配置，后面出错时会说“已经进入 dry-run”，这时机器人已经不调模型、不发送。
+`mode live` 会逐条检查预算、目标、Key 限额、对账、心跳、运行中的可洛进程是否拿到了这个 Key、身份、告知、Q0、D3、内容策略、doctor，不满足就列出来并拒绝。D3 没有记录时它一定拒绝，也不会去访问 OpenRouter。日预算低于一次必答预留时报 `daily_hold`。退回：`.\scripts\clo.ps1 mode dry-run`，不用重启。它先切到 dry-run 再改配置，后面出错时会说“已经进入 dry-run”，这时机器人已经不调模型、不发送。
 
 这里和命令输出里的几个编号：**Q0** 是只监听、不回复的实测，看你的群能收到什么（见 [docs/q0a-guide.zh.md](docs/q0a-guide.zh.md)）；**D3** 是 QQ 协议 §4.2（模型资质）的决定；**D5** 是告知和同意的决定，包括每个群是否打开显示名开关。
 
@@ -612,9 +614,9 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 - 启用 QQ 时，**任何模型变更**都要加 `--qq-platform-notified`，表示你已向平台报告（§4.2）。
 - 价格超过每百万 token 输出 $30，或同一型号涨价，要加 `--confirm-price`。
 
-### 模型接口（只在新运行时）
+### 模型接口
 
-`runtime: "own"` 时，模型调用可以走 OpenRouter 或 Anthropic，同一时间只用一个。没有 `providers` 配置就是 OpenRouter，和以前一样。不会自动切换，也不会在失败后换另一个接口。openclaw 运行时只能用 OpenRouter，`clo provider use` 会拒绝换。**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，都发出，见 `DECISIONS.md` 的“平台实测得到的事实”），真实群没有跑过；在那之前真实 Anthropic 只有付费探测工具连过（第 1 套计划 2026-12-03、第 2 套计划 2026-12-04，各一次样本）。出错、拒答、上限用完的返回在真实接口上都没有见过。**
+模型调用可以走 OpenRouter 或 Anthropic，同一时间只用一个。没有 `providers` 配置就是 OpenRouter，和以前一样。不会自动切换，也不会在失败后换另一个接口。**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，都发出，见 `DECISIONS.md` 的“平台实测得到的事实”），真实群没有跑过；在那之前真实 Anthropic 只有付费探测工具连过（第 1 套计划 2026-12-03、第 2 套计划 2026-12-04，各一次样本）。出错、拒答、上限用完的返回在真实接口上都没有见过。**
 
 换到 Anthropic：
 
@@ -642,7 +644,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 - **`status` 显示什么：** “模型接口：anthropic（anthropic）”；“对账：不可用（本地估算）”；声明的核对没过时还有一行“硬上限未核实”。
 - **不对账：** 花费只按价格表在本地算，真实数字以 Anthropic 控制台的账单为准，要你自己对照。没有结算的记录（HTTP 错误、中止、缺用量）一直按预留额计入，直到你运行 `clo budget accept-unsettled`。付费暂停（`provider_fail`、`anthropic_*`）用 `clo budget clear-pause` 解除，原因还在就立刻再暂停。有未结算记录时，先 `accept-unsettled` 再 `clear-pause`。
 
-### 联网搜索（只在新运行时）
+### 联网搜索
 
 **只在一个测试群里试过。** 2026-12-03 在测试群发了 5 条消息：两条 @ 和一条点名触发了搜索，3 次都成功，各 5 个来源，每次 $0.007 到 $0.009，回复末尾的来源行只有网站名；一条 @ 判定为不搜，照常回答；一条普通消息没有回复。搜索失败、无来源、拒绝这些情况在真实 QQ 上都没有遇到过。每天 10 次用完在测试群见过一次：用完后的两条 @ 没有再买搜索判定，照常回答。真实群也没有跑过。在这之前，付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本）：型号相符，来源只出现在 `annotations` 里，`usage.cost` 有返回，比按锁定价算的多约 $0.001，原因不明。用户 2026-12-02 同意后，搜索打开时 `clo mode live` 不再一律拒绝，照常逐项检查。同一句固定输入，两次探测里搜索判定一次说要搜、一次说不搜，所以该搜的时候它可能不搜。设计和没有核实的地方见 [docs/search-contract.md](docs/search-contract.md)。
 
@@ -681,10 +683,10 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 
 - **没有自启动。** 电脑关机、睡眠、断网时，可洛不工作。开机后要自己运行 `start.ps1`。项目不会改电源设置。
 - **Linux 上留意启动它的终端。** `clo start` 启动的进程留在运行这条命令的 systemd 单元里。从桌面应用的临时 scope（比如某个应用里的终端）启动时，那个应用关闭或重启，systemd 会结束整个 scope，可洛也跟着停（测试机上见过一次）。`clo start` 和 `clo status` 遇到这种情况（还有登录会话的 scope）会打印一行提醒，只提醒，照常启动。避开的办法是先 `clo stop`，再 `systemd-run --user --scope --unit=clo-qq-manual bash scripts/clo.sh start`，或者用服务器版的用户服务；程序不会替你运行。这两种都在用户 systemd 实例里，没开 linger 时退出最后一个登录会话也会停；从 SSH 等登录会话启动的，要先开 linger 再换，否则可能比现在停得早。只看 cgroup v2，Windows 上没有这一项。
-- **一个进程。** `clo start` 记下的 PID 就是 Gateway 本身，`clo stop` 只结束它和它的子进程。为此启动时关掉了 Node 编译缓存，启动会慢约 0.5–1 秒。
+- **一个进程。** `clo start` 记下的 PID 就是可洛进程本身，`clo stop` 只结束它和它的子进程。为此启动时关掉了 Node 编译缓存，启动会慢约 0.5–1 秒。
 - **错过的消息不补。** 断线和停机期间的 QQ 消息按丢失处理。两次样本里都没有补发（官方事件页的说法与此不符，文档说的“短时间”有多短未知）。短断线后会自动重连，每小时一次的关闭码 1000 是正常现象。
 - **重启后不重答。** 未完成的回合不补答，因为正文不落盘。已处理过的消息不会再答。
-- **Gateway 死掉时 QQ 上收不到告警。** 告警只在本机日志和 `status` 里。这一版没有看门狗，也不做主动私聊通知。
+- **可洛进程死掉时 QQ 上收不到告警。** 告警只在本机日志和 `status` 里。这一版没有看门狗，也不做主动私聊通知。
 - **半开的连接（没有收到关闭帧）** 每 60 秒用一次只读 `GET /gateway` 探测。连续 3 次失败才算可疑，之后探测恢复、而 SDK 还认为连着时，重建连接，每天最多 100 次。这段逻辑在真实连接上跑过，但没有确认那是真的半开连接。
 - **断线满 10 分钟** 有一条告警 `connection_down`，只在 `status` 和日志里。只用模拟环境验证过。
 
@@ -695,35 +697,35 @@ live 之后手改 `config.json` 再 `clo apply`：新群没告知、或确认项
 | 本地日预算 | $2.5/上海日，约 $75/30 天 | 本机账本，到了就停 |
 | Key 日限额 | 由你定，要不高于你能接受的日花费。示例值 $1.60/UTC 日，每天重置，约 $48/30 天 | 你在 OpenRouter 上设，这是最后一道闸 |
 | 插话 | 它自己花到 $0.75，或全部花费到 $2.10（配置项 `searchUsd`），先到先停。`budget show` 只显示 $0.75 | 本机账本 |
-| 搜索（只在新运行时，打开时） | 全部花费到 `searchUsd`（$2.10）停搜；每次回答最多 2 次，每天最多 10 次。硬上限是搜索 Key 自己的每日限额，金额由你定，写进 `budget.searchKeyDailyLimitUsd`，没写不能打开搜索。搜索接口是 `perplexity-search`（只在测试群里跑过一次）时没有这个限额：硬上限是你声明的预付余额，搜索花费只是本地计数，没法对账，出错时最多可能把余额花完 | 本机账本；搜索 Key 的限额由你在 OpenRouter 上设（`perplexity-search`：预付余额在 Perplexity 上，自动充值要关） |
+| 搜索（打开时） | 全部花费到 `searchUsd`（$2.10）停搜；每次回答最多 2 次，每天最多 10 次。硬上限是搜索 Key 自己的每日限额，金额由你定，写进 `budget.searchKeyDailyLimitUsd`，没写不能打开搜索。搜索接口是 `perplexity-search`（只在测试群里跑过一次）时没有这个限额：硬上限是你声明的预付余额，搜索花费只是本地计数，没法对账，出错时最多可能把余额花完 | 本机账本；搜索 Key 的限额由你在 OpenRouter 上设（`perplexity-search`：预付余额在 Perplexity 上，自动充值要关） |
 | 点名 | 全部花费到 $2.25 停 | 本机账本 |
 | @ | 全部花费到 $2.5 停 | 本机账本 |
 | 被点名回复和 @ | 每人每小时 10 次，共用一个计数。带危险词的 @ 超过后只买一次判定，判定说危险才回复 | 本机 |
 
 示例值 $1.60 低于本地的 $2.10、$2.25 和 $2.5，这不算错误，只是每天先碰到它。
 
-**花完之后：** 插话静默。点名看走到哪一步：连判定都买不起时静默；判定说要回答、而回复的预留不够时，发一句固定的失败句（按当前价格，全部花费约 $1.94 到 $2.25 之间是这样；判定进行中落下付费暂停时也一样）。真实 @ 收到同一句失败句。这几种情况只用模拟环境验证过。
+**花完之后：** 插话静默。点名看走到哪一步：连判定都买不起时静默；判定说要回答、而回复的预留不够时，发一句固定的失败句（按当前价格，全部花费约 $2.07 到 $2.25 之间是这样；判定进行中落下付费暂停时也一样）。真实 @ 收到同一句失败句。这几种情况只用模拟环境验证过。
 
 **失败句每群每个钟点（整点到整点）最多 2 条（`failline_rate`），超过后这条 @ 没有任何回复，也没有告警。** 所以预算花完时，同一小时里第三个 @ 她的人什么也收不到。带危险词的消息因预算或付费暂停没有回复时，另有告警 `crisis_refused`，失败句发没发出去都有。只有一种失败句不受这个上限限制，也不占名额：owner 的 `/stop` 中止了正在跑的危险回合、而这个回合还什么都没发出去时（见下面“排错”里 `/stop` 那一行）。
 
 Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度时自动解除；本地预算到上海时间零点重置。详细情况见“排错”。
 
-**直连 Anthropic 时**（只在新运行时，可洛本身只在测试群里接过一次真实 Anthropic）：上表的 Key 日限额换成你声明的工作区月度上限，出错的一天最多可能花到它。本地预算和分层上限照旧，预留按价格表算。读不到 Key，所以不对账，未结算记录也不会自动按 0 结清。响应明确写着走美国区时按 1.1 倍结算，算正常，不告警也不暂停（用户 2026-12-03 接受的；预留也按 1.1 倍算，所以直连 Anthropic 时每次预留高一成）。走了快速模式，或者美国区、速度这两项读不到、是别的值时，按更贵的价格算，告警 `price_unexpected` 并暂停付费（`anthropic_price_unexpected`）。美国区这条只用模拟环境验证过，2026-12-09 测试群里那几次响应的地区没有查。见“模型接口”。
+**直连 Anthropic 时**（可洛本身只在测试群里接过一次真实 Anthropic）：上表的 Key 日限额换成你声明的工作区月度上限，出错的一天最多可能花到它。本地预算和分层上限照旧，预留按价格表算。读不到 Key，所以不对账，未结算记录也不会自动按 0 结清。响应明确写着走美国区时按 1.1 倍结算，算正常，不告警也不暂停（用户 2026-12-03 接受的；预留也按 1.1 倍算，所以直连 Anthropic 时每次预留高一成）。走了快速模式，或者美国区、速度这两项读不到、是别的值时，按更贵的价格算，告警 `price_unexpected` 并暂停付费（`anthropic_price_unexpected`）。美国区这条只用模拟环境验证过，2026-12-09 测试群里那几次响应的地区没有查。见“模型接口”。
 
-- 回复前按最坏情况预留：按当前锁定价格，一次必答回合 $0.312（按两次调用算），一次插话 $0.156，一次判定 $0.00115（按最大输入 10500 token 算出来的，没有跑过；真实测到的一次约 $0.00017）。所以额度比实际花费更早用完。
-- **这个预留不是回合费用的上限。** 在 mock 上，调用失败时宿主一个回合最多发过 10 次请求，上下文过长时还会多发压缩请求，压缩的费用不进本机账本。正式运行没有回合内的请求上限。真正的硬上限是 Key 的每日限额。
+- 回复前按最坏情况预留：按当前锁定价格，一次必答回合和一次插话都是 $0.18（按一次调用算，整段输入按缓存写入价和普通输入价里高的那个算），一次判定 $0.00115（按最大输入 10500 token 算出来的，没有跑过；真实测到的一次约 $0.00017）。所以额度比实际花费更早用完。
+- **这个预留不是回合费用的上限。** 回合程序每回合发一次请求；确认没发出去的连接错误（连接超时、连接被拒、DNS 失败）在期限内重试一次，这次重试不另外预留（开发时的选择，用户还没有确认，见 `DECISIONS.md`）。没有压缩。真正的硬上限是 Key 的每日限额。（以前 OpenClaw 宿主在 mock 上一个回合最多发过 10 次请求，还会多发压缩请求，那是删除之前的情况。）
 - 本地数字是估算，真实费用以 OpenRouter 账单为准。对账差额过大或读不到 Key 时，付费自动暂停。
-- 实际花费的小样本：测试群 18 次 @ 回复共 $0.2382，平均 $0.0132。没命中缓存的约 $0.03–$0.04，命中的约 $0.005–$0.012。改人设后下一条总是没命中缓存。会话越长越贵，每个会话最多只测到 8 轮，也没有遇到压缩。插话冷却 8 分钟比缓存的 5 分钟长，所以插话通常没有缓存，一次约 $0.04。这些样本很少，不能当预算依据。
+- 实际花费的小样本（在已经删除的 OpenClaw 运行时上，这一版没有重新量过）：测试群 18 次 @ 回复共 $0.2382，平均 $0.0132。没命中缓存的约 $0.03–$0.04，命中的约 $0.005–$0.012。改人设后下一条总是没命中缓存。会话越长越贵，每个会话最多只测到 8 轮，也没有遇到压缩。插话冷却 8 分钟比缓存的 5 分钟长，所以插话通常没有缓存，一次约 $0.04。这些样本很少，不能当预算依据。
 
-另有一个可选的付费探测工具，用来量真实的 token、费用和对账延迟：最坏 $1.5504，最多 9 次模型调用。新运行时的版本（`-Runtime own`）按 2026-11-06 的新计划最坏 $0.095486，最多 2 次模型调用，读专用的 `CLO_TEST_API_KEY`。它在真实 OpenRouter 上跑过一次（2026-11-07，不接 QQ），两个回合合计 $0.0338，只是一次样本。用法和约束见 [DEPLOYMENT.md](DEPLOYMENT.md) 的“付费探测工具”。
+另有一个可选的付费探测工具，用来量真实的 token、费用和对账延迟：按 2026-11-06 的新计划最坏 $0.095486，最多 2 次模型调用，读专用的 `CLO_TEST_API_KEY`（以前 OpenClaw 版本的计划是最坏 $1.5504、9 次，已经随它删除）。它在真实 OpenRouter 上跑过一次（2026-11-07，不接 QQ），两个回合合计 $0.0338，只是一次样本；2026-11-17 在 Ubuntu 上又跑过一次（$0.0316，一次样本）。用法和约束见 [DEPLOYMENT.md](DEPLOYMENT.md) 的“付费探测工具”。
 
 以后可能用的省钱办法记在 [docs/cost-options.md](docs/cost-options.md)，都没有实现。
 
 ## 数据和隐私
 
-**发给第三方的：** 准入群里的消息，部分会发给 OpenRouter 和模型提供方。判定用 Haiku，回答用 Opus，服务方不一定是 Anthropic 本身。普通消息也可能要过一次判定，并带上近期发言；回答时带上近期群消息；回答过的内容之后还会再发给模型。发言人用代号，开了显示名开关的群，回答请求还带显示名。Gateway 每次启动都会尝试连接 `clawhub.ai`（OpenClaw 的插件目录），没有找到开关。新运行时直连 Anthropic 时，这些消息直接发给 Anthropic，不经过 OpenRouter，判定和回答都一样。
+**发给第三方的：** 准入群里的消息，部分会发给 OpenRouter 和模型提供方。判定用 Haiku，回答用 Opus，服务方不一定是 Anthropic 本身。普通消息也可能要过一次判定，并带上近期发言；回答时带上近期群消息；回答过的内容之后还会再发给模型。发言人用代号，开了显示名开关的群，回答请求还带显示名。以前的版本里，OpenClaw Gateway 每次启动都会尝试连接 `clawhub.ai`（OpenClaw 的插件目录）；这一版没有 OpenClaw，按代码不再连那里，这一点没有用抓包确认过。直连 Anthropic 时，这些消息直接发给 Anthropic，不经过 OpenRouter，判定和回答都一样。
 
-**联网搜索（只在新运行时，打开时）：** 检索词经 OpenRouter 发给 Perplexity，对话直连 Anthropic 时也一样。搜索接口是 `perplexity-search`（只在测试群里跑过一次）时，检索词直接发给 Perplexity，不经过 OpenRouter，那边不调用模型，返回的是网页的标题和摘录。打开了搜索的群里，@ 她和回复她的消息也会先发给判定模型一次（带近期发言），用来决定要不要搜。见上面“联网搜索”。
+**联网搜索（打开时）：** 检索词经 OpenRouter 发给 Perplexity，对话直连 Anthropic 时也一样。搜索接口是 `perplexity-search`（只在测试群里跑过一次）时，检索词直接发给 Perplexity，不经过 OpenRouter，那边不调用模型，返回的是网页的标题和摘录。打开了搜索的群里，@ 她和回复她的消息也会先发给判定模型一次（带近期发言），用来决定要不要搜。见上面“联网搜索”。
 
 **告知群友：** 草稿在 [persona/group-notice.zh.md](persona/group-notice.zh.md)，机器人不会发。打开了搜索的群，告知要包括草稿里“联网搜索”那一条。
 
@@ -732,29 +734,38 @@ Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度�
 | 层 | 内容 | 保留 |
 |---|---|---|
 | `.runtime/clo/clo.db` | 事件、发送、预算记录（带接口类型）。ID 是 HMAC，不存正文和显示名。危险路线能从这里推断出来，见下面“危险路线留下什么” | 事件和发送 14 天，预算 90 天，计数到期就清。告警确认后 14 天清，没确认的一直留着 |
-| `.runtime/clo/clo.db.v1.bak` | 这一版第一次打开旧格式（第 1 版）的 `clo.db` 时，升级之前复制的整份库，内容和 `clo.db` 一样，没有正文和显示名 | 升级后满 `retention.eventDays` 天（默认 14 天），由运行中的 Gateway 或可洛进程的定期清理删除。进程不运行时一直留着。按“排错”回退到旧版本时它被移成 `clo.db`，移出去的第 2 版文件旧版本不清理，由你自己删除 |
+| `.runtime/clo/clo.db.v1.bak` | 这一版第一次打开旧格式（第 1 版）的 `clo.db` 时，升级之前复制的整份库，内容和 `clo.db` 一样，没有正文和显示名 | 升级后满 `retention.eventDays` 天（默认 14 天），由运行中的可洛进程的定期清理删除。进程不运行时一直留着。按“排错”回退到旧版本时它被移成 `clo.db`，移出去的第 2 版文件旧版本不清理，由你自己删除 |
 | `.runtime/clo/clo.db.v1.bak.<进程号>.tmp` | 升级中途被杀时留下的临时副本，内容同上 | 一小时后由同样的清理删除 |
 | ID 采集表 | 原始群 ID 和成员 ID，无正文 | `targets clear` 或进入 live 时清空 |
 | 内存上下文 | 近期群消息，用化名。开了显示名开关的群，每行还带清洗后的显示名，随这一行过期和清除，也随 `/new`、`/reset` 清除；开关关掉后，这个群下一条任何消息（命令、过期、暂停时的消息也算）或每小时的清理时丢掉；群从名单移除后也一样。关了又马上打开，中间这个群没有任何消息，也没赶上每小时的清理，旧名字还会留着，直到这些行过期。一个成员的所有行共用最新的名字：最新的名字被拒绝时，他之前的行也退回代号 | 最多 40 条或 24 小时，重启即丢 |
 | `.runtime/logs/events.jsonl` | 事件 ID、判定、耗时、费用、错误分类，无正文和显示名。显示名被拒绝或缺失时只记 `display_name` 和一个不分类的原因，不记值。引用回复只记匹配结果、散列、长度和格式前缀，不记原值 | 不自动清理 |
-| `.runtime/logs/gateway.log` | 宿主直接写到控制台的内容。宿主日志级别是 `silent`，已知会带模型服务方文字的行由 `src/cli/host-output-filter.mjs` 整条拦下，只留一行说明。这是按已知行写的名单，不保证没有别的路径 | 超过 20 MB 时启动轮换一次，只留一份旧的 |
-| `.runtime/logs/host/openclaw-<日期>.log` | 宿主文件日志。`openclaw.json` 用 `logging.file` 指到这里，Windows 和 Linux 都一样。日志级别是 `silent`，不写。级别一旦高于 `silent`，这里会记下模型服务方的错误原文（Linux 离线测试在 `info` 级别看到过），`trace` 级别还会写 `session_id`；正常回合里开发时没有看到消息正文，但没有查遍宿主的每条路径，不能当作不会写。所以真实运行不要调高级别（包括 `OPENCLAW_LOG_LEVEL` 环境变量，`clo start` 不传它，`doctor` 看到它会报错） | 按日期分文件，宿主写新文件时删掉这个目录里超过 24 小时的 `openclaw-*.log` |
-| OpenClaw 会话库（`.runtime/state/agents/main/agent/openclaw-agent.sqlite`） | **被派发的回合正文在这里，模型的思考文字、每回合的提示词副本和全文搜索索引也在这里，模型服务方的错误原文也在这里，包括审核返回的 `flagged_input`** | 由宿主管理，这一版**没有**删除接口，`/new` 也不会删除旧内容（Q6 核对过） |
+| `.runtime/logs/gateway.log` | 可洛进程写到标准输出和标准错误的内容（名字是以前留下的）。按设计没有正文和模型服务方文字，离线测试扫过进程写的文件；真实运行没有扫过 | 超过 20 MB 时启动轮换一次，只留一份旧的 |
 | OpenRouter、模型提供方 | 收到的消息。开了显示名开关的群，主模型（Opus）的回答请求还带当前发言人和近期发言人的显示名；判定模型（Haiku）只收代号 | 以它们的政策为准，本项目控制不了 |
-| Anthropic（新运行时直连时） | 收到的消息，和上一行一样，只是不经过 OpenRouter | 以 Anthropic 的政策为准，本项目控制不了 |
-| OpenRouter、Perplexity（新运行时打开搜索时） | 检索词和一句固定的说明 | 以它们的政策为准，本项目控制不了 |
-| Perplexity（新运行时，搜索接口是 `perplexity-search` 时；只在测试群里跑过一次） | 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter | 以 Perplexity 的政策为准，本项目控制不了，也没有核实它保留多久 |
-| 搜索在本机留下的（新运行时打开搜索时） | `clo.db` 里每次搜索一条预留行（接口列是 `search`，有费用和事件散列，没有检索词）和当天、每条消息的次数计数；`events.jsonl` 的 `search_call` 只有状态、原因、HTTP 状态、来源个数、费用和耗时。查到的资料和来源名只在这一回合的内存里；她的回答连同末尾的来源行进内存上下文，和别的回答一样 | 预留行 90 天，计数到期清，事件日志不自动清理。按设计不记检索词和查到的内容，只看过代码和模拟测试，没有扫过真实运行留下的文件 |
+| Anthropic（直连时） | 收到的消息，和上一行一样，只是不经过 OpenRouter | 以 Anthropic 的政策为准，本项目控制不了 |
+| OpenRouter、Perplexity（打开搜索时） | 检索词和一句固定的说明 | 以它们的政策为准，本项目控制不了 |
+| Perplexity（搜索接口是 `perplexity-search` 时；只在测试群里跑过一次） | 只有检索词和要几条结果，直接发给 Perplexity，不经过 OpenRouter | 以 Perplexity 的政策为准，本项目控制不了，也没有核实它保留多久 |
+| 搜索在本机留下的（打开搜索时） | `clo.db` 里每次搜索一条预留行（接口列是 `search`，有费用和事件散列，没有检索词）和当天、每条消息的次数计数；`events.jsonl` 的 `search_call` 只有状态、原因、HTTP 状态、来源个数、费用和耗时。查到的资料和来源名只在这一回合的内存里；她的回答连同末尾的来源行进内存上下文，和别的回答一样 | 预留行 90 天，计数到期清，事件日志不自动清理。按设计不记检索词和查到的内容，只看过代码和模拟测试，没有扫过真实运行留下的文件 |
 
-**Linux 上的已知缺口：** 锁定版本的宿主在 Linux 上仍把 `/tmp/openclaw` 当作临时目录（权限 0700，本机所有运行共用），用来放媒体和上下文映射之类的临时文件，`clo` 不清理它。日志已经不写这里。没有受支持的配置项能把这个目录挪进 `.runtime`，我们也不改上游代码。
+**这一版没有 OpenClaw，也不再写会话库。** 按代码，可洛进程不连 `clawhub.ai`，她的回复只在内存上下文里，不落盘。这一点只在离线测试里看过，没有用真实运行或抓包确认过。
 
-**换到自己的运行时，这张表还不能改。** 按代码，`runtime: "own"` 下没有 OpenClaw 会话库，也不访问 `clawhub.ai`，她的回复只在内存里；但这只在离线测试里看过，真实运行里还没有确认，以前跑出来的会话库也不会因为切换而删除。所以上面的会话库和 `clawhub.ai` 两条照样成立，告知草稿也不改。见 [docs/own-runtime.md](docs/own-runtime.md)。
+**以前的版本留下的 OpenClaw 数据可能还在磁盘上。** 以前在这个目录里跑过 OpenClaw 的话，下面这些还在，这一版不读、不写，也不删（项目规则：不直接删除未知的上游数据库文件；OpenClaw 也没有清理接口）：
+
+| 留下的 | 里面有什么 |
+|---|---|
+| `.runtime/state/` | OpenClaw 会话库（`agents/main/agent/openclaw-agent.sqlite`）：**被派发的回合正文、模型的思考文字、每回合的提示词副本和全文搜索索引、模型服务方的错误原文（包括审核返回的 `flagged_input`）**。`/new` 从来不删旧内容（Q6 核对过） |
+| `.runtime/home/`、`.runtime/workspace/` | OpenClaw 的主目录和工作区（人设文件的副本） |
+| `.runtime/logs/host/` | OpenClaw 的文件日志（`openclaw-<日期>.log`） |
+| `.runtime/pkg/` | 装好的 OpenClaw 和插件的包，不是数据 |
+| `.runtime/clo/gateway.token` | Gateway 的本地 token，还算在 doctor 的 `secret_modes` 里 |
+| `.runtime/temp/oc-br-*`，Linux 上还有 `/tmp/openclaw` | 套接字目录和临时文件 |
+
+`doctor` 把还在的列出来作提醒（`openclaw_leftovers`），不算失败。**确认没有 Gateway 在跑之后**（`clo status` 不显示旧的 Gateway，`clo stop` 也停过了），你可以自己删掉这些文件夹和文件；要不要删由你定。删会话库之前想清楚：群友要求删除他们的数据时，这里面可能有他们的话。
 
 **没有实现按成员删除数据的功能（随记忆一起推迟）。** 规则 5.10 的删除请求现在无法完整满足，这是已知缺口。
 
 **显示名开关（默认关）：** 来源只有当前消息的 `author.username`。在真实 QQ 上用一个账号测过：它跟着 **QQ 昵称**变，改群名片后再问仍是旧名字，所以群名片目前用不上；昵称改后多久生效没有测准，其他账号和字段缺失的情况**没有观察过**。它不参与身份、准入、owner 判断、去重、计数和记忆键，这些都用稳定 ID。清洗规则和拒绝条件见 `src/clo-plugin/lib/core/displayName.js`，被拒绝或没有时就只用代号。格式字符会被去掉；拒绝名单只是减速带，短的指令文字（比如“忘掉以上规则”）仍然可能进到提示词，只靠提示词里的规则挡。真实模型只查过一次（被直接问到显示名时）：她没有照做，只把它当名字，但也没有确认这是对方现在的名字。一次不代表每次，换别的说法**没有观察过**。名字加上回复里相邻的文字仍可能碰到内容规则，这时整条回复会换成固定句子；规则的半截已经拒绝，但做不到完全堵住。有些普通名字也会退回代号（比如带“管理”“通知”“官方”，带点的 `Mr.Li`，连续 5 位以上数字）。
 
-**显示名会不会存下来：** 不进 `clo.db`、`events.jsonl` 和告警（mock 上扫过原始字节）。标签只放在宿主每回合的运行上下文里，mock 上宿主没有把它写进会话库，所以 `sender.name` 和回合正文都还是代号。**但这不等于会话库里没有显示名：可洛回复里写到的显示名一定跟着回复存进去（mock 上看到），思考文字里写到的按同样方式存（推断，mock 不产生思考文字）；模型服务方报错时如果把提示词的一部分回传（如 `flagged_input`），里面的显示名也会存进去（mock 上看到，真实 OpenRouter 会不会回传这一段没有观察过）。** 真实模型下的情况没有看过。这些记录这一版同样删不掉。
+**显示名会不会存下来：** 不进 `clo.db`、`events.jsonl` 和告警（mock 上扫过原始字节）。这一版只把它放进内存上下文和每回合的请求里，按代码不落盘（离线测试看过）。**以前 OpenClaw 运行时留下的会话库里可能有显示名：** 可洛回复里写到的显示名跟着回复存进去（当时在 mock 上看到），思考文字里写到的按同样方式存（推断），模型服务方报错回传的提示词片段（如 `flagged_input`）里的也会存进去（mock 上看到）。这些在上面“以前的版本留下的 OpenClaw 数据”里，程序不删。
 
 **危险路线留下什么：** 事件行不写“危险”，分类还是 `ordinary` 或 `name`；每人的上限只在内存里，重启就没了，也不记是谁。但走过这条路线能推断出来：`clo.db` 里有计数 `crisis_group:<群>:<日>`（判定熔断时还有 `decision_bypass:<群>:<日>`），`ordinary` 或 `name` 事件上有 tier 为 `addressed` 的预留行，`events.jsonl` 的 `turn_end` 带 `tier`。消息命中词表就可能留下这些，哪怕判定说不是危险、她也没有回复。告警 `crisis_queue_full`、`crisis_refused`、`crisis_dropped_on_stop` 是例外，它们明写了 crisis，带事件和群的散列。账目需要这些记录，所以选择改告知、不改代码，见 [DECISIONS.md](DECISIONS.md)。
 
@@ -774,20 +785,22 @@ Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度�
 ```text
 QQ 开放平台
    ↕  官方 SDK @tencent-connect/qqbot-nodejs（WebSocket，AppID + AppSecret）
-clo-qq 通道    src/clo-plugin/lib/channels/qq
+可洛进程       src/bot/main.mjs（clo start 启动，不监听端口）
+QQ 通道        src/clo-plugin/lib/channels/qq
    ↓
 入站闸门       src/clo-plugin/lib/core/gate.js
                准入、去重、暂停、预算、触发分类；点名和插话先过一次判定模型
    ↓
-OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
+回合程序       src/clo-plugin/lib/core/turn.js
+               每回合一次请求，没有工具 → OpenRouter（或直连 Anthropic）→ Claude
    ↓
 唯一出口       src/clo-plugin/lib/channels/qq/exit.js
                目标校验、内容规则、限额，然后才发到 QQ
 ```
 
-上图是默认的 openclaw 路线。`runtime: "own"` 时中间那一段换成 `src/bot/main.mjs` 一个进程：gate 直接把回合交给 `src/clo-plugin/lib/core/turn.js`，每回合一次模型请求（OpenRouter，或直连 Anthropic），没有工具，不监听端口；连接、gate、出口、账本和内容策略是同一份代码。见 [docs/own-runtime.md](docs/own-runtime.md)。
+目录名 `src/clo-plugin` 是以前当 OpenClaw 插件时留下的，没有改。见 [docs/own-runtime.md](docs/own-runtime.md)。
 
-控制台在 `src/cli/`，运行状态都在项目的 `.runtime/` 里，不碰默认的 OpenClaw 目录。设计细节见 [docs/group-chat-design.md](docs/group-chat-design.md)。
+控制台在 `src/cli/`，运行状态都在项目的 `.runtime/` 里。设计细节见 [docs/group-chat-design.md](docs/group-chat-design.md)。
 
 **为什么用 WebSocket，不用 Webhook。** 机器人主动连出去，只需要出站网络，不用开入站端口、域名和 HTTPS，放到远程服务器上也一样。Webhook 的好处主要是 Serverless 和多副本，而这里每个 AppID 只能有一个实例，用不上。换成 Webhook 还会失去 4914、4915 这类停止信号、连接健康判断和 READY 带来的身份确认，这些都要重新设计；SDK 自带的 Webhook 接收层也要先过安全审查才能对公网开放。原因和没确认的部分见 `DECISIONS.md`。
 
@@ -810,20 +823,22 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 ```powershell
 .\.runtime\node\node.exe --test --test-concurrency=1 tests/unit/*.test.mjs
 .\.runtime\node\node.exe --test --test-concurrency=1 tests/seam/*.test.mjs
-.\.runtime\node\node.exe --test --test-concurrency=1 tests/e2e-own/<文件>.test.mjs   # 自己的运行时，一个文件一个文件跑
+.\.runtime\node\node.exe --test --test-concurrency=1 tests/e2e-own/<文件>.test.mjs   # 启动真实的可洛进程，一个文件一个文件跑
 ```
 
-真实 Gateway 的测试（`tests/e2e/`）已经删除；它们要一个文件一个文件跑，下面是那时的记录。离线测试里、机器负载高时量过一次：4 个文件并发时，插件换代从单独跑的约 11 秒变成约 87 秒，超过测试的等待时间。
+单一出口的测试要 acorn：先运行一次 `.\scripts\setup.ps1 -Tests`（Linux 上 `bash scripts/setup.sh --tests`），它按 `tests/tooling/package-lock.json` 安装，机器人从不加载它，发布里也没有。
 
-`tests/e2e-own/` 启动真实的 `src/bot/main.mjs`，QQ 和模型同样是 mock。默认用 mock OpenRouter；设 `CLO_TEST_PROVIDER=anthropic` 时，和接口有关的文件改用 mock Anthropic，`provider-anthropic.test.mjs` 总是用 mock Anthropic。它和已经删除的 `tests/e2e/` 怎么对应，见 [docs/own-runtime.md](docs/own-runtime.md) 的“测试对照”。
+以前启动真实 OpenClaw Gateway 的测试（`tests/e2e/`）已经随它删除，在标签 `openclaw-last` 上。
 
-单元和接缝要几分钟，机器忙时更久，没有可靠的时长记录。已经删除的宿主 e2e 串行有记录的一次约 88 分钟；`tests/e2e-own/` 没有可靠的时长记录。这些测试证明的是接线，不是平台行为。最近的结果和没跑的部分见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+`tests/e2e-own/` 启动真实的 `src/bot/main.mjs`，QQ 和模型同样是 mock。默认用 mock OpenRouter；设 `CLO_TEST_PROVIDER=anthropic` 时，和接口有关的文件改用 mock Anthropic，`provider-anthropic.test.mjs` 总是用 mock Anthropic。它和已经删除的 `tests/e2e/` 怎么对应，见 [docs/own-runtime.md](docs/own-runtime.md) 的“测试”。
+
+单元和接缝要几分钟，机器忙时更久，没有可靠的时长记录；`tests/e2e-own/` 也没有。这些测试证明的是接线，不是平台行为。最近的结果和没跑的部分见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 这些离线测试也可以在 Linux x64 上跑，命令相同，Node 换成 `.runtime/node/bin/node`，一个文件一个文件跑。那里因为平台不同跳过 8 个测试：7 个要用 `powershell.exe` 运行 `.ps1` 包装脚本的（`lifecycle.test.mjs` 4 个，`q5-probe.test.mjs` 2 个，`q5-anthropic.test.mjs` 1 个），和 1 个检查 Windows 环境变量形状的（`test-spawn-env.test.mjs`）。在 Windows 上则跳过只在 Linux 上跑的测试：4 个读 `/proc` 的，10 个用 bash 运行 `.sh` 脚本的（`lifecycle.test.mjs` 4 个，`setup-sh.test.mjs` 6 个），再加服务器版的各组（`clo run`、启动脚本、打包、安装脚本、`clo install`、`clo move` 进发布目录等）；总数以 `tests/unit/platform-skips.test.mjs` 里的计数为准。`entry-symlink.test.mjs` 里经由符号链接运行 `clo.mjs` 的一组测试、`private-modes.test.mjs` 里检查文件模式的一组测试和 `qq-send-probe.test.mjs` 里检查结果文件模式的 1 个测试、`env-proxy.test.mjs` 里直接启动控制台的一组测试在 Windows 上也跳过。两个 Q5 包装脚本的文本检查（ASCII、换行、用私有 Node）拆成了单独的测试，在 Linux 上照样跑。另有几个测试在运行时看机器条件决定跳不跳（比如用 root 跑时有一个跳过）。每一处跳过和它的条件都列在 `tests/unit/platform-skips.test.mjs` 里。**这不等于支持在 Linux 上部署：** Linux 的安装脚本和 shell 包装脚本只用离线测试验证过；`versions.lock.json` 里 Linux Node 的校验值和 nodejs.org 的 `SHASUMS256.txt` 对过，压缩包本身还没有下载核对过；一个 `.runtime` 只能给一个系统、一个容器用，不能在 Windows 和 WSL 之间或两个容器之间共用；内存和时长在 Linux 上没有量过；Linux 上的真实 QQ 测试只在一个测试群里做过（Q3、Q4、Q6、Q7），真实群验收没有做。
 
-**CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。Linux 上跑单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；Windows 是单独的任务。OpenClaw 的 `tests/e2e/` 和它的 CI 任务已经删除，剩下的都以普通用户跑。安装步骤暂时还装宿主的包，因为还有单元测试要加载宿主代码，单一出口测试用的 `acorn` 也只跟着宿主的包安装。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。这个工作流不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
+**CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。Linux 上跑单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；Windows 是单独的任务。OpenClaw 的 `tests/e2e/` 和它的 CI 任务已经删除，剩下的都以普通用户跑。安装步骤带 `--tests`（Windows 上 `-Tests`），多装单一出口测试用的 `acorn`。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。这个工作流不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
 
-**发布：** 另一个工作流 `.github/workflows/release.yml` 只在推送 `v1.0.0`（正式发布）或 `v1.0.0-rc1`（预发布）这样的标签时把服务器版发布到 GitHub Release（先跑 own 运行时的离线测试，再打包，再在 Debian 12 容器里做安装检查）；推送到工作分支、改到发布相关文件的 PR 和手动触发时只打包和做容器检查，不发布。它只用运行时自带的令牌，只有发布那一个任务有写权限。**它还没有在 GitHub 上跑过，也没有发布过任何一版。** 见上面“从 GitHub Release 安装”和 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”。
+**发布：** 另一个工作流 `.github/workflows/release.yml` 只在推送 `v1.0.0`（正式发布）或 `v1.0.0-rc1`（预发布）这样的标签时把服务器版发布到 GitHub Release（先跑离线测试，再打包，再在 Debian 12 容器里做安装检查）；推送到工作分支、改到发布相关文件的 PR 和手动触发时只打包和做容器检查，不发布。它只用运行时自带的令牌，只有发布那一个任务有写权限。**它还没有在 GitHub 上跑过，也没有发布过任何一版。** 见上面“从 GitHub Release 安装”和 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”。
 
 ## 排错
 
@@ -831,10 +846,10 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 
 | 现象 | 处理 |
 |---|---|
-| `status` 显示付费暂停 `crash_unsettled` 或 `usage_missing` | 有回合费用不明（Gateway 被杀，或回复发出了却没有用量数字；被中止的回合只要已经发出一段、又没有用量数字，也算这种）。Key 上有差额就按差额结清；Key 上 15 分钟、至少 3 次读取都没有差额，就按 0 结清（来源 `key_delta_none`）。之后如果又出现这笔费用，会记成差额。不想等可以用 `clo budget accept-unsettled` 按预留额结清 |
+| `status` 显示付费暂停 `crash_unsettled` 或 `usage_missing` | 有回合费用不明（可洛进程被杀，或回复发出了却没有用量数字；被中止的回合只要已经发出一段、又没有用量数字，也算这种）。Key 上有差额就按差额结清；Key 上 15 分钟、至少 3 次读取都没有差额，就按 0 结清（来源 `key_delta_none`）。之后如果又出现这笔费用，会记成差额。不想等可以用 `clo budget accept-unsettled` 按预留额结清 |
 | 付费暂停 `key_read_failed` | 读不到 Key。读到干净结果后自动恢复 |
 | 付费暂停 `residual` | Key 上有本地记录解释不了的花费。先核对 OpenRouter 账单。这笔差额按上海日累计，之后的读数和充值都不会让它减少，所以通常要到上海时间零点后的第一次 Key 读取才解除。没有命令能提前解除，在那之前付费工作一直停着 |
-| 付费暂停 `usage_unavailable` | 宿主的用量事件不可用，不会自动恢复。排查后用 `clo budget clear-pause` 解除，并重启 Gateway |
+| 付费暂停 `usage_unavailable` | 以前带 OpenClaw 的版本留下的暂停（宿主的用量事件不可用），这一版不再产生它，但从旧的 `clo.db` 带过来时还在，不会自动恢复。用 `clo budget clear-pause` 解除，再重启可洛进程 |
 | 付费暂停 `openrouter_key_limit` | Key 的每日限额用完了：OpenRouter 的错误这样说，或者读 Key 时剩余额度为 0。读到 Key 有额度时自动解除；还有未结算记录的话，先转成 `usage_missing`。真实的报错形状没有观察过 |
 | 付费暂停 `openrouter_credits` | OpenRouter 账户没钱了：错误这样说，或者 402 没有说明来源。读 Key 看不出余额，所以暂停满 1 小时后，下一次干净的读取才解除（连接时每 10 分钟读一次）。钱还是不够的话，一次判定的 402 或主模型连续 3 次失败就会再暂停。充值后可以用 `clo budget clear-pause` 马上解除；这时如果还有未结算记录或已知差额，付费仍然停着，命令会直说原因和办法 |
 | `status` 的暂停行写着“判定 熔断中” | 判定模型连续 3 次超时或出错。只停判定：点名和插话静默（`skipped:decision_paused`），真实 @ 和回复可洛照常，付费不暂停。10 分钟后放行一次试探，成功就恢复，失败再等 10 分钟。带危险词的消息熔断时也能过，有自己的名额。没有手动解除的命令。告警 `decision_paused` 只有一次 |
@@ -845,7 +860,7 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 | `stop` 说读不到它的命令行 | 它很可能是用更高权限启动的，还在运行。没有动它，PID 文件保留。从启动它的 shell 里运行 |
 | `stop` 说 `clo start` 可能还在运行 | 启动锁被占着，没有动任何进程。等 `start` 结束再 `clo stop` |
 | `mode live` 报 `key_limit` | `budget.keyDailyLimitUsd` 和 OpenRouter 上的限额不同。改成相同的再试 |
-| `status` 显示“硬上限未核实” | 只在新运行时用 Anthropic 时。启动时声明不全，或者进程拿的 Key 不是声明绑定的那个（`hard_cap`）。付费工作停着。`clo mode dry-run`、`clo stop`，确认 `.env` 里的 Key 在专用工作区里，再 `clo ack hard-cap`。只用模拟环境验证过 |
+| `status` 显示“硬上限未核实” | 只在用 Anthropic 时。启动时声明不全，或者进程拿的 Key 不是声明绑定的那个（`hard_cap`）。付费工作停着。`clo mode dry-run`、`clo stop`，确认 `.env` 里的 Key 在专用工作区里，再 `clo ack hard-cap`。只用模拟环境验证过 |
 | 付费暂停 `anthropic_credits`、`anthropic_spend_limit`、`anthropic_permission`、`anthropic_price_unexpected` | 只在直连 Anthropic 时：余额用完、到了工作区的花费上限、403 没有权限（多半是地区或账户的问题，从不算拒答），或者价格不在预期（快速模式，或者美国区、速度这两项读不到或是别的值；明确写着美国区的按 1.1 倍算，不暂停）。查明后用 `clo budget clear-pause` 解除，原因还在就立刻再暂停。这些错误的真实形状都没有观察过，只用模拟环境验证过 |
 | 直连 Anthropic 时付费暂停 `provider_fail` | 主模型连续 3 次失败，429、529 也算。读不到 Key，不会自动解除：查明后 `clo budget clear-pause`，下一次失败会立刻再暂停。只用模拟环境验证过 |
 | 要回退到只认第 1 版 `clo.db` 的旧版本 | 旧版本拒绝打开第 2 版的库，回退只能用升级前的备份。**备份里没有升级之后写进 `clo.db` 的任何东西，丢的不只是花费**：终止关闭（4914、4915）、全局和分群暂停（包括平台错误码引起的）、插话的自动暂停、付费暂停、没确认的告警都会没有，旧版本启动后照常重连、照常发送。dry-run 也会连 QQ，所以 dry-run 挡不住重连。回退前先 `clo status`：有终止关闭、付费暂停、插话的自动暂停或没确认的告警时不要回退，先按这张表里各自那一行处理完（告警看过后 `clo status --ack`）；只剩全局或分群暂停的，记下来，回退之后、启动之前在旧版本上用 `clo pause` 重新暂停。旧版本只会用 OpenRouter，在用 Anthropic 的先 `clo provider use openrouter --confirm`（启用 QQ 时加 `--qq-platform-notified`）。步骤：`clo stop`，用 `status` 确认没有进程（有记录的、没记录的都没有）；把 `clo.db`、`clo.db-wal`、`clo.db-shm` 三个文件一起移出这个文件夹，只留下 `-wal` 的话它会被重放到恢复的库上；再把 `clo.db.v1.bak` 移成（改名为）`clo.db`。旧版本不认识这些文件，不会清理它们：移出去的三个文件由你自己删除，里面是升级之后的记录，没有正文和显示名。备份里的账本会少算升级之后的花费，所以到下一个上海日开始之前保持 dry-run。备份按“数据和隐私”里的期限删除，过了期限就没有了 |
@@ -853,12 +868,12 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 | 某群被自动暂停 | 平台返回了群错误码。确认后 `clo resume --group <群>` |
 | 插话被自动暂停 | 一天两次内容违规。确认后 `clo resume --interject` |
 | 进程被杀或重启后 | 未完成的回合不补答，因为正文不落盘。已处理过的消息不会再答 |
-| `doctor` 报 `render_fresh` | 有人手改了生成的文件。运行 `clo apply` |
-| `doctor` 报 `hook_registered：插件 clo 没有加载` | 可能是项目路径太长，见“安装”。把项目挪到短路径再试 |
+| `doctor` 报 `system_prompt` | 有人手改了生成的系统提示词，或者 `persona/` 改了还没有 apply。运行 `clo apply` |
+| `doctor` 提醒 `openclaw_leftovers` 或 `config_old_keys` | 以前的版本留下的 OpenClaw 数据或配置项，见“数据和隐私”。只是提醒，不挡启动 |
+| `start` 说端口 18790（或 `gatewayPort`）有程序在监听 | 可能是以前的版本留下、没有记录的 OpenClaw Gateway。程序不动它，也不启动：确认它是什么，自己停掉，再启动 |
 | 记录的 PID 被别的进程占用 | `stop` 不会动它，只删过期的 PID 文件 |
-| 进程活着、`status` 显示没连上，刚连续重启过 | 5 分钟内 3 次非正常退出（`clo stop` 也算）会让宿主暂停通道自动启动。等 5 分钟让它自动恢复，这期间不要再重启。mock 上试过一次：第 4 次启动后通道没起来，不做任何操作，从那次启动算起约 5 分钟后自己连上了；真实 QQ 上没有试过。这一行不会写进日志，见“数据和隐私” |
 | 模型拒答、`/stop`、回合超时 | 只影响这一个回合：预留额先记着，用第一行的办法结清，不停别人的回合。例外是中止前已经发出一段、又没有用量数字的回合，按第一行暂停付费。**连续 3 次**主模型调用失败才付费暂停（`provider_fail`），读到干净的 Key 后恢复。这个暂停解除时计数清零，中途被别的原因改写过也一样；还没到 3 次的计数不清。判定模型单独计数，不影响付费。真实的 403 没有遇到过，所以地区错误的真实形状仍然不知道：探测工具只把结构化标记算确认，文字里出现 region 这类词只记成疑似（`region_suspected`） |
-| owner 发了 `/stop` | 正在跑的回合停止，普通回合之后不再发失败句。正在跑的是危险回合时：还什么都没发出去，就发一次失败句（这一句不受每钟点 2 条的上限，也不占名额，但暂停时不发，发送满了时在被动窗口内等一次空位），并告警 `crisis_refused`（`owner_stop`，`state` 写着失败句发没发出去）；已经发出一段的，不发失败句，照样告警。被中止的回合已经发出一段又没有用量数字时，按 `usage_missing` 暂停付费。排在 `/stop` 之前、还没开始的真实 @、回复可洛、点名和插话都结束，**不回复，也不花钱**（`skipped:owner_stop`）。带危险词的消息不算在内，仍然继续，宿主拒绝后收到失败句，失败句里有求助信息；但插话路线除非判定说是危险，否则也停。`/stop` 之后发的消息照常回答，只有和 `/stop` 同一秒的 @ 或点名例外：宿主按时间戳拒绝，收到失败句。这个例外只用仿照宿主的假宿主跑过一次 @，还留下一个 `model_failed` 告警和一行未结算；真实 QQ 上的时间戳没有查。普通成员发 `/stop` 没有效果 |
+| owner 发了 `/stop` | 正在跑的回合停止，普通回合之后不再发失败句。正在跑的是危险回合时：还什么都没发出去，就发一次失败句（这一句不受每钟点 2 条的上限，也不占名额，但暂停时不发，发送满了时在被动窗口内等一次空位），并告警 `crisis_refused`（`owner_stop`，`state` 写着失败句发没发出去）；已经发出一段的，不发失败句，照样告警。被中止的回合已经发出一段又没有用量数字时，按 `usage_missing` 暂停付费。排在 `/stop` 之前、还没开始的真实 @、回复可洛、点名和插话都结束，**不回复，也不花钱**（`skipped:owner_stop`）。带危险词的消息不算在内，照常处理；但插话路线除非判定说是危险，否则也停。`/stop` 之后发的消息照常回答，只有和 `/stop` 同一秒的 @ 或点名例外：跳过，不调模型，不发失败句，不预留（带危险词的照常处理；用户 2026-11-06 定的，只离线测过）。真实 QQ 上的时间戳没有查。普通成员发 `/stop` 没有效果 |
 
 ## 其他文档
 
@@ -867,12 +882,12 @@ OpenClaw Gateway 回合（只绑 loopback）→ OpenRouter → Claude
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 现状、在哪里验证过、未解决事项、已知限制、付费探测工具 |
 | [DECISIONS.md](DECISIONS.md) | 决定和理由，平台实测得到的事实 |
 | [docs/group-chat-design.md](docs/group-chat-design.md) | 群聊部分的设计（英文） |
-| [docs/own-runtime.md](docs/own-runtime.md) | 自己的运行时：现状、切换和回退、改了什么、测试对照 |
+| [docs/own-runtime.md](docs/own-runtime.md) | 现在的运行时：怎么做的、和以前的 OpenClaw 路线有什么不同、测试 |
 | [docs/server-layout.md](docs/server-layout.md) | 服务器版的合同（英文）：发布目录、`bin/clo`、`clo run` 的退出码、systemd 用户单元、装和卸、升级、发布流程和安装脚本。只做了离线测试 |
 | [docs/provider-contract.md](docs/provider-contract.md) | 模型接口层的合同（英文）：两种接口的请求、结算、暂停，以及还没确认的事实 |
 | [docs/cost-options.md](docs/cost-options.md) | 记下来、还没有实现的省钱办法，和排除的办法 |
 | [docs/q0a-guide.zh.md](docs/q0a-guide.zh.md) | 只监听、不回复的实测指引 |
-| [docs/wiring-trial.md](docs/wiring-trial.md) | 第一次离线接线试验的报告 |
+| [docs/wiring-trial.md](docs/wiring-trial.md) | 第一次离线接线试验的报告（OpenClaw，留作历史） |
 | [persona/](persona/) | 人设、内容范围、判定提示词、告知草稿 |
 
 **许可证：** [AGPL-3.0-only](LICENSE)，`persona/` 里的人设文字也一样。如果你改了代码，又让别人通过网络和改过的版本互动，比如拉进群里给群友用，第 13 条要求你的版本显著地向这些人提供获取对应源码的途径。程序不会替你做这件事，条文也没有细说聊天机器人怎样才算“显著”，这要你自己判断。不改代码只是运行，这一条不适用。这段是说明，不是法律意见。

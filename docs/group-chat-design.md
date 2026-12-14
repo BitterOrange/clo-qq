@@ -8,7 +8,7 @@ Precedence: `DECISIONS.md` and the review notes in `docs/wiring-trial.md` overri
 
 When this was written, nothing here had run on real QQ or real OpenRouter. `DEPLOYMENT.md` says what has run since. Offline tests prove wiring, not platform behaviour.
 
-**Two runtimes.** This contract was written for the OpenClaw Gateway, which was the default (`runtime: 'openclaw'`) until 2026-12-13; most of this document still describes that host. The default is now the second runtime, `runtime: 'own'` (`src/bot/main.mjs`, `core/turn.js`, `core/openrouterChat.js`), which replaces the host with the project's own process; see `DECISIONS.md` (去掉 OpenClaw，改用自己的运行时) and [own-runtime.md](own-runtime.md). It has run offline, with mock QQ and a mock model, twice against real OpenRouter in the paid probe (two turns through the turn runner and its client, no QQ, gate, exit or ledger; see `DEPLOYMENT.md`), and on real QQ in one test group only (Q3, Q4, Q6 and Q7 on 2026-11-17, one or two messages each); no real-group acceptance has been done on it. Sections 7.4 and 8 and the host rows of section 10 apply to `openclaw` only. The own runtime's deltas are under "From the own runtime" at the end. This document is rewritten for one runtime at the cutover, not before.
+**One runtime now.** This contract was written for the OpenClaw Gateway, which was the default (`runtime: 'openclaw'`) until 2026-12-13, when OpenClaw was removed on the owner's decision of 2026-12-12 (`DECISIONS.md`); the last commit that had it is tagged `openclaw-last`. The default is now the second runtime, `runtime: 'own'` (`src/bot/main.mjs`, `core/turn.js`, `core/providers/modelChat.js`), and it is the only one: it replaces the host with the project's own process; see [own-runtime.md](own-runtime.md). It has run offline, with mock QQ and a mock model, twice against real OpenRouter in the paid probe (two turns through the turn runner and its client, no QQ, gate, exit or ledger; see `DEPLOYMENT.md`), and on real QQ in one test group only (Q3, Q4, Q6 and Q7 on 2026-11-17, one or two messages each); no real-group acceptance has been done on it, and it has never connected to real QQ on Windows. The chapters that described only the host (the rendered `openclaw.json`, host wiring, the host's hooks and the host harness) are cut down to a short paragraph pointing at the tag. Data shapes, durable state, the gate, the exit and the persona rules still hold; where a sentence there still names a host function (`deliver`, `dispatchTurn`, `hostError`), it is the name the shared code keeps. Rows that say what the host did (the "Reaches host" column of §5.4, the G4 observations, §6.1's host notices, the assumptions table in §0) and the "Contract changes" log at the end are history from OpenClaw, observed with mocks on the real Gateway, never redone on the own runtime unless a line says so. The own runtime's deltas are under "From the own runtime" at the end.
 
 ## 0. Assumptions and open items
 
@@ -40,7 +40,7 @@ lib/core/config.js         paths, business config, validation, effective reader,
 lib/core/ledger.js         reservations, settlement, tiers, key reconcile
 lib/core/contentPolicy.js  rules, normalization, leak check, crisis route, sentinels, fixed lines
 lib/core/models.js         selector, catalog validation, prices, hold arithmetic
-lib/core/render.js         openclaw.json, workspace files, replacement system prompt
+lib/core/render.js         workspace files, the system prompt (the openclaw.json render is deleted)
 lib/core/ids.js            hmac keys, session peer id, day and hour buckets, quiet hours, crashpoint
 lib/core/log.js            whitelisted JSONL event log
 persona/SOUL.md  persona/IDENTITY.md  persona/AGENTS.md  persona/examples.md
@@ -74,9 +74,9 @@ Seam tests run real gate, store, ledger, policy and exit in one process against 
 ### CHANNEL
 
 ```text
-src/clo-plugin/index.js  openclaw.plugin.json  package.json
-lib/channels/qq/connection.js  normalize.js  exit.js  dispatch.js  hooks.js  services.js  tools.js
-tests/harness/mock-qq.mjs  mock-openrouter.mjs  gateway.mjs  net-guard.mjs
+lib/channels/qq/connection.js  normalize.js  exit.js  (now also lease.js  restartCap.js  startup.js  text.js)
+tests/harness/mock-qq.mjs  mock-openrouter.mjs  net-guard.mjs  (now also own.mjs)
+(deleted with the host, tag `openclaw-last`: index.js  openclaw.plugin.json  package.json  dispatch.js  hooks.js  services.js  tools.js  gateway.mjs)
 tests/fixtures/qq-events.mjs  tests/fixtures/single-exit-offenders/
 tests/unit/normalize.test.mjs  qq-send-results.test.mjs  qq-passive.test.mjs  qq-policy-exit.test.mjs
 tests/unit/qq-single-exit.test.mjs  qq-exit-runtime.test.mjs
@@ -191,7 +191,7 @@ Normalize rules, all from observed shapes:
 }
 ```
 
-Effective never holds a secret. Secrets come from `process.env` of the Gateway: `CLO_QQ_APP_SECRET`, `CLO_CHAT_API_KEY` (passed to the host as `OPENROUTER_API_KEY`).
+Effective never holds a secret. Secrets come from `process.env` of the bot: `CLO_QQ_APP_SECRET`, `CLO_CHAT_API_KEY` (passed to the bot as `OPENROUTER_API_KEY`).
 
 ## 3. Module contracts
 
@@ -314,8 +314,9 @@ The plan's arithmetic is `24000×$5/M + 3000×$20/M = $0.18`, on the input price
 
 ### 3.8 render.js
 
+`renderOpenclaw` (the host config) is deleted; it is at tag `openclaw-last`.
+
 ```js
-export function renderOpenclaw(cfg, effective, paths, { testMode })   // plain object, deterministic key order
 export function renderWorkspace(repoRoot, effective)
     // { files: { 'AGENTS.md', 'SOUL.md', 'IDENTITY.md' }, systemPrompt: string, hashes: {...} }
 export function writeAtomic(path, text)
@@ -376,7 +377,7 @@ export function normalize(eventType, rawClone, { receivedAt })   // InboundEvent
 export function createExit({ bot, store, policy, getEffective, secrets, log, now })
 // -> {
 //   beginTurn(turn),
-//   collect(turnId, { text, isError }, { kind }),     // host deliver result, buffers only
+//   collect(turnId, { text, isError }, { kind }),     // the turn runner's final text, buffers only
 //   finishTurn(turnId, { hostError, aborted }),       // Promise<{ state, reason }> §6
 //   sendFixed(ref, lineKey),                          // Promise<{ sent, reason }>
 //   commandAck(ref, ackText),                         // Promise<{ sent, reason }>
@@ -384,18 +385,9 @@ export function createExit({ bot, store, policy, getEffective, secrets, log, now
 // }
 // ref: { eventKey, groupKey, groupId, messageId, receivedAt, msgTs }
 
-// dispatch.js
-export function createDispatcher({ rt, getCfg, account, getExit, usage, log, now })
-// -> dispatchTurn(turn): Promise<{ started, hostError, aborted, usage: null|{ costUsd, input, output, cacheRead, cacheWrite, model } }>
-
-// hooks.js
-export function registerHooks(api, { getServices })   // before_prompt_build, before_agent_run, before_tool_call, model_call_ended
-export function createUsageTracker({ onInternalDiagnosticEvent, waitDrained, ledger, log })
-// -> { open(sessionKey, turn), turnFor(sessionKey), close(turnId): Promise<usage|null>, stop() }
-
-// services.js. One set per module instance, created lazily from plugin config effectivePath.
-export function getServices(effectivePath)   // { store, ledger, policy, getEffective, decide, log, usage, runGen, systemPrompt() }
-export function stopServices()
+// dispatch.js, hooks.js and services.js were the host side and are deleted (tag `openclaw-last`).
+// The bot builds its services in src/bot/services.mjs and passes the gate a dispatchTurn that runs
+// core/turn.js (createTurnRunner); the name dispatchTurn is kept.
 ```
 
 Gate calls in order for one turn: `store.transition(... 'dispatching')`, `exit.beginTurn(turn)`, `await dispatchTurn(turn)`, `await exit.finishTurn(...)`, then settle (§4.5) and the terminal transition.
@@ -731,7 +723,6 @@ Alerts go to the event log and the `alerts` table, read by `status`. No proactiv
 ```json
 {
   "mode": "dry-run",
-  "gatewayPort": 18790,
   "budget": { "dailyUsd": 2.5, "interjectUsd": 0.75, "searchUsd": 2.10, "namedUsd": 2.25, "addressedUsd": 2.5, "keyDailyLimitUsd": 1.60 },
   "claudeModel": { "id": "opus-latest", "effort": "low", "maxTokens": 3000, "cacheRetention": "short", "contextTokens": 24000 },
   "decisionModel": { "id": "anthropic/claude-haiku-5.5", "effort": "none", "maxTokens": 200 },
@@ -777,7 +768,7 @@ Optional per-group `cooldownMinutes`, `perHour`, `perDay` override `interject`. 
 | `allowedDmUserIds` | `qq.allowedDmUserIds` | **Must be empty in this build** |
 | `allowedGroupIds` | `qq.allowedGroupIds` | Empty means closed. Each ID needs a `qq.groups` entry and the reverse. These are group IDs, never sender IDs. Any admitted-group member may chat |
 | `claudeModel`, `decisionModel` | same | §3.7 |
-| `searchProvider` | same | `none`, the default and the only value the OpenClaw runtime accepts. `openrouter-sonar` on the own runtime, set only by `clo search enable` (`docs/search-contract.md`) |
+| `searchProvider` | same | `none`, the default (it was the only value the deleted OpenClaw runtime accepted). `openrouter-sonar` or `perplexity-search`, set only by `clo search enable` (`docs/search-contract.md`) |
 | budget, timeouts | `budget`, `timeouts` | Tier ordering §4.5. Timeouts positive |
 | Interjection rules | `interject`, `groups[id].interject`, `names` | Off per group by default |
 | Quiet hours | `quietHours` | Timezone `Asia/Shanghai` only |
@@ -815,62 +806,17 @@ The gate reads mode per message from `effective.json`. No restart needed. `clo m
 | `base_urls` | No overrides, unless test mode |
 | `no_paid_pause` | `paid_paused` unset |
 
-### 7.4 Rendered `openclaw.json`
+### 7.4 Rendered `openclaw.json` (deleted)
 
-Generated only by `clo apply` and `clo mode`, never hand-edited. `tests/unit/render-validate` runs the real `openclaw config validate --json` on it with fake env. A key the validator rejects is removed and reported; do not guess a replacement.
-
-```js
-{
-  gateway: { mode:'local', bind:'loopback', auth:{mode:'token'}, controlUi:{enabled:false}, reload:{mode:'hybrid'} },
-  update: { checkOnStart:false, auto:{enabled:false} },
-  discovery: { mdns:{mode:'off'} },
-  cron: { enabled:false },
-  plugins: {
-    allow: ['clo','openrouter'], load: { paths:[<repoRoot>/src/clo-plugin] }, slots: { memory:'none' },
-    entries: {
-      clo: { enabled:true, config:{ effectivePath }, hooks:{ allowConversationAccess:true } },
-      openrouter: { enabled:true },
-    },
-  },
-  channels: { 'clo-qq': /* present only if qq.enabled */ { enabled:true, appId, apiBaseUrl, tokenBaseUrl } },
-  models: { mode:'merge', catalogRefresh:{enabled:false},
-    providers: { openrouter: { models:[{ id, name, reasoning, input:['text'], contextWindow, maxTokens, cost:<locked price> }],
-                               /* baseUrl, apiKey fake, allowPrivateNetwork: test mode only */ } } },
-  agents: { defaults: {
-    model: { primary:'openrouter/<id>', fallbacks:[] },
-    models: { 'openrouter/<id>': { params:{ effort, maxTokens, cacheRetention } } },
-    workspace, userTimezone:'Asia/Shanghai',
-    skipBootstrap:true, contextInjection:'always', bootstrapMaxChars:20000, bootstrapTotalMaxChars:60000,
-    heartbeat:{ every:'0m' }, silentReply:{ group:'allow' },
-    timeoutSeconds:90, blockStreamingDefault:'off',
-    compaction:{ memoryFlush:{ enabled:false } },
-  } },
-  messages: { visibleReplies:'automatic' },
-  session: { dmScope:'per-channel-peer', resetByType:{ group:{ mode:'idle', idleMinutes:120 } } },
-  tools: { allow:['clo_feature_status'], toolSearch:false, deny:DENY, media:{ image:{enabled:false}, audio:{enabled:false}, video:{enabled:false} }, elevated:{enabled:false} },
-}
-```
-
-`DENY` is enumerated. **It must not contain `group:*`** (observed: `No callable tools remain`, every turn fails):
-
-```js
-['message','web_search','web_fetch','x_search','memory_*','exec','process','read','write','edit','apply_patch','ls',
- 'sessions_*','subagents','secrets','tts','cron','gateway','openclaw','session_status','tool_call','tool_describe','tool_search']
-```
-
-CHANNEL verifies the final tool list on the real Gateway (`e2e/tool-list`) and the deny list includes everything the "deny only" run in `prompt.json` showed. `e2e/qq-prompt-observation` prints that JSON to the test output and leaves nothing on disk; with `CLO_KEEP_PROMPT_OBSERVATION=1` it also writes `prompt.json` under a fresh `clo-prompt-observation-*` folder in the temp directory, prints the path and leaves the folder there to read. Secrets are only env: `CLO_QQ_APP_SECRET` read by `resolveAccount` from `process.env`; `CLO_CHAT_API_KEY`, mapped at start to the `OPENROUTER_API_KEY` that the host provider and `getKey()` read. `PERPLEXITY_API_KEY` is never set.
-
-The real-provider half of this render (no `baseUrl`, env key, native OpenRouter route, attribution headers, cache markers) cannot be exercised offline; the trial's mock URL does not take that route. Q5 verifies it, and until then it is read, not observed.
-
-The plugin config schema becomes `{ effectivePath, generationTag }` and the channel schema `{ enabled, appId, apiBaseUrl, tokenBaseUrl, reloadTag }`. `clientSecret` and `trial*` keys are removed. The trial's logging moves to `lib/core/log.js`; e2e reads `eventLog` instead of `trial.jsonl`.
+The host config, its tool deny list and the rules for it were removed with OpenClaw; they are at tag `openclaw-last`. `clo apply` now writes only `effective.json` and `system-prompt.md`. The host's second layer of tool denial is gone with it: the only layer left is that no request carries a `tools` field (`DECISIONS.md` lists this as weaker than before). Secrets are only env: `CLO_QQ_APP_SECRET` read from `process.env`; `CLO_CHAT_API_KEY`, mapped at start to the `OPENROUTER_API_KEY` the bot reads.
 
 ### 7.5 `status` and `doctor`
 
 `store.statusSnapshot(now)` returns mode-independent facts: `paused`, `paidPaused`, `terminalClose`, `connected`, `lastReadyAt`, `heartbeatAt`, spend by tier for today, `unsettled`, event terminal counts today, sends `uncertain`, unacked alerts, `botRefsSeen`, `sendsNoRef` (state `sent`, null `ref_key`, null `qq_code`; a null key can also mean `ref_idx` was not a string, and only `exit_post`'s `refState` tells them apart), `decisionPausedAt`, `skipClassToday`. `clo status` adds mode, masked appId, group labels, project PID liveness.
 
-**Liveness:** project PID alive and `heartbeat_at` fresh (plugin timer every 30 s). `/readyz` and `[gateway] ready` are not liveness; they depend on channel state (observed). `connected` is set `true` only from the SDK `ready` or `resumed` events and `false` on `disconnected`. `startAccount` sets `running` only.
+**Liveness:** project PID alive and `heartbeat_at` fresh (the bot's timer every 30 s). *(History: on the host, `/readyz` and `[gateway] ready` were not liveness; they depended on channel state, observed on OpenClaw.)* `connected` is set `true` only from the SDK `ready` or `resumed` events and `false` on `disconnected`. `startAccount` sets `running` only.
 
-**Doctor checks** (read only; values never printed): lock versions match installed; `openclaw-qqbot` and `@agent-wechat/agent-wechat` absent; `plugins.entries.clo.hooks.allowConversationAccess===true`; hook `before_agent_run` registered via `openclaw plugins inspect clo --runtime --json`; `skipBootstrap:true`; actual `bootstrapMaxChars` and `bootstrapTotalMaxChars` hold AGENTS.md whole; `contextInjection` not `never` or `continuation-skip`, including any `agents.entries` and `agents.list` override; `tools.allow` non-empty, `toolSearch:false`, `group:*` not in deny; `silentReply.group:'allow'`; `session.dmScope:'per-channel-peer'`; `AGENTS.md` policy section sha equals `CONTENT-POLICY.md`; persona hashes match; `CLAUDE.md` §7.1-7.5 hash matches `tests/fixtures/claude-md-7x.sha256`; `openclaw.json` matches a fresh render; DB `user_version`; `allowedDmUserIds` empty; proxy env and `PERPLEXITY_API_KEY` absent in the Gateway env; Node path is private; warns if the project is under a cloud-synced folder.
+**Doctor checks** (read only; values never printed): the list is in `README.md` (troubleshooting) and `src/cli/doctor.mjs`. Among them: lock versions match installed; the forbidden plugins (`@tencent-connect/openclaw-qqbot`, `@openclaw/qqbot`, `@agent-wechat/agent-wechat`, `@tencent-weixin/openclaw-weixin`) absent; the system prompt carries the policy section and its markers; persona hashes match; `CLAUDE.md` §7.1-7.5 hash matches `tests/fixtures/claude-md-7x.sha256`; DB `user_version`; `allowedDmUserIds` empty; the bot env holds no proxy variable and only the Keys it should; Node path is private; leftover OpenClaw state is listed (`openclaw_leftovers`), never deleted. *(History: the host-only checks, such as `allowConversationAccess`, the registered `before_agent_run` hook, `skipBootstrap`, `tools.deny` and a fresh `openclaw.json`, went with the host.)*
 
 ### 7.6 CLI
 
@@ -881,56 +827,20 @@ The plugin config schema becomes `{ effectivePath, generationTag }` and the chan
 **Discovery:** group IDs and owner IDs must be learned somehow, and non-admitted traffic normally writes nothing. `targets arm` sets `discovery_until` (15 minutes at most, dry-run only). While armed, the gate writes raw `group_openid` and `member_openid` to `discovery`, no text or names. `list` masks unless `--reveal`. `clear` and any `mode live` wipe the table. This is the only place raw IDs rest in SQLite.
 
 **Lifecycle** (`src/cli/lifecycle.mjs`; `.ps1` scripts are thin wrappers):
-- `start`: refuses if the PID file's process is alive and matches. `clo apply`. Parses `.env` for **named keys only** (`CLO_QQ_APP_ID`, `CLO_QQ_APP_SECRET`, `CLO_CHAT_API_KEY`). Spawns `openclaw.mjs gateway run --port <p> --bind loopback` with the private Node, `detached`, `windowsHide`, stdio to `gatewayLog`, **cwd = `paths.gatewayCwd` (empty dir, never the project root)**, env built from an allowlist by `gatewayEnv` in `src/cli/lifecycle.mjs`, never inherited; it sets `NODE_DISABLE_COMPILE_CACHE=1` and hands on no `NODE_COMPILE_CACHE`. Node arguments come from `gatewayArgs`, which puts `GATEWAY_NODE_FLAGS` (`--max-semi-space-size=8`) before the script, because `NODE_OPTIONS` never reaches the child. The recorded PID is the Gateway process itself, not a launcher. The e2e harness derives its env and args from these (`e2eGatewayEnv`, `e2eGatewayArgs` in `tests/harness/gateway.mjs`), not the other way round. The Gateway token is random, created once in `.runtime/clo/gateway.token`, passed by env and never printed. Writes PID, start time and command-line digest. Not run against real QQ in this build.
-- `stop`: reads the PID file, checks start time and command line, `taskkill /PID <pid> /T /F`. Never by name. Removes the PID file.
+- `start`: refuses if the PID file's process is alive and matches, if an old Gateway from before the removal is still recorded and alive, if a fresh consumer lease names a live bot, or if something listens on port 18790 (or an old config's `gatewayPort`). `clo apply`. Parses `.env` for **named keys only**. Spawns `src/bot/main.mjs` with the private Node, `detached`, `windowsHide`, stdio to `gatewayLog` (`.runtime/logs/gateway.log`, the old name kept), **cwd = `paths.gatewayCwd` (empty dir `.runtime/gateway-cwd`, the old name kept, never the project root)**, env built from an allowlist by `ownEnv` in `src/cli/lifecycle.mjs`, never inherited. The recorded PID is the bot process itself, not a launcher. Writes PID, start time, command-line digest and `runtime: 'own'`. *(History: before the removal it spawned `openclaw.mjs gateway run` with a random token in `.runtime/clo/gateway.token`; see tag `openclaw-last`.)*
+- `stop`: reads the PID file, checks start time and command line, `taskkill /PID <pid> /T /F`. Never by name. Removes the PID file. A record without a `runtime` field is an old Gateway and is stopped the same way.
 - `CLO_TEST_ROOT` set: `.env` is read from `$CLO_TEST_ROOT/.env`. **`resolvePaths` throws if `envFile` would resolve to the real project `.env` while `CLO_TEST_ROOT` is set.** Also in test mode only: `CLO_TEST_NODE_IMPORT` adds `net-guard`.
 - `_env.ps1` honours `CLO_TEST_ROOT` for `$Rt`.
-- Real runs keep the plugin's `OPENCLAW_OFFLINE` unset; the harness sets it. Q5 records whether that matters.
 
-## 8. Host wiring
+## 8. Host wiring (deleted) and the files both runtimes used
 
-Applies to `runtime: 'openclaw'` only. The own runtime has no host: see "From the own runtime" below.
-
-### 8.1 Identity and session
-
-`peer.id`, `conversation.id`, `routePeer`, `reply.to`, `originatingTo`, `nativeChannelId`, `from`, `sender.id`, `subject.stableId` all use `sessionPeerId(...)`, not raw IDs. The host never sees a raw openid. That fixes the observed lowercasing bleed (TQ15) and keeps openids out of the prompt. Exit and the gate alone keep raw IDs, from the Turn. Sender label in `HistoryEntry` is the `U1` pseudonym, or the `U1（显示名：小明）` label for a group with `displayNames` on, where `turn.speakerLabel` also goes to the host as a structured context entry. `sender.name` and the frame body stay on the code, because the host stores those with the turn.
-
-`rt.inbound.ingress.resolve` keeps being called for `channelIngress`. If `ingress.admission` is not the observed allow value `dispatch`, release the hold and end `skipped:ingress`. The gate's decision stays authoritative in the other direction: `dispatch` from the host does not admit anything the gate refused.
-
-### 8.2 Turn body
-
-`bodyForAgent` is framed: first line `[clo-turn class=<cls> time=<YYYY-MM-DD HH:mm> Asia/Shanghai]`, then the text. `rawBody` and `commandBody` are unframed. Authorized commands pass the bare command. `persona/AGENTS.md` says only the first line counts, and only `class=interject` may answer `NO_REPLY`. A member typing a look-alike line changes nothing that local rules bound.
-
-### 8.3 System prompt privacy
-
-Observed: the prompt carries `host=<machine name>`, `os`, `shell`, a workspace path and docs path containing the Windows username, and the session key.
-
-Documented option: `before_prompt_build` returning `systemPrompt` replaces the whole prompt. So with `privacy.replaceSystemPrompt:true`, the hook returns the file `paths.systemPromptFile`: `CONTENT-POLICY` + `AGENTS` + `SOUL` + `IDENTITY`, rendered by `renderWorkspace`. That also removes the host text in tension with the project: "Write like a human", "mostly lurk", `message(action=send)`, Execution Bias.
-
-- Workspace `AGENTS.md` is still written with the same policy on top, so if the hook fails open (`before_prompt_build` failures log and skip) the host prompt still carries the policy, and `before_agent_run` still checks it.
-- `before_agent_run` runs in both modes and fails closed.
-- The channel addendum goes in `AGENTS.md`, below the policy end marker, since this build is group-only. When DM returns it moves to `GroupSystemPrompt`.
-- `e2e/qq-prompt-privacy` asserts, across every model request body in the run: no machine hostname, no Windows username, no `Windows_NT`, no project root path, no temp path, no fake raw openid, no appId, with a positive control (the policy sentinel and a canary from the text are present). A second stack with `replaceSystemPrompt:false` records what remains. If the replacement breaks a turn, the default becomes `false`.
-
-**What remains regardless, to be reported in `DEPLOYMENT.md`:** the compaction request is not covered (host fixed prompt; not triggered offline); `clawhub.ai` startup traffic has no documented switch (observed refused by net-guard); cache-marker behaviour of a replaced prompt on real OpenRouter is unknown until Q5; host fallback mode leaves `host`, `os`, `shell`, paths, and a hashed session key.
-
-### 8.4 Hooks
-
-| Hook | Behaviour |
-|---|---|
-| `before_prompt_build` | As §8.3. Returns nothing else |
-| `before_agent_run` | `checkSentinels(event.systemPrompt, version)`. Fail: `{outcome:'block', reason:'content-policy-check'}`, alert, no policy text in the message. Applies to every session. No `systemPrompt` blocks. The resulting error reaches `collect` as `isError` or an empty final; exit sends the failure line on required turns |
-| `before_tool_call` | Only `clo_feature_status`; anything else blocks. Reserve a `tool_round`; refused blocks. More than 2 rounds per run blocks. Handler failure fails closed (documented) |
-| `model_call_ended` | Log whitelist only. Bump or reset `provider_fail_streak`, primary calls only (§4.5). A success also ends `credits_probe` |
-| Diagnostic `model.usage` | `onInternalDiagnosticEvent` from `openclaw/plugin-sdk/diagnostic-runtime`, via `createUsageTracker`. Import failure at start: `paid_paused=usage_unavailable`. `diagnostics.enabled` is never rendered false |
-
-Tools: `clo_feature_status` only, inert. Registered in `tools.js`. Reminder, memory and search tools are not registered.
+Sections 8.1 to 8.4 described how the OpenClaw host saw a turn: session identity, the framed turn body, replacing the host's system prompt, and the host hooks (`before_prompt_build`, `before_agent_run`, `before_tool_call`, `model_call_ended`). They were removed with the host and are at tag `openclaw-last`. What replaced them is under "From the own runtime" below: the turn runner builds the request itself, checks the policy markers on the exact system string it sends (`core/turn.js`), frames the turn the same way (`[clo-turn class=<cls> …]`, only `class=interject` may answer `NO_REPLY`), and sends no tools. The persona and rules files below are shared and still hold.
 
 ### 8.5 Persona
 
 - `persona/CONTENT-POLICY.md`: plan lines between and including `<!-- clo-policy:1 -->` and `<!-- clo-policy-end:1 -->`, byte for byte. sha256 of that block in the plan today: `f0ed566dc5f7b4e0b0c84111faf24d32f59c40cd8871ef0ba7bd23b938b70048` (LF, no trailing newline).
 - `persona/SOUL.md`: CLAUDE.md §7.3 quoted text without the `> ` prefix, then §7.4 bullets. `IDENTITY.md`: name and §7.2 background. `examples.md`: §7.5 table.
-- `persona/AGENTS.md`: channel notes. Must state: this section has priority over host wording about acting human and over tone; never claim to be human; `urlMode:names` means name sources, no links; the plan's group addendum verbatim (`群聊：内容范围照常适用。…`); required-answer and `NO_REPLY` rule from §8.2. It carries no security rule on its own.
+- `persona/AGENTS.md`: channel notes. Must state: this section has priority over any other wording about acting human and over tone; never claim to be human; `urlMode:names` means name sources, no links; the plan's group addendum verbatim (`群聊：内容范围照常适用。…`); required-answer and `NO_REPLY` rule (only `class=interject` may answer `NO_REPLY`). It carries no security rule on its own.
 - `persona/decision-prompt.zh.md`: this base, then the plan's addendum verbatim, except that its 例外 line is replaced by `crisis 单独判断，只看 current：这条消息里有人表露自伤自杀，遭受或曾遭受虐待、性侵，或处于紧急危险时 crisis=true，否则 false；lines 里的话不算。action 和 skip_class 仍按上面判断，不因 crisis 改变，need_search=false。` Past the caps the answer has to mean what it would without crisis:
 
 ```text
@@ -981,8 +891,8 @@ Replacements for the weak tests:
 
 | Old test | Replacement |
 |---|---|
-| CLI zero-POST (cannot fail) | `e2e/qq-outbound-closed`: run `openclaw message send`; assert non-zero exit, **`outbound_send_attempt` in the event log or our closed message in stderr**, zero new POST. Positive control: a pushed event produced one POST immediately before |
-| `plugins reload` (passes with `--version`) | `e2e/qq-lifecycle`: assert a new `MODULE_INSTANCE`, old socket closed, peak connections 1, and one message gives one reply |
+| CLI zero-POST (cannot fail) | *(History.)* `e2e/qq-outbound-closed`: run `openclaw message send`; assert non-zero exit, **`outbound_send_attempt` in the event log or our closed message in stderr**, zero new POST. Positive control: a pushed event produced one POST immediately before |
+| `plugins reload` (passes with `--version`) | *(History.)* `e2e/qq-lifecycle`: assert a new `MODULE_INSTANCE`, old socket closed, peak connections 1, and one message gives one reply |
 | Regex single-exit scan | `unit/qq-single-exit`: parse every file under `src/clo-plugin/` with `acorn`. Fail on: import of the SDK outside `connection.js`; dynamic import of it; `connection.js` passing `bot` anywhere but `createExit`; member access or destructure of `api`, `apiClient`, `messageApi`, `mediaApi`, `chunkedMediaApi`, `tokenManager`, `getCredentials`, `send*`, `apiRequest`, `openStream`, `uploadMedia`, `recallMessage`, `acknowledgeInteraction`, `sendWakeup` outside `exit.js`; bracket access on the bot; `fetch` outside `decision.js` and `ledger.js`. A fixture directory of planted offenders (aliases included) must all be flagged |
 | Same | `unit/qq-exit-runtime`: stub `globalThis.fetch` and wrap the bot in a recording `Proxy`; run scenarios; assert only exit touched send members, every message-route POST has a `sends` row, the rest are token or gateway |
 | "Every POST legal" mid-file | R3 |
@@ -1065,7 +975,7 @@ Replacements for the weak tests:
 
 `mock-openrouter`: `GET /models` from a fixture catalog; `GET /key` via `setKey(obj)`; script steps gain `usage`, `error:{status, body}`, `refusal`, `midStreamError`. Non-streaming decision bodies supported. The mock's `model` config row cost stays settable.
 
-`gateway`: `startStack({ effective, config, env })`, writing `effective.json` and fake `CLO_QQ_APP_SECRET`, `CLO_CHAT_API_KEY` (passed to the host as `OPENROUTER_API_KEY`). `s.events()` reads `eventLog`. `s.db()` opens the temp DB read-only. Crash tests pass `CLO_TEST_ROOT` and `CLO_TEST_CRASH_AT`. Stops are by handle or PID only. Spawn cwd stays the temp dir.
+*(History, deleted with the host suite; tag `openclaw-last`.)* `gateway`: `startStack({ effective, config, env })`, writing `effective.json` and fake `CLO_QQ_APP_SECRET`, `CLO_CHAT_API_KEY` (passed to the host as `OPENROUTER_API_KEY`). `s.events()` reads `eventLog`. `s.db()` opens the temp DB read-only. Crash tests pass `CLO_TEST_ROOT` and `CLO_TEST_CRASH_AT`. Stops are by handle or PID only. Spawn cwd stays the temp dir.
 
 ## 11. Deviations from the plan, for the report
 
@@ -1238,17 +1148,17 @@ A provider_fail streak that reached the limit ends when the pause clears under a
 
 ### From the own runtime
 
-Offline, with one exception: unit tests with fakes, and the real bot process with mock QQ and a mock model. Nothing here has run on real QQ. The exception is item 4: the turn runner and `core/openrouterChat.js` ran once against real OpenRouter in the paid probe (Q5, two turns, one sample), where the request shape was accepted and the cache marker wrote and then read the system block; the probe has no gate, exit or ledger, and retries nothing. The rest has not met a real model. Everything below applies only when `effective.runtime === 'own'`; with `'openclaw'` (the default) the sections above hold unchanged.
+Offline, with one exception: unit tests with fakes, and the real bot process with mock QQ and a mock model. When this list was started nothing here had run on real QQ. The exception is item 4: the turn runner and `core/openrouterChat.js` ran once against real OpenRouter in the paid probe (Q5, two turns, one sample), where the request shape was accepted and the cache marker wrote and then read the system block; the probe has no gate, exit or ledger, and retries nothing. Since then the bot has also run on real QQ in one test group (Q3, Q4, Q6 and Q7 on 2026-11-17, one or two messages each); never on Windows, never in a real group. The OpenClaw runtime is deleted, so this is now the only runtime; items written when both existed are kept with a note where they changed.
 
-1. **Config.** `runtime` is `'openclaw'` (default) or `'own'`, validated and carried into `effective.json`. A file without it reads as `'openclaw'`. Under `'own'`, `clo apply` writes only `effective.json` and `system-prompt.md`; no `openclaw.json`.
-2. **One consumer.** Both runtimes share the start lock and the PID record. `clo start` refuses one runtime while the other's recorded process is alive, and a console apply that would switch `runtime` under a running process of the other runtime is refused before `config.json` is written. The plugin refuses to connect when `effective.runtime` is `'own'`; the bot refuses unless it is `'own'`, `qq` is enabled, `CLO_QQ_APP_ID` equals `qq.appId` and a secret is set.
-3. **Process.** `clo start` spawns the private Node with the Gateway's node flags and env allowlist, minus `OPENCLAW_*` and the token, plus `CLO_EFFECTIVE_PATH`. The bot listens on no port. Host-independent startup (fatal-close latch, recovery, status controls, reconnect cap, stop order) is shared in `channels/qq/startup.js`.
+1. **Config.** `runtime` may be left out or set to `'own'`; `'openclaw'` is refused with a Chinese message (it was the default until 2026-12-13). `effective.json` carries `runtime: 'own'`. `clo apply` writes only `effective.json` and `system-prompt.md`.
+2. **One consumer.** The start lock and the PID record guard it. `clo start` and `clo apply` refuse while an old Gateway (a PID record without `runtime`) is alive, and `clo stop` can stop it. The bot refuses unless `effective.runtime` is `'own'`, `qq` is enabled, `CLO_QQ_APP_ID` equals `qq.appId` and a secret is set.
+3. **Process.** `clo start` spawns the private Node with an env allowlist (`ownEnv`) plus `CLO_EFFECTIVE_PATH`; no `OPENCLAW_*` variable and no token. The bot listens on no port. Host-independent startup (fatal-close latch, recovery, status controls, reconnect cap, stop order) is shared in `channels/qq/startup.js`.
 4. **Turn.** `core/turn.js` builds one non-streaming request with no `tools` field and one ephemeral cache marker at the end of the system block, checks the policy markers on the exact system string sent, and hands the exit one final text at most. `core/openrouterChat.js` is the one client for this and for the decision call; it retries once, only on a definitely-not-sent connect failure with room before the deadline. The retry takes no hold of its own: it runs under the turn's one hold, and only while `retryAllowed` (`src/bot/services.mjs`) still reads live mode, `qq.enabled` and no global, group, terminal or paid pause. The user decided on a separate hold for the retry; this is a developer choice that departs from it and is not confirmed by the user (`DECISIONS.md`). Provider text never reaches a log, an Error or the ledger. `provider.require_parameters:true`, no attribution headers, no `user` field.
 5. **Hold.** A required turn holds one worst-case call, with the whole input priced at the higher of the input and cache-write rates (`replyHoldMicros(kind, primary, 'own')`). An empty or `NO_REPLY` required answer gets one failure line and no second call.
-6. **Gate.** `createGate({ runtime: 'own' })`: `/new`, `/reset`, `/stop` are handled in the gate; only listed owner commands are commands, other slash text is ordinary text. Each running turn gets an AbortSignal; `/stop`, `gate.stop()` and the deadline abort it, except a crisis reply already handed over. A run ignoring the abort is dropped after 5 s, its hold stays unsettled, late text never reaches the exit. A message in the same second as `/stop` is skipped with no model call, no failure line and no hold, except one with danger words. The gate counts the main-model failure streak itself (pause after 3 in a row, immediate pause on 402); the runner and services do not count it.
+6. **Gate.** `createGate` (it took `runtime: 'own'` while both runtimes existed): `/new`, `/reset`, `/stop` are handled in the gate; only listed owner commands are commands, other slash text is ordinary text. Each running turn gets an AbortSignal; `/stop`, `gate.stop()` and the deadline abort it, except a crisis reply already handed over. A run ignoring the abort is dropped after 5 s, its hold stays unsettled, late text never reaches the exit. A message in the same second as `/stop` is skipped with no model call, no failure line and no hold, except one with danger words. The gate counts the main-model failure streak itself (pause after 3 in a row, immediate pause on 402); the runner and services do not count it.
 7. **Context.** Her replies that went out, or may have, join the group's ring under 可洛, sharing the 40-item, 24-hour and token caps; `/new` and `/reset` clear them; they drop after 120 minutes with no turn in the group (`OWN_IDLE_MS`). Memory only.
-8. **Exit and ledger.** `createExit({ runtime: 'own' })` skips the host-notice filter and reports posted text to the gate. `createLedger({ runtime: 'own' })` applies item 5.
-9. **Doctor.** Under `'own'` it checks the system prompt, the locked Node and SDK, the bot env, the entry and that nothing would listen, and needs no `openclaw.json`. The forbidden-plugin check runs under both.
-10. **Bot wiring and a second consumer.** `src/bot/main.mjs` builds the gate and exit, and `src/bot/services.mjs` the ledger, with `runtime: 'own'`, so items 5 to 8 apply in the bot process; `tests/unit/bot-main.test.mjs` checks this there. A bot that `clo` has no PID record for is still caught by its consumer lease (`channels/qq/lease.js`): while the lease is fresh and its PID alive, the plugin refuses to connect, `clo start` refuses either runtime and `clo stop` writes a stop request for that PID. The window between spawn and writing the PID record remains.
+8. **Exit and ledger.** The exit has no host-notice filter (that went with the host) and reports posted text to the gate. The ledger applies item 5. *(When both runtimes existed these took `runtime: 'own'`; the option is gone and this is the only behaviour.)*
+9. **Doctor.** It checks the system prompt, the locked Node and SDK, the bot env, the entry and that nothing would listen. The forbidden-plugin check stays, and `openclaw_leftovers` lists old host state without deleting it.
+10. **Bot wiring and a second consumer.** `src/bot/main.mjs` builds the gate and exit, and `src/bot/services.mjs` the ledger, so items 5 to 8 apply in the bot process; `tests/unit/bot-main.test.mjs` checks this there. A bot that `clo` has no PID record for is still caught by its consumer lease (`channels/qq/lease.js`): while the lease is fresh and its PID alive, `clo start` refuses and `clo stop` writes a stop request for that PID. The window between spawn and writing the PID record remains.
 11. **A danger turn cut off at shutdown.** Here `gate.stop()` aborts every running turn itself, so an abort that was not an owner `/stop` may be the shutdown. When such a turn for a person in danger (`inDanger`) ends `aborted`, the gate raises `crisis_dropped_on_stop` if it is stopped, and `crisis_refused` with reason `aborted` otherwise. A danger turn still running when the 5 s stop grace ends is reported then, once, with `crisis_dropped_on_stop`, and raises nothing more when it ends, because the store may have closed by then. Neither sends a failure line: only an owner `/stop` does (§5.4). Unit tests only.
-12. **Model providers** (user decisions of 2026-11-07 in `DECISIONS.md`; contract in [provider-contract.md](provider-contract.md)). Tested offline with a mock Anthropic API; the bot itself used real Anthropic once, in the test group on 2026-12-09 (one sample, three messages; `DECISIONS.md`), and not in a real group. The paid probe passed once (2026-12-03, one sample). `providers` and `activeProvider` in `config.json` pick one kind, `openrouter` or `anthropic`; without them it is OpenRouter as before. One at a time: no failover, no priority, no fallbacks. With `runtime: 'openclaw'` the active kind must be openrouter, and the OpenRouter request bodies equal the golden fixtures. `core/openrouterChat.js` is now a shim over the one send loop in `core/providers/modelChat.js`, with the retry rule of item 4 unchanged. On Anthropic: raw fetch, no SDK; concrete model ids only; prices from a hand-entered price book; settlement from tokens, with flags for an unexpected geo or speed that alert and pause `anthropic_price_unexpected`; no Key read and no reconciliation (`status` shows 对账：不可用); unsettled rows stay counted at their hold until `clo budget accept-unsettled`; `provider_fail` and the `anthropic_*` pauses are cleared by the owner. Live there needs `hard_cap`, `key_valid` and `provider_rules` in place of `key_readable`, `key_limit` and `reconciled`, and the hard-cap ack is bound to the Key's fingerprint and checked again at every bot start and `clo start`. `clo provider use` is a model change: it needs `--qq-platform-notified` while QQ is enabled and clears every group's `noticeGiven` and `acks.d3`. `clo.db` is at schema 2 (`reservations.provider` holds the kind), with a copy of the version-1 file kept as `clo.db.v1.bak` for `retention.eventDays` after the migration.
+12. **Model providers** (user decisions of 2026-11-07 in `DECISIONS.md`; contract in [provider-contract.md](provider-contract.md)). Tested offline with a mock Anthropic API; the bot itself used real Anthropic once, in the test group on 2026-12-09 (one sample, three messages; `DECISIONS.md`), and not in a real group. The paid probe passed once (2026-12-03, one sample). `providers` and `activeProvider` in `config.json` pick one kind, `openrouter` or `anthropic`; without them it is OpenRouter as before. One at a time: no failover, no priority, no fallbacks. *(While the OpenClaw runtime existed it had to use openrouter, with request bodies equal to golden fixtures; both are gone.)* `core/openrouterChat.js` is now a shim over the one send loop in `core/providers/modelChat.js`, with the retry rule of item 4 unchanged. On Anthropic: raw fetch, no SDK; concrete model ids only; prices from a hand-entered price book; settlement from tokens, with flags for an unexpected geo or speed that alert and pause `anthropic_price_unexpected`; no Key read and no reconciliation (`status` shows 对账：不可用); unsettled rows stay counted at their hold until `clo budget accept-unsettled`; `provider_fail` and the `anthropic_*` pauses are cleared by the owner. Live there needs `hard_cap`, `key_valid` and `provider_rules` in place of `key_readable`, `key_limit` and `reconciled`, and the hard-cap ack is bound to the Key's fingerprint and checked again at every bot start and `clo start`. `clo provider use` is a model change: it needs `--qq-platform-notified` while QQ is enabled and clears every group's `noticeGiven` and `acks.d3`. `clo.db` is at schema 2 (`reservations.provider` holds the kind), with a copy of the version-1 file kept as `clo.db.v1.bak` for `retention.eventDays` after the migration.

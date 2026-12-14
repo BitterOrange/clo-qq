@@ -10,7 +10,7 @@ Status: built and tested offline; the bot itself ran on the real Anthropic API o
   - A config or effective file that names no `runtime` runs on `own`. `providerOfConfig()` and `providerOfEffective()` return the implicit OpenRouter entry when the file names no provider.
   - The OpenRouter request bodies equal `tests/fixtures/provider-golden/*.json`, and `tests/unit/openrouter-chat.test.mjs` passes.
   - The provider layer does not move the probe plan: `buildPlan(ROOT).totalWorstMicros` is `95486` (src/tools/q5-probe.mjs). It was `94144` until the 2026-12-09 change to the capability paragraph of `persona/AGENTS.md`, which moved it through the system prompt bytes, not through this layer. Removing the OpenClaw plan did not change this figure.
-  - Later sections of this file still describe the OpenClaw side in places; they are history until the documents are revised.
+  - Lines below that start with *(History.)* describe the OpenClaw side as it was before the removal; the current code has none of it. Everything else describes the current code.
 - **Anthropic models only.** Ids must match `MODEL_ID_RULES[kind]`. There are no fallbacks: no `fallbacks` field, no model list, no second provider tried after a failure.
 - **No streaming.** `stream` is never `true`. Nothing reaches QQ before the whole reply has passed the exit.
 - **Provider text stays inside the adapter.** Error messages, `request_id`, `stop_details.explanation`, thinking text and tool bodies never leave it. They never reach a log, an `Error`, the ledger or QQ. Only the short scalars listed in section 4 leave.
@@ -84,7 +84,7 @@ providerOfEffective(eff) -> the same shape | null
 There is no reader that takes both shapes. A field of one shape in a file of the other must never pick the provider: a stray `apiProvider` in config.json would make `clo mode live` check one kind while the bot runs on another.
 
 Both readers, first:
-1. If `runtime` is not `'own'` (absent counts as `'openclaw'`), they return the implicit entry: `{name: 'openrouter', kind: 'openrouter', implicit: true}`. Its `baseUrl` is `openrouter.baseUrl` when that is a non-empty string, otherwise `DEFAULT_BASE.openrouter`.
+1. *(History.)* While the OpenClaw runtime existed, a `runtime` other than `'own'` (absent then counted as `'openclaw'`) returned the implicit entry. The current readers do not look at `runtime`: a missing field means the own runtime, and a file naming `openclaw` is refused by config validation and by the bot before any provider is read. Otherwise, with no `providers` block, they return the implicit entry: `{name: 'openrouter', kind: 'openrouter', implicit: true}`. Its `baseUrl` is `openrouter.baseUrl` when that is a non-empty string, otherwise `DEFAULT_BASE.openrouter`.
 
 `providerOfConfig(cfg)`, for config.json and everything that reads it (`clo` commands, livePreconditions):
 2. A top-level `apiProvider` gives `null`. K4 validation also refuses it by name (section 9.1).
@@ -300,10 +300,10 @@ GEO_US_MULTIPLIER = 1.1, FAST_MULTIPLIER = 2
 - Zero tokens, or an unusable usage or price, give `null`.
 
 **settleMicros**
-- Kind `openrouter` on the OpenClaw runtime, or with no runtime named: `usageMicros(...)` with `flags: []`, today's order.
+- Kind `openrouter` with no runtime named (the decision call, `decision.js`): `usageMicros(...)` with `flags: []`. *(History.)* The OpenClaw runtime's replies settled this way too.
 - Kind `anthropic`: `computeMicros(...)`. A `costUsd` there is ignored.
 - Any other kind gives `null`, so the row stays unsettled at its hold.
-- Kind `openrouter` on `runtime === 'own'` (decision D6, built apart from this layer by K9): the reported cost settles whenever there is one, above or below the tokens at the locked price. The tokens at the lock (`computeMicros`) settle only when none was reported. When the reported cost is above 1.10× the computed one, the result also carries `alerts: ['cost_above_computed']`, which never pauses; each settlement site in `gate.js` records it as an alert, which `clo status` lists. The plan said max(computed, reported). It settles at the reported cost because that is what the Key is charged and what reconciliation compares against; a figure above the bill would read as spend the Key explains. The OpenClaw path never changes.
+- Kind `openrouter` on `runtime === 'own'` (decision D6, built apart from this layer by K9): the reported cost settles whenever there is one, above or below the tokens at the locked price. The tokens at the lock (`computeMicros`) settle only when none was reported. When the reported cost is above 1.10× the computed one, the result also carries `alerts: ['cost_above_computed']`, which never pauses; each settlement site in `gate.js` records it as an alert, which `clo status` lists. The plan said max(computed, reported). It settles at the reported cost because that is what the Key is charged and what reconciliation compares against; a figure above the bill would read as spend the Key explains.
 
 **worstCaseMicros**
 - A static bound for one call: every input token at max(input rate, five-minute write rate) of the card that `input` falls on, plus all output at the output rate, ×1.1 unless `geoUs: false`.
@@ -329,12 +329,11 @@ GEO_US_MULTIPLIER = 1.1, FAST_MULTIPLIER = 2
 
 **gate.js**
 - `usageMicros` becomes a re-export from cost.js.
-- `settleReply` runs on both runtimes (the shared `runTurn`). Only the late-usage site of an abandoned run is own-only. So every settlement site calls `settleMicros(usage, price, { kind: providerOfEffective(eff).kind, runtime })`. On the OpenClaw path `providerOfEffective` gives openrouter, and the result equals today's.
-- Required test: with runtime `openclaw` and an effective file that carries a provider block, `settleReply` still yields source `'model.usage'` from the host's `costUsd`.
+- Every settlement site calls `settleMicros(usage, price, { kind, runtime: 'own' })` with the kind of the provider in use. *(History.)* `settleReply` used to run on both runtimes, and a required test checked that with runtime `openclaw` it still yielded source `'model.usage'` from the host's `costUsd`; that test was deleted with the host (2026-12-13).
 - Non-empty `flags` raise alert `PRICE_ALERT` with detail `{flags}` and call `ledger.pausePaid(PRICE_PAUSE)`. The call is still settled at its computed figure.
 
 **src/bot/services.mjs and main.mjs**
-- `prov = providerOfEffective(eff)` at open, and `keyOf(env, kind) = env[CHILD_KEY[kind]] || null`. Every caller passes `prov.kind`. That includes `main.mjs`, which stores `gateway_key = store.key(keyOf(env, prov.kind))`, and the ledger's `getKey`. With kind anthropic, `keyOf(env)` without a kind would be `null`.
+- `prov = providerOfEffective(eff)` at open, and `keyOf(env, kind) = env[CHILD_KEY[kind]] || null`. Every caller passes `prov.kind`. That includes `main.mjs`, which stores `gateway_key = store.key(keyOf(env, prov.kind))` (the control row keeps its old name), and the ledger's `getKey`. With kind anthropic, `keyOf(env)` without a kind would be `null`.
 - `liveSecrets` covers `CLO_QQ_APP_SECRET`, `OPENROUTER_API_KEY` (the child name of `CLO_CHAT_API_KEY`) and `CLO_PROVIDER_API_KEY`.
 - Client: `createChatClient({adapter: adapterFor(prov.kind), getKey, getBaseUrl})`, with the guard from section 5.
 - At bot start, `liveStartCheck({ provider: prov, mode: eff.mode, ack: eff.apiProvider?.hardCap ?? null, control: store.getControl(hardCapControlKey(prov.kind)), keyFp: store.key(keyOf(env, prov.kind)) })`. The Key is the one in the bot's own environment, not the one in .env.
@@ -472,7 +471,7 @@ checkAnthropicModels({ fetch, baseUrl, key, ids, signal }) -> { ok, rows: [{ id,
 
 **Env**
 - `.env` name `CLO_ANTHROPIC_API_KEY`. `CHILD_ENV_NAMES` is unchanged, and a separate `PROVIDER_ENV_FILE_KEYS = ['CLO_ANTHROPIC_API_KEY']` holds the new name.
-- `ownEnv(paths, parentEnv, { secrets, kind })` for kind anthropic deletes `OPENROUTER_API_KEY` (where `CLO_CHAT_API_KEY` would go) and sets `CLO_PROVIDER_API_KEY`. Exactly one model Key reaches the own child. The Gateway never gets `CLO_PROVIDER_API_KEY`.
+- `ownEnv(paths, parentEnv, { secrets, kind })` for kind anthropic deletes `OPENROUTER_API_KEY` (where `CLO_CHAT_API_KEY` would go) and sets `CLO_PROVIDER_API_KEY`. Exactly one model Key reaches the own child. No other process gets `CLO_PROVIDER_API_KEY`.
 - `FORBIDDEN_CHILD_ENV` gains `^CLO_ANTHROPIC_API_KEY$`, `^CLO_TEST_ANTHROPIC_API_KEY$` and `^ANTHROPIC_API_KEY$` for every child.
 - `requireSecrets` in live needs `KEY_ENV[active kind]`. doctor `bot_env` requires exactly one model-Key child name, the active kind's.
 
@@ -482,7 +481,7 @@ checkAnthropicModels({ fetch, baseUrl, key, ids, signal }) -> { ok, rows: [{ id,
   - It is refused when:
     - mode is live;
     - a process is recorded or untracked;
-    - runtime is openclaw and the kind is not openrouter;
+    - *(History.)* runtime was openclaw and the kind was not openrouter (gone with the OpenClaw runtime);
     - the target kind has no usable lock;
     - `qq.enabled` is set without `--qq-platform-notified`;
     - `ledger.resetForProviderSwitch()` refuses.
@@ -535,7 +534,7 @@ It needs, together:
 `tests/harness/fake-keys.mjs` exports:
 - `FAKE_ANTHROPIC_KEY = 'sk-ant-FAKE-KEY-FOR-LOCAL-MOCK-ONLY'`
 - `FAKE_ANTHROPIC_PROBE_KEY`
-- `FAKE_MODEL_KEY` and its alias `FAKE_OPENROUTER_KEY`, re-exported from `tests/harness/gateway.mjs`
+- `FAKE_MODEL_KEY` and its alias `FAKE_OPENROUTER_KEY`, from `tests/harness/fake-keys.mjs` (it used to be re-exported from `tests/harness/gateway.mjs`, deleted with the host)
 
 `tests/fixtures/fake-adapter.mjs` exports:
 - `createFakeAdapter({ kind, idRule, retryEvent })`
@@ -587,7 +586,7 @@ Probe plan 2 (`--plan 2`, cap $0.30) ran once on 2026-12-04 (one sample, bound p
 - the 1.1× geo factor in the probe bound;
 - the switch refusals and resets;
 - `keyOf` by the active kind;
-- the OpenClaw-path `settleReply` test;
+- the OpenClaw-path `settleReply` test (*history:* deleted with the host);
 - the single-exit scan over `src/bot` and `src/tools`;
 - Anthropic model capability checks;
 - the decision effort limited to `none`;

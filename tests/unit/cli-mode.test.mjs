@@ -54,7 +54,10 @@ test('.env.example holds placeholders only, under the current names', () => {
   assert.match(text, /OpenAI-compatible endpoints are not\s+(# )?supported yet/);
   // The search key is read now, only with search on, and goes to the bot alone under its child name.
   assert.doesNotMatch(text, /Nothing reads it/);
-  assert.match(text, /only for the own runtime with search turned on/);
+  assert.match(text, /Search key: only with search turned on/);
+  // The only runtime left is the bot: no comment may still say a Gateway gets a key (the bot line above is the control).
+  assert.doesNotMatch(text, /Gateway/);
+  assert.match(text, /clo start gives the bot this value under that name/);
   assert.match(text, /never the same as CLO_CHAT_API_KEY or CLO_TEST_API_KEY/);
   assert.match(text, /clo start gives it only to the\s+(# )?bot, as CLO_SEARCH_KEY/);
 });
