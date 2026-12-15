@@ -170,6 +170,7 @@ const INVENTORY = [
   ['tests/unit/cli-upgrade.test.mjs', 'something still runs from the old directory after the stop: nothing is exported, undone, exit 24', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'a config changed while the upgrade was downloading or checking is not carried over as it was: undone, exit 24', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'upgrade adopt refuses, with nothing landed, anything but the bundle of the upgrade that is running', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'upgrade with changed recipients: a D3 bound to model names is dropped and said so (control above: a set-bound one is kept)', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'doctor fails in the new directory after it adopted: exit 26, the service is not started, and the old directory cannot take the state back', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'a rollback that stopped before its very last step (the lock file of the previous directory): --continue there finishes it', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'a clo mode the owner runs after the switch is the later word: --continue does not put live back', 'LINUX_ONLY'],
@@ -266,12 +267,12 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // (exit 78): 2 in cli-mode (the heartbeat hint and ack terminal there), 7 in cli-move (clo move import), 4 in
   // server-layout and 1 in cli-upgrade (apply in a release root); the dev-layout half of each of those still runs on
   // Windows as a test of its own. And 1 in service-install for the systemd unit path, which is built with the
-  // platform's path separators and compared with a POSIX path (the server version is Linux only). And 6 for the D3
-  // question and the setup wizard: 5 in cli-upgrade (the question during an upgrade, and D3 kept per recipient set
-  // through one) and 1 in cli-setup (clo install --start through stub systemctl); the dev-layout setup tests run on Windows too. And 3 in service-install for the
+  // platform's path separators and compared with a POSIX path (the server version is Linux only). And 7 for the D3
+  // question and the setup wizard: 6 in cli-upgrade (the question during an upgrade, and D3 kept per recipient set
+  // through one, a set-bound text and a names-bound one) and 1 in cli-setup (clo install --start through stub systemctl); the dev-layout setup tests run on Windows too. And 3 in service-install for the
   // failure webhook units (clo install --alert-webhook, clo uninstall, and the watch of clo alerts push there); the
   // push itself and the alert commands run on Windows too (ops-alerts).
-  assert.equal(count('LINUX_ONLY'), 118);
+  assert.equal(count('LINUX_ONLY'), 119);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

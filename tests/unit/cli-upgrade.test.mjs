@@ -18,7 +18,7 @@ import { CONSUMER_LEASE_KEY } from '../../src/clo-plugin/lib/channels/qq/lease.j
 import { validateBusinessConfig } from '../../src/clo-plugin/lib/core/config.js';
 import { MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutAtRoot, movedOutText } from '../../src/clo-plugin/lib/core/moved.js';
 import { ACTIVE_PROVIDER_CONTROL } from '../../src/clo-plugin/lib/core/providers/registry.js';
-import { recipientsOf, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
+import { RECIPIENTS_V, recipientsOf, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
 import { d3SetOf } from '../../src/clo-plugin/lib/core/d3Records.js';
 import { openStore, SCHEMA_VERSION } from '../../src/clo-plugin/lib/core/store.js';
 import { APP_ID, clo, enabledConfig, fakeProvider, fakeTerminal, FAKE_KEY, FAKE_SECRET, GROUP_ID, OWNER_ID, pristineVersionsLock, readJson } from './_cli-helper.mjs';
@@ -453,7 +453,8 @@ test('a changed recipient is a model change: refused without the flags, and with
   // The D3 in use is kept for the set the old version sent to, so going back to it asks nothing.
   assert.deepEqual(cfg.acks.d3Records.map((x) => [x.set.primary, x.text]), [['anthropic/claude-something-older', 'test-only decision']]);
   assert.equal(cfg.acks.identityConfirmedAppId, APP_ID, 'identity is its own question and was kept');
-  assert.match(r.out, /已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录/);
+  assert.match(r.out, /已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（原来那条记在原来的组合下，换回去时照样适用）/);
+  assert.doesNotMatch(r.out, /存不成按组合的记录/, 'control for the next test: a text kept for a set is not called dropped');
   const changes = readJson(join(next, 'versions.lock.json')).models.changes;
   assert.equal(changes.at(-1).kind, 'upgrade');
   assert.equal(changes.at(-1).qqPlatformNotified, true);
@@ -1119,6 +1120,44 @@ test('a rollback that fails halfway: --abort puts the previous directory back as
   assert.equal(again.code, 0, `${again.out}\n${again.err}`);
   assert.equal(m.unitRoot(), old);
   assert.equal(m.db(old, (s) => s.getControl('interject_paused')), 'newer');
+});
+
+// Re-review finding: a D3 bound to model names cannot be filed on an upgrade (no names to compare there); it is dropped,
+// and the owner is told it was dropped, not that it was kept under the old set.
+test('upgrade with changed recipients: a D3 bound to model names is dropped and said so (control above: a set-bound one is kept)', { skip: LINUX_ONLY }, async () => {
+  const m = machine('recip-names');
+  const old = await oldRoot(m, { live: true });
+  const eff = effOf(old);
+  eff.models.primary.id = 'anthropic/claude-something-older';
+  writeFileSync(join(old, '.runtime', 'clo', 'effective.json'), `${JSON.stringify(eff, null, 2)}\n`);
+  const c = cfgOf(old);
+  c.acks.d3For = { names: { chat: 'openrouter', primary: c.claudeModel.id, decision: c.decisionModel.id, search: 'none' } };
+  delete c.acks.d3Records;
+  writeFileSync(join(old, 'config.json'), `${JSON.stringify(c, null, 2)}\n`);
+  const r = await m.cli(old, ['upgrade', '--confirm-model-change', '--qq-platform-notified']);
+  assert.equal(r.code, UPGRADE_EXIT.dryRun, `${r.out}\n${r.err}`);
+  const cfg = cfgOf(m.rootOf('v1.1.0'));
+  assert.equal(cfg.acks.d3, '');
+  assert.equal(cfg.acks.d3For, undefined);
+  assert.deepEqual(cfg.acks.d3Records ?? [], []);
+  assert.match(r.out, /新的接收方组合没有 D3 记录（原来那条说的不是哪个定下来的组合（记录时模型还没定下来），存不成按组合的记录，已清除）/);
+  assert.doesNotMatch(r.out, /原来那条记在原来的组合下/);
+});
+
+test('adoptConfig reports what became of the D3 text: dropped for names, saved for a set (control)', () => {
+  const rec = (primary, host = 'openrouter.ai') => ({ v: RECIPIENTS_V, chat: { kind: 'openrouter', host, primary, decision: 'anthropic/claude-haiku-5.5' }, search: null });
+  const from = rec('anthropic/claude-opus-5.5');
+  const to = rec('anthropic/claude-opus-5.5', 'other.example');
+  const named = { mode: 'dry-run', qq: { groups: {} }, acks: { q0Recorded: true, d3: 'typed for names', d3For: { names: { chat: 'openrouter', primary: 'opus-latest', decision: 'anthropic/claude-haiku-5.5', search: 'none' } } } };
+  const report = {};
+  const out = adoptConfig(named, { recipientsChanged: true, from, to, report });
+  assert.deepEqual([out.acks.d3, out.acks.d3Records ?? []], ['', []]);
+  assert.deepEqual(report.d3, { dropped: true, saved: false, restored: false });
+  const setBound = { ...named, acks: { q0Recorded: true, d3: 'for the set', d3For: { set: d3SetOf(from) } } };
+  const report2 = {};
+  const out2 = adoptConfig(setBound, { recipientsChanged: true, from, to, report: report2 });
+  assert.deepEqual(report2.d3, { dropped: false, saved: true, restored: false });
+  assert.deepEqual(out2.acks.d3Records.map((x) => x.text), ['for the set']);
 });
 
 test('the READY username of an identity ack: a string or absent, and it never rides a move or an adopt', () => {

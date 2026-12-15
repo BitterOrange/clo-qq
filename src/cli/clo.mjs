@@ -34,7 +34,7 @@ import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { cmdSetup } from './setup.mjs';
 import { cmdPrices, priceStatusLines, priceStatusOf } from './prices.mjs';
 import { dropFetchedForLock } from '../clo-plugin/lib/core/prices.js';
-import { d3BoundSet, d3ForOf, d3RecordFor, d3SetOf, d3SetText, forgetD3In, moveD3, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
+import { d3BoundSet, d3ForOf, d3InForce, d3RecordFor, d3SetOf, d3SetText, d3Stale, forgetD3In, moveD3, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
 import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
 
 const USAGE = `用法：clo <命令>
@@ -213,6 +213,7 @@ function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}
   if (code === 'key_valid' && facts.keyProblems?.length) return `${LIVE_HINTS.key_valid}（${facts.keyProblems.join('、')}）`;
   if (code === 'search_key_limit' && facts.searchKeyRead === 'skipped') return '没有检查：搜索进入 live 的项目规则还没有记录、D3 没有记录，或搜索 Key 本身不合格。这些解决之前不把搜索 Key 发给 OpenRouter';
   if (code === 'search_key_limit') return facts.searchKeyLimitHint ?? LIVE_HINTS[code];
+  if (code === 'd3' && facts.d3Stale) return `${LIVE_HINTS.d3}。config.json 里那条是给以前写的另一组模型说的（记录之后又改了模型），现在不算数（clo d3 list 查看）`;
   return LIVE_HINTS[code] ?? '';
 }
 
@@ -278,7 +279,7 @@ async function gatherSearchFacts(ctx, cfg, store, facts, secrets, searchRules) {
     return;
   }
   facts.searchKeyRead = 'skipped';
-  if (searchRules(provider) !== true || !cfg.acks?.d3 || !facts.searchKeyOk) return;
+  if (searchRules(provider) !== true || !d3InForce(cfg) || !facts.searchKeyOk) return;
   const ledger = createLedger({ store, getEffective: () => eff, fetch: ctx.fetch, getKey: () => null, getSearchKey: () => key, log: ctx.log, now: ctx.now });
   try {
     facts.searchKey = await ledger.readSearchKey();
@@ -333,6 +334,7 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
   const report = runDoctor(ctx, { level: CONFIG_LEVEL });
   facts.doctorOk = report.ok;
   facts.doctorNotes = shownNotes(report);
+  facts.d3Stale = d3Stale(cfg);
   facts.policyOk = policyPasses(ctx, cfg);
   facts.modelsLocked = Boolean(kind && usableLock(cfg, readModelsLock(ctx.paths, kind), kind));
   // From the registry by kind, never from a file.
@@ -356,7 +358,7 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
     facts.hardCapKeyMatches = false;
     facts.keyValid = false;
     if (provider?.caps.keyReadable === true) {
-      if (cfg.acks?.d3 && envKey) {
+      if (d3InForce(cfg) && envKey) {
         const ledger = createLedger({ store, getEffective: () => readEffective(ctx), fetch: ctx.fetch, getKey: () => envKey, log: ctx.log, now: ctx.now });
         try {
           facts.key = await ledger.readKey();
@@ -374,7 +376,7 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
       facts.hardCapKeyMatches = Boolean(envKey) && control !== null && control === store.key(envKey) && (!recorded || running === control);
       // A real check of the Key only once its kind may go live: with no project rules recorded, live is refused
       // anyway, so the Key does not reach the provider for nothing.
-      if (facts.providerRulesRecorded && cfg.acks?.d3 && envKey && kind === 'anthropic') {
+      if (facts.providerRulesRecorded && d3InForce(cfg) && envKey && kind === 'anthropic') {
         const checked = await checkAnthropicModels({ fetch: ctx.fetch, baseUrl: provider.baseUrl, key: envKey, models: anthropicModelChecks(cfg) });
         facts.keyValid = checked.ok === true;
         facts.keyProblems = checked.problems;
@@ -947,19 +949,20 @@ function d3AfterChange(ctx, before, after, { lock, lockKind, keep = false } = {}
   // else what before renders with the locks on disk.
   const from = d3SetOf(recipientsOf(readEffective(ctx))) ?? d3SetOfConfig(ctx, before);
   const to = d3SetOfConfig(ctx, after, { lock, lockKind });
-  const r = moveD3(after.acks ?? {}, from, to, new Date(ctx.now()).toISOString(), { keep, toNames: d3NamesOfConfig(after) });
+  const r = moveD3(after.acks ?? {}, from, to, new Date(ctx.now()).toISOString(), { keep, toNames: d3NamesOfConfig(after), fromNames: d3NamesOfConfig(before) });
   return { cfg: { ...after, acks: r.acks }, ...r, from, to, changed: !sameD3Set(from, to) };
 }
 
 // What the owner reads about D3 after a change of the set.
 function d3ChangeLines(r) {
   const lines = [];
-  if (r.saved && r.changed) lines.push('原来那条 D3 记在原来的接收方组合下，换回去时照样适用。');
-  if (r.dropped) lines.push('原来那条 D3 记录时模型还没锁定（或和锁定的不一致），它说的不是现在锁定的组合，存不成按组合的记录，已清除。');
-  if (r.replaced) lines.push('D3：你最近记录的那条是给现在的组合说的，已替换这个组合以前的记录（clo d3 list 查看）。');
+  if (r.saved && r.changed && !r.carried) lines.push('原来那条 D3 记在原来的接收方组合下，换回去时照样适用。');
+  if (r.dropped) lines.push('原来那条 D3 说的不是现在这个接收方组合（记录时模型还没定下来，或记录之后又改了模型），存不成按组合的记录，已清除。');
+  if (r.carried) lines.push('D3：原来那条照旧适用（这个变化不清 D3），但它只记在它说的那个组合下，不记到现在的组合下（clo d3 list 查看）。');
+  if (r.replaced) lines.push('D3：你最近记录的那条已替换它说的那个组合以前的记录（clo d3 list 查看）。');
   if (r.restored) {
     const rec = d3RecordFor(r.acks, r.to);
-    if (r.changed) lines.push(`D3：现在的接收方组合以前记录过（${String(rec?.at ?? '').slice(0, 10)}），那条记录现在适用，不用重新记录（clo d3 list 查看）。`);
+    if (r.changed || r.dropped) lines.push(`D3：现在的接收方组合以前记录过（${String(rec?.at ?? '').slice(0, 10)}），那条记录现在适用，不用重新记录（clo d3 list 查看）。`);
   } else if (!r.acks.d3) lines.push('D3：现在的接收方组合还没有记录，要重新 clo ack d3 <决定>（或在终端里运行 clo mode live，按提示填写）。');
   return lines;
 }
@@ -1000,7 +1003,7 @@ function commitModels(ctx, nextIn, catalog, flags, { changed: named, slot = null
   ctx.out(`已锁定：主模型 ${lock.primary.id}，判定模型 ${lock.decision.id}。`);
   if (changed && next.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
   if (shownChanged) ctx.out(MODEL_CHANGE_CLEARED);
-  if (shownChanged || d3.changed) for (const line of d3ChangeLines(d3)) ctx.out(line);
+  if (shownChanged || d3.changed || d3.dropped) for (const line of d3ChangeLines(d3)) ctx.out(line);
   return 0;
 }
 
@@ -1079,7 +1082,7 @@ function lockFromBook(ctx, cfg, flags) {
   if (droppedFetched) ctx.out('之前从价格页抓到的价格已清掉：下一次抓取成功之前，按这次锁定的价格算钱。');
   if (changed && active && cfg.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
   if (shownChanged) ctx.out(MODEL_CHANGE_CLEARED);
-  if (d3 && (shownChanged || d3.changed)) for (const line of d3ChangeLines(d3)) ctx.out(line);
+  if (d3 && (shownChanged || d3.changed || d3.dropped)) for (const line of d3ChangeLines(d3)) ctx.out(line);
   if (!active) ctx.out(`这个接口现在没在用。切换用 clo provider use ${name} --confirm，那也算一次模型变更。`);
   return 0;
 }
@@ -1304,6 +1307,7 @@ function disableSearch(ctx, cfg) {
   // Turning search off never cleared D3: the text in use stays unless the set without search has its own record.
   const d3 = d3AfterChange(ctx, cfg, next, { keep: true });
   if (next.acks) next = d3.cfg;
+  const d3Lines = next.acks && (d3.carried || d3.restored || d3.dropped) ? d3ChangeLines(d3) : [];
   withStore(ctx, (store) => store.setControl(SEARCH_ENABLED_CONTROL, SEARCH_OFF, 'cli'));
   writeConfig(ctx, next);
   printWarnings(ctx, next);
@@ -1314,6 +1318,7 @@ function disableSearch(ctx, cfg) {
   ctx.out(searchCapsOf(off)?.billing === 'per_request'
     ? '报给平台的模型信息和群里的告知，按需要由你本人更新（少了一个接收方：Perplexity 的搜索接口，对方不调用模型）。'
     : '报给平台的模型信息和群里的告知，按需要由你本人更新（少了搜索模型和一个接收方）。');
+  for (const line of d3Lines) ctx.out(line);
   return 0;
 }
 
@@ -1451,30 +1456,39 @@ function cmdD3(ctx, { positional, flags }) {
   const sub = positional[0] ?? 'list';
   const cfg = readConfig(ctx);
   assertValid(ctx, cfg);
-  // The set acks.d3 was recorded for, else what config.json renders now.
-  const current = d3BoundSet(cfg.acks) ?? (d3ForOf(cfg.acks) ? null : d3SetOfConfig(ctx, cfg));
+  // current: what config.json renders now. inUseSet: the set whose record holds the text in force (acks.d3's own set,
+  // else, for a D3 written before acks.d3For, the current one; none for a text bound to model names).
+  const current = d3SetOfConfig(ctx, cfg);
+  const inForce = d3InForce(cfg);
+  const stale = d3Stale(cfg);
+  const inUseSet = d3BoundSet(cfg.acks) ?? (d3ForOf(cfg.acks) ? null : current);
+  const carried = Boolean(inForce && current && inUseSet && !sameD3Set(inUseSet, current));
   const records = Array.isArray(cfg.acks?.d3Records) ? cfg.acks.d3Records : [];
   if (sub === 'list') {
     if (flags['--json']) {
-      ctx.out(JSON.stringify({ current, d3Recorded: Boolean(cfg.acks?.d3), records: records.map((r, i) => ({ n: i + 1, current: sameD3Set(r.set, current), set: r.set, at: r.at, text: r.text })) }, null, 2));
+      ctx.out(JSON.stringify({ current, d3Recorded: Boolean(inForce), d3Stale: stale, carried, records: records.map((r, i) => ({ n: i + 1, current: sameD3Set(r.set, current), inUse: Boolean(inForce) && sameD3Set(r.set, inUseSet), set: r.set, at: r.at, text: r.text })) }, null, 2));
       return 0;
     }
-    ctx.out(current ? `现在的接收方组合：${d3SetText(current)}。` : '现在的接收方组合还定不下来（比如模型还没锁定）。');
-    ctx.out(cfg.acks?.d3 ? 'D3：现在的组合已记录。' : 'D3：现在的组合没有记录，live 会被拒绝（clo ack d3 <决定>）。');
+    ctx.out(current ? `现在的接收方组合：${d3SetText(current)}。` : '现在的接收方组合还定不下来（比如模型还没锁定，或 config.json 的模型和锁定的不一致）。');
+    if (stale) ctx.out('D3：记的那条是给 config.json 以前写的另一组模型说的，现在不算数，live 会被拒绝。换回那组模型它照样算；要给现在的模型记录就 clo ack d3 <决定>。');
+    else if (!inForce) ctx.out('D3：现在的组合没有记录，live 会被拒绝（clo ack d3 <决定>）。');
+    else if (carried) ctx.out('D3：现在用的是记在另一个组合下的那条（关搜索这类变化不清 D3），现在的组合自己没有记录；它不会记到现在的组合下。');
+    else if (!inUseSet) ctx.out('D3：已记录，记的是 config.json 现在写的模型；锁定这些模型时它记到锁定的组合下。');
+    else ctx.out('D3：现在的组合已记录。');
     if (!records.length) ctx.out('还没有按组合保存的 D3 记录。');
-    records.forEach((r, i) => ctx.out(`  ${i + 1}. ${sameD3Set(r.set, current) ? '［现在的组合］' : ''}${d3SetText(r.set)}；记于 ${String(r.at).slice(0, 10)}；原话：${r.text}`));
+    records.forEach((r, i) => ctx.out(`  ${i + 1}. ${sameD3Set(r.set, current) ? '［现在的组合］' : ''}${carried && sameD3Set(r.set, inUseSet) ? '［现在用的这条］' : ''}${d3SetText(r.set)}；记于 ${String(r.at).slice(0, 10)}；原话：${r.text}`));
     return 0;
   }
   if (sub === 'forget') {
     const n = Number(positional[1]);
     if (!Number.isInteger(n) || n < 1 || n > records.length) throw new CliError('clo d3 forget 后面写 clo d3 list 列出的编号。');
     const rec = records[n - 1];
-    const inUse = sameD3Set(rec.set, current);
+    const inUse = Boolean(inForce) && sameD3Set(rec.set, inUseSet);
     if (inUse && (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError('live 下不能删现在适用的这条 D3：live 要有 D3。先 clo mode dry-run。');
-    cfg.acks = forgetD3In(cfg.acks, rec.set, current);
+    cfg.acks = forgetD3In(cfg.acks, rec.set, inUseSet);
     writeConfig(ctx, cfg);
     ctx.log('cli_d3_forget', { count: 1 });
-    ctx.out(`已删掉第 ${n} 条 D3 记录（${d3SetText(rec.set)}）。${inUse ? '它是现在的组合的，现在的组合也就没有 D3 了，live 之前要重新 clo ack d3 <决定>。' : '以后换到这个组合时要重新记录。'}`);
+    ctx.out(`已删掉第 ${n} 条 D3 记录（${d3SetText(rec.set)}）。${inUse ? '它是现在用的那条，现在也就没有 D3 了，live 之前要重新 clo ack d3 <决定>。' : '以后换到这个组合时要重新记录。'}`);
     return 0;
   }
   throw new CliError(USAGE);

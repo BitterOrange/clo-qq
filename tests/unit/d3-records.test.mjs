@@ -8,7 +8,10 @@ import { d3ForProblems, d3RecordsProblems, d3SetOf, forgetD3In, moveD3, recordD3
 import { RECIPIENTS_V, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
 import { importConfig } from '../../src/cli/move.mjs';
 import { adoptConfig } from '../../src/cli/upgrade.mjs';
-import { baseConfig, clo, configOf, enabledConfig, fakeProvider, fakeTerminal, GROUP_ID, makeRoot, readyForLive, recordProvider, TEST_ANTHROPIC_BOOK, withProviders, writePriceBook } from './_cli-helper.mjs';
+import { APP_ID, baseConfig, clo, configOf, enabledConfig, FAKE_KEY, FAKE_SECRET, fakeProvider, fakeTerminal, GROUP_ID, makeRoot, readyForLive, recordProvider, TEST_ANTHROPIC_BOOK, TEST_PERPLEXITY_BOOK, withProviders, writePriceBook } from './_cli-helper.mjs';
+import { FAKE_PERPLEXITY_KEY, FAKE_SEARCH_KEY } from '../harness/fake-keys.mjs';
+
+const D3_ENV = { CLO_QQ_APP_ID: APP_ID, CLO_QQ_APP_SECRET: FAKE_SECRET, CLO_CHAT_API_KEY: FAKE_KEY, CLO_SEARCH_API_KEY: FAKE_SEARCH_KEY, CLO_SEARCH_PERPLEXITY_API_KEY: FAKE_PERPLEXITY_KEY };
 
 const roots = [];
 const root = (label, cfg) => {
@@ -43,10 +46,16 @@ test('moveD3: the text in use is saved under the old set; the new set takes its 
   assert.equal(back.restored, true);
   assert.equal(back.acks.d3Records.length, 1, 'no record made for B: nothing was decided for it');
 
-  // keep (a first lock, search turned off): the text stays and is recorded for the new set.
+  // keep (a first lock, search turned off): the text stays in use, still bound to A, and is not filed under B (the
+  // owner never saw the points for B).
   const kept = moveD3(recorded, A, B, AT, { keep: true });
   assert.equal(kept.acks.d3, 'decided for A');
-  assert.equal(kept.acks.d3Records.length, 2);
+  assert.deepEqual([kept.carried, kept.dropped, kept.saved], [true, false, true]);
+  assert.deepEqual(kept.acks.d3For, { set: A });
+  assert.deepEqual(kept.acks.d3Records.map((r) => r.set.primary), [A.primary]);
+  // Control: B with its own record takes it on the same change.
+  const own = moveD3(recordD3In(recorded, B, 'for B', AT), A, B, AT, { keep: true });
+  assert.deepEqual([own.acks.d3, own.carried, own.restored], ['for B', false, true]);
   // An unsettled old set: the text cannot be kept for a set and goes (a model change), or stays (keep).
   const legacy = { d3: 'from before' };
   assert.deepEqual([moveD3(legacy, null, B, AT).acks.d3, moveD3(legacy, null, B, AT).dropped], ['', true]);
@@ -58,11 +67,11 @@ test('moveD3: the text in use is saved under the old set; the new set takes its 
 });
 
 test('forgetD3In and the config rules for acks.d3Records', () => {
-  const two = moveD3(recordD3In({}, A, 'a', AT), A, B, AT, { keep: true }).acks;
-  const noA = forgetD3In(two, A, B);
+  const two = recordD3In(recordD3In({}, B, 'a', AT), A, 'a', AT);
+  const noA = forgetD3In({ ...two, d3For: { set: B } }, A, B);
   assert.deepEqual(noA.d3Records.map((r) => r.set.primary), [B.primary]);
   assert.equal(noA.d3, 'a', 'control: forgetting another set leaves the one in use');
-  assert.equal(forgetD3In(two, B, B).d3, '', 'forgetting the set in use empties acks.d3');
+  assert.equal(forgetD3In({ ...two, d3For: { set: B } }, B, B).d3, '', 'forgetting the set in use empties acks.d3');
   assert.deepEqual(d3RecordsProblems(undefined), []);
   assert.deepEqual(d3RecordsProblems(two.d3Records), [], 'control');
   assert.equal(d3RecordsProblems('x').length, 1);
@@ -354,7 +363,7 @@ test('console, OpenRouter: a fresh clo ack d3 for edited-back names replaces the
   const acks = configOf(r).acks;
   assert.equal(acks.d3, 'opus new');
   assert.deepEqual(acks.d3Records.map((x) => [x.set.primary, x.text]).sort(), [['anthropic/claude-opus-5.5', 'opus new'], ['anthropic/claude-sonnet-5.5', 'sonnet']]);
-  assert.match(refreshed.out, /已替换这个组合以前的记录/);
+  assert.match(refreshed.out, /已替换它说的那个组合以前的记录/);
   assert.doesNotMatch(refreshed.out, /那条记录现在适用/);
   // Control: back to Sonnet without a new ack, the Sonnet record applies (restored, not replaced).
   editConfig(r, (c) => { c.claudeModel.id = 'anthropic/claude-sonnet-5.5'; });
@@ -363,4 +372,132 @@ test('console, OpenRouter: a fresh clo ack d3 for edited-back names replaces the
   assert.equal(configOf(r).acks.d3, 'sonnet');
   assert.match(back.out, /那条记录现在适用/);
   assert.doesNotMatch(back.out, /已替换/);
+});
+
+// Re-review finding (blocking): a D3 typed for edited model names stayed in acks.d3 after the config was edited back to
+// the locked models, and `clo mode live` passed on it. It does not count while the config gives other names.
+test('console, OpenRouter: a D3 typed for Sonnet, config edited back to the locked Opus: no live on it; the next refresh drops it and says so', async () => {
+  const p = fakeProvider();
+  const r = root('d3-stale-names');
+  await readyForLive(r, p, { d3: 'for opus' });
+  const orig = configOf(r).claudeModel.id;
+  const first = await liveOk(r, p);
+  assert.equal(first.code, 0, `positive control: the Opus record goes live: ${first.out}${first.err}`);
+  assert.equal((await clo(r, ['mode', 'dry-run'])).code, 0);
+  editConfig(r, (c) => { c.claudeModel.id = 'anthropic/claude-sonnet-5.5'; });
+  assert.equal((await clo(r, ['ack', 'd3', 'for sonnet'])).code, 0);
+  // In force while the config names Sonnet.
+  const listSonnet = await clo(r, ['d3', 'list']);
+  assert.match(listSonnet.out, /D3：已记录，记的是 config\.json 现在写的模型/);
+  editConfig(r, (c) => { c.claudeModel.id = orig; });
+  assert.equal((await clo(r, ['apply'])).code, 0);
+  const refused = await liveOk(r, p);
+  assert.equal(refused.code, 1, `${refused.out}${refused.err}`);
+  assert.match(`${refused.out}${refused.err}`, /D3 没有记录/);
+  assert.equal(configOf(r).mode, 'dry-run');
+  assert.match(`${refused.out}${refused.err}`, /给以前写的另一组模型说的/);
+  const status = await clo(r, ['status']);
+  assert.match(status.out, /D3：记的那条是给 config\.json 以前写的另一组模型说的，现在不算数/);
+  const list = await clo(r, ['d3', 'list']);
+  assert.match(list.out, /现在的接收方组合：对话 OpenRouter，主模型 Opus 5\.5/, 'the set is settled to the locked one');
+  assert.match(list.out, /现在不算数，live 会被拒绝/);
+  assert.doesNotMatch(list.out, /D3：现在的组合已记录/);
+  const json = JSON.parse((await clo(r, ['d3', 'list', '--json'])).out);
+  assert.deepEqual([json.d3Recorded, json.d3Stale], [false, true]);
+  // At a terminal the question comes, as for no D3 at all.
+  const term = fakeTerminal([]);
+  await liveOk(r, p, { terminal: term });
+  assert.ok(term.asked > 0, 'asked: the stale text is no D3');
+  // The next refresh drops it, says so, and the Opus record applies again (positive control: live passes).
+  const refreshed = await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: p.fetch });
+  assert.equal(refreshed.code, 0, `${refreshed.out}${refreshed.err}`);
+  assert.match(refreshed.out, /原来那条 D3 说的不是现在这个接收方组合.*已清除/);
+  assert.match(refreshed.out, /D3：现在的接收方组合以前记录过/);
+  const acks = configOf(r).acks;
+  assert.equal(acks.d3, 'for opus');
+  assert.deepEqual(acks.d3Records.map((x) => [x.set.primary, x.text]), [['anthropic/claude-opus-5.5', 'for opus']]);
+  const groups = configOf(r);
+  groups.qq.groups[GROUP_ID].noticeGiven = true;
+  writeFileSync(join(r, 'config.json'), `${JSON.stringify(groups, null, 2)}\n`);
+  const back = await liveOk(r, p);
+  assert.equal(back.code, 0, `${back.out}${back.err}`);
+});
+
+// Re-review finding (should-fix): when `to` had its own record, a text bound to other names was replaced by it with
+// no word to the owner.
+test('console, OpenRouter: a Sonnet-named text replaced by the Opus record on refresh is reported dropped (control: no stray text, no drop line)', async () => {
+  const p = fakeProvider();
+  const r = root('d3-drop-own');
+  await readyForLive(r, p, { d3: 'for opus55' });
+  editConfig(r, (c) => { c.claudeModel.id = 'anthropic/claude-opus-5'; });
+  assert.equal((await clo(r, ['ack', 'd3', 'for opus5'])).code, 0);
+  const toOpus5 = await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: p.fetch });
+  assert.equal(toOpus5.code, 0, `${toOpus5.out}${toOpus5.err}`);
+  assert.doesNotMatch(toOpus5.out, /存不成按组合的记录/, 'control: the text was Opus 5\'s and is filed there');
+  editConfig(r, (c) => { c.claudeModel.id = 'anthropic/claude-sonnet-5.5'; });
+  assert.equal((await clo(r, ['ack', 'd3', 'for sonnet'])).code, 0);
+  editConfig(r, (c) => { c.claudeModel.id = 'opus-latest'; });
+  const x = await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: p.fetch });
+  assert.equal(x.code, 0, `${x.out}${x.err}`);
+  assert.match(x.out, /原来那条 D3 说的不是现在这个接收方组合.*已清除/);
+  assert.match(x.out, /D3：现在的接收方组合以前记录过/);
+  const acks = configOf(r).acks;
+  assert.equal(acks.d3, 'for opus55');
+  assert.deepEqual(acks.d3Records.map((y) => y.text).sort(), ['for opus5', 'for opus55']);
+});
+
+// Re-review finding (should-fix): clo search disable filed the text decided with search under the set without it.
+test('console: clo search disable keeps the D3 in use but does not file it under the set without search (control: that set\'s own record applies)', async () => {
+  const PX = 'perplexity-search';
+  const cfg = enabledConfig();
+  cfg.qq.groups[GROUP_ID].noticeGiven = true;
+  cfg.search = { baseUrl: 'http://127.0.0.1:19' };
+  const r = root('d3-search-off', cfg);
+  writeFileSync(join(r, '.env'), `${Object.entries(D3_ENV).map(([k, v]) => `${k}=${v}`).join('\n')}\n`, { mode: 0o600 });
+  const p = fakeProvider();
+  assert.equal((await clo(r, ['model', 'refresh'], { fetch: p.fetch })).code, 0);
+  writePriceBook(r, TEST_PERPLEXITY_BOOK(), PX);
+  assert.equal((await clo(r, ['search', 'lock', '--provider', PX, '--confirm-price'])).code, 0);
+  const on = await clo(r, ['search', 'enable', '--provider', PX, '--confirm', '--qq-platform-notified']);
+  assert.equal(on.code, 0, `${on.out}${on.err}`);
+  assert.equal((await clo(r, ['ack', 'd3', 'with search'])).code, 0);
+  assert.equal(configOf(r).acks.d3For.set.search, PX);
+  const off = await clo(r, ['search', 'disable']);
+  assert.equal(off.code, 0, `${off.out}${off.err}`);
+  let acks = configOf(r).acks;
+  assert.equal(acks.d3, 'with search', 'turning search off never clears D3');
+  assert.equal(acks.d3For.set.search, PX, 'still bound to the set it was decided for');
+  assert.deepEqual(acks.d3Records.map((x) => [x.set.search, x.text]), [[PX, 'with search']], 'nothing filed under the set without search');
+  assert.match(off.out, /D3：原来那条照旧适用.*不记到现在的组合下/);
+  const list = await clo(r, ['d3', 'list']);
+  assert.match(list.out, /现在用的是记在另一个组合下的那条/);
+  assert.match(list.out, /［现在用的这条］/);
+  const status = await clo(r, ['status']);
+  assert.match(status.out, /用的是记在原来那个组合下的那条/);
+  // Control: a record of its own for the set without search, then on and off again: that record applies, not carried.
+  assert.equal((await clo(r, ['ack', 'd3', 'without search'])).code, 0);
+  assert.equal((await clo(r, ['search', 'enable', '--provider', PX, '--confirm', '--qq-platform-notified'])).code, 0);
+  assert.equal(configOf(r).acks.d3, 'with search', 'the set with search has its record');
+  const off2 = await clo(r, ['search', 'disable']);
+  assert.equal(off2.code, 0, `${off2.out}${off2.err}`);
+  acks = configOf(r).acks;
+  assert.equal(acks.d3, 'without search');
+  assert.equal(acks.d3For.set.search, 'none');
+  assert.doesNotMatch(off2.out, /不记到现在的组合下/);
+  assert.match(off2.out, /D3：现在的接收方组合以前记录过/);
+});
+
+// A text bound to the names of the config that rendered `from` (the set settled since, e.g. a config fixed by hand) is
+// `from`'s: search turned off while live then carries it instead of dropping it and failing live.
+test('moveD3: names that were `from`\'s file the text under `from` (control: other names still drop it)', () => {
+  const S = { ...A, search: 'perplexity-search', searchHost: 'api.perplexity.ai' };
+  const withSearch = { chat: 'openrouter', primary: 'opus-latest', decision: A.decision, search: 'perplexity-search' };
+  const without = { ...withSearch, search: 'none' };
+  const typed = recordD3In({}, null, 'typed with search', AT, withSearch);
+  const off = moveD3(typed, S, A, AT, { keep: true, toNames: without, fromNames: withSearch });
+  assert.deepEqual([off.acks.d3, off.carried, off.dropped], ['typed with search', true, false]);
+  assert.deepEqual(off.acks.d3For, { set: S });
+  assert.deepEqual(off.acks.d3Records.map((r) => r.set.search), ['perplexity-search']);
+  const other = moveD3(typed, S, A, AT, { keep: true, toNames: without, fromNames: { ...withSearch, primary: 'sonnet-latest' } });
+  assert.deepEqual([other.acks.d3, other.dropped], ['', true]);
 });

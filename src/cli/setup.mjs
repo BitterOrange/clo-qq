@@ -16,6 +16,7 @@ import { isServerLayout } from './layout.mjs';
 import { assertNotMovedOut } from './move.mjs';
 import { IS_WINDOWS } from './platform.mjs';
 import { askLine, confirm, promptD3IfMissing } from './prompt.mjs';
+import { d3InForce } from '../clo-plugin/lib/core/d3Records.js';
 import { BUSY_STATES, unitNamesRoot, unitState } from './service.mjs';
 
 const CAPTURE_MINUTES = 15;
@@ -235,7 +236,7 @@ function stepGroups(ctx, deps) {
 function stepD3(ctx) {
   ctx.out('');
   ctx.out('第 6 步：D3（QQ 协议 §4.2 的决定）');
-  if (String(readConfig(ctx).acks?.d3 ?? '').trim()) ctx.out('D3 已经记录过。');
+  if (d3InForce(readConfig(ctx))) ctx.out('D3 已经记录过。');
   else if (!promptD3IfMissing(ctx)) {
     ctx.out('D3 还没有记录。之后 clo ack d3 <决定>，或在终端里运行 clo mode live 按提示填写。');
   }

@@ -7,7 +7,7 @@ import { DECISION_INPUT_TOKENS, usdToMicros } from './ledger.js';
 import { searchLockUsable } from './models.js';
 import { DEFAULT_LOG_DAYS } from './logRotate.js';
 import { parseCron } from './cron.js';
-import { d3ForProblems, d3RecordsProblems } from './d3Records.js';
+import { d3ForProblems, d3InForce, d3RecordsProblems } from './d3Records.js';
 import { isSelector, MODEL_IDS, MODEL_TABLE, modelRow, refusalOf, SELECTORS } from './providers/modelLines.js';
 import {
   hardCapAckProblems, KEY_ENV, MODEL_ID_RULES, PROVIDER_ENTRY_FIELDS, PROVIDER_KINDS, PROVIDER_NAME_RE,
@@ -789,7 +789,8 @@ export function liveConfigProblems(cfg) {
   if (!(allowed.length > 0 && allowed.every((id) => ownersOf(qq, id).length > 0))) failed.push('targets');
   if (!(hasText(qq.appId) && cfg?.acks?.identityConfirmedAppId === qq.appId)) failed.push('identity');
   if (cfg?.acks?.q0Recorded !== true) failed.push('q0');
-  if (!hasText(cfg?.acks?.d3)) failed.push('d3');
+  // A D3 typed for other model names (d3Records.js d3Stale) does not count.
+  if (!d3InForce(cfg)) failed.push('d3');
   // Search turned on by hand while live, or moved by hand to a provider whose rules are not recorded, would spend
   // before they are.
   if (searchOnInConfig(cfg) && !searchRulesRecorded(searchProviderOf(cfg))) failed.push('search_rules');

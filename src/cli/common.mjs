@@ -12,7 +12,7 @@ import { backupFileOf, openStore } from '../clo-plugin/lib/core/store.js';
 import { noticeCovers, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
 import { effectivePrices, PRICE_FETCHED_KEY, readFetchedRow } from '../clo-plugin/lib/core/prices.js';
 import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
-import { d3NamesOf, d3SetOf } from '../clo-plugin/lib/core/d3Records.js';
+import { d3NamesOfConfig, d3SetOf } from '../clo-plugin/lib/core/d3Records.js';
 import { layoutOf } from './layout.mjs';
 import { IS_WINDOWS } from './platform.mjs';
 import { terminalOf } from './terminal.mjs';
@@ -258,14 +258,8 @@ export function requiredHoldMicros(effective) {
   }
 }
 
-// The model names cfg gives (selectors or ids, as written), the chat kind and the search provider: what a D3 typed while
-// no set is settled was decided for (d3Records.js acks.d3For). Null when the active provider is not readable.
-export function d3NamesOfConfig(cfg) {
-  const p = providerOfConfig(cfg);
-  if (!p) return null;
-  const models = p.kind === 'openrouter' ? { primary: cfg.claudeModel?.id, decision: cfg.decisionModel?.id } : cfg.providers?.[p.name]?.models ?? {};
-  return d3NamesOf({ chat: p.kind, primary: models.primary, decision: models.decision, search: searchOnInConfig(cfg) ? searchProviderOf(cfg) : SEARCH_OFF });
-}
+// The model names cfg gives (d3Records.js d3NamesOfConfig), kept here for the CLI's imports.
+export { d3NamesOfConfig };
 
 // The whole output of a render, with nothing written.
 // The model lock the config runs on is the active kind's.

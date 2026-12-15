@@ -12,6 +12,7 @@ import { modelRow } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
 import { effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, readLastRun } from '../clo-plugin/lib/core/prices.js';
+import { d3InForce } from '../clo-plugin/lib/core/d3Records.js';
 import { isTestMode, launcherOf, lockMatches, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
 import { layoutOf, NODE_ENGINES, nodeInEngines } from './layout.mjs';
@@ -246,7 +247,7 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
   attempt('live_gate', () => {
     if (!cfg) return '没有配置';
     if (cfg.mode !== 'live') return { ok: true, detail: '当前是 dry-run' };
-    return (typeof cfg.acks?.d3 === 'string' && cfg.acks.d3.length > 0) || 'config.json 是 live，但 D3 没有记录';
+    return Boolean(d3InForce(cfg)) || 'config.json 是 live，但 D3 没有记录（或记的是另一组模型的）';
   });
 
   // clo move export locked this directory: nothing here may connect. Both copies are read, without creating clo.db.

@@ -5,7 +5,7 @@
 import { activeKindOf } from '../clo-plugin/lib/core/config.js';
 import { displayNameOf, isSelector, SELECTORS } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { SEARCH_PERPLEXITY, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
-import { d3SetText, recordD3In } from '../clo-plugin/lib/core/d3Records.js';
+import { d3InForce, d3SetText, recordD3In } from '../clo-plugin/lib/core/d3Records.js';
 import { d3NamesOfConfig, d3SetOfConfig, readConfig, readModelsLock, writeConfig } from './common.mjs';
 
 // io: { interactive, readLine } (a context, or a test's stand-in). Returns the answer trimmed, or null: no terminal,
@@ -112,7 +112,7 @@ export function recordD3(ctx, text, source) {
 // Asked when D3 is missing and a terminal is there; recorded on a confirmed answer. Returns whether D3 is recorded now.
 export function promptD3IfMissing(ctx, io = ctx) {
   const cfg = readConfig(ctx);
-  if (cfg.acks?.d3 && String(cfg.acks.d3).trim()) return true;
+  if (d3InForce(cfg)) return true;
   if (!io.interactive) return false;
   const text = askD3(ctx, cfg, io);
   return text ? recordD3(ctx, text, 'prompt') : false;
