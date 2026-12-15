@@ -16,7 +16,7 @@ import {
 } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCapControlKey, KEY_ENV, liveStartCheck, providerRecord, providerRulesRecorded } from '../clo-plugin/lib/core/providers/registry.js';
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
+import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
 import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
@@ -34,6 +34,8 @@ import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { cmdSetup } from './setup.mjs';
 import { cmdPrices, priceStatusLines, priceStatusOf } from './prices.mjs';
 import { PRICE_FETCHED_KEY } from '../clo-plugin/lib/core/prices.js';
+import { d3RecordFor, d3SetOf, d3SetText, forgetD3In, moveD3, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
+import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
 
 const USAGE = `用法：clo <命令>
   setup                              安装向导：在终端里一步步做第一次设置，停在 dry-run
@@ -64,6 +66,7 @@ const USAGE = `用法：clo <命令>
          enable [--provider <搜索接口>] --confirm [--qq-platform-notified]   打开搜索或换搜索接口，算一次模型变更
          disable   关掉搜索
   ack identity | q0 | d3 <决定> | terminal
+  d3 list [--json] | forget <编号>    按接收方组合保存的 D3 记录；forget 删掉一条
       hard-cap <接口> --kind workspace_monthly --usd <金额> --prepaid-no-reload [--confirm]
       search-cap perplexity-search --usd <余额> --prepaid-no-reload [--confirm]
   doctor [--config-only] [--json]
@@ -923,16 +926,39 @@ const shownPair = (lock) => ['primary', 'decision'].map((r) => displayNameOf(loc
 // relock of the same ids changes nothing either.
 const shownModelsChanged = (oldLock, lock) => Boolean(oldLock) && shownPair(oldLock) !== shownPair(lock);
 
-const MODEL_CHANGE_LIVE = 'live 下不能换在用的模型：换型号会清除 D3 和每个群的“已告知”（告知和 D3 里写着模型名）。先 clo mode dry-run，换好后重新告知、重新 clo ack d3，再 clo mode live。';
-const MODEL_CHANGE_CLEARED = '在用的模型换了：已清除每个群的“已告知”和 D3 记录（包括 /clo notice 的记录和提示过的成员名单），因为告知和 D3 里写着模型名。要重新告知各群：在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>；并重新 clo ack d3 <决定>。';
+const MODEL_CHANGE_LIVE = 'live 下不能换在用的模型：换型号会清除每个群的“已告知”，D3 换成新的接收方组合的记录（告知和 D3 里写着模型名）。先 clo mode dry-run，换好后重新告知（新组合没有 D3 记录时也要 clo ack d3），再 clo mode live。';
+const MODEL_CHANGE_CLEARED = '在用的模型换了：已清除每个群的“已告知”（包括 /clo notice 的记录和提示过的成员名单），因为告知里写着模型名。要重新告知各群：在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>。';
 
-// The config after a change of the models in use: no D3 and no group marked told. The caller also clears the bot's
-// notices once the config is written.
+// The config after a change of the models in use: no group marked told. D3 moves to the new set with d3AfterChange.
+// The caller also clears the bot's notices once the config is written.
 function clearedForModelChange(cfg) {
   const next = structuredClone(cfg);
-  next.acks = { ...next.acks, d3: '' };
   for (const g of Object.values(next.qq?.groups ?? {})) g.noticeGiven = false;
   return next;
+}
+
+// D3 per recipient set (DECISIONS.md, 用户定的（2026-12-15，D3 按接收方组合记录）): after's acks once the set in use
+// moves from what before sends to (with the locks on disk) to what after sends to (lock: a lock of lockKind about to be
+// written). keep: a change that never cleared D3 (a first lock, search turned off) keeps the text without a record.
+function d3AfterChange(ctx, before, after, { lock, lockKind, keep = false } = {}) {
+  // What was in use: the file last applied (config.json may already name the new models, as clo model lock expects),
+  // else what before renders with the locks on disk.
+  const from = d3SetOf(recipientsOf(readEffective(ctx))) ?? d3SetOfConfig(ctx, before);
+  const to = d3SetOfConfig(ctx, after, { lock, lockKind });
+  const r = moveD3(after.acks ?? {}, from, to, new Date(ctx.now()).toISOString(), { keep });
+  return { cfg: { ...after, acks: r.acks }, ...r, from, to, changed: !sameD3Set(from, to) };
+}
+
+// What the owner reads about D3 after a change of the set.
+function d3ChangeLines(r) {
+  const lines = [];
+  if (r.saved && r.changed) lines.push('原来那条 D3 记在原来的接收方组合下，换回去时照样适用。');
+  if (r.dropped) lines.push('原来那条 D3 记录时模型还没锁定，存不成按组合的记录，已清除。');
+  if (r.restored) {
+    const rec = d3RecordFor(r.acks, r.to);
+    if (r.changed) lines.push(`D3：现在的接收方组合以前记录过（${String(rec?.at ?? '').slice(0, 10)}），那条记录现在适用，不用重新记录（clo d3 list 查看）。`);
+  } else if (!r.acks.d3) lines.push('D3：现在的接收方组合还没有记录，要重新 clo ack d3 <决定>（或在终端里运行 clo mode live，按提示填写）。');
+  return lines;
 }
 
 // slot names the one model a set command is about: the other must still resolve to what is locked, and this one counts
@@ -960,6 +986,8 @@ function commitModels(ctx, nextIn, catalog, flags, { changed: named, slot = null
   if (shownChanged && (next.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError(MODEL_CHANGE_LIVE);
   if (shownChanged) next = clearedForModelChange(next);
   assertApplicable(ctx, next, { lock });
+  const d3 = d3AfterChange(ctx, readConfig(ctx), next, { lock, lockKind: 'openrouter', keep: !shownChanged });
+  next = d3.cfg;
   writeConfig(ctx, next);
   writeModelsLock(ctx, lock, { qqPlatformNotified, changed });
   if (shownChanged) clearBotNotices(ctx);
@@ -969,6 +997,7 @@ function commitModels(ctx, nextIn, catalog, flags, { changed: named, slot = null
   ctx.out(`已锁定：主模型 ${lock.primary.id}，判定模型 ${lock.decision.id}。`);
   if (changed && next.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
   if (shownChanged) ctx.out(MODEL_CHANGE_CLEARED);
+  if (shownChanged || d3.changed) for (const line of d3ChangeLines(d3)) ctx.out(line);
   return 0;
 }
 
@@ -1028,9 +1057,11 @@ function lockFromBook(ctx, cfg, flags) {
   }
   const shownChanged = active && shownModelsChanged(previous, lock);
   if (shownChanged && (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError(MODEL_CHANGE_LIVE);
-  const next = shownChanged ? clearedForModelChange(cfg) : cfg;
+  let next = shownChanged ? clearedForModelChange(cfg) : cfg;
   assertApplicable(ctx, next, { lock, lockKind: kind });
-  if (shownChanged) writeConfig(ctx, next);
+  const d3 = active ? d3AfterChange(ctx, cfg, next, { lock, lockKind: kind, keep: !shownChanged }) : null;
+  if (d3) next = d3.cfg;
+  if (shownChanged || (d3 && JSON.stringify(d3.acks) !== JSON.stringify(cfg.acks ?? {}))) writeConfig(ctx, next);
   writeModelsLock(ctx, lock, { kind, qqPlatformNotified, changed });
   // The fetched Anthropic prices are dropped with every lock, so a fetched card never stands in for a price the owner
   // confirmed after it was read: the bot counts this lock until the next good fetch (prices.js).
@@ -1047,6 +1078,7 @@ function lockFromBook(ctx, cfg, flags) {
   if (droppedFetched) ctx.out('之前从价格页抓到的价格已清掉：下一次抓取成功之前，按这次锁定的价格算钱。');
   if (changed && active && cfg.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
   if (shownChanged) ctx.out(MODEL_CHANGE_CLEARED);
+  if (d3 && (shownChanged || d3.changed)) for (const line of d3ChangeLines(d3)) ctx.out(line);
   if (!active) ctx.out(`这个接口现在没在用。切换用 clo provider use ${name} --confirm，那也算一次模型变更。`);
   return 0;
 }
@@ -1189,10 +1221,10 @@ function enableSearch(ctx, cfg, flags) {
   }
   const perRequest = searchCapsOf(provider).billing === 'per_request';
   if (!flags['--confirm']) {
-    if (switching) throw new CliError(`换搜索接口算一次模型变更：搜索从 ${current} 换到 ${provider}，检索词改发给 ${SEARCH_RECIPIENTS[provider]}。每个群的“已告知”和 D3 记录都会清除，要重新告知、重新记录后才能 live。确认后加 --confirm。`);
+    if (switching) throw new CliError(`换搜索接口算一次模型变更：搜索从 ${current} 换到 ${provider}，检索词改发给 ${SEARCH_RECIPIENTS[provider]}。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`);
     throw new CliError(perRequest
-      ? `打开搜索算一次模型变更：多了一个接收方，检索词会发给 ${SEARCH_RECIPIENTS[provider]}，对方不调用模型。每个群的“已告知”和 D3 记录都会清除，要重新告知、重新记录后才能 live。确认后加 --confirm。`
-      : `打开搜索算一次模型变更：多了搜索模型 ${model}，检索词会发给 ${SEARCH_RECIPIENTS[provider]}。每个群的“已告知”和 D3 记录都会清除，要重新告知、重新记录后才能 live。确认后加 --confirm。`);
+      ? `打开搜索算一次模型变更：多了一个接收方，检索词会发给 ${SEARCH_RECIPIENTS[provider]}，对方不调用模型。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`
+      : `打开搜索算一次模型变更：多了搜索模型 ${model}，检索词会发给 ${SEARCH_RECIPIENTS[provider]}。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`);
   }
   const what = switching ? '换搜索接口' : '打开搜索';
   if (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live') throw new CliError(`live 下不能${what}。先 clo mode dry-run，再 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
@@ -1212,10 +1244,12 @@ function enableSearch(ctx, cfg, flags) {
   }
   const next = structuredClone(cfg);
   next.searchProvider = provider;
-  next.acks = { ...next.acks, search: { provider, at: new Date(ctx.now()).toISOString() }, d3: '' };
+  next.acks = { ...next.acks, search: { provider, at: new Date(ctx.now()).toISOString() } };
   for (const g of Object.values(next.qq?.groups ?? {})) g.noticeGiven = false;
   // Everything that could refuse comes before the store and the files change.
   assertApplicable(ctx, next, { searchSwitch: true });
+  const d3 = d3AfterChange(ctx, cfg, next);
+  Object.assign(next, d3.cfg);
   // One transaction: the old provider's state goes and the new record lands together. A refusal is returned, not
   // thrown, so what the reset did on the way (rows of a run that is gone made unsettled, expired ones settled at their
   // hold) stays, and `clo budget accept-unsettled` can then settle the rest.
@@ -1242,7 +1276,8 @@ function enableSearch(ctx, cfg, flags) {
   if (switching) ctx.out(`搜索接口从 ${current} 换成了 ${provider}。`);
   if (moved) ctx.out('旧搜索接口留下的搜索暂停、读数记录和失败计数已清除；它的硬上限声明和声明暂停留着，不动。');
   ctx.out(on.length ? `打开了搜索开关的群：${on.join('、')}。` : '还没有群打开搜索开关：clo group set <群> --search on，先只开测试群。');
-  ctx.out(`已清除每个群的“已告知”和 D3 记录（包括 /clo notice 的记录和提示过的成员名单）：要重新告知各群（告知要写上搜索${perRequest ? '和它的接收方' : ''}）：在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>；并重新 clo ack d3 <决定>。`);
+  ctx.out(`已清除每个群的“已告知”（包括 /clo notice 的记录和提示过的成员名单）：要重新告知各群（告知要写上搜索${perRequest ? '和它的接收方' : ''}）：在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>。`);
+  for (const line of d3ChangeLines(d3)) ctx.out(line);
   if (next.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
   if (searchAttested(provider)) ctx.out(`这个搜索接口读不到 Key 的用量：进入 live 之前要 clo ack search-cap ${provider} --usd <余额> --prepaid-no-reload。`);
   if (!searchRulesRecorded(provider)) ctx.out(searchRulesNote(provider));
@@ -1261,10 +1296,13 @@ function disableSearch(ctx, cfg) {
     ctx.out('搜索已经关着。');
     return 0;
   }
-  const next = structuredClone(cfg);
+  let next = structuredClone(cfg);
   next.searchProvider = SEARCH_OFF;
   if (next.acks) delete next.acks.search;
   assertApplicable(ctx, next, { searchSwitch: true });
+  // Turning search off never cleared D3: the text in use stays unless the set without search has its own record.
+  const d3 = d3AfterChange(ctx, cfg, next, { keep: true });
+  if (next.acks) next = d3.cfg;
   withStore(ctx, (store) => store.setControl(SEARCH_ENABLED_CONTROL, SEARCH_OFF, 'cli'));
   writeConfig(ctx, next);
   printWarnings(ctx, next);
@@ -1403,6 +1441,40 @@ function cmdAck(ctx, { positional, flags }) {
   }
   if (sub === 'hard-cap') return ackHardCap(ctx, cfg, positional, flags);
   if (sub === 'search-cap') return ackSearchCap(ctx, cfg, positional, flags);
+  throw new CliError(USAGE);
+}
+
+// `clo d3 list | forget <n>`: the D3 records kept per recipient set (d3Records.js; DECISIONS.md, 用户定的（2026-12-15，
+// D3 按接收方组合记录）). The record of the set in use cannot be forgotten while live: live needs D3.
+function cmdD3(ctx, { positional, flags }) {
+  const sub = positional[0] ?? 'list';
+  const cfg = readConfig(ctx);
+  assertValid(ctx, cfg);
+  const current = d3SetOfConfig(ctx, cfg);
+  const records = Array.isArray(cfg.acks?.d3Records) ? cfg.acks.d3Records : [];
+  if (sub === 'list') {
+    if (flags['--json']) {
+      ctx.out(JSON.stringify({ current, d3Recorded: Boolean(cfg.acks?.d3), records: records.map((r, i) => ({ n: i + 1, current: sameD3Set(r.set, current), set: r.set, at: r.at, text: r.text })) }, null, 2));
+      return 0;
+    }
+    ctx.out(current ? `现在的接收方组合：${d3SetText(current)}。` : '现在的接收方组合还定不下来（比如模型还没锁定）。');
+    ctx.out(cfg.acks?.d3 ? 'D3：现在的组合已记录。' : 'D3：现在的组合没有记录，live 会被拒绝（clo ack d3 <决定>）。');
+    if (!records.length) ctx.out('还没有按组合保存的 D3 记录。');
+    records.forEach((r, i) => ctx.out(`  ${i + 1}. ${sameD3Set(r.set, current) ? '［现在的组合］' : ''}${d3SetText(r.set)}；记于 ${String(r.at).slice(0, 10)}；原话：${r.text}`));
+    return 0;
+  }
+  if (sub === 'forget') {
+    const n = Number(positional[1]);
+    if (!Number.isInteger(n) || n < 1 || n > records.length) throw new CliError('clo d3 forget 后面写 clo d3 list 列出的编号。');
+    const rec = records[n - 1];
+    const inUse = sameD3Set(rec.set, current);
+    if (inUse && (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError('live 下不能删现在适用的这条 D3：live 要有 D3。先 clo mode dry-run。');
+    cfg.acks = forgetD3In(cfg.acks, rec.set, current);
+    writeConfig(ctx, cfg);
+    ctx.log('cli_d3_forget', { count: 1 });
+    ctx.out(`已删掉第 ${n} 条 D3 记录（${d3SetText(rec.set)}）。${inUse ? '它是现在的组合的，现在的组合也就没有 D3 了，live 之前要重新 clo ack d3 <决定>。' : '以后换到这个组合时要重新记录。'}`);
+    return 0;
+  }
   throw new CliError(USAGE);
 }
 
@@ -1628,7 +1700,7 @@ function useProvider(ctx, cfg, name, flags) {
     return 0;
   }
   if (!flags['--confirm']) {
-    throw new CliError(`换接口算一次模型变更：回复所需的消息改发给 ${RECIPIENTS[kind] ?? kind}。每个群的“已告知”和 D3 记录都会清除，要重新告知、重新记录后才能 live。确认后加 --confirm。`);
+    throw new CliError(`换接口算一次模型变更：回复所需的消息改发给 ${RECIPIENTS[kind] ?? kind}。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`);
   }
   if (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live') throw new CliError(`live 下不能换接口。先 clo mode dry-run，再 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
   const proc = processState(ctx);
@@ -1642,10 +1714,12 @@ function useProvider(ctx, cfg, name, flags) {
   }
   const next = structuredClone(cfg);
   next.activeProvider = name;
-  next.acks = { ...next.acks, provider: { name, at: new Date(ctx.now()).toISOString() }, d3: '' };
+  next.acks = { ...next.acks, provider: { name, at: new Date(ctx.now()).toISOString() } };
   for (const g of Object.values(next.qq?.groups ?? {})) g.noticeGiven = false;
   // Everything that could refuse comes before the store and the files change.
   assertApplicable(ctx, next, { providerSwitch: true });
+  const d3 = d3AfterChange(ctx, cfg, next);
+  Object.assign(next, d3.cfg);
   const reset = resetForSwitch(ctx, cfg, kind, providerRecord(providerOfConfig(next)));
   if (!reset.ok) throw new CliError(`没有换接口：${SWITCH_REFUSALS[reset.reason] ?? reset.reason}`);
   if (reset.lifted) ctx.log('paid_resumed', { reason: reset.lifted, source: 'provider_switch' });
@@ -1658,7 +1732,8 @@ function useProvider(ctx, cfg, name, flags) {
   ctx.log('cli_provider_use', { kind });
   ctx.out(`已换到接口 ${name}（${kind}）。`);
   if (reset.lifted) ctx.out(`旧接口的付费暂停 ${reset.lifted} 只有读到旧 Key 才能解除，换接口时已一并解除。`);
-  ctx.out(`回复所需的消息现在发给 ${RECIPIENTS[kind] ?? kind}。已清除每个群的“已告知”和 D3 记录（包括 /clo notice 的记录和提示过的成员名单）：要按新的接收方重新告知各群：在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>；并重新 clo ack d3 <决定>。`);
+  ctx.out(`回复所需的消息现在发给 ${RECIPIENTS[kind] ?? kind}。已清除每个群的“已告知”（包括 /clo notice 的记录和提示过的成员名单）：要按新的接收方重新告知各群：在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>。`);
+  for (const line of d3ChangeLines(d3)) ctx.out(line);
   if (cfg.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
   const p = entryProvider(next, name);
   if (p.caps.keyReadable !== true) ctx.out(`这个接口读不到 Key：对账不可用，只有本地估算。进入 live 前要 clo ack hard-cap ${name}。`);
@@ -1876,6 +1951,7 @@ const COMMANDS = {
   model: cmdModel,
   prices: cmdPrices,
   ack: cmdAck,
+  d3: cmdD3,
   provider: cmdProvider,
   search: cmdSearch,
   doctor: cmdDoctor,

@@ -196,6 +196,12 @@ async function oldRoot(m, { version = 'v1.0.0', cfg = baseConfig(), live = false
 
 const cfgOf = (root) => readJson(join(root, 'config.json'));
 const effOf = (root) => readJson(join(root, '.runtime', 'clo', 'effective.json'));
+// config.json as a version from before D3 was kept per recipient set wrote it: acks.d3 alone.
+const dropD3Records = (root) => {
+  const c = cfgOf(root);
+  delete c.acks.d3Records;
+  writeFileSync(join(root, 'config.json'), `${JSON.stringify(c, null, 2)}\n`);
+};
 const journalOf = (root) => readJson(join(root, '.runtime', 'clo', 'upgrade.json'));
 const walk = (dir, at = dir) => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name), at) : [relative(at, join(dir, e.name))])).sort() : []);
 // A directory's content, without the event log and the empty journal files that opening the database leaves.
@@ -421,6 +427,8 @@ test('a changed recipient is a model change: refused without the flags, and with
   const eff = effOf(old);
   eff.models.primary.id = 'anthropic/claude-something-older';
   writeFileSync(join(old, '.runtime', 'clo', 'effective.json'), `${JSON.stringify(eff, null, 2)}\n`);
+  // As a version from before D3 was kept per recipient set left it: one D3, no records.
+  dropD3Records(old);
   const refused = await m.cli(old, ['upgrade']);
   assert.equal(refused.code, UPGRADE_EXIT.refused, refused.out);
   assert.match(refused.err, /这算一次模型变更/);
@@ -440,8 +448,10 @@ test('a changed recipient is a model change: refused without the flags, and with
   assert.equal(cfg.qq.groups[GROUP_ID].noticeGiven, false);
   assert.equal(m.db(next, (s) => s.noticeOf(s.key(GROUP_ID))), null, 'the /clo notice record goes with the notices');
   assert.equal(cfg.acks.d3, '');
+  // The D3 in use is kept for the set the old version sent to, so going back to it asks nothing.
+  assert.deepEqual(cfg.acks.d3Records.map((x) => [x.set.primary, x.text]), [['anthropic/claude-something-older', 'test-only decision']]);
   assert.equal(cfg.acks.identityConfirmedAppId, APP_ID, 'identity is its own question and was kept');
-  assert.match(r.out, /已按模型变更清除每个群的“已告知”和 D3 记录/);
+  assert.match(r.out, /已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录/);
   const changes = readJson(join(next, 'versions.lock.json')).models.changes;
   assert.equal(changes.at(-1).kind, 'upgrade');
   assert.equal(changes.at(-1).qqPlatformNotified, true);
@@ -1534,6 +1544,7 @@ test('D3 at a terminal after a change of recipients: recorded, but the mode stay
   const eff = effOf(old);
   eff.models.primary.id = 'anthropic/claude-something-older';
   writeFileSync(join(old, '.runtime', 'clo', 'effective.json'), `${JSON.stringify(eff, null, 2)}\n`);
+  dropD3Records(old);
   const term = fakeTerminal(['换了模型，已报告平台', 'y']);
   Object.assign(m.hooks, { isTTY: true, readLine: term.readLine });
   const r = await m.cli(old, ['upgrade', '--confirm-model-change', '--qq-platform-notified']);
@@ -1543,6 +1554,32 @@ test('D3 at a terminal after a change of recipients: recorded, but the mode stay
   assert.equal(cfgOf(next).mode, 'dry-run');
   assert.equal(cfgOf(next).qq.groups[GROUP_ID].noticeGiven, false);
   assert.match(r.out, /D3 已按你刚才输入的重新记录/);
+});
+
+test('D3 per recipient set: after a change of recipients to a set with its own earlier record, that record applies and nothing is asked (control: the old set is saved)', { skip: LINUX_ONLY }, async () => {
+  const m = machine('d3back');
+  const old = await oldRoot(m, { live: true });
+  const eff = effOf(old);
+  const realPrimary = eff.models.primary.id;
+  eff.models.primary.id = 'anthropic/claude-something-older';
+  writeFileSync(join(old, '.runtime', 'clo', 'effective.json'), `${JSON.stringify(eff, null, 2)}\n`);
+  // The D3 in use belongs to the older set; the set this version renders has its own record from before.
+  const c = cfgOf(old);
+  c.acks.d3 = 'for the older set';
+  c.acks.d3Records = [{ set: { chat: 'openrouter', primary: realPrimary, decision: eff.models.decision.id, search: 'none' }, text: 'for the set rendered now', at: '2026-12-01T00:00:00.000Z' }];
+  writeFileSync(join(old, 'config.json'), `${JSON.stringify(c, null, 2)}\n`);
+  const term = fakeTerminal(['never read', 'y']);
+  Object.assign(m.hooks, { isTTY: true, readLine: term.readLine });
+  const r = await m.cli(old, ['upgrade', '--confirm-model-change', '--qq-platform-notified']);
+  assert.equal(r.code, UPGRADE_EXIT.dryRun, `${r.out}\n${r.err}`);
+  const next = cfgOf(m.rootOf('v1.1.0'));
+  assert.equal(next.acks.d3, 'for the set rendered now');
+  assert.equal(term.asked, 0, 'no question');
+  assert.doesNotMatch(r.out, /请输入你的决定/);
+  assert.match(r.out, /D3 用的是新组合以前的记录/);
+  assert.deepEqual(next.acks.d3Records.map((x) => x.text).sort(), ['for the older set', 'for the set rendered now']);
+  assert.equal(next.qq.groups[GROUP_ID].noticeGiven, false, 'notices are cleared all the same');
+  assert.equal(next.mode, 'dry-run');
 });
 
 test('--continue at a terminal asks for a missing D3 too, and then restores live', { skip: LINUX_ONLY }, async () => {

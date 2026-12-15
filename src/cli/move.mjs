@@ -85,6 +85,8 @@ export function importConfig(cfg) {
     if (g && typeof g === 'object') g.noticeGiven = false;
   }
   next.acks = { ...next.acks, d3: '', identityConfirmedAppId: '' };
+  // D3 is kept per recipient set (d3Records.js), but every record was given for the host left behind: they all go.
+  delete next.acks.d3Records;
   // The READY username the ack was given for (clo ack identity) goes with the ack.
   delete next.acks.identityConfirmedUsername;
   return next;
@@ -492,7 +494,7 @@ async function cmdExport(ctx, flags, deps, hooks) {
     ctx.out('包里有：clo.db（账本、去重、计数、锁存、声明的指纹）、config.json（含真实 ID，模式 dry-run，运行时 own）、models.json（模型和搜索价格的锁定记录）。');
     if (carried !== null) ctx.out(`clo.db 里锁存着关闭码 ${carried}。到了服务器也不会连接：先处理完平台那边的事，再在服务器上 clo ack terminal。`);
     ctx.out('包里没有 .env。到服务器上照这里的键名自己填写；Key 和这里相同时，hard-cap 和 search-cap 的声明还对得上，换了 Key 就要在 dry-run 下重新声明。');
-    ctx.out('导入时会清除每个群的“已告知”、D3 记录和机器人身份确认：换了运行的机器，这三样要你本人在服务器上重新做。');
+    ctx.out('导入时会清除每个群的“已告知”、D3 记录（包括按接收方组合保存的每一条）和机器人身份确认：换了运行的机器，这三样要你本人在服务器上重新做。');
     ctx.out('这个目录已经锁住：clo start、clo run、clo install、clo mode live 都会拒绝，同一个 AppID 只能有一个消费者。');
     ctx.out(`锁有三份：${MOVED_OUT_FILE}、clo.db 里的一行、config.json 里的 "${MOVED_OUT_CONFIG_KEY}"。前两份是 git 忽略的文件，git clean -X 或删掉 .runtime/ 会一起删掉它们，那时只剩 config.json 这一份；config.json 也删了，这个目录就不再锁住。要清理旧目录，就整个删掉，至少先删 .env。`);
     ctx.out(`导入没成、要回到这里运行：clo move cancel ${bundleId} --confirm --bundle ${out}（同时作废这个包）。已经在服务器上导入过的，不要撤销：别的机器上的导入，这里看不到。`);
@@ -703,7 +705,7 @@ async function cmdImport(ctx, positional, flags, deps) {
     const terminal = dbInfo.terminalClose;
     ctx.out(`已导入迁移包 ${id}（${ageHours(Math.max(0, age))} 小时前导出）。模式：dry-run。运行时：own。`);
     ctx.out('保留：账本和未结算额、去重、每日计数、4914/4915 锁存、暂停、告警、回复引用、Q0、hard-cap/search-cap 声明（绑定 Key 的指纹）。');
-    ctx.out('已清除：每个群的“已告知”、D3 记录、机器人身份确认。运行的机器换成了服务器，数据放在主机商那里，所在地区也可能变了，这三样要你本人重新做：');
+    ctx.out('已清除：每个群的“已告知”、D3 记录（包括按接收方组合保存的每一条）、机器人身份确认。运行的机器换成了服务器，数据放在主机商那里，所在地区也可能变了，这三样要你本人重新做：');
     ctx.out('  确认服务器所在地区，重新告知各群（live 后在群里 @可洛 发 /clo notice，或按告知草稿改好、你本人告知后 clo group notice-done <群>）；');
     ctx.out('  重新判断 QQ 协议 §4.2 的问题，再 clo ack d3 <决定>；');
     ctx.out('  在服务器上看到 READY 用户名后，再 clo ack identity。');

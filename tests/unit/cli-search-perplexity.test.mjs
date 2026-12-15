@@ -188,7 +188,8 @@ test('search enable --provider perplexity-search: each refusal writes nothing; t
   const neverSent = /还没有用它发过真实请求|没有在 QQ 上跑过/;
   assert.match('但可洛进程还没有用它发过真实请求，也没有在 QQ 上跑过', neverSent, 'positive control');
   assert.doesNotMatch(ok.out, neverSent, 'the note no longer says the bot never used it');
-  assert.match(ok.out, /已清除每个群的“已告知”和 D3 记录/);
+  assert.match(ok.out, /已清除每个群的“已告知”/);
+  assert.match(ok.out, /D3：现在的接收方组合还没有记录/);
   // Enabled again: nothing more happens.
   const again = await clo(r, ENABLE_PX);
   assert.equal(again.code, 0);
@@ -225,7 +226,7 @@ test('moving between the two search providers is a model change, refused in live
   const before = readFileSync(join(r, 'config.json'), 'utf8');
   const noConfirm = await clo(r, ['search', 'enable', '--provider', PX]);
   assert.equal(noConfirm.code, 1);
-  assert.match(noConfirm.err, /换搜索接口算一次模型变更：搜索从 openrouter-sonar 换到 perplexity-search.*“已告知”和 D3 记录都会清除/);
+  assert.match(noConfirm.err, /换搜索接口算一次模型变更：搜索从 openrouter-sonar 换到 perplexity-search.*“已告知”会清除.*D3 换成新的接收方组合以前的记录/);
   assert.match((await clo(r, ['search', 'enable', '--provider', PX, '--confirm'])).err, /--qq-platform-notified/);
   writeCfg(r, { ...cfgOf(r), mode: 'live' });
   const live = await clo(r, ENABLE_PX);

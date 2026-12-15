@@ -5,7 +5,8 @@
 import { activeKindOf } from '../clo-plugin/lib/core/config.js';
 import { displayNameOf, isSelector, SELECTORS } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { SEARCH_PERPLEXITY, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
-import { readConfig, readModelsLock, writeConfig } from './common.mjs';
+import { d3SetText, recordD3In } from '../clo-plugin/lib/core/d3Records.js';
+import { d3SetOfConfig, readConfig, readModelsLock, writeConfig } from './common.mjs';
 
 // io: { interactive, readLine } (a context, or a test's stand-in). Returns the answer trimmed, or null: no terminal,
 // end of input, or an empty line.
@@ -91,15 +92,20 @@ export function askD3(ctx, cfg, io = ctx) {
 }
 
 // The one writer of acks.d3, for clo ack d3 and the prompt alike. The config is read again, so a question that waited
-// does not write back what it read before.
+// does not write back what it read before. The decision is kept for the recipient set in use (d3Records.js), so a
+// later switch back to this set needs no new one.
 export function recordD3(ctx, text, source) {
   const decision = String(text ?? '').trim();
   if (!decision) return false;
   const cfg = readConfig(ctx);
-  cfg.acks = { ...(cfg.acks ?? { q0Recorded: false, identityConfirmedAppId: '' }), d3: decision };
+  const set = d3SetOfConfig(ctx, cfg);
+  cfg.acks = recordD3In(cfg.acks ?? { q0Recorded: false, identityConfirmedAppId: '' }, set, decision, new Date(ctx.now()).toISOString());
   writeConfig(ctx, cfg);
   ctx.log('cli_ack_d3', { source });
   ctx.out('已记录 D3。这只是记录你的决定，不代表 QQ 协议 §4.2 的问题已经解决。');
+  ctx.out(set
+    ? `这条 D3 记在现在的接收方组合下（${d3SetText(set)}）。以后换了组合再换回来，它照样适用，不用重新记录。`
+    : '接收方组合还定不下来（比如模型还没锁定），这条 D3 先只算现在这份配置的；第一次锁定模型时，它记到锁定的组合下。');
   return true;
 }
 

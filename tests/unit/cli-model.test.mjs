@@ -283,8 +283,9 @@ test('a refused model change writes neither config nor lock', async () => {
 });
 
 // Developer's choice of 2026-12-15, not yet confirmed by the owner: the notice and the D3 text name the models, so a
-// change of the models in use clears D3, every group's mark and the bot's notices, as a provider change does.
-test('a change of the models in use clears D3 and every notice, and is refused while live; a price relock clears nothing', async () => {
+// change of the models in use clears every group's mark and the bot's notices, as a provider change does. D3 is kept
+// per recipient set (owner, 2026-12-15): the new set has none here, so none applies.
+test('a change of the models in use clears every notice and leaves the new set without D3, and is refused while live; a price relock clears nothing', async () => {
   const r = root('modelclears');
   const p = fakeProvider();
   await readyForLive(r, p);
@@ -307,13 +308,14 @@ test('a change of the models in use clears D3 and every notice, and is refused w
   assert.equal((await clo(r, ['mode', 'dry-run'])).code, 0);
   const changed = await clo(r, ['model', 'set-primary', 'anthropic/claude-sonnet-5.5', '--qq-platform-notified'], { fetch: p.fetch });
   assert.equal(changed.code, 0, `${changed.out}${changed.err}`);
-  assert.match(changed.out, /已清除每个群的“已告知”和 D3 记录/);
+  assert.match(changed.out, /已清除每个群的“已告知”/);
+  assert.match(changed.out, /D3：现在的接收方组合还没有记录/);
   assert.equal(configOf(r).acks.d3, '');
   assert.equal(configOf(r).qq.groups[GROUP_ID].noticeGiven, false);
   assert.equal(withDb(r, (store) => store.noticeOf(store.key(GROUP_ID))), null, 'the /clo notice record goes');
 });
 
-test('model lock --provider anthropic: a change of the models in use clears D3 and every notice; a relock of the same ids does not', async () => {
+test('model lock --provider anthropic: a change of the models in use clears every notice and D3 moves to the new set; a relock of the same ids does not', async () => {
   const r = bookRoot('book-clears', { active: 'anthropic', qq: true });
   const book = TEST_ANTHROPIC_BOOK();
   book.models['claude-sonnet-5-5'] = { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.1, cacheWritePerM: 2.5, cacheWrite1hPerM: 4 };
@@ -336,8 +338,11 @@ test('model lock --provider anthropic: a change of the models in use clears D3 a
   writeFileSync(join(r, 'config.json'), JSON.stringify(next, null, 2));
   const changed = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price', '--qq-platform-notified']);
   assert.equal(changed.code, 0, `${changed.out}${changed.err}`);
-  assert.match(changed.out, /已清除每个群的“已告知”和 D3 记录/);
+  assert.match(changed.out, /已清除每个群的“已告知”/);
+  assert.match(changed.out, /D3：现在的接收方组合还没有记录/);
   assert.equal(configOf(r).acks.d3, '');
+  // The text in use is kept for the set it was given for (Opus 5.5), not the new one.
+  assert.deepEqual(configOf(r).acks.d3Records.map((x) => [x.set.primary, x.text]), [['claude-opus-5-5', 'test-only decision']]);
   assert.equal(configOf(r).qq.groups[GROUP_ID].noticeGiven, false);
   assert.equal(configOf(r).providers.anthropic.models.primary, 'claude-sonnet-5-5', 'the edit stays');
   assert.equal(withDb(r, (store) => store.noticeOf(store.key(GROUP_ID))), null);

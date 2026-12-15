@@ -28,6 +28,7 @@ import { ensurePrivateDirs, mkdirPrivate, writeFilePrivate } from '../clo-plugin
 import { providerRecord } from '../clo-plugin/lib/core/providers/registry.js';
 import { searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { recipientsOf, recipientsText, sameRecipients } from '../clo-plugin/lib/core/recipients.js';
+import { d3SetOf, moveD3 } from '../clo-plugin/lib/core/d3Records.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
 import { assertApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, isTestMode, readConfig, readEffective, readVersionsLock, runningProviderRecord, runningSearchRecord, withStore, writeConfig } from './common.mjs';
@@ -477,9 +478,11 @@ const FRESH_BLOCKERS = (paths) => [
 const notFresh = (ctx) => FRESH_BLOCKERS(ctx.paths).filter(([, p]) => existsSync(p)).map(([n]) => n);
 
 // What the config written here will be: the carried one, dry-run, with the identity ack withheld until READY shows the
-// same pair again. With changed recipients it is a model change: every notice and D3 are cleared as any other.
-export function adoptConfig(cfg, { recipientsChanged }) {
-  const next = structuredClone(cfg);
+// same pair again. With changed recipients it is a model change: every notice is cleared as any other, and D3 moves to
+// the new recipient set (d3Records.js): the text in use is saved under the set of `from`, and the set of `to` takes
+// its own record if the owner made one before, else none. The records travel with config.json.
+export function adoptConfig(cfg, { recipientsChanged, from = null, to = null, at = new Date().toISOString() }) {
+  let next = structuredClone(cfg);
   delete next.movedOut;
   next.mode = 'dry-run';
   next.acks = { ...next.acks, identityConfirmedAppId: '' };
@@ -488,7 +491,7 @@ export function adoptConfig(cfg, { recipientsChanged }) {
     for (const g of Object.values(next.qq?.groups ?? {})) {
       if (g && typeof g === 'object') g.noticeGiven = false;
     }
-    next.acks.d3 = '';
+    next = { ...next, acks: moveD3(next.acks, d3SetOf(from), d3SetOf(to), at).acks };
   }
   return next;
 }
@@ -1017,7 +1020,7 @@ async function cmdAdopt(ctx, deps, flags) {
       result = importBundle(ctx, dir, manifest, {
         apply: deps.apply,
         replace,
-        transformConfig: (cfg) => adoptConfig(cfg, { recipientsChanged }),
+        transformConfig: (cfg) => adoptConfig(cfg, { recipientsChanged, from: u.recipients ?? null, to: mine, at: new Date(since).toISOString() }),
         // With the recipients the same, the notices stay, as config.json's do.
         clearNotices: recipientsChanged,
         afterLand: (store) => {
@@ -1181,9 +1184,14 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
   const d3Now = d3Asked ? promptD3IfMissing(ctx, term) : Boolean(readConfig(ctx).acks?.d3);
   if (d3Now && d3Asked) deps.apply(ctx, readConfig(ctx));
   if (pending.recipientsChanged) {
-    notes.push(d3Now
-      ? '接收方或模型变了，已按模型变更清除每个群的“已告知”（D3 已按你刚才输入的重新记录）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>）。'
-      : '接收方或模型变了，已按模型变更清除每个群的“已告知”和 D3 记录：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>），再 bin/clo ack d3 <决定>。');
+    // D3 is kept per recipient set (DECISIONS.md, 用户定的（2026-12-15，D3 按接收方组合记录）): present without a
+    // question means the new set's own earlier record applies.
+    const d3Text = d3Now
+      ? (d3Asked ? 'D3 已按你刚才输入的重新记录' : 'D3 用的是新组合以前的记录，不用重新记录，bin/clo d3 list 可以查看')
+      : null;
+    notes.push(d3Text
+      ? `接收方或模型变了，已按模型变更清除每个群的“已告知”（${d3Text}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>）。`
+      : '接收方或模型变了，已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（原来那条记在原来的组合下）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>），再 bin/clo ack d3 <决定>。');
   }
   let live = false;
   // The row as it is now: a clo mode run in another terminal during the wait settles the question (settleUpgradeMode).

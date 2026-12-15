@@ -11,6 +11,8 @@ import { renderWorkspace, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { backupFileOf, openStore } from '../clo-plugin/lib/core/store.js';
 import { noticeCovers, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
 import { effectivePrices, PRICE_FETCHED_KEY, readFetchedRow } from '../clo-plugin/lib/core/prices.js';
+import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
+import { d3SetOf } from '../clo-plugin/lib/core/d3Records.js';
 import { layoutOf } from './layout.mjs';
 import { IS_WINDOWS } from './platform.mjs';
 import { terminalOf } from './terminal.mjs';
@@ -228,6 +230,21 @@ function renderWith(ctx, cfg, lock, env) {
   const effective = buildEffective(cfg, { paths: ctx.paths, modelsLock: lock, searchLock, env, now: ctx.now });
   const workspace = renderWorkspace(ctx.paths.repoRoot, effective);
   return { effective, workspace };
+}
+
+// The D3 set (d3Records.js) cfg sends to: the recipients of what it would render. lock is a models lock of lockKind
+// about to be written; for another kind, or when absent, the active kind's lock on disk is used. Null when a model is
+// not settled yet (an OpenRouter selector before its first lock) or the config does not render.
+export function d3SetOfConfig(ctx, cfg, { lock, lockKind = 'openrouter' } = {}) {
+  try {
+    const kind = activeKindOf(cfg);
+    const active = lock !== undefined && lockKind === kind ? lock : readModelsLock(ctx.paths, kind);
+    const searchLock = searchOnInConfig(cfg) ? readSearchLock(ctx.paths, searchProviderOf(cfg)) : null;
+    const effective = buildEffective(cfg, { paths: ctx.paths, modelsLock: usableLock(cfg, active, kind), searchLock, env: ctx.env, now: ctx.now });
+    return d3SetOf(recipientsOf(effective));
+  } catch {
+    return null;
+  }
 }
 
 // The hold of one required reply, in micros, exactly as the ledger computes

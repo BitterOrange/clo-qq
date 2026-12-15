@@ -7,6 +7,7 @@ import { DECISION_INPUT_TOKENS, usdToMicros } from './ledger.js';
 import { searchLockUsable } from './models.js';
 import { DEFAULT_LOG_DAYS } from './logRotate.js';
 import { parseCron } from './cron.js';
+import { d3RecordsProblems } from './d3Records.js';
 import { isSelector, MODEL_IDS, MODEL_TABLE, modelRow, refusalOf, SELECTORS } from './providers/modelLines.js';
 import {
   hardCapAckProblems, KEY_ENV, MODEL_ID_RULES, PROVIDER_ENTRY_FIELDS, PROVIDER_KINDS, PROVIDER_NAME_RE,
@@ -319,6 +320,8 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   validatePrices(cfg, err, testMode);
   // The READY username clo ack identity saw, kept so clo upgrade can compare it with the one after the upgrade.
   if (cfg.acks?.identityConfirmedUsername !== undefined && typeof cfg.acks.identityConfirmedUsername !== 'string') err('acks.identityConfirmedUsername', 'must be a string; set it with clo ack identity');
+  // The D3 decisions kept per recipient set (d3Records.js).
+  for (const p of d3RecordsProblems(cfg.acks?.d3Records)) err(p.path, p.message);
 
   return { ok: errors.length === 0, errors, warnings };
 }

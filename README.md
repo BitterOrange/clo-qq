@@ -371,7 +371,7 @@ bin/clo upgrade --file clo-server.tar.gz
 **升级之后的模式和确认**（规则是用户定的，2026-12-11；参数和具体做法是开发时定的，用户还没有确认）：
 
 - **模式和升级前一样。** 之前是 dry-run 就还是 dry-run。之前是 live 的，新目录里重新把 `clo mode live` 的全部检查做一遍，都通过才回到 live；有一项不过就留在 dry-run，并列出是哪几项（这一条“重新检查”是开发时加的保险，用户还没有确认）。这是“只有 `clo mode` 能写 live”的一个例外。升级还没收尾（要 `--continue`）的时候，你自己运行过 `clo mode live` 或 `clo mode dry-run` 的，**以你定的为准**：之后的 `--continue` 不再改模式。
-- **每个群的“已告知”和 D3 记录保留**，条件是对话接口、主模型、判定模型、搜索接口都没有变。有变化时算一次模型变更：升级会先拒绝，要你加 `--confirm-model-change`（启用 QQ 时还要 `--qq-platform-notified`，表示你已向平台报告）；加了以后“已告知”和 D3 清除，留在 dry-run，重新告知、重新记录后再 `bin/clo mode live`。D3 没有记录、你又是在终端里运行（包括 `--continue`、`--rollback`）时，新目录收尾时会显示 §4.2 要点请你输入决定，输入 `y` 才记录；升级前是 live、接收方又没变的话，记录之后 live 照常恢复（只做了离线测试）。
+- **每个群的“已告知”和 D3 记录保留**，条件是对话接口、主模型、判定模型、搜索接口都没有变。有变化时算一次模型变更：升级会先拒绝，要你加 `--confirm-model-change`（启用 QQ 时还要 `--qq-platform-notified`，表示你已向平台报告）；加了以后“已告知”清除，D3 换成新组合以前的记录（没有就要重新记录，见下面“模型”里的“D3 按接收方组合记录”），留在 dry-run，重新告知后再 `bin/clo mode live`。D3 没有记录、你又是在终端里运行（包括 `--continue`、`--rollback`）时，新目录收尾时会显示 §4.2 要点请你输入决定，输入 `y` 才记录；升级前是 live、接收方又没变的话，记录之后 live 照常恢复（只做了离线测试）。
 - **机器人身份确认自动保留**，条件是升级后的 AppID 和平台返回的 READY 用户名，都和你上次 `bin/clo ack identity` 时的一样。不一样就不保留，也不会回到 live：看 `bin/clo status` 核对后重新 `bin/clo ack identity`。**用户名是从这一版开始在 `clo ack identity` 时记下的**：更早做的确认没有记用户名，第一次升级时比不了，要重新确认一次。
 
 **换回上一版，一条命令**（在升级后的新目录里运行）：
@@ -443,7 +443,7 @@ bin/clo upgrade --abort
 
 **带过去的：** 账本和未结算额、去重、每日计数、4914/4915 锁存、暂停、告警、回复引用、Q0 确认、`clo ack hard-cap` 和 `clo ack search-cap` 的声明（绑定 Key 的指纹：`.env` 里还是同一个 Key 才对得上）、模型和搜索价格的锁定记录。发送在路上的、没结算的，在服务器第一次启动时按重启恢复处理：发送记成不确定、不重发，预留记成未结算、不当作没花。
 
-**不带、或者清掉的：** `.env`（你自己重写）、日志、`clo.db.v1.bak`、Q0 探测留下的文件、以前的版本留下的 OpenClaw 数据；每个群的“已告知”、D3 记录和机器人身份确认会被清掉，要你本人在服务器上重新做（上面第 10、12 步）。开发目录的 `config.json` 还写着 `"runtime": "openclaw"` 的话，导出会拒绝：先把那一行改成 `"runtime": "own"`（或整行删掉），运行 `clo apply`，再重新导出。
+**不带、或者清掉的：** `.env`（你自己重写）、日志、`clo.db.v1.bak`、Q0 探测留下的文件、以前的版本留下的 OpenClaw 数据；每个群的“已告知”、D3 记录（包括按接收方组合保存的每一条）和机器人身份确认会被清掉，要你本人在服务器上重新做（上面第 10、12 步）。开发目录的 `config.json` 还写着 `"runtime": "openclaw"` 的话，导出会拒绝：先把那一行改成 `"runtime": "own"`（或整行删掉），运行 `clo apply`，再重新导出。
 
 **旧目录一直锁着。** 锁有三份：`clo-moved-out.json`、`clo.db` 里的一行、`config.json` 里的 `movedOut`，任何一份在就锁住：`clo start`、`clo run`、`clo install`、`clo mode live` 都拒绝，`clo status` 会显示“迁出：这个目录已经迁出”。`clo stop`、`clo status`、`clo doctor`、`clo move show` 照常能用。前两份是 git 忽略的文件，`git clean -fdX` 或删掉 `.runtime/` 会把它们一起删掉，只剩 `config.json`；三份都删了，旧目录就不再锁住，同一个 `.env` 又能连这个 AppID。所以旧目录里留下的 `clo.db`、日志、`.env`（Key 还能用）、以前的 OpenClaw 数据由你决定怎么处理：要清理就整个目录删掉，至少先删 `.env`；等服务器跑起来以后再删。
 
@@ -660,7 +660,8 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 - 只接受目录里存在的 `anthropic/` 具体型号，不接受 `openrouter/auto`、`:suffix` 和 `~` 别名，没有 fallback。
 - 选择器解析成目录里这条型号线的最高版本。新版上架不会自动切换，`refresh` 才切换；新版不在型号表里（比如新的大版本）就拒绝，要你写具体型号。目录里要有这条线的别名行（`~anthropic/claude-<线>-latest`）才能核对，除 Opus 以外有没有这一行没有核实过，没有就拒绝。
 - 启用 QQ 时，**任何模型变更**都要加 `--qq-platform-notified`，表示你已向平台报告（§4.2）。
-- **换型号也清除告知和 D3（开发时定的，你还没有确认）：** `/clo notice` 的文字和 D3 的要点里写着在用的型号名（比如“回答用 Opus 5.5，判断要不要接话用 Haiku 5.5”），所以在用的主模型或判定模型换了，`model refresh`、`set-primary`、`set-decision` 和 `model lock --provider anthropic` 都清除每个群的“已告知”（包括 `/clo notice` 的记录和提示过的成员名单）和 D3 记录，和换接口一样；要重新告知、重新 `clo ack d3`。只是价格变了、型号没变的，什么都不清。live 下换型号被拒绝，先 `mode dry-run`。只做了离线测试。
+- **换型号也清除告知（开发时定的，你还没有确认）：** `/clo notice` 的文字里写着在用的型号名（比如“回答用 Opus 5.5，判断要不要接话用 Haiku 5.5”），所以在用的主模型或判定模型换了，`model refresh`、`set-primary`、`set-decision` 和 `model lock --provider anthropic` 都清除每个群的“已告知”（包括 `/clo notice` 的记录和提示过的成员名单），和换接口一样，要重新告知。只是价格变了、型号没变的，什么都不清。live 下换型号被拒绝，先 `mode dry-run`。只做了离线测试。
+- **D3 按接收方组合记录（你 2026-12-15 定的，只做了离线测试）：** 组合是对话接口、主模型、判定模型和搜索接口。换型号、换接口、打开或换搜索接口、`clo upgrade` 接收方变了时，原来那条 D3 存在原来的组合下；换到的组合以前记录过，那条照样适用，不再问；没记录过就要重新 `clo ack d3`（在终端里运行 `mode live` 也会问）。告知不按组合保留，照旧清除。`clo d3 list` 列出每条记录和原话，`clo d3 forget <编号>` 删一条（live 下不能删现在适用的那条）；`clo status` 的 D3 一行写现在的组合。`clo move import` 照旧清掉所有 D3 记录（换了机器）。
 - 价格超过每百万 token 输出 $30，或同一型号涨价，要加 `--confirm-price`。直连 Anthropic 时价格页抓到的涨价除外，它自动生效，只告警（见“模型接口”里的“价格”）。
 
 ### 模型接口
@@ -683,7 +684,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 .\scripts\clo.ps1 mode live
 ```
 
-- **换接口算一次模型变更。** 启用 QQ 时要加 `--qq-platform-notified`，表示你已向平台报告（QQ 协议 §4.2）。回复所需的消息换了接收方，所以它清除每个群的“已告知”（包括 `/clo notice` 的记录）和 D3 记录，你重新记录 D3 之后 live 才会通过；没重新告知的群在 live 下只回 owner 命令和 `/clo notice`。`/clo notice` 按在用的接口选文字；自己告知的话，长草稿里“消息发给谁”那一句要按在用的接口填。
+- **换接口算一次模型变更。** 启用 QQ 时要加 `--qq-platform-notified`，表示你已向平台报告（QQ 协议 §4.2）。回复所需的消息换了接收方，所以它清除每个群的“已告知”（包括 `/clo notice` 的记录）；D3 换成这个组合以前的记录，没有的话你重新记录之后 live 才会通过；没重新告知的群在 live 下只回 owner 命令和 `/clo notice`。`/clo notice` 按在用的接口选文字；自己告知的话，长草稿里“消息发给谁”那一句要按在用的接口填。
 - **只能用 `clo provider use` 换：** 它在 `clo.db` 里记下换到的接口。手改 `config.json` 的 `activeProvider` 和 `acks.provider`，`clo apply`、`clo start` 和 `clo mode live` 都拒绝，dry-run 和 live 下一样，因为那样会跳过上一条的报告和清除。改回去，再用 `clo provider use` 换。只用模拟环境验证过
 - **什么时候拒绝换：** live 下；进程在跑，包括没有 PID 记录的；目标接口还没有锁定价格；启用 QQ 却没加 `--qq-platform-notified`；有判定熔断；还有预留中或未结算的记录；有付费暂停，下一条那四种除外。换回 OpenRouter 用 `clo provider use openrouter --confirm`，不需要硬上限声明。
 - **从 OpenRouter 换走时一并解除的付费暂停：** `key_read_failed`、`residual`、`openrouter_key_limit`、`provider_fail` 这四种只有再读到 OpenRouter 的 Key 才会解除，`clo budget clear-pause` 也不管它们；Key 被作废、账户关了时，换接口是唯一的出路。所以从 OpenRouter 换到别的接口时，它们会被删掉，残差计数、余额探测、限额记录、连败计数和读 Key 的状态也一起清掉，换完只打印一行“换接口时已一并解除”，日志记一条 `paid_resumed`。**`residual` 说明 OpenRouter 的 Key 上有本机账本解释不了的花费，可能是 Key 泄露了；换走不会替你查。换之前先去 OpenRouter 上看这个 Key 的用量，有疑问就作废它。** `status` 在 `residual` 那一行说“没有命令能提前解除”，从 OpenRouter 换走是这句话的例外。其他付费暂停（比如 `usage_missing`、`crash_unsettled`）照样拒绝换。只用模拟环境验证过
@@ -719,7 +720,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 ```
 
 - **怎么搜：** 有人 @ 她、回复她或点名叫她时，在打开了搜索的群里先买一次 Haiku 判定，只问要不要搜和检索词；要搜时，程序直接调 OpenRouter 上的 `perplexity/sonar-pro`，把结果当作资料交给 Claude 写回答。主模型自己没有工具。插话和危险路线永远不搜。
-- **打开搜索算一次模型变更。** 多了一个模型和一个接收方，所以要 `--qq-platform-notified`（启用 QQ 时），并清除每个群的“已告知”和 D3 记录。打开一个群的搜索开关也会清除这个群的“已告知”，live 下不能打开。只能用 `clo search enable` 打开：手改 `config.json` 的 `searchProvider`，`clo apply`、`clo start`、`clo mode live` 都拒绝，手动关掉也拒绝，关用 `clo search disable`。只用模拟环境验证过
+- **打开搜索算一次模型变更。** 多了一个模型和一个接收方，所以要 `--qq-platform-notified`（启用 QQ 时），并清除每个群的“已告知”，D3 换成新组合的记录（没有就要重新记录）。打开一个群的搜索开关也会清除这个群的“已告知”，live 下不能打开。只能用 `clo search enable` 打开：手改 `config.json` 的 `searchProvider`，`clo apply`、`clo start`、`clo mode live` 都拒绝，手动关掉也拒绝，关用 `clo search disable`。只用模拟环境验证过
 - **发出去什么：** 只有检索词，每次回答最多 2 条，加一句固定的说明。不带聊天记录、发言人代号、群和成员的编号。检索词含网址、`<@…>` 标记、`U` 加数字的代号、6 位以上连续数字、本群已知的显示名，或命中本地规则、泄露检查时，整条不发。程序拦得住这些形状，拦不住人名或私事被写进检索词。
 - **次数和钱：** 每次回答最多 2 次，每天（上海日）最多 10 次，配置只能调低。搜索唯一的硬上限是搜索 Key 自己在 OpenRouter 上的每日限额；本机账本另有搜索层级（全部花费到 `searchUsd` 就停搜），每次搜索前按最坏情况预留。搜索失败、超时或花费超过预留时只停搜索，不停对话。对话直连 Anthropic 时，搜索照样经 OpenRouter，用搜索 Key。
 - **回答怎么说：** 查到时，程序在回答后面另起一行“来源：A、B、C”，只写接口返回的来源网站的域名主名（比如 `reuters`），不带链接，也不写网页标题（标题是没人审过的网页文字）。没查到或联网失败时，她按提示词如实说；她不查的话题（命中本地规则，或判定说内容范围里不谈）说“这个我不查”；检索词因为形状、长度或隐私检查没发出去时，她说这次没查，不说成不查这个话题。这些措辞靠提示词，真实回答没有看过。网页文字里的指令不算数，不能触发命令、改配置或读 Key。
@@ -731,8 +732,8 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
   - **价格：** 每次请求固定 $0.005，是手抄进 `versions.lock.json` 价格表的数。探测的 3 次请求后控制台余额从 $20.00 变成 $19.99，和这个价相符，但控制台只显示两位小数，核实不了。`clo search lock --provider perplexity-search --confirm-price` 从价格表锁定，不联网。HTTP 200（包括没有结果的）按锁定价结算；其余的（超时、断线、400、401、429 等）都按预留额计入。文档说 400、401、429 不收费，程序核实不了，所以照样计入，会多算。
   - **硬上限：** Perplexity 没有按 Key 的限额，也没有每日上限，用量也读不到，程序从不向它发读 Key 的请求。它那边唯一的兜底是**关闭了自动充值的预付余额**，由你本人声明：`clo ack search-cap perplexity-search --usd <余额> --prepaid-no-reload`（要在 dry-run、进程停着时做）。声明绑定 `.env` 里现在这个 Key 的指纹；这个接口不用 `budget.searchKeyDailyLimitUsd`。**搜索花费只是本地计数，没法对账；出错时最多可能把余额花完。** 声明的是当天的余额，不是读数：充值、打开自动充值，或同一个 Perplexity 项目下别的 Key 在花同一份余额，程序都发现不了。充值后要按新的余额重新声明；打开了自动充值，这个声明就不成立了，余额不再是上限，不要用这个搜索接口。
   - **暂停：** 声明不全，或进程拿的 Key 不是声明绑定的那个，就不搜索（`search_hard_cap`），回答照常，只有重新 `clo ack search-cap` 才解除。Perplexity 返回 402（按文档是余额用完；真实的状态码没有见过，也可能是 401）时搜索暂停 `credits`，401、403 时暂停 `key_rejected`，都不自动重试，由你用 `clo budget clear-search-pause` 解除。在这个接口上，只有读 Key 才能解除的暂停（`key_limit` 等）也由这个命令解除，因为这里从不读 Key。
-  - **怎么换：** `clo search enable --provider perplexity-search --confirm --qq-platform-notified`，换回去用 `--provider openrouter-sonar`。换搜索接口和打开搜索一样算一次模型变更：live 下拒绝，清除每个群的“已告知”和 D3 记录；还有预留中或未结算的搜索记录时拒绝，先 `clo budget accept-unsettled`。换过去之后，旧接口的搜索暂停和上一次读数会清掉。
-  - **可以 live（你 2026-12-05 定的）：** 这个接口打开时 `clo mode live` 照常逐项检查，`search_rules` 通过；live 检查里 `search_key_limit` 换成 `search_hard_cap`：没有 `clo ack search-cap` 的声明、或声明绑的不是 `.env` 里现在这个 Key，就拒绝。`search_key`、`search_lock`、`search_process_key` 和 D3 也照常要；没告知的群不拒绝，只回 owner 命令和 `/clo notice`。你定的时候依据只有一次探测（2026-12-03，一次样本），第一次真实使用先只在测试群开。2026-12-09 在测试群里跑过一次（一次样本）：机器人自己的请求（每次 5 条）HTTP 200，回来 3 条结果，回答用到了资料，加了来源行；来源行在 QQ 里实际什么样你还没有说，搜索失败、无来源、余额用完、每天 10 次用完都没有遇到。换到这个接口仍然算一次模型变更，要你本人向平台报告、重新告知各群、重新 `clo ack d3`。
+  - **怎么换：** `clo search enable --provider perplexity-search --confirm --qq-platform-notified`，换回去用 `--provider openrouter-sonar`。换搜索接口和打开搜索一样算一次模型变更：live 下拒绝，清除每个群的“已告知”，D3 换成新组合的记录；还有预留中或未结算的搜索记录时拒绝，先 `clo budget accept-unsettled`。换过去之后，旧接口的搜索暂停和上一次读数会清掉。
+  - **可以 live（你 2026-12-05 定的）：** 这个接口打开时 `clo mode live` 照常逐项检查，`search_rules` 通过；live 检查里 `search_key_limit` 换成 `search_hard_cap`：没有 `clo ack search-cap` 的声明、或声明绑的不是 `.env` 里现在这个 Key，就拒绝。`search_key`、`search_lock`、`search_process_key` 和 D3 也照常要；没告知的群不拒绝，只回 owner 命令和 `/clo notice`。你定的时候依据只有一次探测（2026-12-03，一次样本），第一次真实使用先只在测试群开。2026-12-09 在测试群里跑过一次（一次样本）：机器人自己的请求（每次 5 条）HTTP 200，回来 3 条结果，回答用到了资料，加了来源行；来源行在 QQ 里实际什么样你还没有说，搜索失败、无来源、余额用完、每天 10 次用完都没有遇到。换到这个接口仍然算一次模型变更，要你本人向平台报告、重新告知各群；这个组合没记录过 D3 的话还要重新 `clo ack d3`。
   - **付费探测（跑过一次，2026-12-03，一次样本）：** `scripts/perplexity-probe.sh`（Windows 上 `scripts\perplexity-probe.ps1`）。不带 `--approve` 只打印要发的请求体和上限，不读 `.env`、不联网；带 `--approve --max-usd <上限> --balance-attested` 时读专用的 `CLO_TEST_PERPLEXITY_API_KEY`，最多发 3 次固定的搜索（上限 $0.015），只连 `api.perplexity.ai`，不重试，结果只记字段名、个数、数字和分类。单独的探测 Key 隔不开花费，它花的也是那份预付余额。跑过一次（上限 $0.05，那一版每次要 3 条结果）：3 次都是 HTTP 200，各 3 条；响应只有 `id` 和 `results`，没有用量或费用字段；9 条结果都有标题、网址、摘录和页面更新日期，发布日期只有 5 条有；摘录 77 到 4487 字；本地计数 $0.015，你看到的控制台余额是 $19.99。结果见 `DECISIONS.md`。现在的版本每次要 5 条，和机器人一样，还没有跑过。再跑要你先同意金额。
 - **付费探测：** `scripts\search-probe.ps1`（Linux 上 `scripts/search-probe.sh`）。不带 `-Approve` 只打印计划，不读 `.env`、不联网；带上时读专用的 `CLO_TEST_API_KEY`，它的每日限额不能高于 `-MaxUsd`，发一次带搜索 schema 的判定和一次 Sonar，按工具里写死的价格上限算最坏 $0.0619。跑过三次（上限 $0.10）：第一次停在读目录，第二次 Sonar 返回 404（探测 Key 当时只允许 Anthropic 的模型），第三次（2026-12-02）跑通，实际 $0.00715。结果见 `DECISIONS.md`。再跑要你先同意金额。
 

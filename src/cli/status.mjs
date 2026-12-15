@@ -12,6 +12,8 @@ import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './
 import { readJournal, upgradeStatusLines } from './upgrade.mjs';
 import { alertLine } from './alerts.mjs';
 import { priceStatusLines, priceStatusOf } from './prices.mjs';
+import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
+import { d3RecordFor, d3SetOf, d3SetText, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
 
 const HEARTBEAT_FRESH_MS = 90000;
 // clo status lists the newest unread alerts only; --json and clo alerts list have all of them.
@@ -20,6 +22,13 @@ export const STATUS_ALERTS_SHOWN = 20;
 export const shownAlerts = (alerts) => alerts.slice(-STATUS_ALERTS_SHOWN);
 
 const clock = (ms) => (ms === null || ms === undefined ? '无' : new Date(ms + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 19));
+
+function d3StatusOf(cfg, effective) {
+  const set = d3SetOf(recipientsOf(effective));
+  const records = Array.isArray(cfg?.acks?.d3Records) ? cfg.acks.d3Records : [];
+  const own = d3RecordFor(cfg?.acks, set);
+  return { set, setText: set ? d3SetText(set) : null, recordedAt: own ? String(own.at).slice(0, 10) : null, others: records.filter((r) => !sameD3Set(r?.set, set)).length };
+}
 
 export function collectStatus(ctx) {
   const { paths, env, now } = ctx;
@@ -51,6 +60,9 @@ export function collectStatus(ctx) {
     appIdMasked: cfg?.qq?.appId ? maskId(cfg.qq.appId) : null,
     identityConfirmed: Boolean(cfg?.qq?.appId) && cfg?.acks?.identityConfirmedAppId === cfg?.qq?.appId,
     d3Recorded: typeof cfg?.acks?.d3 === 'string' && cfg.acks.d3.length > 0,
+    // D3 per recipient set: the set the running file sends to, the date of its own record, and how many records are
+    // kept for other sets (clo d3 list).
+    d3: d3StatusOf(cfg, effective),
     pid: gateway.record?.pid ?? null,
     pidState: gateway.state,
     // Only for a process matched to its record: a PID that is gone or reused says nothing about the bot.
@@ -180,7 +192,10 @@ export function formatStatus(s) {
   if (s.movedIn) lines.push(`迁入：从迁移包 ${s.movedIn.bundleId} 导入（${s.movedIn.at}）。`);
   lines.push(`模式：${s.mode ?? '无配置'}${s.effectiveMode && s.effectiveMode !== s.mode ? `（生效中：${s.effectiveMode}，运行 clo apply）` : ''}`);
   lines.push(`QQ：${s.qqEnabled ? '启用' : '关闭'}，AppID ${s.appIdMasked ?? '未填'}，身份已确认：${yn(s.identityConfirmed)}${s.db?.readyUsername ? `，READY 用户名：${s.db.readyUsername}` : ''}`);
-  lines.push(`D3：${s.d3Recorded ? '已记录' : '未记录，live 会被拒绝'}`);
+  const d3 = s.d3 ?? {};
+  const d3Set = d3.setText ? `；接收方组合：${d3.setText}${s.d3Recorded && d3.recordedAt ? `，这条记于 ${d3.recordedAt}` : ''}` : '';
+  const d3Others = d3.others ? `；另有 ${d3.others} 条别的组合的记录，换回那个组合时照样适用（clo d3 list）` : '';
+  lines.push(`D3：${s.d3Recorded ? '已记录' : '未记录，live 会被拒绝'}${d3Set}${d3Others}`);
   const pidText = { none: '没有 PID 文件', gone: '记录的进程已不在', mismatch: 'PID 已被其他进程占用', unknown: '查不到进程状态，可能还在运行', running: `进程 ${s.pid} 在运行` }[s.pidState];
   const label = RUNTIME_LABEL[s.pidRuntime ?? s.runtime] ?? 'Gateway';
   const supervised = { systemd: '（由 systemd 管理，用 systemctl --user stop clo-qq 停止）', foreground: '（clo run 在前台运行）' }[s.supervisor] ?? '';

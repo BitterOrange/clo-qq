@@ -846,7 +846,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 
   开发代理原来让抓到的输出超过每百万 token $30 时整份不用（锁定时就超过的 Fable 除外），用户改成这样：抓到的价格超过 $30 也自动生效，告警 `price_changed` 里标出来（`code: above_ceiling`）。
 - **放宽的规则：** `CLAUDE.md` §6 的“同型号涨价要 `--confirm-price`”和“输出超过每百万 token $30 要 `--confirm-price`”，对直连 Anthropic 时从价格页抓到的价格不再适用（涨价、降价、超过 $30 都自动生效，只告警）。手抄的价格表和 OpenRouter 目录的价格照旧；`clo model lock` 第一次锁定和锁定时超过 $30 仍要 `--confirm-price`。
-- 换型号仍然算一次模型变更：启用 QQ 时要 `--qq-platform-notified`；`clo provider use` 和 `clo search enable` 清除 D3 和“已告知”的规则不变。
+- 换型号仍然算一次模型变更：启用 QQ 时要 `--qq-platform-notified`；`clo provider use` 和 `clo search enable` 清除“已告知”的规则不变。D3 后来改成按接收方组合记录，见“用户定的（2026-12-15，D3 按接收方组合记录）”。
 
 这一轮分三步做：型号（第一步）、告知和 D3 文字里的型号名（第二步）、价格页抓取（第三步）。
 
@@ -889,7 +889,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 抓价：锁定后清掉 | 每次 `clo model lock --provider anthropic` 清掉抓到的价格；`prices.fetchCron` 是 `""` 时抓到过的价格不算，`clo prices fetch` 只能试运行 | 刚确认的锁定价不会被更早抓到的价格盖住；关掉抓取就真的只按锁定价算 |
 | 主模型的 `effort: none` | 两种接口上都拒绝 | OpenRouter 上怎么发没有核实，型号表只允许在固定的 effort 下关思考 |
 | 高 effort 的提醒 | 直连 Anthropic 时，主模型 `effort` 是 `xhigh` 或 `max`、`maxTokens` 低于 64000 时提醒一句，不拒绝 | 迁移指南的建议值 |
-| 换型号清除告知和 D3 | 在用的主模型或判定模型真的变了时（`clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`），清除 D3、每个群的“已告知”、`/clo notice` 的记录和提示过的成员名单，和换接口一样；只是价格变了不清；第一次锁定不算；live 下拒绝，先回 dry-run | 以前只有换接口和打开、换搜索才清。现在告知和 D3 里写着型号名，型号换了原来的告知就不对了。比以前严 |
+| 换型号清除告知和 D3（D3 这一半后来改了，见“用户定的（2026-12-15，D3 按接收方组合记录）”） | 在用的主模型或判定模型真的变了时（`clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`），清除 D3、每个群的“已告知”、`/clo notice` 的记录和提示过的成员名单，和换接口一样；只是价格变了不清；第一次锁定不算；live 下拒绝，先回 dry-run | 以前只有换接口和打开、换搜索才清。现在告知和 D3 里写着型号名，型号换了原来的告知就不对了。比以前严 |
 | 告知里的型号名 | 由出口按型号 ID 填（“Opus 5.5”），型号不在型号表里就不发，告警 `notice_unknown_model` | 占位符不能发到 QQ |
 | 这一版之前的告知记录 | 没有型号的记录只在主模型是 Opus、判定模型是 Haiku 时算已告知（版本不论） | 那时的文字只写了“Opus”“Haiku” |
 | 抓价：怎么算“结果不合理” | 整页一起判断，一处不对就整份不用：表头和每个价格格子的格式；每个型号缓存读 < 输入 < 输出，5 分钟缓存写是输入的 1.2–1.3 倍，1 小时缓存写是 1.9–2.1 倍；至少读到 4 个型号；在用的型号必须在；每个价格和上次抓到的、锁定价、手抄表比都在 1/3 到 3 倍之间；长提示价从哪里开始不能低于一次调用能发的输入 | 3 倍以外的变动要发新版本、改手抄表。网页（HTML）不解析，只认 Markdown |
@@ -902,6 +902,35 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 抓价：cron 表达式 | 永远对不上任何一天的表达式（比如 `0 4 31 2 *`）在 `clo apply` 时拒绝 | 不然抓取悄悄地一直不跑 |
 | Sonnet 5.5 的型号检查 | `key_valid` 要读到 `capabilities.thinking.types.between_tools.supported`，这条路径接口说明里没有，读不到就不过 | 已知限制，没有放宽；判定模型是 Sonnet 5.5 时直连 Anthropic 进不了 live，等真实读一次型号信息再定 |
 | Sonnet 5.5 做判定模型 | 现在两种接口上都不能 live：OpenRouter 上 `none` 被拒，Anthropic 上 `key_valid` 不过（上一行） | 它做主模型不受影响 |
+
+## 用户定的（2026-12-15，D3 按接收方组合记录）
+
+用户原话（2026-12-15）：
+
+> 那可以分模型记录D3，如果换回旧的模型就不用再询问了
+
+开发代理接着问告知要不要也按组合保留，用户原话：
+
+> 告知不用按组合保留，照旧清除
+
+用户同意的是开发代理的这个提议：一条 D3 属于一个接收方组合；换到没记录过的组合时照旧（终端里问，没有终端就拒绝 live）；换回记录过的组合时那条记录照样适用、不再问；旧记录和原话都留着，`clo status` 显示现在适用哪一条，另加一条命令删记录；告知不按组合保留。
+
+- **放宽的规则：** `CLAUDE.md` §6“两种接口都一样”和第二节的“模型变更清除 D3”。现在模型变更只清除告知；D3 换成新组合的记录，没有就要重新记录。告知的规则不变。
+- **只做了离线测试**（单元测试，模拟的 OpenRouter 接口和假的终端）。
+
+## 开发时定的，用户还没有确认（2026-12-15，D3 按接收方组合记录）
+
+| 事项 | 做法 | 说明 |
+|---|---|---|
+| 组合是什么 | 对话接口的种类（`openrouter` 或 `anthropic`）、主模型 ID、判定模型 ID、搜索接口（`none`、`openrouter-sonar`、`perplexity-search`）。按运行配置（`effective.json`）里实际会发的算 | 搜索的型号和地址由搜索接口定（Sonar 固定是 `perplexity/sonar-pro`），对话接口的地址在测试之外也是固定的，所以不单列 |
+| 存在哪里 | `config.json` 的 `acks.d3` 照旧是现在的组合适用的那句话（所有 live 检查照旧读它）；`acks.d3Records` 每个组合一条：组合、原话、记录时间。最多 32 条，超出时删最早的 | 记录跟着 `config.json` 走 |
+| 什么时候换 | `clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`（型号真的变了）、`clo provider use`、`clo search enable`、`clo upgrade`（接收方变了）：先把现在的那句存到原来的组合下，再取新组合的记录，没有就空着 | 和以前清除 D3 的地方一样 |
+| 不清 D3 的变化 | 第一次锁定模型、`clo search disable`：那句话照旧适用，并记到新的组合下；新组合自己有记录时用它的 | 以前这两种不清 D3，现在也不清 |
+| 旧版本的 D3 | 只有一句、没有组合的 D3，在下一次换组合时记到原来的组合下（那时按 `effective.json` 算得出来）；算不出来（比如模型还没锁定）就清掉，并且说一句 | 不猜它属于哪个组合 |
+| `clo move import` | 清掉 `acks.d3` 和所有按组合的记录 | 以前导入就清 D3：换了机器，所在地区可能变了，这对每个组合都一样 |
+| `clo upgrade` | 记录跟着 `config.json` 带到新目录；接收方变了时按上面换，新组合以前记录过就不问 | |
+| 删记录 | `clo d3 list` 列出（含原话），`clo d3 forget <编号>` 删一条；live 下不能删现在适用的那条 | |
+| 显示 | `clo status` 的 D3 一行写现在的组合、这条记于哪天、另有几条别的组合的记录 | |
 
 ## 待定（决策点 D）
 
