@@ -1,8 +1,9 @@
 // Static checks on .github/workflows/release.yml and the smoke script it calls. The workflow itself has never run
 // here: these read its text. They hold it to: one pinned action, a read-only token everywhere but the publish job, no
 // secret, nothing from the event written into a script, the tag checked against the release tool's pattern, the tests
-// and the smoke test before the release, and no way to replace an existing release. One test runs the tag check, the
-// version check and the release command of the workflow through bash, with a stub gh; nothing is asked of GitHub.
+// (a job of their own, in the shards of tests.yml) and the smoke test before the release, and no way to replace an
+// existing release. One test runs the tag check, the version check, the shard command and the release command of the
+// workflow through bash, with a stub gh and a stub node; nothing is asked of GitHub.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,6 +19,7 @@ const LINUX_ONLY = process.platform === 'linux' ? false : 'Linux only: runs the 
 // written for LF.
 const read = (...p) => readFileSync(join(ROOT, ...p), 'utf8').replace(/\r\n/g, '\n');
 const WORKFLOW = read('.github', 'workflows', 'release.yml');
+const TESTS_YML = read('.github', 'workflows', 'tests.yml');
 const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
 
 // The scripts of a workflow text: every `run:` value, a block (run: |) or a single line.
@@ -39,7 +41,8 @@ function runBlocks(text) {
   return out;
 }
 
-// The text of one job: from its key under jobs: to the next key at the same depth.
+// The text of one job: from its key under jobs: to the next key at the same depth. A comment line at that depth
+// belongs to the job after it, so it ends this one too.
 function jobText(text, name) {
   const lines = text.split('\n');
   const start = lines.indexOf(`  ${name}:`);
@@ -47,6 +50,25 @@ function jobText(text, name) {
   let end = start + 1;
   while (end < lines.length && !/^ {2}\S/.test(lines[end])) end += 1;
   return lines.slice(start, end).join('\n');
+}
+
+// The rows of a job's matrix, as written: the `- { ... }` lines under include:, comment lines left out.
+const matrixRows = (job) => job.split('\n').filter((l) => /^ {10}- \{ .* \}$/.test(l)).map((l) => l.trim());
+// One row read into its fields. The values here are plain words, numbers and quoted labels; nothing else is accepted.
+function rowFields(row) {
+  const out = {};
+  const body = /^- \{ (.*) \}$/.exec(row)[1];
+  const re = /(\w+): (?:'([^']*)'|([^,']+))(?:, |$)/y;
+  let m;
+  let at = 0;
+  while (at < body.length) {
+    re.lastIndex = at;
+    m = re.exec(body);
+    assert.ok(m, `matrix row not understood at ${at}: ${row}`);
+    out[m[1]] = m[2] ?? m[3];
+    at = re.lastIndex;
+  }
+  return out;
 }
 
 const expressions = (text) => [...text.matchAll(/\$\{\{\s*(.*?)\s*\}\}/g)].map((m) => m[1]);
@@ -70,12 +92,17 @@ test('triggers: a version tag publishes; the working branch, a pull request on r
   for (const p of ['.github/workflows/release.yml', 'scripts/release-server.sh', 'server/**', 'src/**', 'persona/**', 'policy/**', 'tests/smoke/**', 'package-lock.json']) assert.ok(on.includes(`      - ${p}\n`), p);
   assert.match(on, /^ {2}workflow_dispatch:$/m);
   assert.doesNotMatch(on, /pull_request_target|workflow_run|schedule|release:/);
-  // Only the publish job is tied to a tag, and it needs the build job, which holds the tests and the smoke test.
+  // The publish job is tied to a pushed tag, and it needs the build job (the smoke test) and the tests job (every
+  // shard). The tests job runs for any tag ref, so wherever the publish job runs, the tests ran.
   const publish = jobText(WORKFLOW, 'publish');
-  assert.match(publish, /^ {4}needs: build$/m);
+  assert.match(publish, /^ {4}needs: \[build, tests\]$/m);
+  assert.equal([...WORKFLOW.matchAll(/^\s+needs:/gm)].length, 1, 'no other job waits for anything');
   assert.match(publish, /^ {4}if: github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m);
+  assert.match(jobText(WORKFLOW, 'tests'), /^ {4}if: startsWith\(github\.ref, 'refs\/tags\/'\)$/m);
+  assert.ok('refs/tags/v1.0.0'.startsWith('refs/tags/') && !'refs/heads/v1.0.0'.startsWith('refs/tags/'), 'a tag ref the publish job takes is one the tests job takes');
   assert.doesNotMatch(jobText(WORKFLOW, 'build'), /^ {4}if:/m, 'the build job runs for every trigger');
-  assert.deepEqual([...WORKFLOW.matchAll(/^ {2}([A-Za-z_-]+):$/gm)].map((m) => m[1]).filter((n) => !['push', 'pull_request', 'workflow_dispatch', 'contents', 'run', 'group'].includes(n)), ['build', 'publish'], 'two jobs');
+  assert.doesNotMatch(WORKFLOW, /always\(\)|failure\(\)|cancelled\(\)|!cancelled/, 'no status function: a failed or skipped needed job skips the publish job');
+  assert.deepEqual([...WORKFLOW.matchAll(/^ {2}([A-Za-z_-]+):$/gm)].map((m) => m[1]).filter((n) => !['push', 'pull_request', 'workflow_dispatch', 'contents', 'run', 'group'].includes(n)), ['tests', 'build', 'publish'], 'three jobs');
 });
 
 test('permissions: read-only at the top, contents: write in the publish job only, and no secret but the run token there', () => {
@@ -87,6 +114,7 @@ test('permissions: read-only at the top, contents: write in the publish job only
   assert.doesNotMatch(yaml, /write-all|id-token|packages:|actions:/);
   assert.match(jobText(WORKFLOW, 'publish'), /^ {4}permissions:\n {6}contents: write\n/m);
   assert.doesNotMatch(jobText(WORKFLOW, 'build'), /permissions:|write/);
+  assert.doesNotMatch(jobText(WORKFLOW, 'tests'), /permissions:|write|GH_TOKEN|github\.token/);
   assert.doesNotMatch(WORKFLOW, /secrets\./);
   assert.match('${{ secrets.DEPLOY_KEY }}', /secrets\./, 'positive control');
   const token = WORKFLOW.split('\n').filter((l) => /github\.token|GITHUB_TOKEN|GH_TOKEN/.test(l));
@@ -96,10 +124,10 @@ test('permissions: read-only at the top, contents: write in the publish job only
 
 test('actions: only actions/checkout at the full SHA tests.yml uses, without stored credentials', () => {
   const uses = [...WORKFLOW.matchAll(/^\s*-?\s*uses:\s*(\S+)/gm)].map((m) => m[1]);
-  assert.deepEqual(uses, [CHECKOUT, CHECKOUT]);
-  const inTests = [...new Set([...read('.github', 'workflows', 'tests.yml').matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]))];
+  assert.deepEqual(uses, [CHECKOUT, CHECKOUT, CHECKOUT]);
+  const inTests = [...new Set([...TESTS_YML.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]))];
   assert.deepEqual(inTests, [CHECKOUT], 'the same pin as tests.yml');
-  assert.equal([...WORKFLOW.matchAll(/uses: \S+ # v[0-9.]+\n {8}with:\n {10}persist-credentials: false\n/g)].length, 2);
+  assert.equal([...WORKFLOW.matchAll(/uses: \S+ # v[0-9.]+\n {8}with:\n {10}persist-credentials: false\n/g)].length, 3);
   assert.doesNotMatch(WORKFLOW, /docker:\/\/|container:|services:/);
 });
 
@@ -110,7 +138,9 @@ test('nothing from the event is written into a script: expressions sit in env, i
   for (const b of blocks) assert.ok(!b.includes('${{'), b.split('\n')[0]);
   // Every expression in the file is one of these. None is the tag name, a branch name or other event text taken raw.
   const allowed = new Set(['github.ref', 'github.repository', 'github.token', 'steps.tag.outputs.version', 'steps.build.outputs.tarball_sha256', 'steps.build.outputs.installer_sha256',
-    'needs.build.outputs.version', 'needs.build.outputs.tarball_sha256', 'needs.build.outputs.installer_sha256']);
+    'needs.build.outputs.version', 'needs.build.outputs.tarball_sha256', 'needs.build.outputs.installer_sha256',
+    // Constants written in this file's own matrix, not event text.
+    'matrix.label', 'matrix.provider', 'matrix.shard', 'matrix.of', 'matrix.paths']);
   const found = expressions(WORKFLOW);
   assert.ok(found.length >= 10);
   for (const e of found) assert.ok(allowed.has(e), e);
@@ -155,11 +185,42 @@ test('the reader takes a CRLF checkout of the workflow as the same text', () => 
   assert.match(readFileSync(join(ROOT, 'tests', 'unit', 'release-workflow.test.mjs'), 'utf8'), /const read = \(\.\.\.p\) => readFileSync\(join\(ROOT, \.\.\.p\), 'utf8'\)\.replace\(\/\\r\\n\/g, '\\n'\);/);
 });
 
+test('the tests job: the shards of the own-linux job of tests.yml, row for row, every one of them needed', () => {
+  const job = jobText(WORKFLOW, 'tests');
+  const own = jobText(TESTS_YML, 'own-linux');
+  assert.deepEqual(stepNames(job), ['Install the private Node and the locked packages', 'Run the test files of this shard one at a time']);
+  assert.ok(job.includes('        run: bash scripts/setup.sh --tests\n'));
+  // The same rows, byte for byte: a change to the shards of tests.yml that is not made here fails this.
+  const rows = matrixRows(job);
+  assert.equal(rows.length, 4, 'positive control: the rows were read');
+  assert.deepEqual(rows, matrixRows(own));
+  // Together the rows cover every shard of each list once: K runs 1..N for one N per (provider, paths).
+  const fields = rows.map(rowFields);
+  const groups = new Map();
+  for (const f of fields) {
+    assert.deepEqual(Object.keys(f), ['label', 'provider', 'shard', 'of', 'paths'], JSON.stringify(f));
+    assert.match(f.shard, /^[1-9]$/);
+    assert.match(f.of, /^[1-9]$/);
+    const key = `${f.provider}|${f.paths}|${f.of}`;
+    groups.set(key, [...(groups.get(key) ?? []), Number(f.shard)]);
+  }
+  assert.deepEqual([...groups.keys()], ['openrouter|tests/e2e-own tests/seam tests/unit|2', 'anthropic|tests/e2e-own|2'], 'what the unsharded gate ran: everything on mock OpenRouter, e2e-own again on mock Anthropic');
+  for (const [key, ks] of groups) assert.deepEqual(ks.sort(), Array.from({ length: Number(key.split('|')[2]) }, (_, i) => i + 1), key);
+  // No shard may fail quietly, and one failing does not cancel the report of the others.
+  assert.match(job, /^ {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}include:\n/m);
+  assert.doesNotMatch(job, /continue-on-error|\|\| true|max-parallel/);
+  // The command is the one of tests.yml, with the matrix values taken from env.
+  assert.ok(own.includes('run: .runtime/node/bin/node tests/run-files.mjs --provider ${{ matrix.provider }} --shard ${{ matrix.shard }}/${{ matrix.of }} ${{ matrix.paths }}'));
+  assert.ok(job.includes(['        env:', '          PROVIDER: ${{ matrix.provider }}', '          SHARD: ${{ matrix.shard }}', '          OF: ${{ matrix.of }}', '          PATHS: ${{ matrix.paths }}', '        run: |', '          set -u',
+    '          read -r -a paths <<< "$PATHS"', '          .runtime/node/bin/node tests/run-files.mjs --provider "$PROVIDER" --shard "$SHARD/$OF" "${paths[@]}"', ''].join('\n')));
+});
+
 test('before publishing: the offline tests on a tag, the build from a clean commit, the smoke test; then the same bytes are published', () => {
   const build = jobText(WORKFLOW, 'build');
-  assert.deepEqual(stepNames(build), ['Read and check the tag', 'Install the private Node and the locked packages', 'Run the offline tests (tag only)', 'Build the release assets', 'Smoke test in a Debian 12 container']);
-  assert.match(build, /- name: Run the offline tests \(tag only\)\n {8}if: steps\.tag\.outputs\.version != ''\n {8}run: \|\n {10}set -u\n {10}\.runtime\/node\/bin\/node tests\/run-files\.mjs tests\/e2e-own tests\/seam tests\/unit\n {10}\.runtime\/node\/bin\/node tests\/run-files\.mjs --provider anthropic tests\/e2e-own\n/);
-  assert.ok(build.includes('bash scripts/setup.sh --tests'));
+  assert.deepEqual(stepNames(build), ['Read and check the tag', 'Install the private Node and the SDK', 'Build the release assets', 'Smoke test in a Debian 12 container']);
+  assert.doesNotMatch(build, /run-files|--tests/, 'the tests are not in the build job');
+  assert.equal(WORKFLOW.split('tests/run-files.mjs').length - 1, 1, 'the tests run in one place');
+  assert.ok(build.includes('        run: bash scripts/setup.sh\n'));
   // With a version the release tool refuses a dirty tree (release-server.test.mjs), so the tag build is a commit.
   assert.ok(build.includes('bash scripts/release-server.sh --out "$RUNNER_TEMP/assets" --assets "$REPO" --version "$VERSION"'));
   assert.ok(build.includes(`sha256sum -c ${ASSET_TARBALL}.sha256`));
@@ -205,11 +266,16 @@ test('run through bash: only vX.Y.Z and vX.Y.Z-rcN pass the tag and version chec
   const tagCheck = one('version="${REF#refs/tags/}"');
   const versionCheck = one('No valid version came from the build job');
   const create = one('gh release create');
+  const shard = one('tests/run-files.mjs');
   const base = mkdtempSync(join(tmpdir(), 'clo-release-wf-'));
   try {
     const bin = join(base, 'bin');
     mkdirSync(bin);
     mkdirSync(join(base, 'assets'));
+    // The private Node of the shard command: it records its arguments, one per bracket, and fails when told to.
+    mkdirSync(join(base, '.runtime', 'node', 'bin'), { recursive: true });
+    writeFileSync(join(base, '.runtime', 'node', 'bin', 'node'), '#!/bin/bash\nprintf \'[%s]\' "$@" >> "$STUB_NODE_LOG"\nprintf \'\\n\' >> "$STUB_NODE_LOG"\nexit "${STUB_NODE_EXIT:-0}"\n');
+    chmodSync(join(base, '.runtime', 'node', 'bin', 'node'), 0o755);
     // gh: "release view" finds nothing; anything else is recorded, one argument per bracket.
     writeFileSync(join(bin, 'gh'), '#!/bin/bash\nif [ "$1 $2" = "release view" ]; then exit 1; fi\nprintf \'[%s]\' "$@" >> "$STUB_GH_LOG"\nprintf \'\\n\' >> "$STUB_GH_LOG"\n');
     chmodSync(join(bin, 'gh'), 0o755);
@@ -237,6 +303,21 @@ test('run through bash: only vX.Y.Z and vX.Y.Z-rcN pass the tag and version chec
     writeFileSync(output, '');
     assert.equal(run(tagCheck, { REF: 'refs/heads/v1.0.0-rc.1', GITHUB_OUTPUT: output }).status, 0);
     assert.equal(readFileSync(output, 'utf8'), 'version=\n');
+    // The shard command, for every row of the matrix: the runner gets the provider, K/N and each path as its own
+    // argument, and its failure is the step's failure.
+    const nodeLog = join(base, 'node.log');
+    const rows = matrixRows(jobText(WORKFLOW, 'tests')).map(rowFields);
+    assert.equal(rows.length, 4);
+    for (const f of rows) {
+      rmSync(nodeLog, { force: true });
+      const env = { PROVIDER: f.provider, SHARD: f.shard, OF: f.of, PATHS: f.paths, STUB_NODE_LOG: nodeLog };
+      const s = run(shard, env);
+      assert.equal(s.status, 0, s.stderr);
+      assert.equal(readFileSync(nodeLog, 'utf8'), `[tests/run-files.mjs][--provider][${f.provider}][--shard][${f.shard}/${f.of}]${f.paths.split(' ').map((x) => `[${x}]`).join('')}\n`, f.label);
+      assert.equal(run(shard, { ...env, STUB_NODE_EXIT: '1' }).status, 1, 'a failing shard fails the step');
+      const { PATHS: _, ...unset } = env;
+      assert.notEqual(run(shard, unset).status, 0, 'set -u: a missing value stops the step');
+    }
     // The release command, for the versions that pass.
     const log = join(base, 'gh.log');
     for (const tag of good) {

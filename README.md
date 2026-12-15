@@ -300,7 +300,7 @@ bash scripts/setup.sh
 
    之后照本文后面的“4. 把机器人加进群，打开权限”到“8. 确认三件事，进入 live”做，命令里的 `.\scripts\clo.ps1` 都换成 `bin/clo`。`bin/clo mode live` 照常逐项检查，不满足就拒绝。从开发机搬过来（已经有账本和确认）时，不做上面第 3 步里的 `config.json`，改用下面“从开发机搬到服务器”的 `bin/clo move import`。
 
-**发布是怎么做出来的。** 仓库所有者推送一个版本标签，GitHub Actions 的 `release.yml` 在那个提交上做下面的事。标签只有两种写法：`v1.0.0`（正式发布）和 `v1.0.0-rc1`（预发布，`-rc` 后面是一个不带点的正整数）；`v1.0.0-rc.1`、`v1.0.0-beta`、`v1.0` 这些都不接受，不构建也不发布。工作流在那个提交上：跑 own 运行时的离线测试（mock QQ、mock 模型）；从干净的提交打包（工作区有改动就拒绝）；在一个 Debian 12 容器里以普通用户用安装脚本的 `--file` 方式核对、解开、`npm ci`，再在 dry-run 模板上运行 `bin/clo apply`、`doctor`、`status`（没有密钥）；另一个任务重新打包一次，和测过的那一份逐字节相同才发布。发布里有三个文件，名字每一版都一样：`clo-server.tar.gz`、`clo-server.tar.gz.sha256`、`clo-server-install.sh`，所以上面的 `releases/latest/download/` 地址总是指向最新的正式发布。带 `-rcN` 的标签发布成 GitHub 的预发布（`gh release create --prerelease`），不会成为“最新发布”，只能用带标签的地址下载；不带后缀的是普通发布。安装脚本里除了仓库名还写进了这一版的版本号。同一个标签已经有发布时不覆盖，直接失败。推送到工作分支、改到发布相关文件的 PR 和手动触发只打包和做容器检查，不发布。
+**发布是怎么做出来的。** 仓库所有者推送一个版本标签，GitHub Actions 的 `release.yml` 在那个提交上做下面的事。标签只有两种写法：`v1.0.0`（正式发布）和 `v1.0.0-rc1`（预发布，`-rc` 后面是一个不带点的正整数）；`v1.0.0-rc.1`、`v1.0.0-beta`、`v1.0` 这些都不接受，不构建也不发布。工作流在那个提交上：跑 own 运行时的离线测试（mock QQ、mock 模型；2026-12-15 起分 4 片，和打包、容器检查同时跑，分片后的这个任务还没有在 GitHub 上跑过）；从干净的提交打包（工作区有改动就拒绝）；在一个 Debian 12 容器里以普通用户用安装脚本的 `--file` 方式核对、解开、`npm ci`，再在 dry-run 模板上运行 `bin/clo apply`、`doctor`、`status`（没有密钥）；测试的每一片和容器检查都通过之后，另一个任务重新打包一次，和测过的那一份逐字节相同才发布。发布里有三个文件，名字每一版都一样：`clo-server.tar.gz`、`clo-server.tar.gz.sha256`、`clo-server-install.sh`，所以上面的 `releases/latest/download/` 地址总是指向最新的正式发布。带 `-rcN` 的标签发布成 GitHub 的预发布（`gh release create --prerelease`），不会成为“最新发布”，只能用带标签的地址下载；不带后缀的是普通发布。安装脚本里除了仓库名还写进了这一版的版本号。同一个标签已经有发布时不覆盖，直接失败。推送到工作分支、改到发布相关文件的 PR 和手动触发只打包和做容器检查，不发布。
 
 **CI 通过只是离线的。** 它说明离线测试通过、容器里的安装检查通过；容器里没有 systemd 用户服务，没有 linger，没有连接 QQ 和模型，用的 Node 是项目安装脚本下载的那一份，不是你在服务器上装的。它不是真实 QQ 验收，也不说明服务器版在真实服务器上跑过。每个发布的说明里都写着这一条。
 
@@ -898,7 +898,7 @@ QQ 通道        src/clo-plugin/lib/channels/qq
 
 **CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。Linux 上跑单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；Windows 是单独的任务。OpenClaw 的 `tests/e2e/` 和它的 CI 任务已经删除，剩下的都以普通用户跑。安装步骤带 `--tests`（Windows 上 `-Tests`），多装单一出口测试用的 `acorn`。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。这个工作流不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
 
-**发布：** 另一个工作流 `.github/workflows/release.yml` 只在推送 `v1.0.0`（正式发布）或 `v1.0.0-rc1`（预发布）这样的标签时把服务器版发布到 GitHub Release（先跑离线测试，再打包，再在 Debian 12 容器里做安装检查）；推送到工作分支、改到发布相关文件的 PR 和手动触发时只打包和做容器检查，不发布。它只用运行时自带的令牌，只有发布那一个任务有写权限。**它在 GitHub 上跑通过一次：2026-12-15 仓库所有者推了 `v1.0.0-rc1`，发出了第一个预发布；还没有正式发布。** 见上面“从 GitHub Release 安装”和 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”。
+**发布：** 另一个工作流 `.github/workflows/release.yml` 只在推送 `v1.0.0`（正式发布）或 `v1.0.0-rc1`（预发布）这样的标签时把服务器版发布到 GitHub Release（离线测试分 4 片，同时打包并在 Debian 12 容器里做安装检查，都通过才发布）；推送到工作分支、改到发布相关文件的 PR 和手动触发时只打包和做容器检查，不发布。它只用运行时自带的令牌，只有发布那一个任务有写权限。**它在 GitHub 上跑通过一次：2026-12-15 仓库所有者推了 `v1.0.0-rc1`，发出了第一个预发布；还没有正式发布。** 见上面“从 GitHub Release 安装”和 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”。
 
 ## 排错
 

@@ -13,6 +13,11 @@
 # what goes into a release, and a run by hand do the build and the smoke test and publish nothing, so the pipeline is
 # exercised before any tag exists.
 #
+# The tests are a job of their own, in the same four shards as the own-linux job of tests.yml, and they run beside the
+# build and the smoke test, not before them (the owner asked for this on 2026-12-15: unsharded, inside the build job,
+# they took most of the 27 minutes of the first release). The publish job needs every shard and the build job, so a
+# failed or cancelled shard publishes nothing.
+#
 # What a green run means: the offline tests passed (mock QQ, mock models), and in a debian:12 container the installer
 # verified and unpacked the tarball, npm ci installed the SDK, and bin/clo apply, doctor and status worked in dry-run
 # with no key (tests/smoke/server-release-smoke.sh says exactly what is covered). It does not mean the server version
@@ -63,10 +68,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The gate for a tag: the same files, in the same shards, as the own-linux job of tests.yml, on this commit
+  # (tests/unit/release-workflow.test.mjs holds the two lists to the same lines). Other runs skip it; tests.yml runs
+  # them for branches and pull requests. The matrix values reach the script through env, like everything else.
+  tests:
+    name: Release · tests · ${{ matrix.label }}
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: mock OpenRouter (1/2), provider: openrouter, shard: 1, of: 2, paths: tests/e2e-own tests/seam tests/unit }
+          - { label: mock OpenRouter (2/2), provider: openrouter, shard: 2, of: 2, paths: tests/e2e-own tests/seam tests/unit }
+          - { label: 'mock Anthropic, e2e only (1/2)', provider: anthropic, shard: 1, of: 2, paths: tests/e2e-own }
+          - { label: 'mock Anthropic, e2e only (2/2)', provider: anthropic, shard: 2, of: 2, paths: tests/e2e-own }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the private Node and the locked packages
+        run: bash scripts/setup.sh --tests
+      - name: Run the test files of this shard one at a time
+        env:
+          PROVIDER: ${{ matrix.provider }}
+          SHARD: ${{ matrix.shard }}
+          OF: ${{ matrix.of }}
+          PATHS: ${{ matrix.paths }}
+        run: |
+          set -u
+          read -r -a paths <<< "$PATHS"
+          .runtime/node/bin/node tests/run-files.mjs --provider "$PROVIDER" --shard "$SHARD/$OF" "${paths[@]}"
+
   build:
     name: Release · build and smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.tag.outputs.version }}
       tarball_sha256: ${{ steps.build.outputs.tarball_sha256 }}
@@ -94,16 +132,8 @@ jobs:
               ;;
           esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Install the private Node and the locked packages
-        run: bash scripts/setup.sh --tests
-      # The gate for a tag: the same files as the own-linux job of tests.yml, unsharded, on this commit. Other runs
-      # skip it; tests.yml runs them for branches and pull requests.
-      - name: Run the offline tests (tag only)
-        if: steps.tag.outputs.version != ''
-        run: |
-          set -u
-          .runtime/node/bin/node tests/run-files.mjs tests/e2e-own tests/seam tests/unit
-          .runtime/node/bin/node tests/run-files.mjs --provider anthropic tests/e2e-own
+      - name: Install the private Node and the SDK
+        run: bash scripts/setup.sh
       # With a version the tool refuses a tree with uncommitted changes, so a release is always a commit.
       - name: Build the release assets
         id: build
@@ -130,7 +160,7 @@ jobs:
 
   publish:
     name: Release · publish
-    needs: build
+    needs: [build, tests]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 20

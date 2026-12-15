@@ -598,7 +598,7 @@
 | 安装脚本的退出码 | 0 做完；1 在解开之前拒绝（root、Node 或 npm 不对、缺工具、目录不对、目标已存在）；2 用法不对（用 `sh` 而不是 `bash` 运行也是 2，只打印一行“请用 bash 运行”）；3 下载失败；4 核对没通过，目录下不留东西；5 `npm ci` 失败，目录已经解开并核对过 | 目标目录已存在时不覆盖：升级是装到新目录，再用 `bin/clo upgrade`（或手动 `clo move`）把状态带过去。压缩包里有所有者不能写的目录时，脚本先给自己加上读写权限再删临时目录，所以这种包被拒绝时也是 4、不留东西（审查时发现原来会留下、退出码变成 1，已改；这个测试以 root 跑时碰不到权限，只有普通用户跑才算数）。相对路径的 `CLO_NODE` 先换成绝对路径再用 |
 | 工作流的权限 | 整个工作流 `contents: read`，只有 `publish` 这一个任务有 `contents: write`，而且只在推送标签时运行。不用任何仓库密钥，只用运行时自带的令牌，只在 `gh release create` 那一步给。只用 `actions/checkout`，固定到和 `tests.yml` 相同的完整提交。标签名和仓库名不直接写进脚本，经环境变量传入再检查 | 不用 `upload-artifact`：两个任务之间不传文件，`publish` 重新打包一次，压缩包和安装脚本的 sha256 和 `build` 任务测过的那一份相同才发布（打包是确定的） |
 | 什么时候跑 | 推送版本标签（`v1.0.0` 或 `v1.0.0-rc1` 这样）：离线测试、打包、容器检查、发布（带 `-rcN` 的发布成预发布）。推送到工作分支 `claude/elegant-ptolemy-hofhze`、改到发布相关文件的 PR、手动触发：只打包和做容器检查，不跑那一遍离线测试（`tests.yml` 会跑），不发布 | 换工作分支时要改 `release.yml` 里的分支名。**没有检查标签所在的提交是不是在 `master` 上**：任何推上来、通过检查的版本标签都会发布 |
-| 发布前的检查 | 标签所在的提交上跑 own 运行时的离线测试（`tests/e2e-own`、`tests/seam`、`tests/unit`，再用 `--provider anthropic` 跑一遍 `tests/e2e-own`，不分片） | 和 `tests.yml` 的 own-linux 任务跑的文件相同 |
+| 发布前的检查 | 标签所在的提交上跑 own 运行时的离线测试（`tests/e2e-own`、`tests/seam`、`tests/unit`，再用 `--provider anthropic` 跑一遍 `tests/e2e-own`）。原来不分片，是 `build` 任务里的一步；2026-12-15 用户要求分片，现在是单独的任务 `tests`，分 4 片，见“用户定的（2026-12-15，发布流程的测试分片）” | 和 `tests.yml` 的 own-linux 任务跑的文件相同 |
 | 容器检查（`tests/smoke/server-release-smoke.sh`） | 在 `debian:12` 容器里以普通用户，只有那三个文件：安装脚本 `--verify-only`；校验值不对时退出码 4；`--file` 核对、解开、`npm ci`；没有建 `.env` 和 `config.json`；再装一次退出码 1；dry-run 模板上 `bin/clo apply`、`doctor --json`、`status`，没有密钥 | **它不说明的：** 从真实发布下载；systemd 用户服务、linger、开机自启；连接 QQ 或模型；live；真实服务器。Node 是 `setup.sh` 下载的私有 Node 挂进容器，不是 Debian 的包，也不是用户自己装的。镜像按标签 `debian:12` 取，没有固定摘要。`bin/clo doctor` 有检查没过时退出码也是 0，所以读的是 `--json` 的结果 |
 | 已有发布时 | 同一个标签已经有发布，工作流失败，不覆盖文件。要换，先由用户手动删掉旧的 | |
 | 升级 | 没有自动升级。安装脚本不改已有的目录，可洛不检查新版本。升级是把新版本装到新目录，再把状态带过去：现在用 `bin/clo upgrade`（用户定的，2026-12-11，见“用户定的（2026-12-11，`clo upgrade`）”），原来的 `clo move` 仍然可以，跨机器只能用它 | |
@@ -984,6 +984,19 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | `clo upgrade` | 记录跟着 `config.json` 带到新目录；接收方变了时按上面换，新组合以前记录过就不问。接收方没变、升级后的模型也锁定了时，旧版本的那句迁移到升级前的组合下，否则清掉（见上一行） | |
 | 删记录 | `clo d3 list` 列出现在的组合、它有没有记录、每条记录和原话；`clo d3 forget <编号>` 删一条；live 下不能删现在这个组合的那条 | |
 | 显示 | `clo status` 的 D3 一行写现在的组合、它有没有记录、记于哪天、另有几条别的组合的记录。现在的组合和 `clo d3 list`、`clo mode live` 一样，按 `config.json` 和锁定的模型算（以前按生效的运行配置算，改了 `config.json` 没 apply 时两边说的不一样） | |
+
+## 用户定的（2026-12-15，发布流程的测试分片）
+
+用户的原话：“Release的CI项目我希望也分片，不然发布要跑太久了”。第一次发布（`v1.0.0-rc1`）从推标签到发布完用了约 27 分钟，离线测试是 `build` 任务里不分片的一步。分片是用户定的，下面的分法是开发时选的，用户还没有逐条确认。
+
+| 事项 | 做法 | 说明 |
+|---|---|---|
+| 分几片 | `release.yml` 新加任务 `tests`，4 片：`tests/e2e-own`、`tests/seam`、`tests/unit` 用 mock OpenRouter 分 2 片，`tests/e2e-own` 用 mock Anthropic 再分 2 片 | 和 `tests.yml` 的 own-linux 任务的 4 行一字不差，`tests/unit/release-workflow.test.mjs` 核对两边相同。跑的文件和原来不分片时一样 |
+| 和打包的先后 | `tests` 和 `build`（打包、容器检查）同时开始，互不等待；`publish` 要等两边都通过（`needs: [build, tests]`） | 任何一片失败或被取消，`publish` 不运行，什么都不发布。原来测试不通过就不打包，现在照样打包和做容器检查，只是不发布 |
+| 什么时候跑 | 只在标签上跑（`startsWith(github.ref, 'refs/tags/')`）。推到工作分支、PR、手动触发照旧不跑这些测试，`tests.yml` 会跑 | 这个任务不检查标签格式：过了过滤、但被 `build` 的检查拒绝的标签（如 `v01.2.3`）也会跑完 4 片，不发布 |
+| `build` 任务 | 不再装测试工具（`setup.sh` 不带 `--tests`），超时从 90 分钟改成 30 分钟；`tests` 每片 45 分钟，和 `tests.yml` 一样 | |
+| 预计多快 | 按 `tests/shard-times.json` 估，每片测试约 6 到 7 分钟，加上安装和之后的 `publish`。**这是估计，没有量过** | |
+| 状态 | **新的 `tests` 任务还没有在 GitHub 上跑过**：它只在标签上跑，改完之后没有推过标签。离线只有 `tests/unit/release-workflow.test.mjs`（读工作流文字，再把那段脚本用本机的 bash 和一个只记参数的假 `node` 跑一遍） | 下一次推标签是它第一次真的运行 |
 
 ## 待定（决策点 D）
 
