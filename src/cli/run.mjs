@@ -3,9 +3,9 @@
 // PID file, so clo status keeps working. Every outcome is one of RUN_EXIT; nothing else comes out of it.
 import { spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
-import { ConfigError, runtimeOf } from '../clo-plugin/lib/core/config.js';
+import { ConfigError, runtimeOf, shownPath } from '../clo-plugin/lib/core/config.js';
 import { takeRestartSlot } from '../clo-plugin/lib/channels/qq/restartCap.js';
-import { movedOutAtRoot, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
+import { movedOutAt, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { CliError, isTestMode, withStore } from './common.mjs';
 import { isServerLayout } from './layout.mjs';
 import { noteBotDown, readPidRecord, staleRuntimeNote, withStartLock } from './lifecycle.mjs';
@@ -156,7 +156,7 @@ export async function runForeground(ctx, { flags = {} } = {}, deps) {
 // { message, transient } or null: the moved-out lock (definitive) and the service guard, as prepareStart and the start
 // lock's own check read them.
 function earlyRefusal(ctx, deps, supervisor) {
-  const moved = movedOutAtRoot(ctx.paths.root, ctx.paths.db);
+  const moved = movedOutAt(ctx.paths);
   if (moved.latched) return { message: movedOutMessage(moved), transient: false };
   return deps.serviceRefusal(ctx, { own: supervisor !== 'systemd' }) ?? null;
 }
@@ -231,7 +231,7 @@ async function runInner(ctx, flags, deps, run) {
   if (s.earlyExit) {
     exit = s.earlyExit;
   } else {
-    ctx.out(`可洛进程已在前台启动（own 运行时，${supervisor === 'systemd' ? '由 systemd 管理' : '手动运行'}）：进程 ${s.pid}，模式 ${started.mode}。日志在 .runtime/logs/gateway.log。`);
+    ctx.out(`可洛进程已在前台启动（own 运行时，${supervisor === 'systemd' ? '由 systemd 管理' : '手动运行'}）：进程 ${s.pid}，模式 ${started.mode}。日志在 ${shownPath(ctx.paths, ctx.paths.gatewayLog)}。`);
     exit = await s.exited;
   }
   // The record names this child only while it is this child's; anything else is left alone.

@@ -10,10 +10,39 @@ MSG_NO_NODE='\xE6\x89\xBE\xE4\xB8\x8D\xE5\x88\xB0 Node\xE3\x80\x82\xE6\x9C\x8D\x
 MSG_NO_VERSION='\xE8\xAF\xBB\xE4\xB8\x8D\xE5\x87\xBA Node \xE7\x9A\x84\xE7\x89\x88\xE6\x9C\xAC\xE3\x80\x82\xE6\x9C\x8D\xE5\x8A\xA1\xE5\x99\xA8\xE7\x89\x88\xE7\x94\xA8\xE7\xB3\xBB\xE7\xBB\x9F\xE7\x9A\x84 Node\xEF\xBC\x8C\xE8\xAF\xB7\xE5\x85\x88\xE8\xA3\x85\xE5\xA5\xBD Node 24\xEF\xBC\x88>=24.22.1 <25\xEF\xBC\x89\xE3\x80\x82'
 MSG_RANGE_HEAD='\xE9\x9C\x80\xE8\xA6\x81 Node 24\xEF\xBC\x88>=24.22.1 <25\xEF\xBC\x89\xEF\xBC\x8C\xE7\x8E\xB0\xE5\x9C\xA8\xE6\x98\xAF '
 MSG_RANGE_TAIL='\xE3\x80\x82\xE6\x9C\x8D\xE5\x8A\xA1\xE5\x99\xA8\xE7\x89\x88\xE7\x94\xA8\xE7\xB3\xBB\xE7\xBB\x9F\xE7\x9A\x84 Node\xEF\xBC\x8C\xE8\xAF\xB7\xE5\x85\x88\xE8\xA3\x85\xE5\xA5\xBD Node 24\xE3\x80\x82'
+MSG_NO_LINK='\xE8\xAF\xBB\xE4\xB8\x8D\xE5\x87\xBA clo \xE8\xBF\x99\xE4\xB8\xAA\xE9\x93\xBE\xE6\x8E\xA5\xE6\x8C\x87\xE5\x90\x91\xE5\x93\xAA\xE9\x87\x8C\xEF\xBC\x88\xE6\x89\xBE\xE4\xB8\x8D\xE5\x88\xB0 readlink\xEF\xBC\x8C\xE6\x88\x96\xE8\x80\x85\xE9\x93\xBE\xE6\x8E\xA5\xE6\x88\x90\xE4\xBA\x86\xE7\x8E\xAF\xEF\xBC\x89\xE3\x80\x82\xE7\x94\xA8\xE5\xAE\x83\xE6\x8C\x87\xE5\x90\x91\xE7\x9A\x84 bin/clo \xE7\x9A\x84\xE5\xAE\x8C\xE6\x95\xB4\xE8\xB7\xAF\xE5\xBE\x84\xE8\xBF\x90\xE8\xA1\x8C\xEF\xBC\x8C\xE6\xAF\x94\xE5\xA6\x82 ~/.local/share/clo-qq/current/bin/clo\xE3\x80\x82'
 say() { printf '%b\n' "$*" >&2; }
 
-here="${BASH_SOURCE[0]%/*}"
-[ "$here" = "${BASH_SOURCE[0]}" ] && here=.
+# This file may be reached through a symlink to it (~/.local/bin/clo -> <base>/current/bin/clo): follow the link, or
+# the root below would be the link's own folder. A directory symlink on the way (<base>/current) is resolved by cd -P
+# and needs none of this, so the unit's ExecStart never depends on readlink. readlink is looked up by name and then
+# at its usual places, so a short PATH still works. A chain that is too long or cannot be read is refused with 78.
+self="${BASH_SOURCE[0]}"
+if [ -L "$self" ]; then
+  rl="$(command -v readlink 2>/dev/null)"
+  for c in /usr/bin/readlink /bin/readlink; do
+    [ -n "$rl" ] && break
+    [ -x "$c" ] && rl="$c"
+  done
+  [ -n "$rl" ] || { say "$MSG_NO_LINK"; exit 78; }
+  hops=0
+  while [ -L "$self" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 16 ] || { say "$MSG_NO_LINK"; exit 78; }
+    target="$("$rl" -- "$self" 2>/dev/null)" || { say "$MSG_NO_LINK"; exit 78; }
+    [ -n "$target" ] || { say "$MSG_NO_LINK"; exit 78; }
+    case "$target" in
+      /*) self="$target" ;;
+      *)
+        dir="${self%/*}"
+        [ "$dir" = "$self" ] && dir=.
+        self="$dir/$target"
+        ;;
+    esac
+  done
+fi
+here="${self%/*}"
+[ "$here" = "$self" ] && here=.
 root="$(CDPATH='' cd -P -- "$here/.." 2>/dev/null && pwd -P)" || { say "$MSG_NO_MARKER"; exit 78; }
 [ -f "$root/clo-server.json" ] || { say "$MSG_NO_MARKER"; exit 78; }
 

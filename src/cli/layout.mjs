@@ -22,6 +22,16 @@ export function layoutOf(repoRoot, env = process.env) {
 
 export const isServerLayout = (ctx) => layoutOf(ctx.paths.repoRoot, ctx.env) === 'server';
 
+// Where the configuration and the state are is a second question, answered by resolvePaths (paths.layoutKind): a
+// server release is 'xdg' when it sits in a marked program base under HOME, and 'plain' when it was unpacked by hand.
+export const isXdgLayout = (ctx) => ctx.paths.layoutKind === 'xdg';
+
+// The commands a release that <base>/current does not point to may still run (xdg layout; every other command is
+// refused in clo.mjs main, the one place every command passes). Only the upgrade preflight: it exists to be run by the
+// release that is about to become current.
+const RUNS_WHEN_NOT_CURRENT = Object.freeze([['upgrade', 'preflight']]);
+export const mayRunWhenNotCurrent = (argv) => RUNS_WHEN_NOT_CURRENT.some((words) => words.every((w, i) => argv[i] === w));
+
 // Strict x.y.z only: anything else is outside the range.
 export function nodeInEngines(version) {
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version ?? ''));

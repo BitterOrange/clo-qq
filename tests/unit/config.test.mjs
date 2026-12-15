@@ -42,7 +42,7 @@ test('resolvePaths: real mode sits under the repo and .runtime', () => {
   assert.equal(p.db, join(ROOT, '.runtime', 'clo', 'clo.db'));
   assert.equal(p.effectiveJson, join(ROOT, '.runtime', 'clo', 'effective.json'));
   assert.notEqual(p.gatewayCwd, ROOT, 'the Gateway never runs in the project root');
-  for (const k of ['repoRoot', 'root', 'runtime', 'configJson', 'envFile', 'versionsLock', 'stateDir', 'home', 'gatewayCwd', 'cloDir', 'effectiveJson', 'db', 'logsDir', 'eventLog', 'gatewayLog', 'pidFile', 'systemPromptFile']) {
+  for (const k of ['layoutKind', 'repoRoot', 'root', 'configDir', 'stateDir', 'unitRoot', 'runtime', 'configJson', 'envFile', 'versionsLock', 'movedOutFile', 'legacyStateDir', 'home', 'gatewayCwd', 'cloDir', 'effectiveJson', 'db', 'logsDir', 'eventLog', 'gatewayLog', 'pidFile', 'systemPromptFile']) {
     assert.equal(typeof p[k], 'string', k);
   }
 });
@@ -51,8 +51,11 @@ test('resolvePaths: CLO_TEST_ROOT moves all but repoRoot, and a path with spaces
   const tmp = join(dir, 'a b');
   const p = resolvePaths({ CLO_TEST_ROOT: tmp });
   assert.equal(p.repoRoot, ROOT);
+  // layoutKind is a word and base is null in the plain layout (tests/unit/xdg-layout.test.mjs has both layouts in full).
+  assert.equal(p.layoutKind, 'plain');
+  assert.equal(p.base, null);
   for (const [k, v] of Object.entries(p)) {
-    if (k !== 'repoRoot') assert.ok(v.startsWith(tmp), `${k} = ${v}`);
+    if (!['repoRoot', 'layoutKind', 'base'].includes(k)) assert.ok(v.startsWith(tmp), `${k} = ${v}`);
   }
 });
 

@@ -16,6 +16,7 @@ server/bin/clo text eol=lf
 
 # The unit golden is compared byte for byte.
 tests/fixtures/server/clo-qq.service -text
+tests/fixtures/server/clo-qq.xdg.service -text
 
 # The notice texts are pinned by their hash.
 persona/group-notice-lines.zh.json -text

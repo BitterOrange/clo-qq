@@ -1,7 +1,7 @@
 // Shared console helpers: context, config and lock files, and `apply`.
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { activeKindOf, buildEffective, ConfigError, createEffectiveReader, liveConfigProblems, loadBusinessConfig, lockFitProblems, providerOfConfig, providerOfEffective, resolvePaths, runtimeOf, validateBusinessConfig } from '../clo-plugin/lib/core/config.js';
+import { activeKindOf, buildEffective, ConfigError, createEffectiveReader, LAYOUT_XDG, liveConfigProblems, loadBusinessConfig, lockFitProblems, providerOfConfig, providerOfEffective, resolvePaths, runtimeOf, shownPath, validateBusinessConfig } from '../clo-plugin/lib/core/config.js';
 import { ACTIVE_PROVIDER_CONTROL, providerRecord } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CAPS, SEARCH_ENABLED_CONTROL, SEARCH_LOCK_ID, SEARCH_LOCK_KEYS, SEARCH_MODEL, SEARCH_OFF, SEARCH_PERPLEXITY, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { createLedger } from '../clo-plugin/lib/core/ledger.js';
@@ -94,7 +94,10 @@ export function makeContext({ env = process.env, fetch = globalThis.fetch, stdou
 
 export function readConfig(ctx) {
   if (!existsSync(ctx.paths.configJson)) {
-    const copy = IS_WINDOWS ? 'Copy-Item config.example.json config.json' : 'cp -n config.example.json config.json';
+    // The xdg layout keeps config.json in the configuration directory and the template in the release that runs.
+    const copy = ctx.paths.layoutKind === LAYOUT_XDG
+      ? 'cp -n ~/.local/share/clo-qq/current/config.example.json ~/.config/clo-qq/config.json'
+      : IS_WINDOWS ? 'Copy-Item config.example.json config.json' : 'cp -n config.example.json config.json';
     throw new CliError(`没有 config.json。先复制模板：${copy}，再填写 qq.appId。`);
   }
   return loadBusinessConfig(ctx.paths.configJson);
@@ -114,9 +117,46 @@ export function writeConfig(ctx, cfg) {
   writeAtomic(ctx.paths.configJson, `${JSON.stringify(cfg, null, 2)}\n`);
 }
 
+// The parts of versions.lock.json's models section that belong to an install: what clo model lock / refresh, clo search
+// lock and every model change wrote. The rest (the hand-entered price books, the comment, the Node and SDK pins) comes
+// with the release.
+export const MODEL_LOCK_KEYS = Object.freeze(['primarySelector', 'primaryResolved', 'decision', 'lock', 'locks', 'changes']);
+
+// A versions.lock.json without the install's keys: what a release ships. doctor compares two of these.
+export function releaseOwnedLock(lockJson) {
+  const out = structuredClone(lockJson ?? {});
+  if (out.models && typeof out.models === 'object') {
+    for (const k of MODEL_LOCK_KEYS) delete out.models[k];
+  }
+  return out;
+}
+
+const releaseLockFile = (paths) => join(paths.repoRoot, 'versions.lock.json');
+
+// The xdg layout reads and writes the copy in the configuration directory; the release's own file is never written.
+// Until clo apply has created that copy (ensureInstallLock), a reader sees the release's file, so a command run before
+// the first apply (clo model lock) finds the price books, and a writer starts from the release's content, never from
+// an empty file. The plain layout has one file, as before.
 export function readVersionsLock(paths) {
-  if (!existsSync(paths.versionsLock)) return null;
-  return JSON.parse(readFileSync(paths.versionsLock, 'utf8').replace(/^\uFEFF/, ''));
+  const file = existsSync(paths.versionsLock) ? paths.versionsLock : (paths.layoutKind === LAYOUT_XDG ? releaseLockFile(paths) : null);
+  if (file === null || !existsSync(file)) return null;
+  return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+}
+
+// xdg layout only: versions.lock.json in the configuration directory, created from the current release's file when it
+// is missing, byte for byte. An existing file is never touched here: rewriting it at a version switch is clo upgrade's
+// step. Returns whether it wrote. A release without the file changes nothing (doctor's lock_versions says so).
+export function ensureInstallLock(ctx) {
+  const { paths } = ctx;
+  if (paths.layoutKind !== LAYOUT_XDG || existsSync(paths.versionsLock)) return false;
+  let text;
+  try {
+    text = readFileSync(releaseLockFile(paths), 'utf8');
+  } catch {
+    return false;
+  }
+  writeAtomic(paths.versionsLock, text);
+  return true;
 }
 
 // OpenRouter's lock is models.lock, as before. Every other kind has its own under models.locks, so a lock of one kind
@@ -448,17 +488,19 @@ export function forceEffectiveDryRun(ctx) {
 export function openclawLeftovers(paths) {
   const items = [];
   const has = (...p) => existsSync(join(paths.runtime, ...p));
-  if (has('state')) items.push('.runtime/state/');
+  // '.runtime' in the plain layout, as before; the runtime folder's place under ~ in the xdg layout.
+  const rt = paths.layoutKind === LAYOUT_XDG ? shownPath(paths, paths.runtime) : '.runtime';
+  if (has('state')) items.push(`${rt}/state/`);
   try {
-    if (readdirSync(paths.home).length) items.push('.runtime/home/');
+    if (readdirSync(paths.home).length) items.push(`${rt}/home/`);
   } catch {
     // No folder, nothing left in it.
   }
-  for (const d of ['workspace', 'pkg']) if (has(d)) items.push(`.runtime/${d}/`);
-  if (has('logs', 'host')) items.push('.runtime/logs/host/');
-  if (existsSync(join(paths.cloDir, 'gateway.token'))) items.push('.runtime/clo/gateway.token');
+  for (const d of ['workspace', 'pkg']) if (has(d)) items.push(`${rt}/${d}/`);
+  if (has('logs', 'host')) items.push(`${rt}/logs/host/`);
+  if (existsSync(join(paths.cloDir, 'gateway.token'))) items.push(`${rt}/clo/gateway.token`);
   try {
-    if (readdirSync(join(paths.runtime, 'temp')).some((n) => n.startsWith('oc-br-'))) items.push('.runtime/temp/oc-br-*');
+    if (readdirSync(join(paths.runtime, 'temp')).some((n) => n.startsWith('oc-br-'))) items.push(`${rt}/temp/oc-br-*`);
   } catch {
     // No temp folder.
   }
@@ -477,12 +519,14 @@ export function secretFiles(paths) {
 // Off Windows only. Files and folders that may hold an ID, a hash salt or log lines: doctor warns. config.json is
 // the user's; everything under the runtime folder is the project's, and apply narrows it.
 export function privateFiles(paths) {
-  return [paths.configJson, paths.runtime, paths.cloDir, paths.logsDir, paths.stateDir, paths.effectiveJson, paths.eventLog, paths.gatewayLog, `${paths.gatewayLog}.1`, join(paths.runtime, 'q0-salt'), join(paths.runtime, 'q0b-dm-target')];
+  return [paths.configJson, paths.runtime, paths.cloDir, paths.logsDir, paths.legacyStateDir, paths.effectiveJson, paths.eventLog, paths.gatewayLog, `${paths.gatewayLog}.1`, join(paths.runtime, 'q0-salt'), join(paths.runtime, 'q0b-dm-target')];
 }
 
 export function apply(ctx, cfg, { allowLive = false } = {}) {
-  const { effective, workspace } = assertApplicable(ctx, cfg, { allowLive });
   const { paths } = ctx;
+  // Before anything reads a lock: in the xdg layout the install's own versions.lock.json starts as the release's.
+  if (ensureInstallLock(ctx)) ctx.out(`已从在用的版本复制出 ${shownPath(paths, paths.versionsLock)}（模型和搜索的锁定以后记在这里）。`);
+  const { effective, workspace } = assertApplicable(ctx, cfg, { allowLive });
   const dirs = [paths.home, paths.cloDir, paths.logsDir, paths.gatewayCwd, dirname(paths.pidFile), join(paths.runtime, 'temp')];
   if (IS_WINDOWS) {
     for (const d of dirs) {

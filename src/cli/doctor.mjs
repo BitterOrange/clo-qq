@@ -1,11 +1,11 @@
 // Read-only checks. A detail may name a key or a size; it never holds a secret or an ID.
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ignoredKeysIn, providerOfConfig, runtimeOf } from '../clo-plugin/lib/core/config.js';
+import { ignoredKeysIn, LAYOUT_XDG, providerOfConfig, runtimeOf, shownPath } from '../clo-plugin/lib/core/config.js';
 import { checkSentinels, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.js';
-import { movedOutAtRoot, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
+import { movedOutAt, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { extractPolicySection } from '../clo-plugin/lib/core/render.js';
 import { CHILD_KEY, MODEL_ID_RULES } from '../clo-plugin/lib/core/providers/registry.js';
 import { modelRow } from '../clo-plugin/lib/core/providers/modelLines.js';
@@ -13,7 +13,7 @@ import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_SONAR, searchOfEffective, sear
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
 import { effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, readLastRun } from '../clo-plugin/lib/core/prices.js';
 import { d3InForce } from '../clo-plugin/lib/core/d3Records.js';
-import { d3SetsOf, isTestMode, launcherOf, lockMatches, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
+import { d3SetsOf, isTestMode, launcherOf, lockMatches, releaseOwnedLock, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
 import { layoutOf, NODE_ENGINES, nodeInEngines } from './layout.mjs';
 import { IS_WINDOWS, sameBinary } from './platform.mjs';
@@ -75,6 +75,7 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
   const runtime = runtimeOf(cfg);
   // The server layout runs on the system Node and ships no CLAUDE.md, tests or .gitignore.
   const server = layoutOf(paths.repoRoot, env) === 'server';
+  const xdg = paths.layoutKind === LAYOUT_XDG;
   // The model API provider config.json runs on. Without a readable config it is the implicit OpenRouter entry.
   const provider = cfg ? providerOfConfig(cfg) : providerOfConfig({});
   const kind = provider?.kind ?? null;
@@ -84,7 +85,7 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
   attempt('forbidden_plugins', () => {
     const roots = packageRoots ?? (server ? [paths.repoRoot] : [paths.repoRoot, join(paths.repoRoot, '.runtime', 'pkg')]);
     const found = FORBIDDEN.filter((n) => roots.some((r) => existsSync(join(r, 'node_modules', ...n.split('/')))));
-    for (const dir of [join(paths.stateDir, 'extensions'), join(paths.home, '.openclaw', 'extensions')]) {
+    for (const dir of [join(paths.legacyStateDir, 'extensions'), join(paths.home, '.openclaw', 'extensions')]) {
       if (existsSync(dir)) found.push(...readdirSync(dir).filter((n) => FORBIDDEN_DIR.test(n)));
     }
     return found.length ? `发现第二个消费者：${found.join('、')}` : true;
@@ -255,7 +256,7 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
 
   // clo move export locked this directory: nothing here may connect. Both copies are read, without creating clo.db.
   attempt('moved_out', () => {
-    const moved = movedOutAtRoot(paths.root, paths.db);
+    const moved = movedOutAt(paths);
     return moved.latched ? movedOutMessage(moved) : { ok: true, detail: '没有迁出锁' };
   });
 
@@ -279,8 +280,10 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
     return items.length ? `${items.join('、')}：${OPENCLAW_LEFTOVER_NOTE}` : true;
   }, 'warn');
   const proxyOk = proxyNotes.length === 0;
+  // The program, and in the xdg layout the configuration and the state, which are elsewhere.
+  const inCloud = [paths.repoRoot, paths.configDir, paths.stateDir].some((d) => typeof d === 'string' && CLOUD_DIR.test(d));
   add('parent_proxy', proxyOk, proxyNotes.join('；'), 'warn');
-  add('cloud_folder', !CLOUD_DIR.test(paths.repoRoot), CLOUD_DIR.test(paths.repoRoot) ? '项目在云同步目录里，SQLite 和 .env 可能被同步或损坏，建议移走' : '', 'warn');
+  add('cloud_folder', !inCloud, inCloud ? '项目在云同步目录里，SQLite 和 .env 可能被同步或损坏，建议移走' : '', 'warn');
   if (!server) {
     attempt('gitignore', () => {
       const text = readFileSync(join(paths.repoRoot, '.gitignore'), 'utf8').split(/\r?\n/);
@@ -288,16 +291,37 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
       return missing.length ? `.gitignore 缺少：${missing.join('、')}` : true;
     }, 'warn');
   } else {
-    // The release's own files as the release tool listed them. versions.lock.json is left out: clo model lock writes it.
-    attempt('release_manifest', () => releaseManifestProblems(paths.repoRoot), 'warn');
+    // The release's own files as the release tool listed them. In the plain layout versions.lock.json is left out:
+    // clo model lock writes it there. In the xdg layout nothing writes into a release, so it is checked like the rest.
+    attempt('release_manifest', () => releaseManifestProblems(paths.repoRoot, { skip: xdg ? NO_SKIP : MANIFEST_SKIP }), 'warn');
+  }
+  if (xdg) {
+    // Where the three parts are, by their fixed names under ~: no home directory and no user name is printed.
+    add('install_layout', true, `在用的版本 ${basename(paths.repoRoot)}；程序 ~/.local/share/clo-qq，配置 ~/.config/clo-qq，状态 ~/.local/state/clo-qq`);
+    // versions.lock.json in the configuration directory is the release's file plus this install's locks. The part
+    // that comes with the release (Node and SDK pins, price books) must be the current release's: a difference means
+    // current was changed by hand, or the file was edited. clo apply creates the file only when it is missing.
+    attempt('lock_release', () => {
+      const mine = existsSync(paths.versionsLock) ? readVersionsLock(paths) : null;
+      if (!mine) return '配置目录里没有 versions.lock.json，运行 clo apply 会从在用的版本复制一份';
+      let shipped;
+      try {
+        shipped = readJson(join(paths.repoRoot, 'versions.lock.json'));
+      } catch {
+        return '在用的版本里读不到 versions.lock.json，不是完整的发布目录';
+      }
+      return JSON.stringify(releaseOwnedLock(mine)) === JSON.stringify(releaseOwnedLock(shipped))
+        || '~/.config/clo-qq/versions.lock.json 里随版本带的部分（Node 和 SDK 的版本、手抄价格表）和在用的版本不一样：current 链接被手动改过，或者这个文件被手改过。换版本用 clo upgrade，它会按新版本重写这个文件并保留这台机器的模型和搜索锁定';
+    }, 'warn');
   }
 
-  // Off Windows only: Windows has no mode bits, the folder's ACL decides there. Names are relative to the project.
+  // Off Windows only: Windows has no mode bits, the folder's ACL decides there. Names are relative to the project in
+  // the plain layout and under ~ in the xdg layout (shownPath).
   if (!IS_WINDOWS && level === FULL_LEVEL) {
     const reachable = (files) => files.filter((f) => {
       const st = statSync(f, { throwIfNoEntry: false });
       return st && (st.mode & 0o077) !== 0;
-    }).map((f) => relative(paths.root, f) || '.');
+    }).map((f) => shownPath(paths, f));
     attempt('secret_modes', () => {
       const bad = reachable(secretFiles(paths));
       return bad.length ? `同组或其他用户能访问：${bad.join('、')}。运行 chmod 600 改成只有自己可读写` : true;
@@ -332,14 +356,15 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
   }
 
   const failed = checks.filter((c) => !c.ok && c.severity === 'error');
-  return { ok: failed.length === 0, level, runtime, layout: server ? 'server' : 'dev', testMode: isTestMode(env), checks, failed: failed.map((c) => c.id) };
+  return { ok: failed.length === 0, level, runtime, layout: server ? 'server' : 'dev', layoutKind: paths.layoutKind ?? 'plain', testMode: isTestMode(env), checks, failed: failed.map((c) => c.id) };
 }
 
 export const MANIFEST_FILE = 'MANIFEST.sha256';
 const MANIFEST_SKIP = new Set(['versions.lock.json']);
+const NO_SKIP = new Set();
 
 // true, or what differs: files the manifest names that are missing or changed. Names are release-relative paths.
-export function releaseManifestProblems(root) {
+export function releaseManifestProblems(root, { skip = MANIFEST_SKIP } = {}) {
   let text;
   try {
     text = readFileSync(join(root, MANIFEST_FILE), 'utf8');
@@ -349,7 +374,7 @@ export function releaseManifestProblems(root) {
   const bad = [];
   for (const line of text.split('\n')) {
     const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
-    if (!m || MANIFEST_SKIP.has(m[2])) continue;
+    if (!m || skip.has(m[2])) continue;
     const file = resolve(root, m[2]);
     if (!insideDir(root, file, { caseless: false })) {
       bad.push(m[2]);

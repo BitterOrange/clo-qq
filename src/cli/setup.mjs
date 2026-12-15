@@ -6,7 +6,7 @@
 // It never reads .env: the owner fills it in an editor, and doctor reports missing names later. It never asks for root rights or runs
 // loginctl enable-linger (clo install prints the hint). Raw IDs are only in the capture table, which it clears.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, constants, copyFileSync, existsSync, readFileSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
@@ -58,6 +58,8 @@ function stepEnv(ctx) {
   const file = ctx.paths.envFile;
   let fresh = false;
   if (!existsSync(file)) {
+    // The xdg layout's configuration directory is the installer's to create; made here too (0700) if it is missing.
+    if (!IS_WINDOWS) mkdirSync(ctx.paths.configDir, { recursive: true, mode: 0o700 });
     copyFileSync(join(ctx.paths.repoRoot, '.env.example'), file, constants.COPYFILE_EXCL);
     if (!IS_WINDOWS) chmodSync(file, 0o600);
     fresh = true;
@@ -119,7 +121,7 @@ function stepCheck(ctx, cfg, deps) {
 function botRunning(ctx, deps) {
   if (isServerLayout(ctx)) {
     const state = unitState(ctx);
-    return state.installed && unitNamesRoot(state, ctx.paths.root) && BUSY_STATES.has(state.active);
+    return state.installed && unitNamesRoot(state, ctx.paths.unitRoot) && BUSY_STATES.has(state.active);
   }
   return deps.inspectGateway(ctx.paths, ctx.env).state === 'running';
 }

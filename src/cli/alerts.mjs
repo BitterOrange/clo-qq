@@ -6,7 +6,7 @@ import { isServerLayout } from './layout.mjs';
 import { assertNoEnvProxy, CliError, isLoopback, isTestMode, withStore, withStoreAsync } from './common.mjs';
 import { parseEnvFile } from './lifecycle.mjs';
 import { unitNamesRoot, unitState } from './service.mjs';
-import { movedOutAtRoot } from '../clo-plugin/lib/core/moved.js';
+import { movedOutAt } from '../clo-plugin/lib/core/moved.js';
 
 export const ALERT_WEBHOOK_ENV = 'CLO_ALERT_WEBHOOK_URL';
 // The highest alert id a push has delivered. Kept in clo.db, so a failed push is tried again next time.
@@ -69,7 +69,7 @@ export function foldAlerts(alerts, mark) {
 export function watchService(ctx, store, { run } = {}) {
   if (process.platform !== 'linux' || !isServerLayout(ctx)) return null;
   const state = unitState(ctx, { run });
-  if (!state.installed || !unitNamesRoot(state, ctx.paths.root)) return null;
+  if (!state.installed || !unitNamesRoot(state, ctx.paths.unitRoot)) return null;
   const at = ctx.now();
   let added = null;
   if (state.active === 'failed') {
@@ -131,7 +131,7 @@ async function post(ctx, url, body) {
 // clo alerts push. Exit 0 when there was nothing to do or everything went, 1 when the receiver did not take it.
 async function push(ctx, flags, deps) {
   // A directory that moved out (clo move export, clo upgrade) keeps its clo.db as it was; the new one pushes.
-  if (movedOutAtRoot(ctx.paths.root, ctx.paths.db).latched) {
+  if (movedOutAt(ctx.paths).latched) {
     if (flags['--by'] !== 'systemd') ctx.out('这个目录已经迁出，不推送。');
     return 0;
   }

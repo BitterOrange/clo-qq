@@ -1,6 +1,15 @@
 # Server layout 2: program, configuration and state apart (design)
 
-Status: **design only; nothing here is implemented or tested yet.** Written 2026-12-15 after the first real upgrade
+Status: **partly implemented, offline-tested only; nothing of this layout has run on a real server.** Implemented so
+far (2026-12-15): section 2 (the paths, layout detection, the "not current" refusal), the first and third bullet of
+section 6, section 7 (the unit text and its comparisons) and the launcher of section 3. Not implemented yet: the
+installer (section 3), `clo upgrade` (sections 4 and 5), the rewrite of `versions.lock.json` at a switch (section 6)
+and `clo move` in this layout (section 8); until they are, `clo upgrade` and `clo move` refuse in the xdg layout.
+Three details the implementation settled, none of them the owner's decisions: a `clo-base.json` that exists and does
+not read as this layout's is refused, not treated as the plain layout; until the first `clo apply` has created
+`~/.config/clo-qq/versions.lock.json`, a reader sees the release's file and a writer starts from it; `clo install`
+refuses `XDG_DATA_HOME` and `XDG_STATE_HOME` set elsewhere only in the xdg layout (the plain layout keeps its one
+`XDG_CONFIG_HOME` refusal). Written 2026-12-15 after the first real upgrade
 round (`DECISIONS.md`, `clo upgrade` 第一次在真实服务器上运行). The owner's decisions are in `DECISIONS.md` under
 用户定的（2026-12-15，服务器版的新布局）; every other choice below is a development choice and is listed there under
 开发时定的，用户还没有确认（2026-12-15，服务器版的新布局）. When this is implemented, `docs/server-layout.md` is

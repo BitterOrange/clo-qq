@@ -149,7 +149,7 @@ async function runOnce({ env = process.env, signal = null, fetch = globalThis.fe
   if (eff.qq?.enabled !== true) return refuse(EXIT.refused, 'qq_disabled');
   // This directory handed its clo.db to another release (clo move export): connecting here would be a second consumer.
   // Before the lease, so a locked directory takes nothing. 3 is never restarted by systemd.
-  if (checkMovedOut({ store, dbPath: eff.paths?.db }).latched) return refuse(EXIT.refused, 'moved_out');
+  if (checkMovedOut({ store, paths: eff.paths }).latched) return refuse(EXIT.refused, 'moved_out');
   const account = {
     accountId: ACCOUNT_ID,
     appId: eff.qq.appId ?? '',

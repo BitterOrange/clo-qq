@@ -1,12 +1,13 @@
 // Paths, business config validation, the effective reader and live preconditions.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { POLICY_CATEGORIES, POLICY_V1_SHA256 } from './contentPolicy.js';
 import { DECISION_INPUT_TOKENS, usdToMicros } from './ledger.js';
 import { searchLockUsable } from './models.js';
 import { DEFAULT_LOG_DAYS } from './logRotate.js';
 import { parseCron } from './cron.js';
+import { MOVED_OUT_FILE } from './moved.js';
 import { d3InForce, d3RecordsProblems } from './d3Records.js';
 import { isSelector, MODEL_IDS, MODEL_TABLE, modelRow, refusalOf, SELECTORS } from './providers/modelLines.js';
 import {
@@ -73,30 +74,127 @@ function realOrSelf(p) {
   }
 }
 
-export function resolvePaths(env = process.env) {
-  const repoRoot = REPO_ROOT;
+// ---- Layouts (docs/xdg-layout-design.md section 2) ----
+// 'plain': everything hangs off one root (a dev checkout, a test root, a release directory unpacked by hand).
+// 'xdg': the program is a release under <HOME>/.local/share/clo-qq/releases/, the configuration is in
+// <HOME>/.config/clo-qq and the state in <HOME>/.local/state/clo-qq. Offline-tested only; no xdg install has run on a
+// real server.
+export const LAYOUT_PLAIN = 'plain';
+export const LAYOUT_XDG = 'xdg';
+// The marker the installer writes in the program base. Its presence, not an environment variable, selects the layout.
+export const BASE_MARKER = 'clo-base.json';
+export const BASE_MARKER_VERSION = 1;
+export const BASE_MARKER_TEXT = `${JSON.stringify({ layout: LAYOUT_XDG, v: BASE_MARKER_VERSION })}\n`;
+export const RELEASES_DIR = 'releases';
+export const CURRENT_LINK = 'current';
+export const PREVIOUS_LINK = 'previous';
+
+// The three fixed locations under a home directory. XDG_DATA_HOME, XDG_CONFIG_HOME and XDG_STATE_HOME are never read:
+// a shell and the user manager can hold different values, and two values would be two states for one AppID.
+export const xdgDirsOf = (home) => ({
+  base: join(home, '.local', 'share', 'clo-qq'),
+  configDir: join(home, '.config', 'clo-qq'),
+  stateDir: join(home, '.local', 'state', 'clo-qq'),
+});
+
+// The names of the XDG_*_HOME variables that point somewhere other than the default under HOME. The installer and
+// clo install refuse on any: nothing here would follow them, and the owner should know that before files are written.
+export function xdgHomesElsewhere(env = process.env) {
+  if (!env.HOME) return [];
+  const defaults = { XDG_DATA_HOME: ['.local', 'share'], XDG_CONFIG_HOME: ['.config'], XDG_STATE_HOME: ['.local', 'state'] };
+  return Object.entries(defaults).filter(([name, parts]) => env[name] && resolve(env[name]) !== resolve(env.HOME, ...parts)).map(([name]) => name);
+}
+
+// The program base of a release at <base>/releases/<name>, when the base carries the marker; null for every other
+// location (the plain layout). A marker that exists and does not read as this layout's is refused, not ignored: read as
+// "plain", the release would look for .env and clo.db inside itself.
+function markedBaseOf(repoRoot) {
+  const releases = dirname(repoRoot);
+  if (basename(releases) !== RELEASES_DIR) return null;
+  const base = dirname(releases);
+  let text;
+  try {
+    text = readFileSync(join(base, BASE_MARKER), 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw new ConfigError(`读不了安装标记 ${BASE_MARKER}（${err?.code ?? '未知错误'}），不知道配置和状态在哪里，不运行。`);
+  }
+  let marker = null;
+  try {
+    marker = JSON.parse(text);
+  } catch {
+    // Falls through to the refusal below.
+  }
+  if (marker?.layout !== LAYOUT_XDG || marker.v !== BASE_MARKER_VERSION) {
+    throw new ConfigError(`安装标记 ${BASE_MARKER} 的内容这个版本不认识，不知道配置和状态在哪里，不运行。`);
+  }
+  return base;
+}
+
+/**
+ * Every path the console and the bot's launcher use. The layout comes from the program's own location and HOME only:
+ * - CLO_TEST_ROOT (test mode) selects the plain layout at that root, as before;
+ * - a release under a marked base at <HOME>/.local/share/clo-qq is the xdg layout;
+ * - a marked base anywhere else is refused: a copied tree must not find another user's configuration and state;
+ * - everything else is the plain layout at the program's own root.
+ * root is the plain layout's single root and null in the xdg layout, where nothing may hang off one directory:
+ * program files are at repoRoot, .env / config.json / versions.lock.json in configDir, state in stateDir, and the
+ * unit names unitRoot.
+ * repoRoot: where the program is. Production never passes it (it is this module's own location); a test passes the
+ * release directory of a tree it built. It is an argument and not an environment variable on purpose: nothing in the
+ * environment can say where the data is.
+ */
+export function resolvePaths(env = process.env, { repoRoot = REPO_ROOT } = {}) {
   const testRoot = env.CLO_TEST_ROOT ? resolve(env.CLO_TEST_ROOT) : null;
-  const root = testRoot ?? repoRoot;
-  const envFile = join(root, '.env');
+  const markedBase = testRoot ? null : markedBaseOf(repoRoot);
+  let layoutKind = LAYOUT_PLAIN;
+  let root = testRoot ?? repoRoot;
+  let base = null;
+  let configDir = root;
+  let stateDir = root;
+  let runtime = join(root, '.runtime');
+  let unitRoot = root;
+  if (markedBase) {
+    if (!env.HOME) throw new ConfigError('没有 HOME，找不到配置和状态的位置（~/.config/clo-qq、~/.local/state/clo-qq），不运行。');
+    const dirs = xdgDirsOf(resolve(env.HOME));
+    if (!samePath(realOrSelf(dirs.base), realOrSelf(markedBase))) {
+      throw new ConfigError('这份程序不在 ~/.local/share/clo-qq 里（可能是从别处复制来的，或者 HOME 不是安装它的那个用户的），不运行：它不能去用另一个位置的配置和状态。用安装脚本在这个用户下重新安装。');
+    }
+    layoutKind = LAYOUT_XDG;
+    root = null;
+    base = markedBase;
+    configDir = dirs.configDir;
+    stateDir = dirs.stateDir;
+    runtime = join(stateDir, 'runtime');
+    unitRoot = join(base, CURRENT_LINK);
+  }
+  const envFile = join(configDir, '.env');
   if (testRoot) {
     const real = join(repoRoot, '.env');
     if (samePath(envFile, real) || samePath(realOrSelf(envFile), realOrSelf(real))) {
       throw new ConfigError('CLO_TEST_ROOT resolves envFile to the real project .env');
     }
   }
-  const runtime = join(root, '.runtime');
-  const stateDir = join(runtime, 'state');
   const cloDir = join(runtime, 'clo');
   const logsDir = join(runtime, 'logs');
   return {
+    layoutKind,
     repoRoot,
     root,
-    runtime,
-    configJson: join(root, 'config.json'),
-    envFile,
-    versionsLock: join(root, 'versions.lock.json'),
-    // Only what an older build left there: nothing is created in it or read from it. Kept so its mode is narrowed.
+    base,
+    configDir,
     stateDir,
+    // What the unit's ExecStart is built from and compared with: <base>/current in the xdg layout, so the unit never
+    // changes at an upgrade; the root otherwise.
+    unitRoot,
+    runtime,
+    configJson: join(configDir, 'config.json'),
+    envFile,
+    versionsLock: join(configDir, 'versions.lock.json'),
+    // The file copy of the moved-out lock (clo move export).
+    movedOutFile: join(stateDir, MOVED_OUT_FILE),
+    // Only what an older build left there: nothing is created in it or read from it. Kept so its mode is narrowed.
+    legacyStateDir: join(runtime, 'state'),
     // The bot process's HOME, so it never reads the user's own.
     home: join(runtime, 'home'),
     gatewayCwd: join(runtime, 'gateway-cwd'),
@@ -109,6 +207,48 @@ export function resolvePaths(env = process.env) {
     pidFile: join(runtime, 'pids', 'gateway.json'),
     systemPromptFile: join(cloDir, 'system-prompt.md'),
   };
+}
+
+const under = (dir, file) => {
+  const rel = relative(dir, file);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)) ? rel : null;
+};
+
+/**
+ * How a file of this install is named in a message. Plain layout: relative to the root, as before ('.env',
+ * '.runtime/clo/clo.db', '.' for the root). xdg layout: under '~', by which of the three locations holds it, so no
+ * home directory or user name is printed.
+ */
+export function shownPath(paths, file) {
+  if (paths.layoutKind !== LAYOUT_XDG) return relative(paths.root, file) || '.';
+  for (const [dir, shown] of [[paths.configDir, '~/.config/clo-qq'], [paths.stateDir, '~/.local/state/clo-qq'], [paths.base, '~/.local/share/clo-qq']]) {
+    const rel = under(dir, file);
+    if (rel !== null) return rel ? `${shown}/${rel.split(sep).join('/')}` : shown;
+  }
+  return basename(file);
+}
+
+/** The runtime folder's name in a message: '.runtime' or '~/.local/state/clo-qq/runtime'. */
+export const shownRuntime = (paths) => shownPath(paths, paths.runtime);
+
+/**
+ * xdg layout only: why this release must not run a command, or null. All releases see one configuration and one
+ * state, so only the release <base>/current points to may touch them; an old shell inside a previous release, or
+ * releases/<old>/bin/clo typed by hand, would run old code on the live state. A current link that is missing or
+ * cannot be resolved refuses too.
+ */
+export function notCurrentRefusal(paths) {
+  if (paths.layoutKind !== LAYOUT_XDG) return null;
+  let current = null;
+  try {
+    current = realpathSync(paths.unitRoot);
+  } catch {
+    // No current link, or one that points nowhere.
+  }
+  if (current !== null && samePath(current, realOrSelf(paths.repoRoot))) return null;
+  return current === null
+    ? '~/.local/share/clo-qq/current 不存在或指向的目录不在了，这个版本不是在用的版本，不运行任何命令。安装没有做完的话，重新运行安装脚本；否则先查清这个链接。'
+    : '这个版本不是在用的版本（~/.local/share/clo-qq/current 指的是另一个版本）。所有版本共用一份配置和状态，旧版本的程序不能再碰它。用 ~/.local/bin/clo（或 ~/.local/share/clo-qq/current/bin/clo）运行。';
 }
 
 export function loadBusinessConfig(path) {
@@ -610,6 +750,11 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       eventLog: paths.eventLog,
       systemPromptFile: paths.systemPromptFile,
       decisionPromptFile: join(paths.repoRoot, 'persona', 'decision-prompt.zh.md'),
+      // What the bot cannot work out itself: its HOME is a folder of its own, and in the xdg layout these are not
+      // beside the database. A path object without them (a caller's own) leaves the fields out.
+      configJson: paths.configJson,
+      versionsLock: paths.versionsLock,
+      movedOutFile: paths.movedOutFile,
     },
   };
   // Only a config with a providers block gets the field, so every other effective file stays as it was.

@@ -2,7 +2,7 @@
 import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { activeKindOf, ConfigError, livePreconditions, OPENROUTER_BASE_URL, providerOfConfig, providerOfEffective } from '../clo-plugin/lib/core/config.js';
+import { activeKindOf, ConfigError, livePreconditions, notCurrentRefusal, OPENROUTER_BASE_URL, providerOfConfig, providerOfEffective } from '../clo-plugin/lib/core/config.js';
 import { checkSentinels, loadPolicy, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.js';
 import { shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { createLedger, SEARCH_LAST_READ } from '../clo-plugin/lib/core/ledger.js';
@@ -19,7 +19,7 @@ import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render
 import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetsOf, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, settleD3Config, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
 import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
-import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
+import { isServerLayout, isXdgLayout, mayRunWhenNotCurrent, nodeGateMessage, nodeInEngines } from './layout.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
 import { foreignUnitRefusal, installService, ownUnitRefusal, startHint, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
 import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind, shownAlerts } from './status.mjs';
@@ -1878,7 +1878,7 @@ export function prepareStart(ctx) {
 export function serviceRefusal(ctx, { own = true } = {}) {
   if (!isServerLayout(ctx)) return null;
   const state = unitState(ctx);
-  return foreignUnitRefusal(state, ctx.paths.root) ?? (own ? ownUnitRefusal(state, ctx.paths.root) : null);
+  return foreignUnitRefusal(state, ctx.paths.unitRoot) ?? (own ? ownUnitRefusal(state, ctx.paths.unitRoot) : null);
 }
 
 async function startLocked(ctx) {
@@ -1905,7 +1905,7 @@ function systemdOwnsBot(ctx) {
   const seen = inspectGateway(ctx.paths, ctx.env);
   if (seen.record?.supervisor === 'systemd' && (seen.state === 'running' || seen.state === 'unknown')) return true;
   const state = unitState(ctx);
-  return state.installed && unitNamesRoot(state, ctx.paths.root) && !['inactive', 'failed'].includes(state.active);
+  return state.installed && unitNamesRoot(state, ctx.paths.unitRoot) && !['inactive', 'failed'].includes(state.active);
 }
 
 function cmdStop(ctx) {
@@ -1970,13 +1970,22 @@ const cmdUninstall = (ctx, args) => uninstallService(ctx, args);
 
 // clo move: export works in both layouts, import only in a fresh server release. The checks against a running bot are
 // the ones clo start runs.
-const cmdMoveWith = (ctx, args) => cmdMove(ctx, args, { untrackedBot, systemdOwnsBot, serviceRefusal, apply, movedMessage: movedOutMessage });
+// The xdg layout's clo move and clo upgrade are not in this build yet: the code below is the plain layout's, which
+// reads and writes under one root. Refused there before anything is read, so nothing of it runs on the shared state.
+const NOT_IN_XDG_YET = (what) => `这个版本的 clo ${what} 还不能在新布局（程序在 ~/.local/share/clo-qq）里用，什么都没有做。`;
+const cmdMoveWith = (ctx, args) => {
+  if (isXdgLayout(ctx)) throw new CliError(NOT_IN_XDG_YET('move'));
+  return cmdMove(ctx, args, { untrackedBot, systemdOwnsBot, serviceRefusal, apply, movedMessage: movedOutMessage });
+};
 
 // clo upgrade: server layout only. The checks against a running bot, apply, doctor and the live check list are the
 // ones the other commands run; test hooks (a peer run in-process, a sleep) come only through a test-mode context.
-const cmdUpgradeWith = (ctx, args) => cmdUpgrade(ctx, args, {
-  untrackedBot, apply, tryEnterLive, inspectGateway, inspectStartLock, noRestart: NO_RESTART_EXITS, movedMessage: movedOutMessage, ...(ctx.hooks ?? {}),
-});
+const cmdUpgradeWith = (ctx, args) => {
+  if (isXdgLayout(ctx)) throw new CliError(NOT_IN_XDG_YET('upgrade'));
+  return cmdUpgrade(ctx, args, {
+    untrackedBot, apply, tryEnterLive, inspectGateway, inspectStartLock, noRestart: NO_RESTART_EXITS, movedMessage: movedOutMessage, ...(ctx.hooks ?? {}),
+  });
+};
 
 // clo setup: the single commands' own code, in order (setup.mjs). Test hooks (a sleep) only through a test-mode context.
 const cmdSetupWith = (ctx, args) => cmdSetup(ctx, args, {
@@ -2021,7 +2030,16 @@ function outputToFile(argv, io) {
 
 export async function main(rawArgv, rawIo = {}) {
   const { argv, io } = outputToFile(rawArgv, rawIo);
-  const ctx = makeContext(io);
+  // The paths are resolved here. A program base this release must not use (a marked base that is not under this
+  // user's HOME, an unreadable marker) is refused before any command, with 78 so that systemd never restarts on it.
+  let ctx;
+  try {
+    ctx = makeContext(io);
+  } catch (e) {
+    if (!(e instanceof ConfigError)) throw e;
+    (io.stderr ?? process.stderr).write(`${e.message}\n`);
+    return RUN_EXIT.refusedStart;
+  }
   // Test mode only: stand-ins for what a test cannot run (the other version's bin/clo, a real wait).
   if (isTestMode(ctx.env) && io.hooks) ctx.hooks = io.hooks;
   const [command, ...rest] = argv;
@@ -2041,6 +2059,13 @@ export async function main(rawArgv, rawIo = {}) {
       ctx.err('服务器版只支持 Linux。');
       return RUN_EXIT.refusedStart;
     }
+  }
+  // xdg layout: every release sees the one configuration and state, so only the release current points to may run a
+  // command. This is the single place every command passes, clo run included; 78 again.
+  const notCurrent = notCurrentRefusal(ctx.paths);
+  if (notCurrent && !mayRunWhenNotCurrent(argv)) {
+    ctx.err(notCurrent);
+    return RUN_EXIT.refusedStart;
   }
   // clo run maps every outcome to its own exit codes; the generic mapping below must never see it.
   if (handler === cmdRun) return cmdRun(ctx, parseArgs(rest));

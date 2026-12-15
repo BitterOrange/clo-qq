@@ -5,10 +5,11 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { CliError, isTestMode } from './common.mjs';
 import { isServerLayout } from './layout.mjs';
-import { movedOutAtRoot } from '../clo-plugin/lib/core/moved.js';
+import { BASE_MARKER, CURRENT_LINK, LAYOUT_XDG, shownPath, shownRuntime, xdgDirsOf, xdgHomesElsewhere } from '../clo-plugin/lib/core/config.js';
+import { MOVED_OUT_FILE, movedOutAtRoot, movedOutState, readMovedOutRow } from '../clo-plugin/lib/core/moved.js';
 
 export const UNIT_NAME = 'clo-qq.service';
 // What a user types. systemctl accepts the name without its suffix.
@@ -73,7 +74,9 @@ export function systemctlUser(env, args, { run = spawnSync } = {}) {
   return { status: r.status, stdout: String(r.stdout ?? '') };
 }
 
-// The project root an installed unit file names in its ExecStart, or null. Only a file with the marker first line counts.
+// What an installed unit file names in its ExecStart, or null: the project root in the plain layout, <base>/current in
+// the xdg layout (paths.unitRoot is the same thing for this install, so the two compare as strings). Only a file with
+// the marker first line counts.
 export function unitRootOf(text) {
   if (typeof text !== 'string' || !text.startsWith(UNIT_MARKER)) return null;
   const m = /^ExecStart=(\S+)\/bin\/clo run\b/m.exec(text);
@@ -162,14 +165,14 @@ export function stopCommandFor(record, state = null, root = null) {
 export function startHint(ctx) {
   if (!isServerLayout(ctx)) return 'clo start';
   const unitRoot = unitRootOf(readUnit(ctx.env));
-  if (sameRoot(unitRoot, ctx.paths.root)) return `systemctl --user start ${UNIT_SHORT}`;
+  if (sameRoot(unitRoot, ctx.paths.unitRoot)) return `systemctl --user start ${UNIT_SHORT}`;
   if (unitRoot) return 'bin/clo install --move --start 或手动 bin/clo run';
   return 'bin/clo install --start 或手动 bin/clo run';
 }
 
 // The stop command for a message: the record decides, and in the server layout also the installed unit of this directory.
 export function stopHint(ctx, record) {
-  return stopCommandFor(record, isServerLayout(ctx) ? unitState(ctx) : null, ctx.paths.root);
+  return stopCommandFor(record, isServerLayout(ctx) ? unitState(ctx) : null, ctx.paths.unitRoot);
 }
 
 // ---- clo install / clo uninstall (server layout, Linux only) ----
@@ -192,8 +195,10 @@ const LOGINCTL_TIMEOUT_MS = 15000;
 // beyond NoNewPrivileges and UMask (ProtectSystem and the like need user namespaces in a user manager), and no
 // RestartSteps (systemd 254; Debian 12 has 252).
 // alert: the failure webhook units are installed too, so a failed unit starts the push service at once.
-export function unitText({ root, node, noRestart, alert = false }) {
-  for (const p of [root, node]) {
+// root: what ExecStart goes through (paths.unitRoot). workDir: the unit's working directory, the root itself in the
+// plain layout and the program base in the xdg layout, where the root is the current link.
+export function unitText({ root, workDir = root, node, noRestart, alert = false }) {
+  for (const p of [root, workDir, node]) {
     if (!SAFE_UNIT_PATH.test(p)) throw new Error('unit path outside the safe characters');
   }
   return [
@@ -206,7 +211,7 @@ export function unitText({ root, node, noRestart, alert = false }) {
     '',
     '[Service]',
     'Type=simple',
-    `WorkingDirectory=${root}`,
+    `WorkingDirectory=${workDir}`,
     `Environment=CLO_NODE=${node}`,
     `ExecStart=${root}/bin/clo run ${SUPERVISED_FLAG} ${UNIT_NAME}`,
     'Restart=on-failure',
@@ -224,8 +229,8 @@ export function unitText({ root, node, noRestart, alert = false }) {
 }
 
 // The push service: it reads .env itself (clo alerts push), so the unit holds no address and no secret.
-export function alertServiceText({ root, node }) {
-  for (const p of [root, node]) {
+export function alertServiceText({ root, workDir = root, node }) {
+  for (const p of [root, workDir, node]) {
     if (!SAFE_UNIT_PATH.test(p)) throw new Error('unit path outside the safe characters');
   }
   return [
@@ -235,7 +240,7 @@ export function alertServiceText({ root, node }) {
     '',
     '[Service]',
     'Type=oneshot',
-    `WorkingDirectory=${root}`,
+    `WorkingDirectory=${workDir}`,
     `Environment=CLO_NODE=${node}`,
     `ExecStart=${root}/bin/clo alerts push --by systemd`,
     'TimeoutStartSec=120',
@@ -336,18 +341,43 @@ function writeUnitFile(file, text) {
   }
 }
 
+// Where the state of the directory an installed unit names is, for clo install --move's checks of that other install:
+// its PID record (the start lock is beside it) and its moved-out lock. A unit that names <base>/current of a marked
+// base is an xdg install, whose state is under HOME; every other unit names a plain root with .runtime/ inside.
+function stateOfUnitRoot(unitRoot, env) {
+  if (basename(unitRoot) === CURRENT_LINK && existsSync(join(dirname(unitRoot), BASE_MARKER)) && env.HOME) {
+    const dirs = xdgDirsOf(resolve(env.HOME));
+    const db = join(dirs.stateDir, 'runtime', 'clo', 'clo.db');
+    return {
+      pidFile: join(dirs.stateDir, 'runtime', 'pids', 'gateway.json'),
+      movedOut: () => movedOutState({ file: join(dirs.stateDir, MOVED_OUT_FILE), readDb: () => readMovedOutRow(db), config: join(dirs.configDir, 'config.json') }),
+    };
+  }
+  return { pidFile: join(unitRoot, '.runtime', 'pids', 'gateway.json'), movedOut: () => movedOutAtRoot(unitRoot) };
+}
+
 // deps: inspectGateway, inspectStartLock (lifecycle.mjs) and untrackedBot (clo.mjs), passed in so the checks are the
 // ones clo start runs; noRestart from run.mjs. run: spawnSync, for a test.
 export function installService(ctx, { flags = {} } = {}, deps) {
   assertServiceHost(ctx, 'install');
-  const root = ctx.paths.root;
+  const xdg = ctx.paths.layoutKind === LAYOUT_XDG;
+  // The xdg layout's three locations are the defaults under HOME, always: a variable pointing elsewhere is not
+  // followed, and the owner should know that before a unit is written (XDG_CONFIG_HOME is refused above in both layouts).
+  const elsewhere = xdg ? xdgHomesElsewhere(ctx.env) : [];
+  if (elsewhere.length) {
+    throw new CliError(`这个 shell 设了 ${elsewhere.join('、')}，指向默认位置以外的目录。可洛的程序、配置和状态固定在 ~/.local/share/clo-qq、~/.config/clo-qq、~/.local/state/clo-qq，不跟这些变量走。先 unset ${elsewhere.join(' ')} 再运行。`);
+  }
+  // What the unit names: the root in the plain layout; <base>/current in the xdg layout, so the unit never changes at
+  // an upgrade. The working directory there is the base, which no upgrade replaces.
+  const root = ctx.paths.unitRoot;
+  const workDir = xdg ? ctx.paths.base : root;
   let node;
   try {
     node = realpathSync(process.execPath);
   } catch {
     node = process.execPath;
   }
-  for (const [what, p] of [['目录', root], ['Node 路径', node]]) {
+  for (const [what, p] of [['目录', root], ['目录', workDir], ['Node 路径', node]]) {
     if (!SAFE_UNIT_PATH.test(p)) throw new CliError(`${what} ${p} 里有 systemd 单元文件处理不了的字符（只能用字母、数字和 . _ / @ + -，不能有空格、%、$、\\）。换一个路径再安装。`);
   }
   if (!existsSync(join(root, 'bin', 'clo'))) throw new CliError('没有 bin/clo，这不是完整的服务器版发布目录。');
@@ -365,18 +395,19 @@ export function installService(ctx, { flags = {} } = {}, deps) {
     if (!flags['--move']) {
       throw new CliError('已经装了 clo-qq 服务，它用的是另一个目录。数据按目录分开：升级用旧目录的 bin/clo upgrade（它会把数据带过来并改好服务单元）；手动搬的话，先在旧目录 clo move export --out <迁移包>，在这里 clo move import <迁移包>，再在这里运行 clo install --move。');
     }
-    const missing = [['.runtime/clo/clo.db', ctx.paths.db], ['.env', ctx.paths.envFile], ['config.json', ctx.paths.configJson]].filter(([, p]) => !existsSync(p)).map(([n]) => n);
+    const missing = [ctx.paths.db, ctx.paths.envFile, ctx.paths.configJson].filter((p) => !existsSync(p)).map((p) => shownPath(ctx.paths, p));
     if (missing.length) throw new CliError(`--move 要先把旧目录的数据搬过来，这里还没有：${missing.join('、')}。用 clo move export / import 搬（.env 由你本人填），再试。`);
     // The old directory may run a bot of its own (clo start there is allowed while the unit is stopped): its PID file
     // and start lock are the ones to check, since the copied files here may predate it.
-    const oldPaths = { pidFile: join(state.root, '.runtime', 'pids', 'gateway.json') };
+    const oldAt = stateOfUnitRoot(state.root, ctx.env);
+    const oldPaths = { pidFile: oldAt.pidFile };
     const old = deps.inspectGateway(oldPaths, ctx.env);
     const oldLock = deps.inspectStartLock({ ...ctx, paths: oldPaths }).state;
     if (['running', 'unknown'].includes(old.state) || oldLock === 'held') {
       throw new CliError(`旧目录 ${state.root} 里${oldLock === 'held' && !['running', 'unknown'].includes(old.state) ? '有一个启动正在进行' : old.state === 'unknown' ? `的可洛进程 ${old.record.pid} 查不到状态，可能还在运行` : `的可洛进程 ${old.record.pid} 正在运行`}。同一个 AppID 只能有一个消费者。先 cd ${state.root} && bin/clo stop，再在这里 clo install --move。`);
     }
     // The copy-by-hand upgrade is still accepted, but it leaves the old directory able to start again on its own.
-    if (!movedOutAtRoot(state.root).latched) {
+    if (!oldAt.movedOut().latched) {
       ctx.out(`旧目录 ${state.root} 没有迁出锁，它在服务停着时仍能 clo start。建议以后用 clo move export / import 升级。`);
     }
   }
@@ -401,13 +432,13 @@ export function installService(ctx, { flags = {} } = {}, deps) {
   const alert = flags['--alert-webhook'] ? true : flags['--no-alert-webhook'] ? false : alertBefore.installed;
   if (alert && alertBefore.foreign) throw new CliError(`${ALERT_SERVICE} 或 ${ALERT_TIMER} 不是 clo install 写的，没有动它们。要装故障 webhook 推送，先由你自己处理这两个文件。`);
 
-  const text = unitText({ root, node, noRestart: deps.noRestart, alert });
+  const text = unitText({ root, workDir, node, noRestart: deps.noRestart, alert });
   const changed = before !== text;
   if (changed) writeUnitFile(file, text);
   ctx.out(changed ? `已写入 ${file}。` : `${file} 没有变化。`);
   const alertPaths = alertUnitPaths(ctx.env);
   if (alert) {
-    for (const [p, t] of [[alertPaths.service, alertServiceText({ root, node })], [alertPaths.timer, alertTimerText()]]) {
+    for (const [p, t] of [[alertPaths.service, alertServiceText({ root, workDir, node })], [alertPaths.timer, alertTimerText()]]) {
       if (readFileOrNull(p) !== t) writeUnitFile(p, t);
     }
   } else if (alertBefore.installed) {
@@ -451,7 +482,7 @@ export function uninstallService(ctx, _args, deps = {}) {
   }
   if (!before.startsWith(UNIT_MARKER)) throw new CliError(`${file} 不是 clo install 写的，没有动它。`);
   const root = unitRootOf(before);
-  if (!root || resolve(root) !== resolve(ctx.paths.root)) {
+  if (!sameRoot(root, ctx.paths.unitRoot)) {
     throw new CliError('装着的 clo-qq 服务用的是另一个目录，不在这里卸载。到那个目录运行 clo uninstall。');
   }
   const stopped = call(ctx, ['stop', UNIT_NAME], deps.run);
@@ -475,6 +506,6 @@ export function uninstallService(ctx, _args, deps = {}) {
     ctx.out('也删除了故障 webhook 推送（clo-qq-alert.service 和 clo-qq-alert.timer）。');
   }
   if (!call(ctx, ['daemon-reload'], deps.run)) return 1;
-  ctx.out(`已停止并删除 ${UNIT_SHORT} 服务。.runtime/ 里的数据没有动。`);
+  ctx.out(`已停止并删除 ${UNIT_SHORT} 服务。${shownRuntime(ctx.paths)}/ 里的数据没有动。`);
   return 0;
 }

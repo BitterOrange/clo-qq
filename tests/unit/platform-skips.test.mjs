@@ -109,6 +109,25 @@ const INVENTORY = [
   ['tests/unit/server-launcher.test.mjs', 'CLO_NODE wins over PATH', 'LINUX_ONLY'],
   ['tests/unit/server-launcher.test.mjs', 'every failure is 78, never 127 or 1: no marker, no node, a node whose -e fails, a CLO_NODE that is not there', 'LINUX_ONLY'],
   ['tests/unit/server-launcher.test.mjs', 'the console gets no test hook, proxy or Node option from the caller; PATH and HOME pass', 'LINUX_ONLY'],
+  ['tests/unit/server-launcher.test.mjs', 'both ways in reach the release itself: through the current directory link, and through a symlink to the launcher (relative, absolute, chained)', 'LINUX_ONLY'],
+  ['tests/unit/server-launcher.test.mjs', 'a link that leads nowhere near a release is 78 and the console never runs', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'layout detection: a release under the marked base at HOME/.local/share/clo-qq is xdg; the working tree is plain', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'layout detection: a release under releases/ without the marker is plain, rooted at itself', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'layout detection: a marked base at another location is refused, and so is one with no HOME or a marker that does not read', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'layout detection: HOME reached through a symlink is the same base', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'nothing in the environment says where the data is: XDG_*_HOME are not read, and CLO_TEST_ROOT only ever selects the plain layout', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'every path field in the xdg layout: program in the release, configuration and state in their own directories, nothing under one root', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'shownPath: relative to the root in the plain layout, under ~ in the xdg layout, never the home directory', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'notCurrentRefusal: only the release current points to passes; a missing or dangling link refuses; the plain layout is never asked', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'the console: a release current does not point to refuses every command with 78 and names ~/.local/bin/clo; the current one runs, by either way in', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'the console: a base this HOME does not own is refused before any command, with 78 and no stack', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'apply, doctor and status: files land in the configuration and state directories, the release is never written to, and nothing secret or machine-specific is printed', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'doctor in the xdg layout: a lock file whose release-owned part differs from the current release is reported; the keys of the install are not', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'versions.lock.json before the first apply: a reader sees the file of the release, a writer starts from it, and that file is never written', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'the bot finds the hand-entered price book through effective.json, not through its own HOME', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'the moved-out lock in the xdg layout: the file copy is in the state directory and config.json in the configuration directory, for the console and for the bot', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'clo install in the xdg layout: the unit names current and the base, survives a version switch unchanged, and the comparisons know it as this install', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'clo install --move in the xdg layout takes the unit over from a layout 1 directory, and only with the data here', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'the release holds the own runtime, persona, policy and the templates, and not tests, tools or local files', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'the manifest names every file but itself, with the right sha256, in sha256sum -c format', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'config.example.json ships byte for byte, names no runtime, and a template naming another runtime stops the build', 'LINUX_ONLY'],
@@ -271,8 +290,10 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // question and the setup wizard: 6 in cli-upgrade (the question during an upgrade, and D3 kept per recipient set
   // through one, a set-bound text and a names-bound one) and 1 in cli-setup (clo install --start through stub systemctl); the dev-layout setup tests run on Windows too. And 3 in service-install for the
   // failure webhook units (clo install --alert-webhook, clo uninstall, and the watch of clo alerts push there); the
-  // push itself and the alert commands run on Windows too (ops-alerts).
-  assert.equal(count('LINUX_ONLY'), 119);
+  // push itself and the alert commands run on Windows too (ops-alerts). And 19 for server layout 2 (the xdg layout):
+  // 2 in server-launcher (the launcher reached through the current link and through a symlink to it) and 17 in
+  // xdg-layout (trees with symlinks and mode bits under a temp HOME, and the release's own bin/clo run through bash).
+  assert.equal(count('LINUX_ONLY'), 138);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

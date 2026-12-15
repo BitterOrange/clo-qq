@@ -221,10 +221,14 @@ export function createOwnDispatch({ makeRunner, client, getEffective, readSystem
 }
 
 // The hand-entered Anthropic price book of this install's versions.lock.json, for the fetcher's bounds; null when
-// unreadable.
-function handBookOf(env) {
+// unreadable. The file's place comes from effective.json (clo apply renders it): this process's HOME is a folder of
+// its own, so in the xdg layout it cannot find the configuration directory itself. An effective.json without the
+// field is an older one of the plain layout, where the file is at the root.
+export function handBookOf(env, effective) {
   try {
-    const book = JSON.parse(readFileSync(resolvePaths(env).versionsLock, 'utf8'))?.models?.priceBooks?.anthropic?.models;
+    const rendered = effective?.paths?.versionsLock;
+    const file = typeof rendered === 'string' && rendered ? rendered : resolvePaths(env).versionsLock;
+    const book = JSON.parse(readFileSync(file, 'utf8'))?.models?.priceBooks?.anthropic?.models;
     return book && typeof book === 'object' ? book : null;
   } catch {
     return null;
@@ -305,7 +309,7 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
     // The Anthropic price fetcher (priceFetch.js): its own schedule, GET only, no Key. Off on any other kind.
     const testMode = Boolean(env.CLO_TEST_ROOT);
     const prices = (factories.createPriceScheduler ?? createPriceScheduler)({
-      store, fetch, getEffective: readEffective, now, log, testMode, handBook: () => handBookOf(env),
+      store, fetch, getEffective: readEffective, now, log, testMode, handBook: () => handBookOf(env, readEffective()),
     });
     prices.start();
     let closed = false;

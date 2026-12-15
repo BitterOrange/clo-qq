@@ -87,15 +87,18 @@ export function checkStartLatch({ store, dbPath, log }) {
 }
 
 /**
- * The moved-out lock of `clo move export`, all three copies: the store this process opened, the root file and the
- * root's config.json. Their paths come from the db path, not from a rendered field, so an older effective.json still
- * finds them. A row that cannot be read, or no db path at all, counts as the lock. Returns movedOutState's result.
+ * The moved-out lock of `clo move export`, all three copies: the store this process opened, the lock file and
+ * config.json. paths is effective.json's paths block: movedOutFile and configJson are explicit there (clo apply
+ * renders them; in the xdg layout they are not beside the database). An effective.json without them is an older one of
+ * the plain layout, where both are found from the db path. A row that cannot be read, or no path at all, counts as the
+ * lock. dbPath alone is still accepted. Returns movedOutState's result.
  */
-export function checkMovedOut({ store, dbPath }) {
+export function checkMovedOut({ store, paths = null, dbPath = paths?.db }) {
+  const text = (v) => (typeof v === 'string' && v ? v : null);
   return movedOutState({
-    file: dbPath ? movedOutFileOf(dbPath) : null,
+    file: text(paths?.movedOutFile) ?? (dbPath ? movedOutFileOf(dbPath) : null),
     readDb: () => store.getControl(MOVED_OUT_CONTROL),
-    config: dbPath ? configFileOf(dbPath) : null,
+    config: text(paths?.configJson) ?? (dbPath ? configFileOf(dbPath) : null),
   });
 }
 

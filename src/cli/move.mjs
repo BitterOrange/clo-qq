@@ -19,7 +19,7 @@ import {
 import { ensurePrivateDirs, mkdirPrivate, PRIVATE_MODES, tryNarrowMode, writeFilePrivate } from '../clo-plugin/lib/core/private-fs.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { openStore, SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
-import { assertValid, CliError, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, readConfig, readEffective, readVersionsLock, withStore, writeConfig } from './common.mjs';
+import { assertValid, CliError, MODEL_LOCK_KEYS, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, readConfig, readEffective, readVersionsLock, withStore, writeConfig } from './common.mjs';
 import { CLOUD_DIR } from './doctor.mjs';
 import { isServerLayout, SERVER_MARKER } from './layout.mjs';
 import { inspectGateway, withStartLock } from './lifecycle.mjs';
@@ -46,9 +46,8 @@ export const TRANSIENT_CONTROL_KEYS = Object.freeze([
   // travel in an upgrade bundle's manifest, never in a database.
   'upgrade_pending', 'upgrade_chain',
 ]);
-// The parts of versions.lock.json's models section that belong to an install: what clo model lock / refresh, clo search
-// lock and every model change wrote. The rest (the hand-entered price books, the comment) comes with the release.
-export const MODEL_LOCK_KEYS = Object.freeze(['primarySelector', 'primaryResolved', 'decision', 'lock', 'locks', 'changes']);
+// The install's own keys of versions.lock.json's models section: defined in common.mjs, which doctor reads too.
+export { MODEL_LOCK_KEYS };
 const BUNDLE_ID = /^[0-9a-f]{16}$/;
 const SHA = /^[0-9a-f]{64}$/;
 
@@ -249,7 +248,7 @@ function filedCloseCode(dbPath) {
 
 // This directory's lock, all three copies. A clo.db that exists but cannot be opened counts as locked.
 export function movedOutOf(ctx) {
-  return movedOutState({ file: join(ctx.paths.root, MOVED_OUT_FILE), readDb: () => readMovedOutRow(ctx.paths.db), config: ctx.paths.configJson });
+  return movedOutState({ file: ctx.paths.movedOutFile, readDb: () => readMovedOutRow(ctx.paths.db), config: ctx.paths.configJson });
 }
 
 // config.json with the lock field set (a record) or removed (null), everything else byte for byte as parsed. Raw JSON,
@@ -379,7 +378,7 @@ export function exportBundle(ctx, { out, cfg, bundleId = randomBytes(8).toString
   // 1. The lock first, all three copies: the row, the root file, then config.json (the copy that survives a cleanup of
   // ignored state). A failure anywhere after leaves it locked, the safe side.
   withStore(ctx, (store) => store.setControl(MOVED_OUT_CONTROL, lockText.trim(), 'cli'));
-  writeAtomic(join(paths.root, MOVED_OUT_FILE), lockText);
+  writeAtomic(paths.movedOutFile, lockText);
   setConfigLock(ctx, movedOutRecord(bundleId, exportedAt));
   ctx.log('cli_move_export', { kind: sourceRuntime });
 
@@ -442,7 +441,7 @@ export function exportBundle(ctx, { out, cfg, bundleId = randomBytes(8).toString
 // happen (clo move cancel) or was undone (clo upgrade).
 export function liftMovedOutLock(ctx) {
   if (existsSync(ctx.paths.db)) withStore(ctx, (store) => store.delControl(MOVED_OUT_CONTROL));
-  rmSync(join(ctx.paths.root, MOVED_OUT_FILE), { force: true });
+  rmSync(ctx.paths.movedOutFile, { force: true });
   setConfigLock(ctx, null);
 }
 
@@ -501,7 +500,7 @@ async function cmdExport(ctx, flags, deps, hooks) {
     ctx.out('这个目录已经锁住：clo start、clo run、clo install、clo mode live 都会拒绝，同一个 AppID 只能有一个消费者。');
     ctx.out(`锁有三份：${MOVED_OUT_FILE}、clo.db 里的一行、config.json 里的 "${MOVED_OUT_CONFIG_KEY}"。前两份是 git 忽略的文件，git clean -X 或删掉 .runtime/ 会一起删掉它们，那时只剩 config.json 这一份；config.json 也删了，这个目录就不再锁住。要清理旧目录，就整个删掉，至少先删 .env。`);
     ctx.out(`导入没成、要回到这里运行：clo move cancel ${bundleId} --confirm --bundle ${out}（同时作废这个包）。已经在服务器上导入过的，不要撤销：别的机器上的导入，这里看不到。`);
-    if (server && unitState(ctx).installed && unitNamesRoot(unitState(ctx), paths.root)) {
+    if (server && unitState(ctx).installed && unitNamesRoot(unitState(ctx), paths.unitRoot)) {
       ctx.out('这台机器上的服务单元还指向这里，开机时会因为迁出锁拒绝启动（返回 78，不重启）。新目录在同一台机器上的话，在新目录 clo install --move；不在的话，在这里 clo uninstall。');
     }
     for (const line of bundlePrivacyLines({ out })) ctx.out(line);
@@ -520,7 +519,7 @@ async function cmdExport(ctx, flags, deps, hooks) {
 
 const IMPORT_BLOCKERS = (paths) => [
   ['.runtime/clo/clo.db', paths.db], ['clo.db-wal', `${paths.db}-wal`], ['clo.db-shm', `${paths.db}-shm`], ['clo.db-journal', `${paths.db}-journal`],
-  ['config.json', paths.configJson], [MOVED_OUT_FILE, join(paths.root, MOVED_OUT_FILE)],
+  ['config.json', paths.configJson], [MOVED_OUT_FILE, paths.movedOutFile],
 ];
 
 class RecoveryPreview extends Error {

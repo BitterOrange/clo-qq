@@ -1,11 +1,11 @@
 // Status report for the console. No cost or ID leaves this machine through it; IDs are masked here too.
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { providerOfConfig, providerOfEffective, runtimeOf } from '../clo-plugin/lib/core/config.js';
+import { basename } from 'node:path';
+import { LAYOUT_XDG, providerOfConfig, providerOfEffective, runtimeOf } from '../clo-plugin/lib/core/config.js';
 import { hardCapPauseKey } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CAP_PAUSE, searchCapAckProblems, searchCapsOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { isQuietHours, shanghaiDay } from '../clo-plugin/lib/core/ids.js';
-import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutState, readMovedOutRow } from '../clo-plugin/lib/core/moved.js';
+import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutAt } from '../clo-plugin/lib/core/moved.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
 import { botNoticeCovers, d3SetsOf, maskId, readConfig, readEffective } from './common.mjs';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
@@ -47,7 +47,7 @@ export function collectStatus(ctx) {
   const gateway = inspectGateway(paths, env);
   // The moved-out lock of clo move export, all three copies, read before the store is opened. Read the way every start
   // path reads it, so what this says is what start, run, install and mode live will do.
-  const moved = movedOutState({ file: join(paths.root, MOVED_OUT_FILE), readDb: () => readMovedOutRow(paths.db), config: paths.configJson });
+  const moved = movedOutAt(paths);
   const report = {
     at,
     configError,
@@ -81,8 +81,14 @@ export function collectStatus(ctx) {
     // is that upgrade's own, in which case clo move cancel is not the way out.
     upgrade: [],
     movedByUpgrade: false,
+    // xdg layout only: { layoutKind, release }.
+    install: null,
   };
-  try {
+  // The xdg layout: where the three parts are, by their fixed names under ~ (no home directory, no user name), and
+  // which release runs. Its upgrade record is read by that layout's own clo upgrade, which this build does not have
+  // yet, so no upgrade line is shown there.
+  if (paths.layoutKind === LAYOUT_XDG) report.install = { layoutKind: LAYOUT_XDG, release: basename(paths.repoRoot) };
+  else try {
     report.upgrade = upgradeStatusLines(ctx);
     const journal = readJournal(ctx);
     report.movedByUpgrade = Boolean(moved.latched && moved.bundleId && journal && !journal.unreadable && journal.phase !== 'aborted' && journal.id === moved.bundleId);
@@ -191,6 +197,7 @@ export function formatStatus(s) {
   if (s.configError) lines.push('config.json 读不了，下面的配置项不可信。');
   lines.push(...movedOutLines(s.movedOut, { byUpgrade: s.movedByUpgrade }));
   lines.push(...(s.upgrade ?? []));
+  if (s.install) lines.push(`安装：在用的版本 ${s.install.release}；程序在 ~/.local/share/clo-qq，配置（.env、config.json）在 ~/.config/clo-qq，状态在 ~/.local/state/clo-qq。`);
   if (s.movedIn) lines.push(`迁入：从迁移包 ${s.movedIn.bundleId} 导入（${s.movedIn.at}）。`);
   lines.push(`模式：${s.mode ?? '无配置'}${s.effectiveMode && s.effectiveMode !== s.mode ? `（生效中：${s.effectiveMode}，运行 clo apply）` : ''}`);
   lines.push(`QQ：${s.qqEnabled ? '启用' : '关闭'}，AppID ${s.appIdMasked ?? '未填'}，身份已确认：${yn(s.identityConfirmed)}${s.db?.readyUsername ? `，READY 用户名：${s.db.readyUsername}` : ''}`);

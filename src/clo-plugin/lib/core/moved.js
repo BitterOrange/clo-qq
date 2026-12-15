@@ -18,8 +18,11 @@ export const MOVED_OUT_KIND = 'clo-moved-out';
 export const MOVED_OUT_CONFIG_KEY = 'movedOut';
 const BUNDLE_ID = /^[0-9a-f]{16}$/;
 
-// The project root of a clo.db at <root>/.runtime/clo/clo.db, which is where resolvePaths puts it. Derived from the db
-// path and never read from a rendered field, so an effective.json written before the lock existed still finds the file.
+// Where the file copy and config.json are when only the database path is known: the plain layout, where clo.db is at
+// <root>/.runtime/clo/clo.db. Used for another directory's lock (the Q0 tools, clo install --move reading the old
+// root) and as the bot's fallback for an effective.json written before the paths were rendered into it. In the xdg
+// layout the paths are explicit (resolvePaths: movedOutFile, configJson); the same derivation still finds the file
+// copy there (<stateDir>/runtime/clo/clo.db), but not config.json.
 export const rootOfDb = (dbPath) => resolve(dirname(dbPath), '..', '..');
 export const movedOutFileOf = (dbPath) => join(rootOfDb(dbPath), MOVED_OUT_FILE);
 export const configFileOf = (dbPath) => join(rootOfDb(dbPath), 'config.json');
@@ -119,10 +122,17 @@ export function readMovedOutRow(dbPath) {
   }
 }
 
-// The lock of a project root, both copies, for a process with no store open (the Q0 tools, doctor, a check of another
-// directory). dbPath defaults to where resolvePaths puts it.
+// The lock of another plain-layout root, all three copies, for a process with no store open and no path object of that
+// root (the Q0 tools, clo install --move reading the directory the unit names). dbPath defaults to where the plain
+// layout puts it.
 export const movedOutAtRoot = (root, dbPath = join(root, '.runtime', 'clo', 'clo.db')) => movedOutState({
   file: join(root, MOVED_OUT_FILE), readDb: () => readMovedOutRow(dbPath), config: join(root, 'config.json'),
+});
+
+// The lock of this install, all three copies, from its path object (resolvePaths), in either layout. Nothing is
+// derived from the database path. A clo.db that exists and cannot be opened counts as locked.
+export const movedOutAt = (paths) => movedOutState({
+  file: paths.movedOutFile, readDb: () => readMovedOutRow(paths.db), config: paths.configJson,
 });
 
 // The one refusal every start path prints. refused: what is not done here, in the caller's words (clo install installs
