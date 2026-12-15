@@ -417,9 +417,9 @@ bin/clo upgrade --abort
 
 **手动的办法仍然可以**（跨机器只能用它，见下面“从开发机搬到服务器”；同一台机器上 `clo upgrade` 不能用时也用它）：`systemctl --user stop clo-qq`；旧目录里 `bin/clo mode dry-run`、`bin/clo move export --out <包目录>`；解开新版本；新目录里 `bin/clo move import <包目录>`，填 `.env`，`bin/clo doctor`，`bin/clo install --move --start`，之后重新确认身份、D3 和告知再 live。`clo upgrade` 留下的锁不要用 `clo move cancel` 解，程序会拒绝；要回去用 `bin/clo upgrade --rollback` 或 `--abort`。
 
-##### 从开发机搬到服务器（`clo move`，只做了离线测试和一次容器试验）
+##### 从开发机搬到服务器（`clo move`，真实的开发机和服务器之间只搬过一次）
 
-开发目录已经跑过（有账本、去重、计数、4914/4915 锁存），换到服务器时用 `clo move` 把这些带过去，旧目录同时锁住，不再连这个 AppID。**同一个 AppID 只能有一个消费者：** 旧目录和服务器不能同时运行，同一个迁移包也不能导入两次。没有在真实的开发机和真实服务器之间做过，见下面的限制。
+开发目录已经跑过（有账本、去重、计数、4914/4915 锁存），换到服务器时用 `clo move` 把这些带过去，旧目录同时锁住，不再连这个 AppID。**同一个 AppID 只能有一个消费者：** 旧目录和服务器不能同时运行，同一个迁移包也不能导入两次。在真实的开发机和真实服务器之间只做过一次（2026-12-15，一次样本），见下面“没有验证的”。
 
 在旧机器上（开发目录，Windows 用 `.\scripts\clo.ps1`，Linux 用 `bash scripts/clo.sh`，下面写成 `clo`）：
 
@@ -449,7 +449,7 @@ bin/clo upgrade --abort
 
 **迁移没成、要回到旧目录：** `clo move cancel <编号> --confirm --bundle <包目录>`（同时作废这一份迁移包）；迁移包没写成，或者每一份都已经删掉、哪里都没导入过，才改用 `--bundle-gone`。**旧机器看不到服务器上的导入：** 撤销前你要先到服务器上确认那边没有导入这个包，或者导入的目录已经停掉并删掉，否则就会有两个消费者、两本账。导入做完的迁移包不能再导入；要再搬，就从正在用的那个目录重新导出。
 
-**没有验证的：** 只在离线测试里，以及一次 Debian 12 容器试验（Node 24.24.0，`npm ci`、导出、导入、`apply`、`doctor`、`status`、手动 `clo run` 能用，带 systemd 的容器里 `clo install` 成功，但宿主机是 cgroup v1 混合模式）里做过。没有在真实的开发机和真实服务器之间搬过，没有在真实 Debian 12（cgroup v2）上跑过用户服务和 linger，导入后第一次启动的恢复只离线测试过。
+**验证到哪一步，没有验证的：** 在真实的开发机（Ubuntu）和真实的 Debian 12 服务器之间搬过一次（2026-12-15，一次样本）：导出、scp、`bin/clo move verify`、`bin/clo move import`，之后 `bin/clo install --start`（真实的 systemd 用户服务）、linger 和 live，用户说都成功了；那一次导入时没有发送中的消息，也没有未结算的预留（预计 0 条、0 笔），见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”。此外只有离线测试和一次 Debian 12 容器试验（Node 24.24.0，`npm ci`、导出、导入、`apply`、`doctor`、`status`、手动 `clo run` 能用，带 systemd 的容器里 `clo install` 成功，但宿主机是 cgroup v1 混合模式）。没有验证的：有发送中的消息或未结算的预留时，导入后第一次启动的恢复（只离线测试过）；重启服务器后的开机自启；`clo uninstall`。
 
 **限制，照实说：**
 
@@ -691,7 +691,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 - **硬上限声明（`clo ack hard-cap`）：** Anthropic 的 Key 读不到花费和限额，也没有按 Key 的每日限额，能拦住请求的只有工作区的月度花费上限和预付费余额。所以只接受这一种：专用的非默认工作区的月度上限（`--kind workspace_monthly`，`--usd` 写那个上限），加上关闭了自动充值的预付费额度（`--prepaid-no-reload`）。高于本地日预算的 31 倍时还要加 `--confirm`。声明绑定 `.env` 里当时那个 Key：之后换了 Key，`clo start` 拒绝启动，可洛进程启动时暂停付费（`status` 里的“硬上限未核实”），只有停下进程重新声明才解除。**这个上限只靠你的话，程序核实不了。出错的一天最多可能花到这个月度上限**，比 OpenRouter 的每日限额弱。
 - **live 多查三项：** `hard_cap`（声明完整、能放下一次必答预留、绑定的就是现在的 Key）；`key_valid`（D3 记录之后，用这个 Key 读一次两个型号的信息）；`provider_rules`（这条接口进 live 的规则已经记在 `CLAUDE.md` 和 `DECISIONS.md`）。OpenRouter 的 Key 限额和对账两项这时不查。
 - **型号和价格：** 只接受型号表里的具体型号（见上面的“模型”），默认 `claude-opus-5-5` 和 `claude-haiku-5-5`。接口不返回价格，`versions.lock.json` 里有手抄的价格表（8 个型号，2026-12-15 按价格页抄的），锁定从它来：第一次锁定要 `--confirm-price`，输出超过每百万 token $30 的（Fable）每次锁定都要，手抄表涨价后重新锁定也要。
-- **价格（价格页抓取，只做了离线测试）：** 可洛进程按 `prices.fetchCron`（默认每天一次）读价格页的 Markdown（`https://platform.claude.com/docs/en/about-claude/pricing.md`），只用 GET，不带 Key，也不带任何群消息、ID 或你的信息。抓到的价格涨价、降价都自动生效，每个变了的型号记一条告警 `price_changed`，不要 `--confirm-price`（你 2026-12-15 定的“全部自动”）。只对已经锁定的型号生效；存在 `clo.db`，不改 `config.json` 和 `versions.lock.json`。读失败、页面格式不对、结果不合理（比如和锁定价、手抄表或上次抓到的价格差 3 倍以上）时整份不用，保留原来的价格，记告警 `price_fetch_failed`。**解析把价格读低了时本地估算会少算，直到你发现为止；Anthropic 那边的工作区月度上限不受影响。** 抓到的输出超过每百万 token $30 也自动生效，只告警（你 2026-12-15 定的，`price_changed` 里带 `above_ceiling`）；`clo model lock` 时超过 $30 仍要 `--confirm-price`。每次 `clo model lock --provider anthropic` 都清掉抓到的价格，下次抓取成功前按刚锁定的价格算。`prices.fetchCron` 写 `""` 关掉时，以前抓到的价格也不算，`clo prices fetch` 只能加 `--dry-run`。调用中途价格变了，按两个价格里贵的结算。启动时上次成功抓取已经超过一天（或从没抓过），1 到 5 分钟后补抓一次。解析器在开发容器里对真实页面读过一次（用 curl 经开发环境的代理取下页面，再离线解析，8 个型号和手抄表一致）；机器人自己的请求没有在真实网络上跑过。
+- **价格（价格页抓取；手动读过一次真实页面，进程里的定时抓取只做了离线测试）：** 可洛进程按 `prices.fetchCron`（默认每天一次）读价格页的 Markdown（`https://platform.claude.com/docs/en/about-claude/pricing.md`），只用 GET，不带 Key，也不带任何群消息、ID 或你的信息。抓到的价格涨价、降价都自动生效，每个变了的型号记一条告警 `price_changed`，不要 `--confirm-price`（你 2026-12-15 定的“全部自动”）。只对已经锁定的型号生效；存在 `clo.db`，不改 `config.json` 和 `versions.lock.json`。读失败、页面格式不对、结果不合理（比如和锁定价、手抄表或上次抓到的价格差 3 倍以上）时整份不用，保留原来的价格，记告警 `price_fetch_failed`。**解析把价格读低了时本地估算会少算，直到你发现为止；Anthropic 那边的工作区月度上限不受影响。** 抓到的输出超过每百万 token $30 也自动生效，只告警（你 2026-12-15 定的，`price_changed` 里带 `above_ceiling`）；`clo model lock` 时超过 $30 仍要 `--confirm-price`。每次 `clo model lock --provider anthropic` 都清掉抓到的价格，下次抓取成功前按刚锁定的价格算。`prices.fetchCron` 写 `""` 关掉时，以前抓到的价格也不算，`clo prices fetch` 只能加 `--dry-run`。调用中途价格变了，按两个价格里贵的结算。启动时上次成功抓取已经超过一天（或从没抓过），1 到 5 分钟后补抓一次。解析器在开发容器里对真实页面读过一次（用 curl 经开发环境的代理取下页面，再离线解析，8 个型号和手抄表一致）。2026-12-15 在服务器上手动运行过一次 `bin/clo prices fetch --dry-run`（一次样本）：读到 8 个型号，和当时计费用的价格相同，试运行什么都没写。可洛进程里的定时抓取没有在真实网络上跑过，抓到的价格真的生效也没有见过。
 
 ```powershell
 .\scripts\clo.ps1 prices show                    # 现在按哪份价格算钱、上次和下次抓取
@@ -946,7 +946,7 @@ QQ 通道        src/clo-plugin/lib/channels/qq
 | [DECISIONS.md](DECISIONS.md) | 决定和理由，平台实测得到的事实 |
 | [docs/group-chat-design.md](docs/group-chat-design.md) | 群聊部分的设计（英文） |
 | [docs/own-runtime.md](docs/own-runtime.md) | 现在的运行时：怎么做的、和以前的 OpenClaw 路线有什么不同、测试 |
-| [docs/server-layout.md](docs/server-layout.md) | 服务器版的合同（英文）：发布目录、`bin/clo`、`clo run` 的退出码、systemd 用户单元、装和卸、升级、发布流程和安装脚本。只做了离线测试 |
+| [docs/server-layout.md](docs/server-layout.md) | 服务器版的合同（英文）：发布目录、`bin/clo`、`clo run` 的退出码、systemd 用户单元、装和卸、升级、发布流程和安装脚本。离线测试之外，只在一台真实服务器的测试群里跑过一次（2026-12-15，一次样本），真实群没有跑过 |
 | [docs/provider-contract.md](docs/provider-contract.md) | 模型接口层的合同（英文）：两种接口的请求、结算、暂停，以及还没确认的事实 |
 | [docs/cost-options.md](docs/cost-options.md) | 记下来、还没有实现的省钱办法，和排除的办法 |
 | [docs/q0a-guide.zh.md](docs/q0a-guide.zh.md) | 只监听、不回复的实测指引 |

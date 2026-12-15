@@ -852,6 +852,9 @@ test('--rollback: the state as it is now goes back, the previous directory unloc
   assert.deepEqual(m.log('installer'), [], 'a rollback downloads nothing');
   assert.deepEqual(m.peerLog.map((p) => [p.peerRoot, p.argv[1]]), [[old, 'preflight'], [old, 'adopt']]);
   assert.match(r.out, /回滚完成：现在运行的是 v1\.0\.0/);
+  // The way back up names the version: a bare clo upgrade only finds the latest final release.
+  assert.match(r.out, /要再升到那个版本，先把它整个删掉（rm -rf），再在这里 bin\/clo upgrade --version v1\.1\.0。不带 --version 时升到的是最新的正式发布；预发布（-rcN）只能用 --version 指明。/);
+  assert.doesNotMatch(r.out, /再 bin\/clo upgrade。/);
   // Nothing to roll back to from here; the newer directory stays refused; upgrading again needs it gone.
   const twice = await m.cli(old, ['upgrade', '--rollback']);
   assert.equal(twice.code, 1);

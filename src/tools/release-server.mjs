@@ -229,7 +229,7 @@ export function releaseNotes({ version, commit, sha256: sum, githubRepo }) {
     `- 提交：${commit}`,
     `- ${ASSET_TARBALL} 的 sha256：${sum}`,
     '',
-    '**状态：服务器版没有在真实服务器上跑过。** 这次发布前 CI 通过的只有离线测试（模拟的 QQ 和模型），和一次 Debian 12 容器里的安装检查（解包、校验、`npm ci`、`bin/clo apply` 和 `bin/clo doctor`；没有 systemd 用户服务，没有 linger，没有连接真实 QQ）。CI 通过不是真实 QQ 验收。',
+    '**状态：服务器版只在一台真实服务器上跑过，只在测试群里（2026-12-15，一次样本），真实群没有跑过；`clo upgrade` 在那台服务器上只跑过两次升级和一次回滚（`v1.0.0-rc1` 和 `v1.0.0-rc2` 之间，两个版本的程序代码相同）。这一版本身在发布前没有在任何服务器上跑过，这不是真实 QQ 验收。** 这次发布前 CI 通过的只有离线测试（模拟的 QQ 和模型），和一次 Debian 12 容器里的安装检查（解包、校验、`npm ci`、`bin/clo apply` 和 `bin/clo doctor`；没有 systemd 用户服务，没有 linger，没有连接真实 QQ）。CI 通过不是真实 QQ 验收。',
     '',
     '安装：先自己装好 Node 24（`>=24.22.1 <25`），用普通用户（不是 root）运行：',
     '',
@@ -366,7 +366,7 @@ export function main(argv = process.argv.slice(2), { out = (s) => process.stdout
     if (r.installer) out(`安装脚本：${r.installer}`);
     if (r.notes) out(`发布说明：${r.notes}`);
     out(`${r.files.length} 个文件${r.dirty ? '；工作区有未提交的改动，已在 clo-server.json 里标为 dirty' : ''}。`);
-    out('这只是离线打包，没有在真实服务器上跑过。');
+    out('这只是离线打包：这一份包没有在任何服务器上装过或运行过。');
     return 0;
   } catch (e) {
     if (e instanceof ReleaseError) {

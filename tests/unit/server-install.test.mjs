@@ -172,7 +172,7 @@ test('--file: verifies, unpacks, runs npm ci in the directory and prints the ste
   assert.match(r.npm, /declare -x HOME=/, 'positive control: the stub recorded its environment');
   assert.equal(r.curl, null, 'no request: --file does not download');
 
-  for (const part of [`已装好：${target}`, '机器人没有启动', '服务器版没有在真实服务器上跑过', '不说明是谁构建的', 'cp -n .env.example .env && chmod 600 .env', 'cp -n config.example.json config.json && chmod 600 config.json',
+  for (const part of [`已装好：${target}`, '机器人没有启动', '服务器版只在一台真实服务器上跑过一次，只在测试群里（2026-12-15，一次样本），真实群没有跑过。', '其余只做过离线测试和容器里的安装检查，这不是真实 QQ 验收。', '不说明是谁构建的', 'cp -n .env.example .env && chmod 600 .env', 'cp -n config.example.json config.json && chmod 600 config.json',
     'bin/clo apply', 'bin/clo doctor', 'bin/clo install', 'sudo loginctl enable-linger', 'bin/clo move import']) {
     assert.ok(r.out.includes(part), part);
   }

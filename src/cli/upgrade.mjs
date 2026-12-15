@@ -1277,7 +1277,9 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
   if (pending.direction === 'upgrade') {
     ctx.out(`要换回去：在这里 bin/clo upgrade --rollback（带回去的是这里之后的状态）。确定不再回去以后，把 ${pending.fromRoot} 整个删掉（rm -rf），不要只删其中几个文件。`);
   } else {
-    ctx.out(`${pending.fromRoot} 是回滚前的那个版本，留着也不会运行。要再升到那个版本，先把它整个删掉（rm -rf），再 bin/clo upgrade。`);
+    // A bare `clo upgrade` only finds the latest final release (seen on a real server, 2026-12-15: with pre-releases
+    // only it downloads nothing), so the way back up names the version.
+    ctx.out(`${pending.fromRoot} 是回滚前的那个版本，留着也不会运行。要再升到那个版本，先把它整个删掉（rm -rf），再在这里 bin/clo upgrade --version ${pending.fromVersion ?? '<那个版本的标签>'}。不带 --version 时升到的是最新的正式发布；预发布（-rcN）只能用 --version 指明。`);
   }
   ctx.out(INTEGRITY_NOTE);
   if (!d3Counts() && !pending.recipientsChanged && d3Asked && settledNow) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：bin/clo ack d3 <决定>。');
