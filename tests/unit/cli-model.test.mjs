@@ -282,7 +282,7 @@ test('a refused model change writes neither config nor lock', async () => {
   assert.equal(effectiveOf(r).models.primary.id, 'anthropic/claude-sonnet-5.5');
 });
 
-// Developer's choice of 2026-12-15, not yet confirmed by the owner: the notice and the D3 text name the models, so a
+// Owner-confirmed 2026-12-15 ("都按你的建议", DECISIONS.md): the notice and the D3 text name the models, so a
 // change of the models in use clears every group's mark and the bot's notices, as a provider change does. D3 is kept
 // per recipient set (owner, 2026-12-15): the new set has none here, so none applies.
 test('a change of the models in use clears every notice and leaves the new set without D3, and is refused while live; a price relock clears nothing', async () => {
