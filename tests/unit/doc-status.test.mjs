@@ -1747,3 +1747,35 @@ test('DECISIONS records the owner\'s 2026-12-14 words on the rest, A to C as app
   assert.ok(!claude.includes('这次重试不另外预留（开发时的选择，待定'), 'CLAUDE.md 8.2 no longer calls it a pending developer choice');
   assert.match(claude, /重试之前为这次调用单独预留一份最坏数，和第一份走同样的检查，预留不下就不重试（用户定的；2026-12-14 起代码照做/);
 });
+
+// The first real server run and the first real upgrade round (2026-12-15) are recorded in DECISIONS.md. What the
+// user reads (README, the contracts, the installer's closing text, the release notes, the upgrade output) says that
+// much and no more: none of the sentences from before those runs is left, and none claims more than one sample in
+// the test group. DECISIONS.md is not checked here: its dated sections quote the old sentences as history.
+test('nothing still says the server version never ran on a real server, and nothing claims more than the one run', () => {
+  const texts = [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['server-layout', read('docs/server-layout.md')], ['own-runtime', OWN_DOC], ['provider-contract', CONTRACT_DOC],
+    ['install.sh', read('server/install.sh')], ['release-server.mjs', read('src/tools/release-server.mjs')], ['upgrade.mjs', read('src/cli/upgrade.mjs')], ['release.yml', read('.github/workflows/release.yml')]];
+  const stale = ['服务器版没有在真实服务器上跑过', '这只是离线打包，没有在真实服务器上跑过', 'not run on a real server, CI is offline', 'never ran on a real server', '只做了离线测试和一次容器试验', '没有在真实的开发机和真实服务器之间',
+    '没有在真实 Debian 12（cgroup v2）上跑过用户服务和 linger', '安装脚本。只做了离线测试 |', '机器人自己的请求没有在真实网络上跑过', "the bot's own request has never run on a real network", '这条命令只做过离线测试，没有在真实服务器上跑过',
+    '先把它整个删掉（rm -rf），再 bin/clo upgrade。'];
+  assert.throws(() => assertGone('**状态：服务器版没有在真实服务器上跑过。**', stale, 'planted'), /still says/, 'positive control');
+  const more = ['已完成部署', '已在服务器上验证', '真实群里跑过', '多次在真实服务器'];
+  assert.throws(() => assertGone('服务器版已完成部署', more, 'planted'), /still says/, 'positive control');
+  for (const [name, text] of texts) {
+    assertGone(text, stale, name);
+    if (name !== 'README' && name !== 'DEPLOYMENT') assertGone(text, more, name);
+  }
+  // The release notes and the installer say what ran, with the date, the sample size and what did not run.
+  const notes = read('src/tools/release-server.mjs');
+  for (const item of ['只在一台真实服务器上跑过，只在测试群里（2026-12-15，一次样本），真实群没有跑过', '只跑过两次升级和一次回滚', '两个版本的程序代码相同', '这次发布前 CI 通过的只有离线测试', 'CI 通过不是真实 QQ 验收']) assert.ok(notes.includes(item), `the release notes have ${item}`);
+  const installer = read('server/install.sh');
+  for (const item of ['服务器版只在一台真实服务器上跑过一次，只在测试群里（2026-12-15，一次样本），真实群没有跑过。', '这不是真实 QQ 验收']) assert.ok(installer.includes(item), `the installer has ${item}`);
+  // README: the index row and the clo move section agree with the run, and keep what is still unverified.
+  const indexRow = README.split('\n').find((l) => l.startsWith('| [docs/server-layout.md](docs/server-layout.md) |')) ?? '';
+  assert.ok(indexRow.includes('只在一台真实服务器的测试群里跑过一次（2026-12-15，一次样本），真实群没有跑过'), 'the index row');
+  const move = sectionOf(README, '##### 从开发机搬到服务器（`clo move`，真实的开发机和服务器之间只搬过一次）', '\n### 安装向导');
+  for (const item of ['只做过一次（2026-12-15，一次样本）', '预计 0 条、0 笔', '导入后第一次启动的恢复（只离线测试过）', '重启服务器后的开机自启', '`clo uninstall`']) assert.ok(move.includes(item), `the clo move section has ${item}`);
+  // The price fetch: one manual dry-run on a real network, the scheduled fetch in the bot process not seen.
+  for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['own-runtime', OWN_DOC]]) assert.ok(text.includes('手动运行过一次 `bin/clo prices fetch --dry-run`（一次样本') && text.includes('可洛进程里的定时抓取没有在真实网络上跑过'), name);
+  assert.ok(CONTRACT_DOC.includes('the scheduled fetch inside the bot process has never run on a real network') && CONTRACT_DOC.includes('ran once on the owner\'s server (2026-12-15, one sample'));
+});

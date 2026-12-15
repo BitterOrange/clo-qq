@@ -285,7 +285,7 @@ test('--assets writes the tarball, its .sha256, the installer and the notes unde
   // its own block), that the installer installs this version, and the status.
   const notes = readFileSync(a.notes, 'utf8');
   for (const part of ['v1.2.3', a.commit, a.sha256, `\n\`\`\`bash\ncurl -fsSLO https://github.com/${slug}/releases/latest/download/${ASSET_INSTALLER}\n\`\`\`\n\n\`\`\`bash\nbash ${ASSET_INSTALLER}\n\`\`\`\n`,
-    '最新的正式发布', '把地址里的 `latest/download` 换成 `download/v1.2.3`', '这一版的安装脚本装的是这一版（v1.2.3）', '加 `--latest`', '服务器版没有在真实服务器上跑过', 'CI 通过不是真实 QQ 验收', '没有 systemd 用户服务', '不说明是谁构建的']) {
+    '最新的正式发布', '把地址里的 `latest/download` 换成 `download/v1.2.3`', '这一版的安装脚本装的是这一版（v1.2.3）', '加 `--latest`', '服务器版只在一台真实服务器上跑过，只在测试群里（2026-12-15，一次样本），真实群没有跑过', '`clo upgrade` 在那台服务器上只跑过两次升级和一次回滚（`v1.0.0-rc1` 和 `v1.0.0-rc2` 之间，两个版本的程序代码相同）', '这一版本身在发布前没有在任何服务器上跑过', '这次发布前 CI 通过的只有离线测试', 'CI 通过不是真实 QQ 验收', '没有 systemd 用户服务', '不说明是谁构建的']) {
     assert.ok(notes.includes(part), part);
   }
   assert.doesNotMatch(notes, /已完成部署|已观察|\|\s*(bash|sh)\b|预发布|&&/);
@@ -300,7 +300,7 @@ test('--assets writes the tarball, its .sha256, the installer and the notes unde
   assert.ok(readFileSync(rc.installer, 'utf8').split('\n').includes("CLO_VERSION_DEFAULT='v1.0.0-rc1'"));
   const rcNotes = readFileSync(rc.notes, 'utf8');
   for (const part of ['- 版本：v1.0.0-rc1', rc.commit, rc.sha256, `\n\`\`\`bash\ncurl -fsSLO https://github.com/${slug}/releases/download/v1.0.0-rc1/${ASSET_INSTALLER}\n\`\`\`\n\n\`\`\`bash\nbash ${ASSET_INSTALLER}\n\`\`\`\n`,
-    '**这是预发布（v1.0.0-rc1）。**', '它不是“最新发布”', '返回 404', '这一版的安装脚本装的是这一版（v1.0.0-rc1）', '服务器版没有在真实服务器上跑过', 'CI 通过不是真实 QQ 验收']) {
+    '**这是预发布（v1.0.0-rc1）。**', '它不是“最新发布”', '返回 404', '这一版的安装脚本装的是这一版（v1.0.0-rc1）', '服务器版只在一台真实服务器上跑过，只在测试群里（2026-12-15，一次样本），真实群没有跑过', '`clo upgrade` 在那台服务器上只跑过两次升级和一次回滚（`v1.0.0-rc1` 和 `v1.0.0-rc2` 之间，两个版本的程序代码相同）', '这一版本身在发布前没有在任何服务器上跑过', '这次发布前 CI 通过的只有离线测试', 'CI 通过不是真实 QQ 验收']) {
     assert.ok(rcNotes.includes(part), part);
   }
   assert.doesNotMatch(rcNotes, /curl[^\n]*latest\/download|已完成部署|已观察|\|\s*(bash|sh)\b|&&/);
