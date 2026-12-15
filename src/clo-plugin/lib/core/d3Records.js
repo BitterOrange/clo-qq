@@ -129,8 +129,8 @@ export function recordD3In(acks, set, text, at) {
  * legacyHome: the set a single acks.d3 from before the records applied to, when settled and unambiguous; null drops it.
  *
  * Returns { acks, changed, restored, kept, migrated, legacyDropped, strayDropped, empty }:
- *   changed: `to` is not `from`; restored: `to`'s earlier record applies after a change; kept: the text in use stays
- *   filed under `from` after a change; migrated: a legacy text was filed under legacyHome; legacyDropped: a legacy text
+ *   changed: `to` is not `from`; restored: `to`'s earlier record applies after a change; kept: `from` has its own
+ *   record, which stays filed there after a change; migrated: a legacy text was filed under legacyHome; legacyDropped: a legacy text
  *   had no settled, unambiguous set and is gone; strayDropped: acks.d3 held a text that was not `from`'s record (a hand
  *   edit, or a development version's carried or name-bound text): it never counted for any set here and is gone;
  *   empty: `to` has no record (or is not settled), so there is no D3 now.
@@ -154,7 +154,8 @@ export function d3Settle(acks, { from = null, to = null, legacyHome = from, at }
   const changed = !(sameD3Set(from, to) || (!from && !to));
   const own = d3RecordFor({ d3Records: records }, to);
   const home = migrated ? legacyHome : from;
-  const kept = changed && Boolean(inUse) && !legacyDropped && !strayDropped && d3RecordFor({ d3Records: records }, home)?.text === inUse && !sameD3Set(home, to);
+  // The set left behind keeps its own record, whatever acks.d3 held (an earlier settle on an unsettled set empties it).
+  const kept = changed && isSet(home) && Boolean(d3RecordFor({ d3Records: records }, home)) && !sameD3Set(home, to);
   // With no change of the set: acks.d3 held another set's record (it stays filed there), or the set is not settled.
   const moved = !changed && Boolean(inUse) && !legacy && !strayDropped && (own?.text ?? '') !== inUse;
   return {

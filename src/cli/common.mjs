@@ -233,18 +233,29 @@ function renderWith(ctx, cfg, lock, env) {
 }
 
 // The D3 set (d3Records.js) cfg sends to: the recipients of what it would render. lock is a models lock of lockKind
-// about to be written; for another kind, or when absent, the active kind's lock on disk is used. Null when a model is
-// not settled yet (an OpenRouter selector before its first lock) or the config does not render.
+// about to be written; for another kind, or when absent, the active kind's lock on disk is used. Null when the models
+// are not settled: no lock of the active kind, or one that does not match the models config.json names (on Anthropic
+// too, where the ids are in config.json and render without a lock), or the config does not render.
 export function d3SetOfConfig(ctx, cfg, { lock, lockKind = 'openrouter' } = {}) {
   try {
     const kind = activeKindOf(cfg);
     const active = lock !== undefined && lockKind === kind ? lock : readModelsLock(ctx.paths, kind);
+    const usable = usableLock(cfg, active, kind);
+    if (!usable) return null;
     const searchLock = searchOnInConfig(cfg) ? readSearchLock(ctx.paths, searchProviderOf(cfg)) : null;
-    const effective = buildEffective(cfg, { paths: ctx.paths, modelsLock: usableLock(cfg, active, kind), searchLock, env: ctx.env, now: ctx.now });
-    return d3SetOf(recipientsOf(effective));
+    const effective = buildEffective(cfg, { paths: ctx.paths, modelsLock: usable, searchLock, env: ctx.env, now: ctx.now });
+    return d3SetOfEffective(effective);
   } catch {
     return null;
   }
+}
+
+// The D3 set of a rendered effective config, or null when its models are not settled: both models are priced only from
+// a lock that matches them (config.js modelsOf), so an unpriced model was rendered without one.
+export function d3SetOfEffective(effective) {
+  const m = effective?.models;
+  if (!(m?.primary?.price && m?.decision?.price)) return null;
+  return d3SetOf(recipientsOf(effective));
 }
 
 // The hold of one required reply, in micros, exactly as the ledger computes
@@ -262,7 +273,7 @@ export function requiredHoldMicros(effective) {
 // settled); current, what cfg renders with the locks on disk; legacyHome, the set a single acks.d3 from before the
 // records applied to: the one of those two that is settled, and only when they do not disagree.
 export function d3SetsOf(ctx, cfg) {
-  const applied = d3SetOf(recipientsOf(readEffective(ctx)));
+  const applied = d3SetOfEffective(readEffective(ctx));
   const current = d3SetOfConfig(ctx, cfg);
   const legacyHome = applied && current ? (sameD3Set(applied, current) ? current : null) : (applied ?? current);
   return { applied, current, legacyHome };
@@ -386,15 +397,6 @@ export function assertApplicable(ctx, cfg, { allowLive = false, lock, lockKind =
   if (cfg.mode === 'live' && !allowLive && readEffective(ctx)?.mode !== 'live') {
     throw new CliError('config.json 写着 live，但当前不是 live。live 只能由 clo mode live 开启，它会先检查所有前置条件。');
   }
-  if (cfg.mode === 'live' && !allowLive) {
-    // A group added by hand while live would be read before anyone there has been told.
-    // D3 against the set this render sends to; when it does not settle, the lock checks below refuse anyway.
-    const d3Set = d3SetOfConfig(ctx, cfg, { lock, lockKind });
-    const problems = liveConfigProblems(cfg, { d3Set: d3Set ?? undefined });
-    if (problems.length) {
-      throw new CliError(`live 下这份 config.json 不满足前置条件（${problems.join('、')}）。先 clo mode dry-run，改好后再 clo mode live，它会重新检查。`);
-    }
-  }
   if (cfg.mode === 'live' && !active) {
     throw new CliError(kind === 'openrouter'
       ? 'live 下没有锁定的模型，不能生成运行配置。先 clo mode dry-run，再 clo model refresh。'
@@ -406,6 +408,15 @@ export function assertApplicable(ctx, cfg, { allowLive = false, lock, lockKind =
       : 'config.json 里当前接口的模型与锁定的不一致。先重新锁定这个接口的模型价格（启用 QQ 时要加 --qq-platform-notified），不会悄悄换模型。');
   }
   if (active) assertLockFits(cfg, active);
+  if (cfg.mode === 'live' && !allowLive) {
+    // A group added by hand while live would be read before anyone there has been told. After the lock checks, so a
+    // missing or mismatched lock is named as such; D3 then counts only as the record of the set this render sends to.
+    const d3Set = d3SetOfConfig(ctx, cfg, { lock, lockKind });
+    const problems = liveConfigProblems(cfg, { d3Set });
+    if (problems.length) {
+      throw new CliError(`live 下这份 config.json 不满足前置条件（${problems.join('、')}）。先 clo mode dry-run，改好后再 clo mode live，它会重新检查。`);
+    }
+  }
   return renderWith(ctx, cfg, usableLock(cfg, active, kind), ctx.env);
 }
 

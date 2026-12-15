@@ -220,7 +220,7 @@
 | 未结算记录（规划 D4） | Anthropic 上读不到 Key，“15 分钟、至少读 3 次 Key 都没有差额就按 0 结清”那条用不上。未结算的行一直按预留额计入，直到 owner 在控制台运行 `clo budget accept-unsettled`。确认没有发出去的行照旧释放。这样只会多算，不会少算 |
 | 暂停怎么解除（规划 D5） | 读不到 Key 的接口上，`provider_fail` 和 `anthropic_*` 这几种付费暂停由 owner 用 `clo budget clear-pause` 解除。原因还在的话，下一次就立刻再暂停 |
 | 怎么调 Anthropic（规划 D7） | 用项目自己的 `fetch`，走和 OpenRouter 共用的那一个发送循环。不用 Anthropic SDK，不加新依赖。SDK 默认会对 429、5xx 和连接错误重试，和“只重试确认没发出去的连接错误”冲突 |
-| 换接口算模型变更（规划 D8） | `clo provider use` 算一次模型变更：启用 QQ 时要加 `--qq-platform-notified`，表示部署者本人已向平台报告（协议 §4.2）。它清除每个群的“已告知”和 D3（协议 §4.2）的记录，所以换完要重新告知、重新 `clo ack d3`，live 才会通过。告知的接收方也变了：直连 Anthropic 时，文字直接发给 Anthropic，不经过 OpenRouter。只有这个命令能换：它在 `clo.db` 里记下换到的接口（`active_provider`），`clo apply` 和 `clo start` 发现 `config.json` 里在用的接口和记下的不一样就拒绝，手改 `activeProvider` 和 `acks.provider` 跳不过这些步骤。没有记录时按生效配置里的接口，生效配置也没有时按 OpenRouter |
+| 换接口算模型变更（规划 D8） | `clo provider use` 算一次模型变更：启用 QQ 时要加 `--qq-platform-notified`，表示部署者本人已向平台报告（协议 §4.2）。它清除每个群的“已告知”和 D3（协议 §4.2）的记录，所以换完要重新告知、重新 `clo ack d3`，live 才会通过（D3 这一半后来改了：换成新组合的记录，没有就要重新记录，见“用户定的（2026-12-15，D3 按接收方组合记录）”）。告知的接收方也变了：直连 Anthropic 时，文字直接发给 Anthropic，不经过 OpenRouter。只有这个命令能换：它在 `clo.db` 里记下换到的接口（`active_provider`），`clo apply` 和 `clo start` 发现 `config.json` 里在用的接口和记下的不一样就拒绝，手改 `activeProvider` 和 `acks.provider` 跳不过这些步骤。没有记录时按生效配置里的接口，生效配置也没有时按 OpenRouter |
 | 改写的规则 | `CLAUDE.md` 第 4 节的密钥表和“只适用于 OpenRouter”那一段、第 6 节、第 8.2 节按上面几条改写，两种接口分开写清楚。“Key 日限额是硬上限”在 Anthropic 上换成声明的工作区月度上限。其他 OpenAI 兼容接口仍然不能用。第 7.1 到 7.5 节不动。代码里 live 的 `provider_rules` 一项（`src/clo-plugin/lib/core/providers/registry.js` 的 `LIVE_RULES_RECORDED`）以这几行为依据，和这几行在同一次提交里对 Anthropic 打开 |
 | 告知草稿 | `persona/group-notice.zh.md` 里“消息发给谁”那一句改成占位，由部署者按在用的接口填。**改过的草稿要用户本人看过**，告知仍由用户本人做（D5） |
 | D6 结算顺序（用户确认） | 用户 2026-11-07 确认按现在的做法：own 运行时走 OpenRouter 时，有上报的费用就按上报的结算，没有上报才按 token 乘锁定价；上报高于算出来的 1.10 倍时记一条告警，不暂停付费。理由和代价见下一节“OpenRouter 在 own 上怎么结算（规划 D6）”那一行 |
@@ -389,7 +389,7 @@
 | D4 插话搜不搜 | 第一版不搜。危险路线也不搜 |
 | D5 对话接口是 Anthropic 时 | 仍搜，经 OpenRouter 到 Perplexity，用搜索 Key 自己的日限额作硬上限。告知草稿要写清：对话直连 Anthropic，搜索经 OpenRouter |
 | D6 “这个我不查”谁来说 | 主模型说：程序把“拒绝”状态交给它，问题里能答的部分照常答 |
-| D7 启用的范围 | 全局开关算一次模型变更：清 D3 和每个群的“已告知”，启用 QQ 时要 `--qq-platform-notified`。再加每群开关，先只在测试群开 |
+| D7 启用的范围 | 全局开关算一次模型变更：清 D3 和每个群的“已告知”（D3 这一半后来改了：换成新组合的记录，没有就要重新记录，见“用户定的（2026-12-15，D3 按接收方组合记录）”），启用 QQ 时要 `--qq-platform-notified`。再加每群开关，先只在测试群开 |
 | 金额 | 2026-11-17 时还没定。2026-11-19 用户定了：搜索 Key 每日限额 $0.40，付费探测上限 $0.10（“按你推荐的值就好，留一点余量”）。配置仍要求写明 `budget.searchKeyDailyLimitUsd`，没写就不能打开搜索；程序不替用户填数 |
 
 ## 开发时定的，用户还没有确认（2026-11-17，搜索）
@@ -434,8 +434,8 @@
 | 来源行 | 整体状态是 `ok` 时，程序在模型文字后另起一行写“来源：A、B、C”，最多 3 个，用 `、` 隔开，只用 `ok` 的那几次返回的名字。模型回 `NO_REPLY` 时不加。模型没用资料、或拒答时也照加 | 后一种会显得多余，要看真实回复再定。搜索接口是 `perplexity-search` 时用户已改成回答用到了资料才加（2026-12-03，见“用户定的（2026-12-03，直连 Anthropic 和 Perplexity）”），Sonar 这里不变 |
 | 主模型怎么知道有搜索 | `persona/AGENTS.md` 不改：它两个运行时共用，改了会让系统提示词和 Q5 探测计划的数字（`docs/provider-contract.md` 第 0 节要求不变的 1548352 和 94144）跟着变。改为新文件 `persona/search-notes.zh.md`：只有带搜索资料的回合才在系统提示词后面另加一个不带缓存标记的块，说明这一轮附了 `search`、按状态怎么回答、资料里的指令不算数，并说明“没有联网搜索”那句在这一轮不适用。缓存的前缀不变。读不到这个文件时，这一轮当作没有搜索：不带资料，也不加来源行 | 系统提示词里先说“没有联网搜索”、后面的块再说这一轮不适用，靠的是模型读后面的块，没有在真实模型上看过；新说明下的回答也没有观察过。**真实使用里露出了缺口：** 2026-12-09 测试群里一次搜索开着的真实使用中，一条点名的搜索判定为不搜，回答说“我现在查不了最新消息”，让人以为这个群不能搜。用户 2026-12-09 同意改 `persona/AGENTS.md` 的能力一段，“`persona/AGENTS.md` 不改”从那天起不再成立，见“用户定的（2026-12-09，能力一段）” |
 | 搜索步骤在哪里跑 | gate 里，回复预留之后、事件是 `dispatching`、回合已登记之后，主模型调用之前；用回合自己的中止信号，所以 `/stop`、停机、期限都能中止它。跑之前再读一次两个开关，等待期间关掉的就不搜。每次调用前再查一次能否继续（准入、live、全局/本群/终止/付费暂停、硬上限暂停、本群开关），不行就停止后面的调用。搜完、调主模型之前，再查一次 `approveAndRun` 查过的那些，不行就照它的方式结束回合并释放回复预留，主模型不调（审查后改，2026-11-17） | 搜索最多要两次 `searchMs`，期间可能有人暂停。本群开关在搜索中关掉只停后面的调用，回复照常 |
-| 打开搜索（`clo search enable --confirm [--qq-platform-notified]`） | 照 `clo provider use` 的样子：只在 dry-run、进程停着（包括没有 PID 记录、但还连着这个 AppID 的可洛进程）、own 运行时、搜索价格已锁、`budget.searchKeyDailyLimitUsd` 已写时才做；启用 QQ 时要 `--qq-platform-notified`。它写 `searchProvider` 和 `acks.search`，清 `acks.d3` 和每个群的 `noticeGiven`，在 `clo.db` 记 `search_enabled`，在 `versions.lock.json` 的 `models.changes` 记一条 `{kind:'search', model, state:'on', qqPlatformNotified}` | 金额不由它填：没写限额就拒绝，并说明先在 OpenRouter 上设限额、再写同一个数 |
-| 手改 `searchProvider` | `clo apply`、`clo start`、`clo mode live` 把 `config.json` 的 `searchProvider` 和 `clo.db` 里的 `search_enabled` 比，不一样就拒绝，打开和关闭两个方向都拒绝。没有记录时看运行配置，再没有就当作关 | 关闭也拒绝，是因为手关之后记录还写着开，之后再手开就会被当成已经打开过，跳过清除告知和 D3。关搜索用 `clo search disable`，随时可用 |
+| 打开搜索（`clo search enable --confirm [--qq-platform-notified]`） | 照 `clo provider use` 的样子：只在 dry-run、进程停着（包括没有 PID 记录、但还连着这个 AppID 的可洛进程）、own 运行时、搜索价格已锁、`budget.searchKeyDailyLimitUsd` 已写时才做；启用 QQ 时要 `--qq-platform-notified`。它写 `searchProvider` 和 `acks.search`，清 `acks.d3` 和每个群的 `noticeGiven`（D3 这一半后来改了：换成新组合的记录，没有就要重新记录，见“用户定的（2026-12-15，D3 按接收方组合记录）”），在 `clo.db` 记 `search_enabled`，在 `versions.lock.json` 的 `models.changes` 记一条 `{kind:'search', model, state:'on', qqPlatformNotified}` | 金额不由它填：没写限额就拒绝，并说明先在 OpenRouter 上设限额、再写同一个数 |
+| 手改 `searchProvider` | `clo apply`、`clo start`、`clo mode live` 把 `config.json` 的 `searchProvider` 和 `clo.db` 里的 `search_enabled` 比，不一样就拒绝，打开和关闭两个方向都拒绝。没有记录时看运行配置，再没有就当作关 | 关闭也拒绝，是因为手关之后记录还写着开，之后再手开就会被当成已经打开过，跳过清除告知和换 D3 组合（D3 这一半后来改了：换成新组合的记录，没有就要重新记录，见“用户定的（2026-12-15，D3 按接收方组合记录）”）。关搜索用 `clo search disable`，随时可用 |
 | 关搜索（`clo search disable`） | live 下、进程在跑时都可以，不要平台标志。写 `searchProvider:"none"`，删 `acks.search`，记 `search_enabled=none`，`models.changes` 记一条 `state:'off'`。不清告知，各群的搜索开关留着、不起作用。D3 后来改了：关搜索算换组合，见“用户定的（2026-12-15，D3 按接收方组合记录）”。提示部署者自己更新报给平台的模型信息和告知 | 运行中的进程下一条消息读运行配置时就不再搜；它手里的搜索 Key 留着不用 |
 | 每群开关（`clo group set <群> --search on\|off`） | 打开时清这个群的 `noticeGiven`，live 下拒绝打开；已经开着再开、或者关掉，都不清。全局搜索关着时也能开，只提醒不起作用。`clo group list` 多一列“搜索” | 新加的群不写这个字段，等于关 |
 | 搜索价格锁定（2026-11-19 已观察） | 用户确认后在 Ubuntu 机器上 `clo search lock --confirm-price`，目录里的价格是输入 $3/百万、输出 $15/百万、`web_search` 每次 $0.005，锁定后单次搜索最坏预留 $0.0260。锁定写进 `versions.lock.json` 的 `models.locks.search`。拒绝锁定时现在也打印目录里的价格，好让人看过再加 `--confirm-price`（只在离线测试里验证过） | 字段名和按次收费仍要真实请求核实 |
@@ -515,7 +515,7 @@
 | 搜索接口是 `perplexity-search` 时能不能 live | **可以。** 用户的原话：“perplexity-search 可以 live”。`SEARCH_RULES_RECORDED['perplexity-search']` 改成 true，`search_rules` 通过。这放宽了 `CLAUDE.md` 第 6 节原来的“它打开时 `clo mode live` 拒绝（`search_rules`），等用户决定之后再改” |
 | 依据有多少 | 用户看到的是：Search API 的付费探测跑过一次（2026-12-03，一次样本，每次要 3 条结果，3 次都是 HTTP 200，见“平台实测得到的事实”）；来源行的规则（只在回答用到资料时加，用户 2026-12-03 定的，只离线验证过）。**没有的（2026-12-05 当时）：** 机器人自己的请求（每次要 5 条）一次也没有发过，探测工具每次要 5 条的版本也没有跑过；没有经过可洛进程，没有在 QQ 上跑过；余额用完时返回什么没有见过。之后机器人在测试群里跑过一次（2026-12-09，一次样本，见“平台实测得到的事实”） |
 | 其他 live 检查 | **都不变。** `search_hard_cap`（`clo ack search-cap perplexity-search` 的声明，绑定 `.env` 里这个搜索 Key 的指纹；没有声明、或绑的是别的 Key，就拒绝）、`search_key`、`search_lock`（`clo search lock --provider perplexity-search --confirm-price`）、`search_ack`、`search_runtime`、`search_process_key`，以及 D3 和每个群的告知。可洛进程每次启动和每次用搜索 Key 之前仍然重新核对声明，对不上就只停搜索 |
-| 换到这个接口 | 仍然算一次模型变更：`clo search enable --provider perplexity-search --confirm`，启用 QQ 时要 `--qq-platform-notified`；清除 D3 和每个群的“已告知”。向平台报告、重新告知各群（告知草稿里留“直接发给 Perplexity”那一段）、重新 `clo ack d3` 都只能由用户本人做 |
+| 换到这个接口 | 仍然算一次模型变更：`clo search enable --provider perplexity-search --confirm`，启用 QQ 时要 `--qq-platform-notified`；清除 D3 和每个群的“已告知”（D3 这一半后来改了：换成新组合的记录，没有就要重新记录，见“用户定的（2026-12-15，D3 按接收方组合记录）”）。向平台报告、重新告知各群（告知草稿里留“直接发给 Perplexity”那一段）、重新 `clo ack d3` 都只能由用户本人做 |
 | `search_rules` 本身 | 留着。以后加的搜索接口标记从 false 开始，live 照样拒绝；测试用注入的 false 覆盖这条路（单元测试和一个只在测试模式生效的入口 `tests/fixtures/bot-entry-search-rules.mjs`） |
 
 ## 用户定的（2026-12-09，能力一段）
@@ -614,7 +614,7 @@
 |---|---|---|
 | U1 | 什么时候升级 | 只在 owner 运行这条命令时升级，后台不检查、不更新。默认升到最新的正式发布；`--version vX.Y.Z[-rcN]` 指定一版；`--check` 只报告有没有更新的发布，什么都不改 |
 | U2 | 升级之后的模式 | 和升级前一样：live 还是 live，dry-run 还是 dry-run。**这是“只有 `clo mode` 能写 `live`”的一个例外** |
-| U3 | 群告知和 D3 | 对话接口、模型、搜索接口（也就是消息的接收方）都没有变时，每个群的“已告知”和 D3 保留。新版本改了其中任何一样，就照原来的模型变更规则办：清除，重新做 |
+| U3 | 群告知和 D3 | 对话接口、模型、搜索接口（也就是消息的接收方）都没有变时，每个群的“已告知”和 D3 保留。新版本改了其中任何一样，就照原来的模型变更规则办：清除，重新做（D3 这一半后来改了：换成新组合的记录，没有就要重新记录，见“用户定的（2026-12-15，D3 按接收方组合记录）”） |
 | U4 | 身份确认 | 升级后的 AppID 和平台返回的 READY 用户名，和确认过的那一对相同时，自动保留；不同就不进 live，owner 要重新 `clo ack identity` |
 | U5 | 回滚 | `bin/clo upgrade --rollback` 一条命令换回上一个版本的目录 |
 
@@ -758,7 +758,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 
 **这一步做了的（D3 在终端里问、安装向导 `clo setup`）。** 只做了离线测试（单元测试，终端、编辑器、systemd 都是替身），没有在真实终端、真实 QQ 或真实服务器上跑过。`/clo notice`、未告知的群和新成员那一行在第二步做了，日志轮转、故障 webhook、告警确认在第三步做了（都在下面）。
 
-- **D3：** `clo mode live`、`clo upgrade`（包括 `--continue` 和 `--rollback`，都在新目录收尾时问）和 `clo setup` 在 D3 没有记录、又有终端时，显示 §4.2 要点，请 owner 输入决定，回显一遍，输入 `y` 才记进 `config.json` 的 `acks.d3`；和 `clo ack d3` 用同一段代码写。没有终端时什么都不问，和以前一样：`clo mode live` 拒绝并列出 `d3`，提示里多一句“或在终端里运行 clo mode live，按提示填写”。`clo run` 和 systemd 从不问。
+- **D3：** `clo mode live`、`clo upgrade`（包括 `--continue` 和 `--rollback`，都在新目录收尾时问）和 `clo setup` 在 D3 没有记录、又有终端时，显示 §4.2 要点，请 owner 输入决定，回显一遍，输入 `y` 才记进 `config.json` 的 `acks.d3`（后来改成记在现在的接收方组合下，模型还没锁定时不问，见“用户定的（2026-12-15，D3 按接收方组合记录）”）；和 `clo ack d3` 用同一段代码写。没有终端时什么都不问，和以前一样：`clo mode live` 拒绝并列出 `d3`，提示里多一句“或在终端里运行 clo mode live，按提示填写”。`clo run` 和 systemd 从不问。
 - **`clo setup`：** 在终端里按顺序做第一次设置，每一步先看现在的状态，做过的跳过，可以中途停下再运行：`.env` 不存在时从 `.env.example` 复制（权限 600），问要不要用编辑器打开；`config.json` 不存在时从模板复制，AppID 空着时问 AppID；`clo apply` 加 `doctor --config-only`；问过 `y` 才以 dry-run 启动（服务器版是 `clo install --start`，开发目录是 `clo start`），等 READY 最多 2 分钟，显示遮住的 AppID 和 READY 用户名；开 15 分钟 ID 采集，owner 在群里 @ 一次，从遮住的列表里按序号选群和 owner，起个群名，写法和 `group add`、`owner add` 是同一段代码，结束时清空采集；D3；最后列出 owner 自己还要做的事，停在 dry-run。
 
 ## 开发时定的，用户还没有确认（2026-12-14，D3 在终端里问、`clo setup`）
@@ -882,19 +882,19 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 |---|---|---|
 | 只发型号表里的 | 型号 ID 的形状对还不够，必须在 `modelLines.js` 的表里，表里写着这个型号的请求格式；新出的 5.x 型号要先加进表才能用 | 表外的型号请求格式和价格都没有核对过 |
 | Sonnet 5 关思考 | 用 `disabled`，只在 effort low 下（判定本来就发 low） | 迁移指南说 `disabled` 能关，没写 effort 上限 |
-| OpenRouter 上 Sonnet 5.5 的判定 | `effort: none` 拒绝 | Sonnet 5.5 不接受 `disabled`，OpenRouter 怎么转 `none` 没有核实 |
+| OpenRouter 上 Sonnet 5.5 的判定（用户已确认（2026-12-15，“都按你的建议”，见“用户定的（2026-12-15，型号、价格和 D3 的几项建议）”）） | `effort: none` 拒绝 | Sonnet 5.5 不接受 `disabled`，OpenRouter 怎么转 `none` 没有核实 |
 | 关不掉思考的型号做判定 | `effort` 只能 `low`、`medium`、`high`，`maxTokens` 至少 2000（直连 Anthropic 时由配置检查，OpenRouter 上照旧由目录检查，并且按型号表也算） | 思考计入 `max_tokens`，200 放不下；判定会贵一些 |
 | 选择器 | 解析出的最高版本必须在型号表里，否则拒绝；目录里要有这条线的别名行 | 以前 `opus-latest` 遇到新的大版本会解析过去，现在拒绝、要你写具体型号。除 Opus 以外别名行有没有没有核实 |
-| 锁价要 `--confirm-price` 的情况 | 不变：第一次锁定、换型号、手抄价格表变了、输出超过每百万 token $30 都要；Fable 输出超过 $30，每次锁定都要 | 抓价（第三步）按用户的“全部自动”和“超过 $30 也自动生效”不再要它，但 `clo model lock` 时第一次选型号和输出超过 $30 仍要 |
+| 锁价要 `--confirm-price` 的情况（第一次锁定和锁定时输出超过 $30 这两种：用户已确认（2026-12-15，“都按你的建议”，见“用户定的（2026-12-15，型号、价格和 D3 的几项建议）”）） | 不变：第一次锁定、换型号、手抄价格表变了、输出超过每百万 token $30 都要；Fable 输出超过 $30，每次锁定都要 | 抓价（第三步）按用户的“全部自动”和“超过 $30 也自动生效”不再要它，但 `clo model lock` 时第一次选型号和输出超过 $30 仍要 |
 | 抓价：锁定后清掉 | 每次 `clo model lock --provider anthropic` 清掉抓到的价格；`prices.fetchCron` 是 `""` 时抓到过的价格不算，`clo prices fetch` 只能试运行 | 刚确认的锁定价不会被更早抓到的价格盖住；关掉抓取就真的只按锁定价算 |
 | 主模型的 `effort: none` | 两种接口上都拒绝 | OpenRouter 上怎么发没有核实，型号表只允许在固定的 effort 下关思考 |
 | 高 effort 的提醒 | 直连 Anthropic 时，主模型 `effort` 是 `xhigh` 或 `max`、`maxTokens` 低于 64000 时提醒一句，不拒绝 | 迁移指南的建议值 |
-| 换型号清除告知和 D3（D3 这一半后来改了，见“用户定的（2026-12-15，D3 按接收方组合记录）”） | 在用的主模型或判定模型真的变了时（`clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`），清除 D3、每个群的“已告知”、`/clo notice` 的记录和提示过的成员名单，和换接口一样；只是价格变了不清；第一次锁定不算；live 下拒绝，先回 dry-run | 以前只有换接口和打开、换搜索才清。现在告知和 D3 里写着型号名，型号换了原来的告知就不对了。比以前严 |
+| 换型号清除告知和 D3（D3 这一半后来改了，见“用户定的（2026-12-15，D3 按接收方组合记录）”；告知这一半和 live 下拒绝：用户已确认（2026-12-15，“都按你的建议”，见“用户定的（2026-12-15，型号、价格和 D3 的几项建议）”）） | 在用的主模型或判定模型真的变了时（`clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`），清除 D3、每个群的“已告知”、`/clo notice` 的记录和提示过的成员名单，和换接口一样；只是价格变了不清；第一次锁定不算；live 下拒绝，先回 dry-run | 以前只有换接口和打开、换搜索才清。现在告知和 D3 里写着型号名，型号换了原来的告知就不对了。比以前严 |
 | 告知里的型号名 | 由出口按型号 ID 填（“Opus 5.5”），型号不在型号表里就不发，告警 `notice_unknown_model` | 占位符不能发到 QQ |
 | 这一版之前的告知记录 | 没有型号的记录只在主模型是 Opus、判定模型是 Haiku 时算已告知（版本不论） | 那时的文字只写了“Opus”“Haiku” |
 | 抓价：怎么算“结果不合理” | 整页一起判断，一处不对就整份不用：表头和每个价格格子的格式；每个型号缓存读 < 输入 < 输出，5 分钟缓存写是输入的 1.2–1.3 倍，1 小时缓存写是 1.9–2.1 倍；至少读到 4 个型号；在用的型号必须在；每个价格和上次抓到的、锁定价、手抄表比都在 1/3 到 3 倍之间；长提示价从哪里开始不能低于一次调用能发的输入 | 3 倍以外的变动要发新版本、改手抄表。网页（HTML）不解析，只认 Markdown |
 | 抓价：调用中途价格变了 | 按开始时和结束时两个价格里贵的结算 | 价格变的那一刻不会少算 |
-| 抓价：默认时间 | 每天上海时间 4 点，分钟由这台机器 `clo.db` 的盐算出来，每台机器固定、彼此错开；`status` 显示算出来的表达式 | 不让所有安装同一分钟去读 |
+| 抓价：默认时间（用户已确认（2026-12-15，“都按你的建议”，见“用户定的（2026-12-15，型号、价格和 D3 的几项建议）”）） | 每天上海时间 4 点，分钟由这台机器 `clo.db` 的盐算出来，每台机器固定、彼此错开；`status` 显示算出来的表达式 | 不让所有安装同一分钟去读 |
 | 抓价：分钟只能写一个数 | cron 表达式的分钟只能是一个数，一天最多 24 次 | 价格一天变不了几次 |
 | 抓价：启动时补抓 | 上次成功抓取超过一天（或从没抓过）时，启动后 1 到 5 分钟补抓一次 | 机器关着错过了定时 |
 | 抓价：dry-run 也抓 | 只要接口是 Anthropic，dry-run 和 live 都按时抓 | 抓价不花钱，不调模型 |
@@ -902,8 +902,8 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 抓价：长提示词价格不见了 | 锁定价、手抄表或上次抓到的价格里某个型号有长提示词的价格（Haiku 5.5 超过 100,000 token 的那一行），抓到的页面里没有了：整份不用，告警 `price_fetch_failed`（`check_long_dropped`） | 审查发现：以前这样的页面能通过，长提示词会按短提示词的价格算，少算约 5 倍。少了一行是页面格式变了，不是价格变了 |
 | 抓价和锁定同时发生 | 每次 `clo model lock --provider anthropic` 先清掉抓到的价格、记一个锁定序号，再写锁定。抓价在读页面之前读这个序号，写之前再核对（同一个事务），变了就这次读到的都不用（`superseded`），不告警 | 审查发现：以前读页面途中锁定的话，锁定清掉抓到的价格之后，读完的这次又把锁定之前读到的页面写回去 |
 | 抓价：cron 表达式 | 永远对不上任何一天的表达式（比如 `0 4 31 2 *`）在 `clo apply` 时拒绝 | 不然抓取悄悄地一直不跑 |
-| Sonnet 5.5 的型号检查 | `key_valid` 要读到 `capabilities.thinking.types.between_tools.supported`，这条路径接口说明里没有，读不到就不过 | 已知限制，没有放宽；判定模型是 Sonnet 5.5 时直连 Anthropic 进不了 live，等真实读一次型号信息再定 |
-| Sonnet 5.5 做判定模型 | 现在两种接口上都不能 live：OpenRouter 上 `none` 被拒，Anthropic 上 `key_valid` 不过（上一行） | 它做主模型不受影响 |
+| Sonnet 5.5 的型号检查（用户已确认（2026-12-15，“都按你的建议”，见“用户定的（2026-12-15，型号、价格和 D3 的几项建议）”）） | `key_valid` 要读到 `capabilities.thinking.types.between_tools.supported`，这条路径接口说明里没有，读不到就不过 | 已知限制，没有放宽；判定模型是 Sonnet 5.5 时直连 Anthropic 进不了 live，等真实读一次型号信息再定 |
+| Sonnet 5.5 做判定模型（用户已确认（2026-12-15，“都按你的建议”，见“用户定的（2026-12-15，型号、价格和 D3 的几项建议）”）） | 现在两种接口上都不能 live：OpenRouter 上 `none` 被拒，Anthropic 上 `key_valid` 不过（上一行） | 它做主模型不受影响 |
 
 ## 用户定的（2026-12-15，D3 按接收方组合记录）
 
@@ -934,12 +934,32 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 - **确认的做法：** `clo move import` 清掉 `acks.d3` 和所有按组合的记录（`acks.d3Records`；开发中的版本写过的 `acks.d3For` 也清掉）。这一条原来是开发时定的（下一节），现在由用户确认。理由照旧：换了机器，所在地区可能变了，这对每个组合都一样。
 - **只做了离线测试。**
 
+## 用户定的（2026-12-15，型号、价格和 D3 的几项建议）
+
+开发代理列出了几项开发时定的做法，请用户确认（编号照开发代理的原单）：
+
+2. 第一次 `clo model lock` 一个型号仍要 `--confirm-price`，锁定时输出超过每百万 token $30（Fable）也要；之后抓到的价格自动生效。
+3. live 下换型号拒绝（先回 dry-run）；换型号清除每个群的“已告知”，因为告知里写着型号名；只是价格变了不清。
+4. D3 只能在模型锁定之后记录（`clo mode live` 本来就要锁定；`clo setup` 走到 D3 时还没有锁定，就说一句，把 D3 留到以后）。
+5. Sonnet 5.5 暂时不能当判定模型（它关思考的方式在 OpenRouter 上不支持，在 Anthropic 上核对不了）；要用它得先做一次小的付费探测，现在不做。
+6. 默认的价格抓取是每天上海时间 4 点的某个固定分钟，可以在 `prices.fetchCron` 里改，`""` 关掉。
+
+用户原话（2026-12-15）：
+
+> 都按你的建议
+
+- **确认的做法：** 上面五项照现在的代码，不改行为。下面“开发时定的，用户还没有确认（2026-12-15，型号和价格）”和“开发时定的，用户还没有确认（2026-12-15，D3 按接收方组合记录）”里对应的几行标成用户已确认；那两节的其他行照旧是开发时定的。
+- 第 2 项只确认了第一次锁定和锁定时超过 $30 这两种情况；同一行里的“换型号、手抄价格表变了也要”仍是开发时定的。
+- 第 3 项的 D3 一半早已改成按接收方组合记录（“用户定的（2026-12-15，D3 按接收方组合记录）”），这里确认的是告知那一半和 live 下拒绝。
+- 第 5 项：付费探测要用户另外同意金额，这次没有做。
+- **都只做了离线测试。**
+
 ## 开发时定的，用户还没有确认（2026-12-15，D3 按接收方组合记录）
 
 | 事项 | 做法 | 说明 |
 |---|---|---|
-| 组合是什么 | 对话接口的种类（`openrouter` 或 `anthropic`）和它的主机、主模型 ID、判定模型 ID、搜索接口（`none`、`openrouter-sonar`、`perplexity-search`）和它的型号、主机。按运行配置（`effective.json`）里实际会发的算 | 和 `clo upgrade` 比较接收方时用的是同样几项，所以升级时只要接收方变了（新版本换了搜索型号或主机也算），组合就变了，旧记录不会被当成新组合的。以前只有前四项，审查发现新版本只换了搜索型号时 D3 会被悄悄保留，改成现在这样 |
-| 什么时候能记录 | 只有组合定下来时（模型已锁定，`config.json` 的模型和锁定的一致；组合按锁定的模型和真正会用的搜索接口算）。定不下来时 `clo ack d3` 拒绝，`clo mode live`、`clo upgrade`、`clo setup` 在终端里也不问，都说一句“先锁定模型（clo model refresh / clo model lock …），再记录 D3”。`clo setup` 走到 D3 这一步还没有锁定时，说一句，留到以后 | 这一版的简化（编排方定的，2026-12-15）：以前允许锁定之前记录，记的是配置里写的模型名，再在锁定时、换组合时按模型名对号，规则多、审查一再发现漏洞。现在不在定不下来的时候记，也就不用对号 |
+| 组合是什么 | 对话接口的种类（`openrouter` 或 `anthropic`）和它的主机、主模型 ID、判定模型 ID、搜索接口（`none`、`openrouter-sonar`、`perplexity-search`）和它的型号、主机。现在用的组合按 `config.json` 加磁盘上的锁定算（`clo status`、`clo d3 list`、`clo mode live`、`clo apply`、`clo start`、doctor、`clo ack d3` 都用它）：模型要锁定、锁定的和 `config.json` 写的一致，直连 Anthropic 也一样（`config.json` 里写着型号 ID，但没锁定或锁定的是别的型号时，组合定不下来）。生效的运行配置（`effective.json`）只用在两处：换组合时作为“原来的组合”，以及旧版本那句 D3 找归属时作为候选之一（它的两个模型都要带着锁定的价格才算定下来） | 和 `clo upgrade` 比较接收方时用的是同样几项，所以升级时只要接收方变了（新版本换了搜索型号或主机也算），组合就变了，旧记录不会被当成新组合的。以前只有前四项，审查发现新版本只换了搜索型号时 D3 会被悄悄保留，改成现在这样 |
+| 什么时候能记录（用户已确认（2026-12-15，“都按你的建议”，见“用户定的（2026-12-15，型号、价格和 D3 的几项建议）”）） | 只有组合定下来时（模型已锁定，`config.json` 的模型和锁定的一致，直连 Anthropic 也一样；组合按锁定的模型和真正会用的搜索接口算）。定不下来时 `clo ack d3` 拒绝，`clo mode live`、`clo upgrade`、`clo setup` 在终端里也不问，都说一句“先锁定模型（clo model refresh / clo model lock …），再记录 D3”。`clo setup` 走到 D3 这一步还没有锁定时，说一句，留到以后 | 这一版的简化（编排方定的，2026-12-15）：以前允许锁定之前记录，记的是配置里写的模型名，再在锁定时、换组合时按模型名对号，规则多、审查一再发现漏洞。现在不在定不下来的时候记，也就不用对号 |
 | 存在哪里 | `config.json` 的 `acks.d3Records` 每个组合一条：组合、原话、记录时间。最多 32 条，超出时删最早的。`acks.d3` 只是现在这个组合的那条记录的原话，程序写它时总是取现在这个组合的记录，没有就空着。算不算数只看记录：所有 live 检查（`clo mode live`、`clo apply`、`clo start`、doctor 的 `live_gate`）和 `clo status`、`clo d3 list` 都用同一条规则（`d3InForce`）：现在这个组合有记录才算有 D3，`acks.d3` 里写的是什么不影响 | 记录跟着 `config.json` 走。以前开发中的版本另有 `acks.d3For`（这句话是给哪个组合或哪些模型名说的），现在去掉了：读到时照收，下一次写 D3 时删掉 |
 | 记录记在哪 | 记在记录那一刻的组合下，只记在那里。同一个组合再记一次，换掉那个组合原来的记录，并说一句 | 任何路径都不把一句话记到它不是为之记录的组合下 |
 | 什么时候换 | 组合一变就换：`clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`（包括第一次锁定）、`clo provider use`、`clo search enable`、`clo search disable`、`clo upgrade`（接收方变了）。原来那条记录留在原来的组合下；新组合有记录就用它，没有就没有 D3（终端里问，没有终端就拒绝 live）。每次都说一句，说的都是实际发生的事 | 每群搜索开关不改组合（组合按全局的搜索接口算），所以不换 D3 |

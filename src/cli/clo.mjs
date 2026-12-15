@@ -278,7 +278,7 @@ async function gatherSearchFacts(ctx, cfg, store, facts, secrets, searchRules) {
     return;
   }
   facts.searchKeyRead = 'skipped';
-  if (searchRules(provider) !== true || !d3InForce(cfg) || !facts.searchKeyOk) return;
+  if (searchRules(provider) !== true || !d3InForce(cfg, facts.d3Set) || !facts.searchKeyOk) return;
   const ledger = createLedger({ store, getEffective: () => eff, fetch: ctx.fetch, getKey: () => null, getSearchKey: () => key, log: ctx.log, now: ctx.now });
   try {
     facts.searchKey = await ledger.readSearchKey();
@@ -334,7 +334,8 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
   facts.doctorOk = report.ok;
   facts.doctorNotes = shownNotes(report);
   // No settled set: no D3 can be recorded yet (d3Records.js).
-  facts.d3Unsettled = !d3SetOfConfig(ctx, cfg);
+  facts.d3Set = d3SetOfConfig(ctx, cfg);
+  facts.d3Unsettled = !facts.d3Set;
   facts.policyOk = policyPasses(ctx, cfg);
   facts.modelsLocked = Boolean(kind && usableLock(cfg, readModelsLock(ctx.paths, kind), kind));
   // From the registry by kind, never from a file.
@@ -358,7 +359,7 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
     facts.hardCapKeyMatches = false;
     facts.keyValid = false;
     if (provider?.caps.keyReadable === true) {
-      if (d3InForce(cfg) && envKey) {
+      if (d3InForce(cfg, facts.d3Set) && envKey) {
         const ledger = createLedger({ store, getEffective: () => readEffective(ctx), fetch: ctx.fetch, getKey: () => envKey, log: ctx.log, now: ctx.now });
         try {
           facts.key = await ledger.readKey();
@@ -376,7 +377,7 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
       facts.hardCapKeyMatches = Boolean(envKey) && control !== null && control === store.key(envKey) && (!recorded || running === control);
       // A real check of the Key only once its kind may go live: with no project rules recorded, live is refused
       // anyway, so the Key does not reach the provider for nothing.
-      if (facts.providerRulesRecorded && d3InForce(cfg) && envKey && kind === 'anthropic') {
+      if (facts.providerRulesRecorded && d3InForce(cfg, facts.d3Set) && envKey && kind === 'anthropic') {
         const checked = await checkAnthropicModels({ fetch: ctx.fetch, baseUrl: provider.baseUrl, key: envKey, models: anthropicModelChecks(cfg) });
         facts.keyValid = checked.ok === true;
         facts.keyProblems = checked.problems;

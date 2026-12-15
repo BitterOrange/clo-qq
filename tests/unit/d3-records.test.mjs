@@ -10,7 +10,7 @@ import { d3InForce, d3Legacy, d3RecordsProblems, d3SetOf, d3Settle, d3SettleLine
 import { RECIPIENTS_V, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
 import { importConfig } from '../../src/cli/move.mjs';
 import { adoptConfig } from '../../src/cli/upgrade.mjs';
-import { APP_ID, clo, configOf, effectiveOf, enabledConfig, FAKE_KEY, FAKE_SECRET, fakeProvider, fakeTerminal, GROUP_ID, makeRoot, markRunning, readyForLive, TEST_PERPLEXITY_BOOK, withDb, writePriceBook } from './_cli-helper.mjs';
+import { APP_ID, clo, configOf, effectiveOf, enabledConfig, FAKE_KEY, FAKE_SECRET, fakeProvider, fakeTerminal, GROUP_ID, makeRoot, markRunning, readyForLive, recordProvider, TEST_ANTHROPIC_BOOK, TEST_PERPLEXITY_BOOK, withDb, withProviders, writePriceBook } from './_cli-helper.mjs';
 import { FAKE_PERPLEXITY_KEY, FAKE_SEARCH_KEY } from '../harness/fake-keys.mjs';
 
 const D3_ENV = { CLO_QQ_APP_ID: APP_ID, CLO_QQ_APP_SECRET: FAKE_SECRET, CLO_CHAT_API_KEY: FAKE_KEY, CLO_SEARCH_API_KEY: FAKE_SEARCH_KEY, CLO_SEARCH_PERPLEXITY_API_KEY: FAKE_PERPLEXITY_KEY };
@@ -71,8 +71,17 @@ test('d3Settle: A to B is empty, back to A applies; every record stays under its
   assert.deepEqual([unsettled.acks.d3, unsettled.empty, texts(unsettled.acks).length], ['', true, 1]);
   // A text in acks.d3 that is no record at all (a hand edit) is stray: dropped, never filed.
   const stray = d3Settle({ ...a, d3: 'typed by hand' }, { from: A, to: B, at: AT });
-  assert.deepEqual([stray.acks.d3, stray.strayDropped, stray.kept], ['', true, false]);
+  // A's own record stays filed under A, so the line that says so is true here too.
+  assert.deepEqual([stray.acks.d3, stray.strayDropped, stray.kept], ['', true, true]);
   assert.deepEqual(texts(stray.acks), [[A.primary, 'for A']]);
+  // acks.d3 emptied by an earlier settle on an unsettled set: leaving A still says A's record stays there; leaving a set
+  // with no record of its own does not (control).
+  const emptied = d3Settle({ ...a, d3: '' }, { from: A, to: B, at: AT });
+  assert.deepEqual([emptied.kept, emptied.empty], [true, true]);
+  assert.match(d3SettleLines(emptied, { to: B }).join(''), /原来那条 D3 留在原来的接收方组合下/);
+  const noOwn = d3Settle({ ...a, d3: '' }, { from: B, to: { ...B, decision: 'anthropic/claude-sonnet-5' }, at: AT });
+  assert.equal(noOwn.kept, false);
+  assert.doesNotMatch(d3SettleLines(noOwn, { to: B }).join(''), /原来那条 D3 留在/);
   // Same, without a change: the set's own record takes its place (control: the record is what counts).
   const strayHere = d3Settle({ ...a, d3: 'typed by hand' }, { from: A, to: A, at: AT });
   assert.deepEqual([strayHere.acks.d3, strayHere.strayDropped], ['for A', true]);
@@ -217,6 +226,45 @@ test('console: no settled set, no D3: clo ack d3 is refused, nothing is asked at
   assert.equal(edited.code, 1);
   assert.match(edited.err, /先锁定模型/);
   assert.deepEqual(texts(configOf(r).acks), [[A.primary, 'after the lock']]);
+});
+
+test('console, Anthropic: the ids in config.json are not a settled set without a lock: clo ack d3 is refused before the first lock and after an edit the lock does not match; after the lock it is recorded (control)', async () => {
+  const cfg = withProviders(enabledConfig(), { active: 'anthropic' });
+  cfg.qq.groups[GROUP_ID].noticeGiven = true;
+  cfg.acks = { ...cfg.acks, q0Recorded: true, d3: '', identityConfirmedAppId: APP_ID };
+  const r = root('d3-anth-unsettled', cfg);
+  recordProvider(r, cfg);
+  const book = TEST_ANTHROPIC_BOOK();
+  book.models['claude-sonnet-5-5'] = { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.1, cacheWritePerM: 2.5, cacheWrite1hPerM: 4 };
+  writePriceBook(r, book);
+  const early = await clo(r, ['ack', 'd3', 'too early']);
+  assert.equal(early.code, 1, `${early.out}${early.err}`);
+  assert.match(early.err, /先锁定模型/);
+  assert.equal(configOf(r).acks.d3, '');
+  assert.equal(configOf(r).acks.d3Records, undefined, 'nothing filed under the unlocked ids');
+  assert.match((await clo(r, ['d3', 'list'])).out, /现在的接收方组合还定不下来/);
+  assert.match((await clo(r, ['status'])).out, /D3：未记录，live 会被拒绝（接收方组合还定不下来/);
+  // Control: the first lock settles the set, and the same ack is filed under it.
+  const lock = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price', '--qq-platform-notified']);
+  assert.equal(lock.code, 0, `${lock.out}${lock.err}`);
+  const ok = await clo(r, ['ack', 'd3', 'after the lock']);
+  assert.equal(ok.code, 0, `${ok.out}${ok.err}`);
+  assert.match(ok.out, /这条 D3 记在现在的接收方组合下（对话 直连 Anthropic，主模型 Opus 5\.5/);
+  assert.deepEqual(texts(configOf(r).acks), [['claude-opus-5-5', 'after the lock']]);
+  assert.match((await clo(r, ['d3', 'list'])).out, /D3：现在的组合已记录/);
+  // config.json edited to another model, not locked yet: not settled again, refused again, the record stays.
+  editConfig(r, (c) => { c.providers.anthropic.models.primary = 'claude-sonnet-5-5'; });
+  const edited = await clo(r, ['ack', 'd3', 'for sonnet unlocked']);
+  assert.equal(edited.code, 1, `${edited.out}${edited.err}`);
+  assert.match(edited.err, /先锁定模型/);
+  assert.deepEqual(texts(configOf(r).acks), [['claude-opus-5-5', 'after the lock']]);
+  assert.match((await clo(r, ['status'])).out, /D3：未记录，live 会被拒绝（接收方组合还定不下来/);
+  // Locking the edited model settles the new set (a change of set: empty), then it can be recorded (control).
+  const relock = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price', '--qq-platform-notified']);
+  assert.equal(relock.code, 0, `${relock.out}${relock.err}`);
+  assert.equal(configOf(r).acks.d3, '');
+  assert.equal((await clo(r, ['ack', 'd3', 'for sonnet locked'])).code, 0);
+  assert.deepEqual(texts(configOf(r).acks), [['claude-opus-5-5', 'after the lock'], ['claude-sonnet-5-5', 'for sonnet locked']]);
 });
 
 test('console: a fresh clo ack d3 replaces the current set\'s record and says so (control: the first one replaces nothing)', async () => {
@@ -377,6 +425,10 @@ test('upgrade adopt: a change of the search model or a host alone is a change of
   }
   const same = adoptConfig(cfg, { recipientsChanged: false, from, to: rec(), at: AT });
   assert.equal(same.acks.d3, 'for sonar-pro', 'control');
+  // The models that land are not settled (no matching lock): no set, so no record applies there (control above: settled).
+  const unsettled = adoptConfig(cfg, { recipientsChanged: false, from, to: rec(), toSettled: false, at: AT });
+  assert.equal(unsettled.acks.d3, '');
+  assert.deepEqual(unsettled.acks.d3Records.map((r) => r.text), ['for sonar-pro'], 'the record stays under its set');
 });
 
 // Search on and off are changes of the set (owner: "关掉搜索算换组合，按你的倾向来").

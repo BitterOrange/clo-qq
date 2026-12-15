@@ -1172,7 +1172,7 @@ test('adoptConfig: D3 follows the set; a legacy text is filed under `from`, a de
   const strayWithRec = { ...named, acks: { q0Recorded: true, d3: 'typed by hand', d3Records: [{ set: d3SetOf(from), text: 'for from', at: AT }] } };
   const report3 = {};
   const out3 = adoptConfig(strayWithRec, { recipientsChanged: true, from, to, at: AT, report: report3 });
-  assert.deepEqual([out3.acks.d3, report3.d3.strayDropped, report3.d3.kept, report3.d3.fromHasRecord], ['', true, false, true]);
+  assert.deepEqual([out3.acks.d3, report3.d3.strayDropped, report3.d3.kept, report3.d3.fromHasRecord], ['', true, true, true]);
   // The new set's own record applies (restored); back to `from`, its record applies again.
   const withTo = adoptConfig({ ...legacy, acks: { ...out2.acks, d3Records: [...out2.acks.d3Records, { set: d3SetOf(to), text: 'for to', at: AT }] } }, { recipientsChanged: true, from, to, at: AT });
   assert.equal(withTo.acks.d3, 'for to');

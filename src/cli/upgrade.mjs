@@ -31,7 +31,7 @@ import { recipientsOf, recipientsText, sameRecipients } from '../clo-plugin/lib/
 import { d3InForce, d3RecordFor, d3SetOf, d3Settle } from '../clo-plugin/lib/core/d3Records.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
-import { assertApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, isTestMode, readConfig, readEffective, readVersionsLock, runningProviderRecord, runningSearchRecord, withStore, writeConfig } from './common.mjs';
+import { assertApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetOfEffective, forceEffectiveDryRun, isTestMode, readConfig, readEffective, readVersionsLock, runningProviderRecord, runningSearchRecord, withStore, writeConfig } from './common.mjs';
 import { formatDoctor, FULL_LEVEL, MANIFEST_FILE, runDoctor } from './doctor.mjs';
 import { isServerLayout, SERVER_MARKER } from './layout.mjs';
 import { withLockFile, withStartLock } from './lifecycle.mjs';
@@ -484,8 +484,9 @@ const notFresh = (ctx) => FRESH_BLOCKERS(ctx.paths).filter(([, p]) => existsSync
 // config.json. A single acks.d3 from before the records is filed under the set of `from` (it ran, so it is settled and
 // unambiguous), else dropped. Without from and to (a staged render) D3 is left as it is. report, when given, gets what
 // became of D3: { d3: { changed, restored, kept, migrated, legacyDropped, strayDropped, empty, fromHasRecord } }
-// (fromHasRecord: the set of `from` has its own record, which stays filed there).
-export function adoptConfig(cfg, { recipientsChanged, from = null, to = null, at = new Date().toISOString(), report = null }) {
+// (fromHasRecord: the set of `from` has its own record, which stays filed there). toSettled false: the models that land
+// are not settled (no matching lock), so `to` has no set and no D3 counts there until they are.
+export function adoptConfig(cfg, { recipientsChanged, from = null, to = null, toSettled = true, at = new Date().toISOString(), report = null }) {
   let next = structuredClone(cfg);
   delete next.movedOut;
   next.mode = 'dry-run';
@@ -498,7 +499,7 @@ export function adoptConfig(cfg, { recipientsChanged, from = null, to = null, at
   }
   if (from || to) {
     const fromSet = d3SetOf(from);
-    const r = d3Settle(next.acks, { from: fromSet, to: d3SetOf(to), legacyHome: fromSet, at });
+    const r = d3Settle(next.acks, { from: fromSet, to: toSettled ? d3SetOf(to) : null, legacyHome: fromSet, at });
     next = { ...next, acks: r.acks };
     if (report) report.d3 = { changed: r.changed, restored: r.restored, kept: r.kept, migrated: r.migrated, legacyDropped: r.legacyDropped, strayDropped: r.strayDropped, empty: r.empty, fromHasRecord: Boolean(d3RecordFor(r.acks, fromSet)) };
   } else if (recipientsChanged) {
@@ -1011,7 +1012,10 @@ async function cmdAdopt(ctx, deps, flags) {
       throw adoptRefusal('包里的 config.json 或 models.json 读不出来，没有接手。');
     }
     // This version's own answer on who receives the text, now, from the files that will land.
-    const mine = recipientsOf(stagedRender(ctx, adoptConfig(carried, { recipientsChanged: false }), models, { doctor: false, label: id }).effective);
+    const mineEffective = stagedRender(ctx, adoptConfig(carried, { recipientsChanged: false }), models, { doctor: false, label: id }).effective;
+    const mine = recipientsOf(mineEffective);
+    // The set D3 is read for here: null when the models that land are not settled (d3SetOfEffective), on Anthropic too.
+    const mineSettled = Boolean(d3SetOfEffective(mineEffective));
     const recipientsChanged = !sameRecipients(u.recipients, mine);
     if (recipientsChanged && (u.confirmedModelChange !== true || (carried.qq?.enabled && u.qqPlatformNotified !== true))) {
       throw adoptRefusal('接收方或模型和交出状态的版本不一样，而这次升级没有带模型变更的确认，没有接手。');
@@ -1034,7 +1038,7 @@ async function cmdAdopt(ctx, deps, flags) {
       result = importBundle(ctx, dir, manifest, {
         apply: deps.apply,
         replace,
-        transformConfig: (cfg) => adoptConfig(cfg, { recipientsChanged, from: u.recipients ?? null, to: mine, at: new Date(since).toISOString(), report: adoptReport }),
+        transformConfig: (cfg) => adoptConfig(cfg, { recipientsChanged, from: u.recipients ?? null, to: mine, toSettled: mineSettled, at: new Date(since).toISOString(), report: adoptReport }),
         // With the recipients the same, the notices stay, as config.json's do.
         clearNotices: recipientsChanged,
         afterLand: (store) => {
@@ -1202,8 +1206,12 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
   // （2026-12-14，告知、D3、安装向导和运维）). Before the live check, so a recorded D3 lets live come back; after a change
   // of recipients the mode stays dry-run anyway. Without a terminal nothing is asked, as before.
   const term = { interactive: deps.isTTY ?? ctx.interactive, readLine: deps.readLine ?? ctx.readLine };
-  const d3Asked = !d3InForce(readConfig(ctx)) && term.interactive;
-  const d3Now = d3Asked ? promptD3IfMissing(ctx, term) : Boolean(d3InForce(readConfig(ctx)));
+  const d3Counts = () => {
+    const c = readConfig(ctx);
+    return Boolean(d3InForce(c, d3SetOfConfig(ctx, c)));
+  };
+  const d3Asked = !d3Counts() && term.interactive;
+  const d3Now = d3Asked ? promptD3IfMissing(ctx, term) : d3Counts();
   if (d3Now && d3Asked) deps.apply(ctx, readConfig(ctx));
   if (pending.recipientsChanged) {
     // D3 is kept per recipient set (DECISIONS.md, 用户定的（2026-12-15，D3 按接收方组合记录）): present without a
@@ -1250,7 +1258,7 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
     ctx.out(`${pending.fromRoot} 是回滚前的那个版本，留着也不会运行。要再升到那个版本，先把它整个删掉（rm -rf），再 bin/clo upgrade。`);
   }
   ctx.out(INTEGRITY_NOTE);
-  if (!d3InForce(cfg) && !pending.recipientsChanged && d3Asked) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：bin/clo ack d3 <决定>。');
+  if (!d3InForce(cfg, d3SetOfConfig(ctx, cfg)) && !pending.recipientsChanged && d3Asked) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：bin/clo ack d3 <决定>。');
   ctx.out('这条命令只做过离线测试，没有在真实服务器上跑过：请用 bin/clo status 和 systemctl --user status clo-qq 自己再核对一遍。');
   return notes.length ? PEER_EXIT.dryRun : PEER_EXIT.ok;
 }
