@@ -806,7 +806,7 @@ The gate reads mode per message from `effective.json`. No restart needed. `clo m
 | `heartbeat` | `heartbeat_at` within 90 s and `last_ready_at` set |
 | `identity` | `acks.identityConfirmedAppId === qq.appId`. `clo status` shows masked appId and the READY username for the user to confirm with `clo ack identity` |
 | `q0` | `acks.q0Recorded` true |
-| `d3` | `acks.d3` is non-empty: the D3 of the recipient set in use (`core/d3Records.js`). Each deployer records it with `clo ack d3` |
+| `d3` | The recipient set in use has a D3 record in `acks.d3Records` (`core/d3Records.js` `d3InForce`; `acks.d3` is only a copy of it, and a text there that is no record never counts). A single `acks.d3` from before the per-set records counts until it is filed. Each deployer records it with `clo ack d3` |
 | `policy` | `contentPolicy.enabled`, hash matches, rules and crisis list parse, `policy-ok` passes |
 | `numbers` | `localNumbers` absent or `''`. A backstop: validation refuses any other value first |
 | `doctor` | The doctor config checks (§7.5) pass |

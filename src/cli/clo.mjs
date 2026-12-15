@@ -34,8 +34,7 @@ import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { cmdSetup } from './setup.mjs';
 import { cmdPrices, priceStatusLines, priceStatusOf } from './prices.mjs';
 import { dropFetchedForLock } from '../clo-plugin/lib/core/prices.js';
-import { d3InForce, d3Legacy, d3RecordFor, d3SetText, d3Settle, d3SettleLines, forgetD3In, recordD3In, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
-import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
+import { D3_NEEDS_LOCK, d3InForce, d3SetText, d3Settle, d3SettleLines, d3View, forgetD3In, recordD3In, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
 
 const USAGE = `用法：clo <命令>
   setup                              安装向导：在终端里一步步做第一次设置，停在 dry-run
@@ -413,6 +412,7 @@ export async function tryEnterLive(ctx, { source = null, notes = (line) => ctx.o
   apply(ctx, settled.cfg);
   const facts = await gatherLiveFacts(ctx, cfg);
   for (const line of facts.doctorNotes) notes(line);
+  facts.d3Set = settled.set;
   const result = livePreconditions(cfg, facts);
   if (!result.ok) {
     const lines = [];
@@ -990,10 +990,11 @@ function commitModels(ctx, nextIn, catalog, flags, { changed: named, slot = null
   const shownChanged = shownModelsChanged(oldLock, lock);
   if (shownChanged && (next.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError(MODEL_CHANGE_LIVE);
   if (shownChanged) next = clearedForModelChange(next);
-  assertApplicable(ctx, next, { lock });
+  // D3 settled first: the checks below read the D3 of the set next sends to (d3Records.js d3InForce).
   const d3 = d3AfterChange(ctx, readConfig(ctx), next, { lock, lockKind: 'openrouter' });
   assertD3KeepsLive(ctx, next, d3);
   next = d3.cfg;
+  assertApplicable(ctx, next, { lock });
   writeConfig(ctx, next);
   writeModelsLock(ctx, lock, { qqPlatformNotified, changed });
   if (shownChanged) clearBotNotices(ctx);
@@ -1064,10 +1065,10 @@ function lockFromBook(ctx, cfg, flags) {
   const shownChanged = active && shownModelsChanged(previous, lock);
   if (shownChanged && (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError(MODEL_CHANGE_LIVE);
   let next = shownChanged ? clearedForModelChange(cfg) : cfg;
-  assertApplicable(ctx, next, { lock, lockKind: kind });
   const d3 = active ? d3AfterChange(ctx, cfg, next, { lock, lockKind: kind }) : null;
   if (d3) assertD3KeepsLive(ctx, cfg, d3);
   if (d3) next = d3.cfg;
+  assertApplicable(ctx, next, { lock, lockKind: kind });
   // The fetched Anthropic prices are dropped with every lock, so a fetched card never stands in for a price the owner
   // confirmed after it was read: the bot counts this lock until the next good fetch (prices.js). Dropped before the
   // lock is written, so a failure here leaves the old lock with nothing fetched rather than the new lock beside old
@@ -1252,9 +1253,9 @@ function enableSearch(ctx, cfg, flags) {
   next.acks = { ...next.acks, search: { provider, at: new Date(ctx.now()).toISOString() } };
   for (const g of Object.values(next.qq?.groups ?? {})) g.noticeGiven = false;
   // Everything that could refuse comes before the store and the files change.
-  assertApplicable(ctx, next, { searchSwitch: true });
   const d3 = d3AfterChange(ctx, cfg, next);
   Object.assign(next, d3.cfg);
+  assertApplicable(ctx, next, { searchSwitch: true });
   // One transaction: the old provider's state goes and the new record lands together. A refusal is returned, not
   // thrown, so what the reset did on the way (rows of a run that is gone made unsettled, expired ones settled at their
   // hold) stays, and `clo budget accept-unsettled` can then settle the rest.
@@ -1304,7 +1305,6 @@ function disableSearch(ctx, cfg) {
   let next = structuredClone(cfg);
   next.searchProvider = SEARCH_OFF;
   if (next.acks) delete next.acks.search;
-  assertApplicable(ctx, next, { searchSwitch: true });
   // Turning search off is a change of the set (owner, 2026-12-15: "关掉搜索算换组合，按你的倾向来"): the set without
   // search takes its own record, else there is no D3. It is still always allowed: in live without that record, the
   // owner at a terminal is asked for it; without an answer the bot goes to dry-run, since live needs D3.
@@ -1313,7 +1313,11 @@ function disableSearch(ctx, cfg) {
   const d3Lines = d3ChangeLines(d3);
   let toDryRun = false;
   let askedNow = false;
-  if (d3.changed && d3.empty && (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live')) {
+  const needsD3 = d3.changed && d3.empty && (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live');
+  // Checked before anything is asked or written; without the record yet, as the dry-run it becomes if none is given (a
+  // decision typed below makes it the set's record, and the apply at the end checks live again).
+  assertApplicable(ctx, needsD3 ? { ...next, mode: 'dry-run' } : next, { searchSwitch: true });
+  if (needsD3) {
     const text = ctx.interactive && d3.to && next.acks ? askD3(ctx, next) : null;
     if (text) {
       next = { ...next, acks: recordD3In(next.acks, d3.to, text, new Date(ctx.now()).toISOString()) };
@@ -1479,27 +1483,24 @@ function cmdD3(ctx, { positional, flags }) {
   const sub = positional[0] ?? 'list';
   const cfg = readConfig(ctx);
   assertValid(ctx, cfg);
-  // current: what config.json renders now with the locks on disk. own: its record. acks.d3 is the record of the set in
-  // use; a single one from before the records (legacy) is filed at the next clo mode live or change of the set; any
-  // other text there is no set's record and does not count (stray).
+  // current: what config.json renders now with the locks on disk. What counts is the rule the live checks use
+  // (d3Records.js d3InForce): the record of the current set, or a single acks.d3 from before the records until it is
+  // filed. A text in acks.d3 that is no record (stray) never counts.
   const { current, legacyHome } = d3SetsOf(ctx, cfg);
-  const own = d3RecordFor(cfg.acks, current);
-  const inForce = d3InForce(cfg);
-  const legacy = d3Legacy(cfg.acks);
-  const stray = Boolean(inForce) && !legacy && inForce !== own?.text;
-  const recorded = Boolean(current) && (legacy ? sameD3Set(legacyHome, current) : Boolean(own) && inForce === own.text);
+  const view = d3View(cfg, current, legacyHome);
+  const { own, legacy, stray, recorded } = view;
   const records = Array.isArray(cfg.acks?.d3Records) ? cfg.acks.d3Records : [];
   if (sub === 'list') {
     if (flags['--json']) {
       ctx.out(JSON.stringify({ current, d3Recorded: recorded, legacy, stray, records: records.map((r, i) => ({ n: i + 1, current: sameD3Set(r.set, current), set: r.set, at: r.at, text: r.text })) }, null, 2));
       return 0;
     }
-    ctx.out(current ? `现在的接收方组合：${d3SetText(current)}。` : `现在的接收方组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致），记录不了 D3。${D3_UNSETTLED}`);
-    if (legacy && recorded) ctx.out('D3：已记录，是以前的版本记的（只有 acks.d3，还没有按组合记）。下次 clo mode live 或换组合时，它记到现在这个组合下。');
-    else if (legacy) ctx.out('D3：config.json 里有以前的版本记的一条（只有 acks.d3），但定不下它是给哪个接收方组合记的，不算数；下次 clo mode live 或换组合时清除。live 会被拒绝。');
-    else if (stray) ctx.out('D3：config.json 里的 acks.d3 不是现在这个组合的记录（手改过，或是开发中的版本留下的），不算数，live 会被拒绝（clo ack d3 <决定> 给现在的组合记录）。');
+    ctx.out(current ? `现在的接收方组合：${d3SetText(current)}。` : `现在的接收方组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致），记录不了 D3。${D3_NEEDS_LOCK}。`);
+    if (legacy && view.legacyHomed) ctx.out('D3：已记录，是以前的版本记的（只有 acks.d3，还没有按组合记）。下次 clo mode live 或换组合时，它记到它适用的那个组合下。');
+    else if (legacy) ctx.out('D3：config.json 里有以前的版本记的一条（只有 acks.d3），现在照以前的规则还算数；但定不下它是给哪个接收方组合记的，下次 clo mode live 或换组合时清除，那以后 live 会被拒绝，要重新记录。');
     else if (recorded) ctx.out(`D3：现在的组合已记录（${String(own.at).slice(0, 10)}）。`);
-    else ctx.out(current ? 'D3：现在的组合没有记录，live 会被拒绝（clo ack d3 <决定>）。' : 'D3：没有。');
+    else ctx.out(current ? 'D3：现在的组合没有记录，live 会被拒绝（clo ack d3 <决定>）。' : 'D3：现在没有，live 会被拒绝。');
+    if (stray) ctx.out('config.json 里的 acks.d3 不是任何接收方组合的记录（手改过，或是开发中的版本留下的），不算数；下次 clo mode live 或换组合时清除。');
     if (!records.length) ctx.out('还没有按组合保存的 D3 记录。');
     records.forEach((r, i) => ctx.out(`  ${i + 1}. ${sameD3Set(r.set, current) ? '［现在的组合］' : ''}${d3SetText(r.set)}；记于 ${String(r.at).slice(0, 10)}；原话：${r.text}`));
     return 0;
@@ -1758,9 +1759,9 @@ function useProvider(ctx, cfg, name, flags) {
   next.acks = { ...next.acks, provider: { name, at: new Date(ctx.now()).toISOString() } };
   for (const g of Object.values(next.qq?.groups ?? {})) g.noticeGiven = false;
   // Everything that could refuse comes before the store and the files change.
-  assertApplicable(ctx, next, { providerSwitch: true });
   const d3 = d3AfterChange(ctx, cfg, next);
   Object.assign(next, d3.cfg);
+  assertApplicable(ctx, next, { providerSwitch: true });
   const reset = resetForSwitch(ctx, cfg, kind, providerRecord(providerOfConfig(next)));
   if (!reset.ok) throw new CliError(`没有换接口：${SWITCH_REFUSALS[reset.reason] ?? reset.reason}`);
   if (reset.lifted) ctx.log('paid_resumed', { reason: reset.lifted, source: 'provider_switch' });

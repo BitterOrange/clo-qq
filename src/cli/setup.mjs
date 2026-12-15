@@ -239,8 +239,8 @@ function stepD3(ctx) {
   // A D3 is filed under a settled recipient set only (d3Records.js): before the first lock there is none to file it under.
   const settled = settleD3Config(ctx, readConfig(ctx));
   for (const line of settled.lines) ctx.out(line);
-  if (!settled.set) ctx.out(`模型还没锁定，D3 留到以后：${D3_UNSETTLED}锁定之后 clo ack d3 <决定>，或在终端里运行 clo mode live 按提示填写。`);
-  else if (d3InForce(settled.cfg)) ctx.out('现在的接收方组合已经记录过 D3。');
+  if (!settled.set) ctx.out(`模型还没锁定，D3 留到以后：${settled.lines.length ? '接收方组合还定不下来（见上一行）。' : D3_UNSETTLED}锁定之后 clo ack d3 <决定>，或在终端里运行 clo mode live 按提示填写。`);
+  else if (d3InForce(settled.cfg, settled.set)) ctx.out('现在的接收方组合已经记录过 D3。');
   else if (!promptD3IfMissing(ctx)) {
     ctx.out('D3 还没有记录。之后 clo ack d3 <决定>，或在终端里运行 clo mode live 按提示填写。');
   }

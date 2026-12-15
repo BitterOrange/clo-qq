@@ -388,7 +388,9 @@ export function assertApplicable(ctx, cfg, { allowLive = false, lock, lockKind =
   }
   if (cfg.mode === 'live' && !allowLive) {
     // A group added by hand while live would be read before anyone there has been told.
-    const problems = liveConfigProblems(cfg);
+    // D3 against the set this render sends to; when it does not settle, the lock checks below refuse anyway.
+    const d3Set = d3SetOfConfig(ctx, cfg, { lock, lockKind });
+    const problems = liveConfigProblems(cfg, { d3Set: d3Set ?? undefined });
     if (problems.length) {
       throw new CliError(`live 下这份 config.json 不满足前置条件（${problems.join('、')}）。先 clo mode dry-run，改好后再 clo mode live，它会重新检查。`);
     }

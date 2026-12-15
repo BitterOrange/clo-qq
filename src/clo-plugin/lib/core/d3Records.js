@@ -8,7 +8,8 @@
 //     nothing to file it under, and the console refuses with D3_NEEDS_LOCK.
 //   - It is filed under exactly that set (acks.d3Records: { set, text, at }); a fresh decision for a set replaces that
 //     set's older record.
-//   - acks.d3 is the record of the set in use, nothing else: every live check reads it, as before. Any change of the
+//   - What counts is the record of the set in use (d3InForce), in every live check and every report alike; acks.d3 is
+//     only a copy of it that the writers here keep, and a text there that is no record never counts. Any change of the
 //     set leaves every record where it is; the new set's record applies, else acks.d3 is empty.
 //   - No path files a text under a set other than the one it was recorded for.
 //   - A single acks.d3 from before the records (no acks.d3Records at all) is filed under the set it applied to when
@@ -45,8 +46,25 @@ export function d3SetOf(recipients) {
 const isSet = (s) => isObj(s) && SET_FIELDS.every((f) => isStr(s[f]));
 export const sameD3Set = (a, b) => isSet(a) && isSet(b) && SET_FIELDS.every((f) => a[f] === b[f]);
 
-/** The D3 text that counts now ('' when none): acks.d3, which the writers here keep equal to the set's record. */
-export const d3InForce = (cfg) => (hasText(cfg?.acks?.d3) ? cfg.acks.d3.trim() : '');
+/**
+ * The D3 text that counts now for the set in use ('' when none). The writers here keep acks.d3 equal to that set's
+ * record, but what counts is the record itself: a single acks.d3 from before the records (d3Legacy) counts as before
+ * until it is filed; otherwise only the record filed under `set` counts, whatever acks.d3 holds (a hand edit there
+ * never counts). set: the settled set in use, or null when it is not settled (nothing counts). A caller that has no set
+ * to pass (undefined) gets acks.d3 only when it is the text of a record kept here: the writers keep it so.
+ */
+export function d3InForce(cfg, set) {
+  const acks = cfg?.acks;
+  if (d3Legacy(acks)) return acks.d3.trim();
+  if (set === undefined) {
+    const t = hasText(acks?.d3) ? acks.d3.trim() : '';
+    return t && recordsOf(acks).some((r) => r.text === t) ? t : '';
+  }
+  return d3RecordFor(acks, set)?.text ?? '';
+}
+
+/** acks.d3 holds a text that is no record kept here and is not a single text from before the records: it never counts. */
+export const d3Stray = (acks) => hasText(acks?.d3) && !d3Legacy(acks) && !recordsOf(acks).some((r) => r.text === acks.d3.trim());
 
 /**
  * A single acks.d3 from before the records: a text with no acks.d3Records at all and no acks.d3For (a text with acks.d3For
@@ -130,24 +148,42 @@ export function d3Settle(acks, { from = null, to = null, legacyHome = from, at }
       migrated = true;
     } else legacyDropped = true;
   } else if (inUse) {
-    const fromRec = d3RecordFor({ d3Records: records }, from);
-    const toRec = d3RecordFor({ d3Records: records }, to);
-    strayDropped = fromRec?.text !== inUse && toRec?.text !== inUse;
+    // Only a text that is no record at all is stray: one that is some set's record is that set's, and stays filed there.
+    strayDropped = !records.some((r) => r.text === inUse);
   }
   const changed = !(sameD3Set(from, to) || (!from && !to));
   const own = d3RecordFor({ d3Records: records }, to);
   const home = migrated ? legacyHome : from;
   const kept = changed && Boolean(inUse) && !legacyDropped && !strayDropped && d3RecordFor({ d3Records: records }, home)?.text === inUse && !sameD3Set(home, to);
+  // With no change of the set: acks.d3 held another set's record (it stays filed there), or the set is not settled.
+  const moved = !changed && Boolean(inUse) && !legacy && !strayDropped && (own?.text ?? '') !== inUse;
   return {
     acks: withD3(acks, own?.text ?? '', records, migrated),
-    changed, restored: changed && Boolean(own), kept, migrated, legacyDropped, strayDropped, empty: !own,
+    changed, restored: changed && Boolean(own), kept, migrated, legacyDropped, strayDropped, moved, empty: !own,
   };
 }
 
-/** acks without set's record; acks.d3 is emptied too when set is current, the set in use. */
+/** acks without set's record; acks.d3 is emptied too when set is current (the set in use), or acks.d3 is the forgotten
+ * text and not the current set's own. */
 export function forgetD3In(acks, set, current) {
+  const gone = d3RecordFor(acks, set);
   const records = recordsOf(acks).filter((r) => !sameD3Set(r.set, set));
-  return withD3(acks, sameD3Set(set, current) ? '' : (acks?.d3 ?? ''), records, true);
+  const inUse = hasText(acks?.d3) ? acks.d3.trim() : '';
+  const stillOwn = d3RecordFor({ d3Records: records }, current)?.text === inUse;
+  return withD3(acks, sameD3Set(set, current) || (gone?.text === inUse && !stillOwn) ? '' : (acks?.d3 ?? ''), records, true);
+}
+
+/**
+ * What the owner reads about D3 now (clo status, clo d3 list), from the one rule the live checks use (d3InForce):
+ * { inForce, recorded, own, legacy, legacyHomed, stray }. current: the settled set in use, or null; legacyHome: the set
+ * a single acks.d3 from before the records would be filed under (null: it would be dropped).
+ */
+export function d3View(cfg, current, legacyHome = current) {
+  const acks = cfg?.acks;
+  const inForce = d3InForce(cfg, current ?? null);
+  const legacy = d3Legacy(acks);
+  const own = legacy ? null : d3RecordFor(acks, current);
+  return { inForce, recorded: Boolean(inForce), own, legacy, legacyHomed: legacy && isSet(legacyHome), stray: d3Stray(acks) };
 }
 
 /**
@@ -158,8 +194,14 @@ export function d3SettleLines(r, { to = null } = {}) {
   const lines = [];
   if (r.migrated) lines.push('以前的版本记的那条 D3（只有 acks.d3，没有按组合记）已记到它适用的那个接收方组合下。');
   if (r.legacyDropped) lines.push('以前的版本记的那条 D3（只有 acks.d3）定不下是给哪个接收方组合记的（当时模型没锁定，或配置和生效的不一致），没有保留，已清除。');
-  if (r.strayDropped) lines.push('config.json 里的 acks.d3 不是原来那个接收方组合的记录（手改过，或是开发中的版本留下的），不算数，已清除；按组合记下的记录没有动（clo d3 list 查看）。');
+  if (r.strayDropped) lines.push('config.json 里的 acks.d3 不是任何接收方组合的记录（手改过，或是开发中的版本留下的），不算数，已清除；按组合记下的记录没有动（clo d3 list 查看）。');
   if (r.kept) lines.push('原来那条 D3 留在原来的接收方组合下，换回那个组合时照样适用，不用重新记录。');
+  if (r.moved) {
+    if (!to) lines.push(`D3：现在的接收方组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致），现在没有 D3；按组合记下的记录都还在（clo d3 list 查看），组合定下来后它自己的那条照样适用。${D3_NEEDS_LOCK}。`);
+    else if (!r.empty) lines.push('D3：config.json 里的 acks.d3 原来是别的接收方组合的记录（那条还在它自己的组合下），现在换成这个组合自己的记录（clo d3 list 查看）。');
+    else lines.push('D3：config.json 里的 acks.d3 原来是别的接收方组合的记录（那条还在它自己的组合下），不适用于现在的组合，已拿掉；现在的组合还没有记录，要 clo ack d3 <决定>（或在终端里运行 clo mode live，按提示填写）。');
+    return lines;
+  }
   if (!r.changed && !r.migrated && !r.legacyDropped && !r.strayDropped) return lines;
   if (r.restored) {
     const at = String(d3RecordFor(r.acks, to)?.at ?? '').slice(0, 10);

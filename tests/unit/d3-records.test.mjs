@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { d3Legacy, d3RecordsProblems, d3SetOf, d3Settle, forgetD3In, recordD3In } from '../../src/clo-plugin/lib/core/d3Records.js';
+import { d3InForce, d3Legacy, d3RecordsProblems, d3SetOf, d3Settle, d3SettleLines, forgetD3In, recordD3In } from '../../src/clo-plugin/lib/core/d3Records.js';
 import { RECIPIENTS_V, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
 import { importConfig } from '../../src/cli/move.mjs';
 import { adoptConfig } from '../../src/cli/upgrade.mjs';
@@ -69,13 +69,24 @@ test('d3Settle: A to B is empty, back to A applies; every record stays under its
   // To an unsettled set: no D3, records kept.
   const unsettled = d3Settle(a, { from: A, to: null, at: AT });
   assert.deepEqual([unsettled.acks.d3, unsettled.empty, texts(unsettled.acks).length], ['', true, 1]);
-  // A text in acks.d3 that is not the record of `from` (a hand edit) is no set's record: dropped, never filed.
+  // A text in acks.d3 that is no record at all (a hand edit) is stray: dropped, never filed.
   const stray = d3Settle({ ...a, d3: 'typed by hand' }, { from: A, to: B, at: AT });
   assert.deepEqual([stray.acks.d3, stray.strayDropped, stray.kept], ['', true, false]);
   assert.deepEqual(texts(stray.acks), [[A.primary, 'for A']]);
   // Same, without a change: the set's own record takes its place (control: the record is what counts).
   const strayHere = d3Settle({ ...a, d3: 'typed by hand' }, { from: A, to: A, at: AT });
   assert.deepEqual([strayHere.acks.d3, strayHere.strayDropped], ['for A', true]);
+  // A text that is some set's record is never called stray, settled or not: it stays filed there.
+  const unsettledHere = d3Settle(a, { from: null, to: null, at: AT });
+  assert.deepEqual([unsettledHere.acks.d3, unsettledHere.strayDropped, unsettledHere.moved], ['', false, true]);
+  assert.match(d3SettleLines(unsettledHere).join(''), /还定不下来.*按组合记下的记录都还在/);
+  assert.doesNotMatch(d3SettleLines(unsettledHere).join(''), /不算数/);
+  const otherSet = d3Settle(a, { from: B, to: B, at: AT });
+  assert.deepEqual([otherSet.acks.d3, otherSet.strayDropped, otherSet.moved, otherSet.empty], ['', false, true, true]);
+  assert.match(d3SettleLines(otherSet, { to: B }).join(''), /原来是别的接收方组合的记录（那条还在它自己的组合下）/);
+  const fromUnsettled = d3Settle(a, { from: null, to: B, at: AT });
+  assert.equal(fromUnsettled.strayDropped, false);
+  assert.deepEqual(texts(fromUnsettled.acks), [[A.primary, 'for A']]);
 });
 
 test('d3Settle migration: a single acks.d3 from before the records is filed under its settled home, else dropped; acks.d3For is a development version\'s and files nothing', () => {
@@ -222,24 +233,82 @@ test('console: a fresh clo ack d3 replaces the current set\'s record and says so
   assert.deepEqual(texts(configOf(r).acks), [[A.primary, 'second']]);
 });
 
-test('console: a hand-written acks.d3 that is no set\'s record does not count; clo mode live puts the set\'s own record back (control) or refuses without one', async () => {
+test('console: a hand-written acks.d3 that is no set\'s record never counts, the same in status, d3 list, doctor, apply and mode live; the set\'s own record does (control)', async () => {
   const p = fakeProvider();
   const r = root('d3-stray');
   await readyForLive(r, p);
   editConfig(r, (c) => { c.acks.d3 = 'typed into config.json'; });
+  // The set's own record is kept: it is what counts, and every reader says so.
   const status = await clo(r, ['status']);
-  assert.match(status.out, /D3：config\.json 里的 acks\.d3 不是现在这个接收方组合的记录，不算数/);
+  assert.match(status.out, /D3：已记录/);
+  assert.match(status.out, /config\.json 里的 acks\.d3 不是任何接收方组合的记录.*不算数/);
+  const list = await clo(r, ['d3', 'list']);
+  assert.match(list.out, /D3：现在的组合已记录/);
+  assert.match(list.out, /config\.json 里的 acks\.d3 不是任何接收方组合的记录.*不算数/);
   const live = await liveOk(r, p);
   assert.equal(live.code, 0, `the set's own record applies: ${live.out}${live.err}`);
-  assert.match(live.out, /config\.json 里的 acks\.d3 不是原来那个接收方组合的记录.*不算数，已清除/);
+  assert.match(live.out, /config\.json 里的 acks\.d3 不是任何接收方组合的记录.*不算数，已清除/);
   assert.equal(configOf(r).acks.d3, 'test-only decision');
+
+  // Live, then the record gone and a typed text in its place: no reader counts it.
+  editConfig(r, (c) => { c.acks.d3 = 'typed by hand'; c.acks.d3Records = []; });
+  const st2 = await clo(r, ['status']);
+  assert.match(st2.out, /D3：未记录，live 会被拒绝/);
+  assert.match(st2.out, /不是任何接收方组合的记录.*不算数/);
+  const doc = await clo(r, ['doctor']);
+  assert.match(doc.out, /live_gate.*现在的接收方组合没有 D3 记录/);
+  const applied = await clo(r, ['apply']);
+  assert.equal(applied.code, 1);
+  assert.match(applied.err, /前置条件（d3）/);
   assert.equal((await clo(r, ['mode', 'dry-run'])).code, 0);
-  // Without a record for the set, the typed text does not stand in for one.
-  editConfig(r, (c) => { c.acks.d3 = 'typed into config.json'; c.acks.d3Records = []; });
   const refused = await liveOk(r, p);
   assert.equal(refused.code, 1);
   assert.match(refused.out, /d3：D3 没有记录/);
   assert.equal(configOf(r).acks.d3, '');
+});
+
+test('console: config.json edited to other models before clo model refresh: nothing is called stray, D3 is not settled, and the record applies again once the config is back (no question)', async () => {
+  const p = fakeProvider();
+  const r = root('d3-window');
+  await readyForLive(r, p);
+  const original = configOf(r).claudeModel.id;
+  editConfig(r, (c) => { c.claudeModel.id = 'anthropic/claude-sonnet-5.5'; });
+  const list = await clo(r, ['d3', 'list']);
+  assert.match(list.out, /现在的接收方组合还定不下来/);
+  assert.match(list.out, /D3：现在没有，live 会被拒绝/);
+  assert.doesNotMatch(list.out, /不算数/);
+  assert.equal((list.out.match(/定不下来/g) ?? []).length, 1, 'said once');
+  const status = await clo(r, ['status']);
+  assert.match(status.out, /D3：未记录，live 会被拒绝（接收方组合还定不下来/, 'status reads the same set as d3 list');
+  const live = await liveOk(r, p);
+  assert.equal(live.code, 1);
+  assert.doesNotMatch(live.out, /不算数/);
+  assert.match(live.out, /现在的接收方组合还定不下来.*现在没有 D3；按组合记下的记录都还在/);
+  assert.deepEqual(texts(configOf(r).acks), [[A.primary, 'test-only decision']], 'the record stays under its set');
+  // Back to the locked models: the record applies; status and d3 list say so before any settle, and live asks nothing.
+  editConfig(r, (c) => { c.claudeModel.id = original; });
+  assert.equal(configOf(r).acks.d3, '', 'acks.d3 was emptied while the set was not settled');
+  assert.match((await clo(r, ['status'])).out, /D3：已记录/);
+  assert.match((await clo(r, ['d3', 'list'])).out, /D3：现在的组合已记录/);
+  const term = fakeTerminal([]);
+  const back = await liveOk(r, p, { terminal: term });
+  assert.equal(back.code, 0, `${back.out}${back.err}`);
+  assert.equal(term.asked, 0);
+  assert.equal(configOf(r).acks.d3, 'test-only decision');
+});
+
+test('d3InForce: only the record of the set in use counts; a legacy text counts until filed; unsettled is none; no set passed takes acks.d3 only as a record\'s text', () => {
+  const a = recordD3In({ q0Recorded: true }, A, 'for A', AT);
+  assert.equal(d3InForce({ acks: a }, A), 'for A', 'control');
+  assert.equal(d3InForce({ acks: { ...a, d3: '' } }, A), 'for A', 'the record counts, not the copy in acks.d3');
+  assert.equal(d3InForce({ acks: { ...a, d3: 'typed' } }, A), 'for A');
+  assert.equal(d3InForce({ acks: a }, B), '');
+  assert.equal(d3InForce({ acks: a }, null), '');
+  assert.equal(d3InForce({ acks: { ...a, d3: 'typed' } }), '');
+  assert.equal(d3InForce({ acks: a }), 'for A');
+  assert.equal(d3InForce({ acks: { d3: 'typed', d3Records: [] } }, A), '');
+  assert.equal(d3InForce({ acks: { d3: 'from before' } }, null), 'from before', 'legacy');
+  assert.equal(d3InForce({ acks: { d3: 'dev', d3For: {} } }, A), '', 'a development version\'s');
 });
 
 test('console migration: a single acks.d3 from before the records is filed under the set it applied to at clo mode live; before any lock, the first lock drops it and says so', async () => {

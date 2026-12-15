@@ -498,8 +498,15 @@ test('while live, apply takes a hand-edited group not yet told (it stays pending
     assert.equal(refused.code, 1);
     assert.match(refused.err, /needs at least one owner/);
 
+    // D3 counts only as the record of the set in use (d3Records.js d3InForce): acks.d3 blanked by hand with the record
+    // kept still applies (control), the record gone does not, nor a hand-written acks.d3 that is no record.
+    const blank = structuredClone(good);
+    blank.acks.d3 = '   ';
+    writeFileSync(join(s.root, 'config.json'), JSON.stringify(blank));
+    assert.equal((await clo(s.root, ['apply'], { fetch: provider.fetch })).code, 0, 'the record kept: D3 still applies');
     for (const [mutate, code] of [
-      [(c) => { c.acks.d3 = '   '; }, 'd3'],
+      [(c) => { c.acks.d3 = '   '; c.acks.d3Records = []; }, 'd3'],
+      [(c) => { c.acks.d3 = 'typed by hand'; c.acks.d3Records = []; }, 'd3'],
       [(c) => { c.acks.q0Recorded = false; }, 'q0'],
       [(c) => { c.acks.identityConfirmedAppId = ''; }, 'identity'],
     ]) {

@@ -457,7 +457,7 @@ test('a changed recipient is a model change: refused without the flags, and with
   assert.deepEqual(cfg.acks.d3Records.map((x) => [x.set.primary, x.text]), [['anthropic/claude-something-older', 'test-only decision']]);
   assert.equal(cfg.acks.identityConfirmedAppId, APP_ID, 'identity is its own question and was kept');
   assert.match(r.out, /以前的版本记的那条 D3（只有 acks\.d3，没有按组合记）已记到升级前在用的那个接收方组合下/);
-  assert.match(r.out, /已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（原来那条留在原来的组合下，换回那个组合时照样适用）/);
+  assert.match(r.out, /已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（原来那个组合的记录留在原来的组合下，换回那个组合时照样适用）/);
   assert.doesNotMatch(r.out, /不算数，已清除/, 'control for the next test: a text kept for a set is not called dropped');
   const changes = readJson(join(next, 'versions.lock.json')).models.changes;
   assert.equal(changes.at(-1).kind, 'upgrade');
@@ -1145,9 +1145,9 @@ test('upgrade with changed recipients: a D3 a development version bound to model
   assert.equal(cfg.acks.d3, '');
   assert.equal(cfg.acks.d3For, undefined, 'accepted and dropped');
   assert.deepEqual(cfg.acks.d3Records ?? [], []);
-  assert.match(r.out, /config\.json 里的 acks\.d3 不是升级前那个接收方组合的记录.*不算数，已清除/);
+  assert.match(r.out, /config\.json 里的 acks\.d3 不是任何接收方组合的记录.*不算数，已清除/);
   assert.match(r.out, /新的接收方组合没有 D3 记录（原来那个组合也没有）/);
-  assert.doesNotMatch(r.out, /原来那条留在原来的组合下/);
+  assert.doesNotMatch(r.out, /原来那个组合的记录留在原来的组合下/);
 });
 
 test('adoptConfig: D3 follows the set; a legacy text is filed under `from`, a development version\'s is dropped; the new set\'s record applies (controls)', () => {
@@ -1166,6 +1166,13 @@ test('adoptConfig: D3 follows the set; a legacy text is filed under `from`, a de
   assert.deepEqual(out2.acks.d3Records, [{ set: d3SetOf(from), text: 'from before', at: AT }]);
   assert.equal(out2.acks.d3, '');
   assert.deepEqual([report2.d3.migrated, report2.d3.kept, report2.d3.strayDropped], [true, true, false]);
+  // What the note says about the old set comes from its own record: none for the stray text, the filed one here.
+  assert.deepEqual([report.d3.fromHasRecord, report2.d3.fromHasRecord], [false, true]);
+  // A stray text dropped while `from` has its own record: that record stays, and the note says so.
+  const strayWithRec = { ...named, acks: { q0Recorded: true, d3: 'typed by hand', d3Records: [{ set: d3SetOf(from), text: 'for from', at: AT }] } };
+  const report3 = {};
+  const out3 = adoptConfig(strayWithRec, { recipientsChanged: true, from, to, at: AT, report: report3 });
+  assert.deepEqual([out3.acks.d3, report3.d3.strayDropped, report3.d3.kept, report3.d3.fromHasRecord], ['', true, false, true]);
   // The new set's own record applies (restored); back to `from`, its record applies again.
   const withTo = adoptConfig({ ...legacy, acks: { ...out2.acks, d3Records: [...out2.acks.d3Records, { set: d3SetOf(to), text: 'for to', at: AT }] } }, { recipientsChanged: true, from, to, at: AT });
   assert.equal(withTo.acks.d3, 'for to');

@@ -779,7 +779,8 @@ export function createEffectiveReader(path) {
 const hasText = (v) => typeof v === 'string' && v.trim().length > 0;
 
 // The part of the live preconditions that lives in config.json, so a hand edit can break it while live.
-export function liveConfigProblems(cfg) {
+// d3Set: the settled D3 set the config sends to (d3Records.js), null when not settled; a caller without one leaves it out.
+export function liveConfigProblems(cfg, { d3Set } = {}) {
   const failed = [];
   const qq = cfg?.qq ?? {};
   const allowed = Array.isArray(qq.allowedGroupIds) ? qq.allowedGroupIds : [];
@@ -789,15 +790,16 @@ export function liveConfigProblems(cfg) {
   if (!(allowed.length > 0 && allowed.every((id) => ownersOf(qq, id).length > 0))) failed.push('targets');
   if (!(hasText(qq.appId) && cfg?.acks?.identityConfirmedAppId === qq.appId)) failed.push('identity');
   if (cfg?.acks?.q0Recorded !== true) failed.push('q0');
-  // acks.d3 is the record of the set in use (d3Records.js); the console keeps it so.
-  if (!d3InForce(cfg)) failed.push('d3');
+  // Only the record of the set in use counts (d3Records.js d3InForce); a hand-written acks.d3 never does.
+  if (!d3InForce(cfg, d3Set)) failed.push('d3');
   // Search turned on by hand while live, or moved by hand to a provider whose rules are not recorded, would spend
   // before they are.
   if (searchOnInConfig(cfg) && !searchRulesRecorded(searchProviderOf(cfg))) failed.push('search_rules');
   return failed;
 }
 
-// facts: { now, key: readKey() result | null, reconciled, heartbeatAt, lastReadyAt, gatewayKeyMatches, policyOk, doctorOk, paidPaused, modelsLocked, requiredHoldMicros, env }
+// facts: { now, key: readKey() result | null, reconciled, heartbeatAt, lastReadyAt, gatewayKeyMatches, policyOk, doctorOk, paidPaused, modelsLocked, requiredHoldMicros, env, d3Set }
+// d3Set: the settled D3 set in use (null when not settled); left out, acks.d3 counts only as a kept record's text.
 // requiredHoldMicros: the hold of one required reply, in micro-USD. Absent or null when it cannot be priced yet.
 // On a kind whose Key cannot be read, key_readable, key_limit and reconciled are not checked. These take their place:
 //   hard_cap: the attested cap meets decision D2, covers one required hold, and facts.hardCapKeyMatches is true (the
@@ -824,7 +826,7 @@ export function livePreconditions(cfg, facts = {}, { rulesRecorded = providerRul
   check('provider', Boolean(provider));
   const qq = cfg?.qq ?? {};
   const allowed = Array.isArray(qq.allowedGroupIds) ? qq.allowedGroupIds : [];
-  const inConfig = liveConfigProblems(cfg);
+  const inConfig = liveConfigProblems(cfg, { d3Set: facts.d3Set });
   const now = facts.now ?? Date.now();
   const testMode = Boolean(facts.env?.CLO_TEST_ROOT);
   const key = facts.key;

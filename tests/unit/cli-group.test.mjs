@@ -189,7 +189,8 @@ test('a command refused by the config it would apply writes nothing, while live 
 
   const good = configOf(r);
   for (const [mutate, pattern] of [
-    [(c) => { c.acks.d3 = '   '; }, /d3/],
+    // D3 is the set's record (d3Records.js d3InForce): gone, and a hand-written acks.d3 in its place, it does not count.
+    [(c) => { c.acks.d3 = 'typed by hand'; c.acks.d3Records = []; }, /d3/],
     [(c) => { c.claudeModel.id = 'anthropic/claude-sonnet-5.5'; }, /clo model refresh/],
   ]) {
     const edited = structuredClone(good);

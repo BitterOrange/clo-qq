@@ -7,13 +7,12 @@ import { SEARCH_CAP_PAUSE, searchCapAckProblems, searchCapsOf } from '../clo-plu
 import { isQuietHours, shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutState, readMovedOutRow } from '../clo-plugin/lib/core/moved.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
-import { botNoticeCovers, maskId, readConfig, readEffective } from './common.mjs';
+import { botNoticeCovers, d3SetsOf, maskId, readConfig, readEffective } from './common.mjs';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
 import { readJournal, upgradeStatusLines } from './upgrade.mjs';
 import { alertLine } from './alerts.mjs';
 import { priceStatusLines, priceStatusOf } from './prices.mjs';
-import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
-import { d3InForce, d3Legacy, d3RecordFor, d3SetOf, d3SetText, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
+import { d3SetText, d3View, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
 
 const HEARTBEAT_FRESH_MS = 90000;
 // clo status lists the newest unread alerts only; --json and clo alerts list have all of them.
@@ -23,18 +22,14 @@ export const shownAlerts = (alerts) => alerts.slice(-STATUS_ALERTS_SHOWN);
 
 const clock = (ms) => (ms === null || ms === undefined ? '无' : new Date(ms + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 19));
 
-// D3 per recipient set (d3Records.js), read against the set the running file sends to: its own record, a single acks.d3
-// from before the records (legacy: filed at the next clo mode live or change of the set), or a text that is no set's
-// record (stray: it does not count).
-function d3StatusOf(cfg, effective) {
-  const set = d3SetOf(recipientsOf(effective));
+// D3 per recipient set (d3Records.js), read the way clo d3 list and the live checks read it: against the set config.json
+// sends to with the locks on disk (null when not settled). recorded: d3InForce has a text (the set's own record, or a
+// single acks.d3 from before the records until it is filed); stray: acks.d3 holds a text that is no record (never counts).
+function d3StatusOf(ctx, cfg) {
+  const { current: set, legacyHome } = cfg ? d3SetsOf(ctx, cfg) : { current: null, legacyHome: null };
   const records = Array.isArray(cfg?.acks?.d3Records) ? cfg.acks.d3Records : [];
-  const own = d3RecordFor(cfg?.acks, set);
-  const inForce = d3InForce(cfg);
-  const legacy = d3Legacy(cfg?.acks);
-  const stray = Boolean(inForce) && !legacy && inForce !== own?.text;
-  const recorded = legacy || (Boolean(own) && inForce === own.text);
-  return { set, setText: set ? d3SetText(set) : null, recordedAt: own && recorded ? String(own.at).slice(0, 10) : null, recorded, legacy, stray, others: records.filter((r) => !sameD3Set(r?.set, set)).length };
+  const view = d3View(cfg, set, legacyHome);
+  return { set, setText: set ? d3SetText(set) : null, recordedAt: view.own && view.recorded ? String(view.own.at).slice(0, 10) : null, recorded: view.recorded, legacy: view.legacy, stray: view.stray, others: records.filter((r) => !sameD3Set(r?.set, set)).length };
 }
 
 export function collectStatus(ctx) {
@@ -66,10 +61,10 @@ export function collectStatus(ctx) {
     qqEnabled: cfg?.qq?.enabled ?? false,
     appIdMasked: cfg?.qq?.appId ? maskId(cfg.qq.appId) : null,
     identityConfirmed: Boolean(cfg?.qq?.appId) && cfg?.acks?.identityConfirmedAppId === cfg?.qq?.appId,
-    d3Recorded: d3StatusOf(cfg, effective).recorded,
+    d3Recorded: d3StatusOf(ctx, cfg).recorded,
     // D3 per recipient set: the set the running file sends to, the date of its own record, and how many records are
     // kept for other sets (clo d3 list).
-    d3: d3StatusOf(cfg, effective),
+    d3: d3StatusOf(ctx, cfg),
     pid: gateway.record?.pid ?? null,
     pidState: gateway.state,
     // Only for a process matched to its record: a PID that is gone or reused says nothing about the bot.
@@ -203,8 +198,9 @@ export function formatStatus(s) {
   const d3Set = d3.setText ? `；接收方组合：${d3.setText}${s.d3Recorded && d3.recordedAt ? `，这条记于 ${d3.recordedAt}` : ''}` : '';
   const d3Others = d3.others ? `；另有 ${d3.others} 条别的组合的记录，换回那个组合时照样适用（clo d3 list）` : '';
   const d3Legacy = s.d3Recorded && d3.legacy ? '；是以前的版本记的（只有 acks.d3），下次 clo mode live 或换组合时记到它适用的组合下（定不下是哪个组合时清除）' : '';
-  const d3State = s.d3Recorded ? '已记录' : d3.stray ? 'config.json 里的 acks.d3 不是现在这个接收方组合的记录，不算数，live 会被拒绝（clo ack d3 <决定> 给现在的组合记录）' : `未记录，live 会被拒绝${d3.setText ? '' : '（还看不出接收方组合：模型没锁定，或还没生成运行配置；先锁定模型，再记录 D3）'}`;
-  lines.push(`D3：${d3State}${d3Set}${d3Legacy}${d3Others}`);
+  const d3State = s.d3Recorded ? '已记录' : `未记录，live 会被拒绝${d3.setText ? '' : '（接收方组合还定不下来：模型没锁定，或 config.json 的模型和锁定的不一致；先锁定模型，再记录 D3）'}`;
+  const d3Stray = d3.stray ? '；config.json 里的 acks.d3 不是任何接收方组合的记录（手改过，或是开发中的版本留下的），不算数' : '';
+  lines.push(`D3：${d3State}${d3Set}${d3Legacy}${d3Stray}${d3Others}`);
   const pidText = { none: '没有 PID 文件', gone: '记录的进程已不在', mismatch: 'PID 已被其他进程占用', unknown: '查不到进程状态，可能还在运行', running: `进程 ${s.pid} 在运行` }[s.pidState];
   const label = RUNTIME_LABEL[s.pidRuntime ?? s.runtime] ?? 'Gateway';
   const supervised = { systemd: '（由 systemd 管理，用 systemctl --user stop clo-qq 停止）', foreground: '（clo run 在前台运行）' }[s.supervisor] ?? '';

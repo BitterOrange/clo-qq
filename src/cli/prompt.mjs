@@ -105,7 +105,8 @@ export function recordD3(ctx, text, source) {
   for (const line of settled.lines) ctx.out(line);
   const { cfg, set } = settled;
   if (!set) {
-    ctx.out(`没有记录 D3：${D3_UNSETTLED}`);
+    // Said once: a settle line above may already say the set is not settled.
+    ctx.out(settled.lines.length ? '没有记录 D3：接收方组合还定不下来（见上一行）。' : `没有记录 D3：${D3_UNSETTLED}`);
     return false;
   }
   const older = d3RecordFor(cfg.acks, set);
@@ -122,10 +123,10 @@ export function recordD3(ctx, text, source) {
 export function promptD3IfMissing(ctx, io = ctx) {
   const settled = settleD3Config(ctx, readConfig(ctx));
   for (const line of settled.lines) ctx.out(line);
-  if (d3InForce(settled.cfg)) return true;
+  if (d3InForce(settled.cfg, settled.set)) return true;
   if (!io.interactive) return false;
   if (!settled.set) {
-    ctx.out(`没有问 D3：${D3_UNSETTLED}`);
+    ctx.out(settled.lines.length ? '没有问 D3：接收方组合还定不下来（见上一行）。' : `没有问 D3：${D3_UNSETTLED}`);
     return false;
   }
   const text = askD3(ctx, settled.cfg, io);
