@@ -59,7 +59,17 @@ export function parseCron(expr) {
   }
   cron.domRestricted = !parts[2].startsWith('*');
   cron.dowRestricted = !parts[4].startsWith('*');
+  // An expression no day can match (e.g. "0 4 31 2 *") would leave the fetcher silently off: refused.
+  if (!matchesSomeDay(cron)) return { ok: false, error: 'no day ever matches this expression' };
   return { ok: true, cron };
+}
+
+// 28 years hold every pairing of a date (29 February too) with a weekday, so a day that never comes in them never comes.
+const CYCLE_START = Date.UTC(2000, 0, 1);
+const CYCLE_DAYS = Math.round((Date.UTC(2028, 0, 1) - CYCLE_START) / DAY);
+function matchesSomeDay(cron) {
+  for (let i = 0; i < CYCLE_DAYS; i += 1) if (dayMatches(cron, new Date(CYCLE_START + i * DAY))) return true;
+  return false;
 }
 
 function dayMatches(cron, d) {

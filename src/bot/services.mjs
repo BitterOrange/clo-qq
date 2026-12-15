@@ -249,7 +249,7 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
   const store = openStore(eff.paths.db, { runGen });
   // Everything that counts money reads the file with the fetched Anthropic prices laid over the locked ones (prices.js).
   // The price fetcher itself reads the file as written.
-  const getEffective = createPricedReader(readEffective, store);
+  const getEffective = createPricedReader(readEffective, store, log);
   const provider = providerOfEffective(eff);
   const kind = provider?.kind ?? null;
   // The Key of the kind opened with, and only while the file still names that kind: the ledger's Key read and the

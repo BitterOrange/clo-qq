@@ -840,7 +840,12 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 - 开发代理接着问了两个问题，用户选的（选项原文）：
   - 抓到的价格和本地价格表不同时怎么办：“全部自动”。选项说明：涨价、降价都自动生效，只告警。最省事，但解析出错把价格读低了时，本地预算会少算，直到你发现为止。问题里还说：读失败或解析结果不合理时一律保留旧表并告警；外部硬上限不受影响。
   - 支持哪些型号：“只支持 5.x (Recommended)”。选项说明：Fable 5/5.1/5.2、Opus 5/5.5、Sonnet 5/5.5、Haiku 5.5；4.x 和 Mythos 拒绝并说明原因。
-- **放宽的规则：** `CLAUDE.md` §6 的“同型号涨价要 `--confirm-price`”，对直连 Anthropic 时从价格页抓到的价格不再适用（涨价、降价都自动生效，只告警）。手抄的价格表和 OpenRouter 目录的价格照旧。
+- 之后用户又定了一句（2026-12-15）：
+
+  > 超过 $30 也自动生效，只告警
+
+  开发代理原来让抓到的输出超过每百万 token $30 时整份不用（锁定时就超过的 Fable 除外），用户改成这样：抓到的价格超过 $30 也自动生效，告警 `price_changed` 里标出来（`code: above_ceiling`）。
+- **放宽的规则：** `CLAUDE.md` §6 的“同型号涨价要 `--confirm-price`”和“输出超过每百万 token $30 要 `--confirm-price`”，对直连 Anthropic 时从价格页抓到的价格不再适用（涨价、降价、超过 $30 都自动生效，只告警）。手抄的价格表和 OpenRouter 目录的价格照旧；`clo model lock` 第一次锁定和锁定时超过 $30 仍要 `--confirm-price`。
 - 换型号仍然算一次模型变更：启用 QQ 时要 `--qq-platform-notified`；`clo provider use` 和 `clo search enable` 清除 D3 和“已告知”的规则不变。
 
 这一轮分三步做：型号（第一步）、告知和 D3 文字里的型号名（第二步）、价格页抓取（第三步）。
@@ -868,6 +873,8 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 - **全部自动：** 抓到的价格涨价、降价都自动生效，每个变了的型号记一条告警 `price_changed`，不要 `--confirm-price`。只用于已经锁定的型号。存在 `clo.db`（随 `clo move`、`clo upgrade` 带走），不改 `config.json` 和 `versions.lock.json`。
 - **保留旧表：** 读失败、页面格式不对、结果不合理时整份不用，保留原来的价格（上次抓到的，没有就是锁定价），告警 `price_fetch_failed`，doctor 提醒一句。
 - **为了计费的预留：** 手抄的价格表照旧是底子，第一次锁定从它来；一次都没抓成功时按它算钱。
+- **输出超过 $30：** 抓到的价格超过每百万 token $30 也自动生效（用户定的，见上），这个型号的 `price_changed` 告警带 `code: above_ceiling`，`clo prices fetch` 也标出来。
+- **不用过时的抓价：** 每次 `clo model lock --provider anthropic` 都清掉抓到的价格，下次抓取成功之前按刚锁定的价格算钱。`prices.fetchCron` 是 `""`（关掉）时，以前抓到的价格也不算，`clo prices fetch` 只能加 `--dry-run`。
 
 ## 开发时定的，用户还没有确认（2026-12-15，型号和价格）
 
@@ -878,7 +885,9 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | OpenRouter 上 Sonnet 5.5 的判定 | `effort: none` 拒绝 | Sonnet 5.5 不接受 `disabled`，OpenRouter 怎么转 `none` 没有核实 |
 | 关不掉思考的型号做判定 | `effort` 只能 `low`、`medium`、`high`，`maxTokens` 至少 2000（直连 Anthropic 时由配置检查，OpenRouter 上照旧由目录检查，并且按型号表也算） | 思考计入 `max_tokens`，200 放不下；判定会贵一些 |
 | 选择器 | 解析出的最高版本必须在型号表里，否则拒绝；目录里要有这条线的别名行 | 以前 `opus-latest` 遇到新的大版本会解析过去，现在拒绝、要你写具体型号。除 Opus 以外别名行有没有没有核实 |
-| 锁价要 `--confirm-price` 的情况 | 不变：第一次锁定、换型号、手抄价格表变了、输出超过每百万 token $30 都要；Fable 输出超过 $30，每次锁定都要 | 抓价（第三步）按用户的“全部自动”不再要它，但第一次选型号和输出超过 $30 仍要 |
+| 锁价要 `--confirm-price` 的情况 | 不变：第一次锁定、换型号、手抄价格表变了、输出超过每百万 token $30 都要；Fable 输出超过 $30，每次锁定都要 | 抓价（第三步）按用户的“全部自动”和“超过 $30 也自动生效”不再要它，但 `clo model lock` 时第一次选型号和输出超过 $30 仍要 |
+| 抓价：锁定后清掉 | 每次 `clo model lock --provider anthropic` 清掉抓到的价格；`prices.fetchCron` 是 `""` 时抓到过的价格不算，`clo prices fetch` 只能试运行 | 刚确认的锁定价不会被更早抓到的价格盖住；关掉抓取就真的只按锁定价算 |
+| 主模型的 `effort: none` | 两种接口上都拒绝 | OpenRouter 上怎么发没有核实，型号表只允许在固定的 effort 下关思考 |
 | 高 effort 的提醒 | 直连 Anthropic 时，主模型 `effort` 是 `xhigh` 或 `max`、`maxTokens` 低于 64000 时提醒一句，不拒绝 | 迁移指南的建议值 |
 | 换型号清除告知和 D3 | 在用的主模型或判定模型真的变了时（`clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`），清除 D3、每个群的“已告知”、`/clo notice` 的记录和提示过的成员名单，和换接口一样；只是价格变了不清；第一次锁定不算；live 下拒绝，先回 dry-run | 以前只有换接口和打开、换搜索才清。现在告知和 D3 里写着型号名，型号换了原来的告知就不对了。比以前严 |
 | 告知里的型号名 | 由出口按型号 ID 填（“Opus 5.5”），型号不在型号表里就不发，告警 `notice_unknown_model` | 占位符不能发到 QQ |
@@ -889,8 +898,10 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 抓价：分钟只能写一个数 | cron 表达式的分钟只能是一个数，一天最多 24 次 | 价格一天变不了几次 |
 | 抓价：启动时补抓 | 上次成功抓取超过一天（或从没抓过）时，启动后 1 到 5 分钟补抓一次 | 机器关着错过了定时 |
 | 抓价：dry-run 也抓 | 只要接口是 Anthropic，dry-run 和 live 都按时抓 | 抓价不花钱，不调模型 |
-| 抓价：告警内容 | `price_changed` 每个型号一条，只有型号、变了几项、第一项的名字和新旧价格；`price_fetch_failed` 只有原因代码 | 告警不带页面文字 |
+| 抓价：告警内容 | `price_changed` 每个型号一条，只有型号、变了几项、第一项的名字和新旧价格，新价格输出超过 $30 时另带 `code: above_ceiling`；`price_fetch_failed` 只有原因代码 | 告警不带页面文字 |
+| 抓价：cron 表达式 | 永远对不上任何一天的表达式（比如 `0 4 31 2 *`）在 `clo apply` 时拒绝 | 不然抓取悄悄地一直不跑 |
 | Sonnet 5.5 的型号检查 | `key_valid` 要读到 `capabilities.thinking.types.between_tools.supported`，这条路径接口说明里没有，读不到就不过 | 已知限制，没有放宽；判定模型是 Sonnet 5.5 时直连 Anthropic 进不了 live，等真实读一次型号信息再定 |
+| Sonnet 5.5 做判定模型 | 现在两种接口上都不能 live：OpenRouter 上 `none` 被拒，Anthropic 上 `key_valid` 不过（上一行） | 它做主模型不受影响 |
 
 ## 待定（决策点 D）
 

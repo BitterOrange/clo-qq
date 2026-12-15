@@ -33,6 +33,7 @@ import { promptD3IfMissing, recordD3 } from './prompt.mjs';
 import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { cmdSetup } from './setup.mjs';
 import { cmdPrices, priceStatusLines, priceStatusOf } from './prices.mjs';
+import { PRICE_FETCHED_KEY } from '../clo-plugin/lib/core/prices.js';
 
 const USAGE = `用法：clo <命令>
   setup                              安装向导：在终端里一步步做第一次设置，停在 dry-run
@@ -1031,11 +1032,19 @@ function lockFromBook(ctx, cfg, flags) {
   assertApplicable(ctx, next, { lock, lockKind: kind });
   if (shownChanged) writeConfig(ctx, next);
   writeModelsLock(ctx, lock, { kind, qqPlatformNotified, changed });
+  // The fetched Anthropic prices are dropped with every lock, so a fetched card never stands in for a price the owner
+  // confirmed after it was read: the bot counts this lock until the next good fetch (prices.js).
+  const droppedFetched = kind === 'anthropic' && existsSync(ctx.paths.db) && withStore(ctx, (store) => {
+    if (store.getControl(PRICE_FETCHED_KEY) === null) return false;
+    store.delControl(PRICE_FETCHED_KEY);
+    return true;
+  });
   if (shownChanged) clearBotNotices(ctx);
   const { effective } = apply(ctx, next);
   if (active) budgetWarning(ctx, next, effective);
   ctx.log('cli_model', { model: lock.primary.id, count: changed ? 1 : 0, kind });
   ctx.out(`已锁定接口 ${name}：主模型 ${lock.primary.id}，判定模型 ${lock.decision.id}。价格取自 versions.lock.json 的价格表（核对日期 ${book.checkedOn}），接口本身不返回价格，费用按这份价格在本地计算。`);
+  if (droppedFetched) ctx.out('之前从价格页抓到的价格已清掉：下一次抓取成功之前，按这次锁定的价格算钱。');
   if (changed && active && cfg.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
   if (shownChanged) ctx.out(MODEL_CHANGE_CLEARED);
   if (!active) ctx.out(`这个接口现在没在用。切换用 clo provider use ${name} --confirm，那也算一次模型变更。`);

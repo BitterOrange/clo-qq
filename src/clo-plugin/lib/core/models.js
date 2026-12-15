@@ -126,6 +126,9 @@ export function validateModels(cfg, catalog, { confirmPrice = false, qqPlatformN
       const effort = cfg.claudeModel.effort;
       // Mandatory by the catalog, or by the model table (Fable, Opus 5.5), whatever the catalog says.
       if (effort === 'none' && (r.mandatory === true || modelRow(primaryId)?.mandatoryThinking)) err('claudeModel.effort', 'none is refused: reasoning is mandatory on this model');
+      // On the others too: how OpenRouter would send 'none' for a reply turn is unverified, and the model table allows
+      // thinking off only at set efforts (Sonnet 5.5 not with 'disabled' at all). The Anthropic kind refuses it as well.
+      else if (effort === 'none') err('claudeModel.effort', 'none is refused for the primary: reply turns run with an effort level');
       if (effort !== 'none' && !(r.supported_efforts ?? []).includes(effort)) err('claudeModel.effort', `${effort} is not a supported effort`);
       try {
         const ceiling = cfg.budget?.maxOutputUsdPerMtok ?? DEFAULT_MAX_OUTPUT_PER_M;

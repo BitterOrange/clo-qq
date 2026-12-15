@@ -91,7 +91,7 @@
 | 主模型 | 选择器 `opus-latest`，锁定为 `anthropic/claude-opus-5.5`，目录价 $4/$20 | `clo model refresh` 写入 `models.lock`。OpenClaw 上 Q5 和 Q6 真实调用过；现在的运行时上测试群和两次探测调用过 |
 | 判定模型 | `anthropic/claude-haiku-5.5`，目录价 $0.1/$0.5 | OpenClaw 上 Q5 和 Q7 真实调用过；现在的运行时上测试群的 Q7 调用过 |
 | 直连 Anthropic 的型号 | `claude-opus-5-5`、`claude-haiku-5-5`，价格表 $4/$20、$0.1/$0.5（手抄进 `versions.lock.json`，接口不返回价格） | `clo model lock --provider anthropic` 写入 `models.locks.anthropic`。付费探测和 2026-12-09 测试群里调用过 |
-| 其他可选型号 | Fable 5.2、5.1、5，Opus 5，Sonnet 5.5、5（两种接口都能选，见 README 的“模型”）；价格表 2026-12-15 按价格页抄进 `versions.lock.json` | 只做了离线测试，没有真实调用过 |
+| 其他可选型号 | Fable 5.2、5.1、5，Opus 5，Sonnet 5.5、5（两种接口都能选，见 README 的“模型”；Sonnet 5.5 现在只能做主模型，做判定模型两种接口都进不了 live）；价格表 2026-12-15 按价格页抄进 `versions.lock.json` | 只做了离线测试，没有真实调用过 |
 | 直连 Anthropic 的价格来源 | 手抄的价格表是底子；可洛进程按 `prices.fetchCron`（默认每天一次）读价格页 `https://platform.claude.com/docs/en/about-claude/pricing.md`，抓到的价格存在 `clo.db`，涨跌都自动生效、只告警（用户定的，2026-12-15） | 只做了离线测试。解析器在开发容器里对真实页面读过一次（用 curl 经开发环境的代理取下页面，再离线解析）；机器人自己的请求没有在真实网络上跑过 |
 
 ## 内存

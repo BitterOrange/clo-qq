@@ -115,6 +115,20 @@ test('fetch: GET with a generic User-Agent, the Markdown body; HTML, other conte
     fetch: (url, init) => new Promise((res, rej) => init.signal.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')))),
   });
   assert.equal(hang.code, 'timeout');
+  // Headers arrive, then the body stalls: the same timer aborts the body read (a real fetch errors the stream on abort).
+  let stalledChunk = false;
+  const stall = await fetchPricing({
+    timeoutMs: 5,
+    fetch: async (url, init) => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('## Model pricing\n'));
+        stalledChunk = true;
+        init.signal.addEventListener('abort', () => c.error(new DOMException('aborted', 'AbortError')));
+      },
+    }), { status: 200, headers: { 'content-type': 'text/markdown' } }),
+  });
+  assert.equal(stalledChunk, true, 'control: the first chunk was sent');
+  assert.equal(stall.code, 'timeout');
 
   const hop = (location) => async (url) => (url === PRICING_URL ? reply('', { status: 301, headers: { location } }) : reply(EXCERPT));
   assert.equal((await fetchPricing({ fetch: hop('https://platform.claude.com/docs/en/other.md') })).ok, true, 'control: the same host is followed once');
@@ -256,6 +270,72 @@ test('overlay: a fetched card prices only its own locked model, only on Anthropi
   } finally {
     store.close();
   }
+});
+
+test('ceiling: a fetched output above $30/M applies like any other change, and its price_changed alert says so (owner, 2026-12-15)', async () => {
+  const { cards } = parsePricingMarkdown(EXCERPT);
+  const inUse = { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' };
+  const dear = structuredClone(cards);
+  dear['claude-opus-5-5'].outputPerM = 55;
+  assert.deepEqual(checkFetched(dear, { inUse, refs: [HAND_BOOK], contextTokens: 24000 }), { ok: true });
+
+  const { store, clock } = newStore();
+  try {
+    const eff = anthropicEffective({ mode: 'live' });
+    assert.ok(eff.models.primary.price.outputPerM <= 30, 'premise: the fixture locks Opus 5.5 below the ceiling');
+    const page55 = EXCERPT.replace(/^(\| Claude Opus 5\.5 \|.*\| )\$\d+(\.\d+)? \/ MTok \|$/m, (_, head) => `${head}$55 / MTok |`);
+    assert.notEqual(page55, EXCERPT, 'control: the row was replaced');
+    const r = await runPriceFetch({ store, getEffective: () => eff, handBook: HAND_BOOK, fetch: async () => reply(page55), now: () => clock.t });
+    assert.equal(r.ok, true);
+    assert.equal(r.applied, true);
+    assert.equal(readFetchedRow(store.getControl(PRICE_FETCHED_KEY)).cards['claude-opus-5-5'].outputPerM, 55);
+    assert.deepEqual(alertsOf(store, PRICE_FETCH_FAILED_ALERT), []);
+    const changed = alertsOf(store, PRICE_CHANGED_ALERT);
+    const opus = changed.find((a) => a.detail.model === 'claude-opus-5-5');
+    assert.equal(opus.detail.code, 'above_ceiling');
+    assert.equal(opus.detail.newRate, 55);
+    // Control in the same run: a change that stays below the ceiling carries no such code.
+    clock.t += 60000;
+    const cheaper = page55.replace(/^(\| Claude Opus 5\.5 \|.*\| )\$55 \/ MTok \|$/m, (_, head) => `${head}$24 / MTok |`);
+    assert.notEqual(cheaper, page55, 'control: the row was replaced again');
+    await runPriceFetch({ store, getEffective: () => eff, handBook: HAND_BOOK, fetch: async () => reply(cheaper), now: () => clock.t });
+    const after = alertsOf(store, PRICE_CHANGED_ALERT).filter((a) => a.detail.model === 'claude-opus-5-5');
+    assert.equal(after.length, 2);
+    assert.equal(after.at(-1).detail.newRate, 24);
+    assert.equal(after.at(-1).detail.code, undefined);
+  } finally {
+    store.close();
+  }
+
+  // The overlay counts such a card too.
+  const eff = anthropicEffective();
+  const row = { fetchedAt: T0, url: PRICING_URL, cards: dear };
+  assert.equal(effectivePrices(eff, row).models.primary.priceSource, 'fetched');
+  assert.equal(effectivePrices(eff, row).models.primary.price.outputPerM, 55);
+});
+
+test('overlay: with prices.fetchCron "" (off) the fetched prices are not counted (control: "default" counts them)', () => {
+  const { cards } = parsePricingMarkdown(CHANGED);
+  const row = { fetchedAt: T0, url: PRICING_URL, cards };
+  const on = anthropicEffective();
+  assert.equal(effectivePrices(on, row).models.primary.priceSource, 'fetched', 'control');
+  const off = { ...on, prices: { ...on.prices, fetchCron: '' } };
+  assert.equal(effectivePrices(off, row), off);
+});
+
+test('priced reader: a store that cannot be read gives the lock and logs it once (control: a good read logs nothing)', () => {
+  const eff = anthropicEffective();
+  const { cards } = parsePricingMarkdown(CHANGED);
+  const text = JSON.stringify({ fetchedAt: T0, url: PRICING_URL, cards });
+  let broken = false;
+  const logged = [];
+  const read = createPricedReader(() => eff, { getControl: () => { if (broken) throw new Error('x'); return text; } }, (event, fields) => logged.push([event, fields.code]));
+  assert.equal(read().models.primary.priceSource, 'fetched');
+  assert.deepEqual(logged, [], 'control');
+  broken = true;
+  assert.equal(read().models.primary.priceSource, undefined);
+  read();
+  assert.deepEqual(logged, [['price_overlay', 'store_read_error']]);
 });
 
 test('settleDearer: a price change during a call settles at the dearer price, with the flags of both', () => {

@@ -8,7 +8,7 @@ import { providerOfEffective } from './providers/registry.js';
 import { ANTHROPIC_PRICE_FIELDS } from './models.js';
 import { cronMatches, parseCron, resolveFetchCron } from './cron.js';
 import { lockFitProblems } from './config.js';
-import { cardsProblems, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow } from './prices.js';
+import { aboveCeiling, cardsProblems, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow } from './prices.js';
 
 export const PRICING_URL = 'https://platform.claude.com/docs/en/about-claude/pricing.md';
 export const PRICE_FETCH_USER_AGENT = 'clo-price-fetch';
@@ -134,6 +134,7 @@ const flat = (card) => {
  *   refs: lists of { <id>: card } to compare with (the previous fetch, the lock, the hand book); every rate of every card
  *     must lie within MAX_FACTOR of the same rate in each reference that has it.
  *   contextTokens: claudeModel.contextTokens; a long-prompt card that begins below what one call may send is refused.
+ * A card above the $30/M output ceiling is not refused here (owner, 2026-12-15): runPriceFetch flags its alert.
  */
 export function checkFetched(cards, { inUse = {}, refs = [], contextTokens = null } = {}) {
   if (!isObj(cards)) return { ok: false, code: 'no_cards' };
@@ -323,7 +324,9 @@ export async function runPriceFetch({ store, fetch, getEffective, handBook = nul
     store.setControl(PRICE_FETCHED_KEY, JSON.stringify({ fetchedAt: now(), url, cards: parsed.cards }), 'price-fetch');
     for (const c of changed) {
       const first = c.fields[0];
-      store.addAlert(PRICE_CHANGED_ALERT, { model: c.id, count: c.fields.length, field: first.field, oldRate: first.old, newRate: first.new });
+      // Above the $30/M output ceiling the change applies all the same (owner, 2026-12-15); the alert says so.
+      const ceiling = aboveCeiling(parsed.cards[c.id]) ? { code: 'above_ceiling' } : {};
+      store.addAlert(PRICE_CHANGED_ALERT, { model: c.id, count: c.fields.length, field: first.field, oldRate: first.old, newRate: first.new, ...ceiling });
     }
   }
   return finish({ ok: true, code: null, changed, cards: parsed.cards });

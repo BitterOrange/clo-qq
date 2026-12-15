@@ -33,6 +33,13 @@ test('parse: refusals (control: a valid expression parses)', () => {
   assert.match(parseCron('*/5 * * * *').error, /one number/);
 });
 
+test('parse: an expression no day ever matches is refused; 29 February and rare weekday pairings are not', () => {
+  for (const never of ['0 4 31 2 *', '0 4 30 2 *', '0 4 31 4,6,9,11 *']) assert.match(parseCron(never).error ?? '', /no day ever matches/, never);
+  // '0 4 31 2 1': both day fields restricted, so any Monday in February; '*/31' is the 1st.
+  for (const rare of ['0 4 29 2 *', '0 4 31 2 1', '0 4 */31 2 *', '0 4 31 * *']) assert.equal(parseCron(rare).ok, true, rare);
+  assert.equal(parseCron('0 4 30 2 1').ok, true, 'either rule: any Monday in February');
+});
+
 test('match: in Shanghai time, across the UTC day boundary', () => {
   const c = cron('0 4 * * *');
   assert.equal(cronMatches(c, sh(2026, 12, 15, 4, 0)), true);
@@ -66,7 +73,6 @@ test('nextAfter: the next matching minute, strictly after; none within a year is
   assert.equal(cronNextAfter(c, sh(2026, 12, 15, 4, 30)), sh(2026, 12, 16, 4, 30), 'strictly after');
   assert.equal(cronNextAfter(cron('0 4 29 2 *'), sh(2026, 12, 15, 0, 0)), null, 'the next 29 February is more than 366 days away');
   assert.equal(cronNextAfter(cron('0 4 29 2 *'), sh(2027, 3, 1, 0, 0)), sh(2028, 2, 29, 4, 0), 'control: within the year it is found');
-  assert.equal(cronNextAfter(cron('0 4 31 2 *'), sh(2026, 12, 15, 0, 0)), null);
   assert.equal(cronNextAfter(cron('0 */6 * * *'), sh(2026, 12, 15, 23, 0)), sh(2026, 12, 16, 0, 0));
 });
 

@@ -85,6 +85,17 @@ test('validateModels: Mythos and 4.x refused with their reason, a model that alw
   assert.ok(decision('anthropic/claude-mythos-5.2', 'low').some((e) => /Mythos/.test(e.message)));
 });
 
+test('validateModels: the primary takes no none on any table model, even where the catalog says reasoning is optional', () => {
+  const optionalRow = (id) => ({ ...HAIKU, id, supported_parameters: ['tools', 'reasoning', 'response_format'], reasoning: { mandatory: false, supported_efforts: ['low', 'medium', 'high', 'none'] } });
+  const ids = ['anthropic/claude-sonnet-5.5', 'anthropic/claude-sonnet-5', 'anthropic/claude-opus-5', 'anthropic/claude-haiku-5.5'];
+  const lines = [...catalog().filter((m) => !ids.includes(m.id)), ...ids.map(optionalRow)];
+  const primaryErr = (id, effort) => validateModels(cfg({ claudeModel: { id, effort, maxTokens: 3000, contextTokens: 24000 } }), lines, { confirmPrice: true }).errors;
+  for (const id of ids) {
+    assert.deepEqual(primaryErr(id, 'low'), [], `control: ${id} at low passes`);
+    assert.ok(primaryErr(id, 'none').some((e) => e.path === 'claudeModel.effort'), id);
+  }
+});
+
 test('opus-latest refuses when the top version is not the newest row', () => {
   const c = [...catalog(), row('anthropic/claude-opus-5.4', 300)];
   assert.throws(() => resolveSelector('opus-latest', c), /not the newest/);

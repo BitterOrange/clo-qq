@@ -29,7 +29,7 @@ const serve = (body, calls = []) => {
 };
 
 // An install on the Anthropic kind, locked at the project's hand book, with the fetcher on a loopback address.
-async function anthropicRoot(label, prices = { url: LOOPBACK, fetchCron: '' }) {
+async function anthropicRoot(label, prices = { url: LOOPBACK, fetchCron: '17 4 * * *' }) {
   const cfg = withProviders(baseConfig(), { active: 'anthropic', anthropicBaseUrl: 'http://127.0.0.1:9' });
   if (prices) cfg.prices = prices;
   const r = makeRoot(label, cfg);
@@ -91,7 +91,7 @@ test('fetch --dry-run says what would change and writes nothing, not even clo.db
 
   const show = await clo(r, ['prices', 'show']);
   assert.match(show.out, /主模型按抓取的价格/);
-  assert.match(show.out, /定时抓取：关/);
+  assert.match(show.out, /定时抓取：17 4 \* \* \*（上海时间）/);
   assert.match(show.out, /claude-opus-5-5：输入 \$4，输出 \$22/);
   const status = await clo(r, ['status']);
   assert.match(status.out, /价格：主模型按抓取的价格，判定模型按抓取的价格（抓取于 /);
@@ -106,7 +106,20 @@ test('fetch: a bad page keeps the old prices, raises price_fetch_failed and exit
   assert.match(check().detail, /还没有抓过/);
   assert.equal((await clo(r, ['prices', 'fetch'], { fetch: serve(EXCERPT).fetch })).code, 0);
   assert.equal(check().ok, true, 'control');
+  assert.match(check().detail, /按抓取的价格算钱/);
+  // A row whose card for the locked primary does not apply (here: none for it) is named, as a warning; a card above
+  // $30/M output applies like any other (owner, 2026-12-15).
   const good = rowOf(r)[0];
+  const dear = JSON.parse(good);
+  dear.cards['claude-opus-5-5'].outputPerM = 55;
+  withDb(r, (store) => store.setControl(PRICE_FETCHED_KEY, JSON.stringify(dear), 'test'));
+  assert.equal(check().ok, true, 'above $30 still counts the fetched price');
+  const gone = JSON.parse(good);
+  delete gone.cards['claude-opus-5-5'];
+  withDb(r, (store) => store.setControl(PRICE_FETCHED_KEY, JSON.stringify(gone), 'test'));
+  assert.match(check().detail, /claude-opus-5-5 按手抄表（锁定价）算钱/);
+  withDb(r, (store) => store.setControl(PRICE_FETCHED_KEY, good, 'test'));
+  assert.equal(check().ok, true, 'control: the good row again');
   const bad = await clo(r, ['prices', 'fetch'], { fetch: serve(MALFORMED).fetch });
   assert.equal(bad.code, 1);
   assert.match(bad.out, /页面格式和预期不符（parse_bad_cell）/);
@@ -150,7 +163,7 @@ test('fetch: --from-file reads a saved page with --dry-run only; without a dry r
 });
 
 test('fetch in test mode reads only a loopback prices.url (control: with one it reads)', async () => {
-  const r = await anthropicRoot('noloop', { fetchCron: '' });
+  const r = await anthropicRoot('noloop', { fetchCron: '17 4 * * *' });
   const { fetch, calls } = serve(EXCERPT);
   const res = await clo(r, ['prices', 'fetch'], { fetch });
   assert.equal(res.code, 1);
@@ -162,4 +175,41 @@ test('fetch in test mode reads only a loopback prices.url (control: with one it 
   assert.equal((await clo(r, ['apply'])).code, 0);
   assert.equal((await clo(r, ['prices', 'fetch'], { fetch })).code, 0);
   assert.equal(calls.length, 1);
+});
+
+test('fetch with prices.fetchCron "" (off) is refused but a dry run works; the overlay is off too (control: with a schedule it applies)', async () => {
+  const r = await anthropicRoot('off', { url: LOOPBACK, fetchCron: '' });
+  const { fetch, calls } = serve(CHANGED);
+  const res = await clo(r, ['prices', 'fetch'], { fetch });
+  assert.equal(res.code, 1);
+  assert.match(res.err, /价格抓取关着/);
+  assert.equal(calls.length, 0);
+  assert.equal((await clo(r, ['prices', 'fetch', '--dry-run'], { fetch })).code, 0, 'control: the dry run reads');
+  assert.equal(calls.length, 1);
+  // A row kept from before the schedule was turned off is not counted.
+  const on = await anthropicRoot('off-on');
+  assert.equal((await clo(on, ['prices', 'fetch'], { fetch })).code, 0);
+  const row = withDb(on, (store) => store.getControl(PRICE_FETCHED_KEY));
+  withDb(r, (store) => store.setControl(PRICE_FETCHED_KEY, row, 'test'));
+  assert.match((await clo(on, ['prices', 'show'])).out, /主模型按抓取的价格/, 'control');
+  const shown = await clo(r, ['prices', 'show']);
+  assert.match(shown.out, /主模型按手抄表（锁定价）/);
+  assert.match(shown.out, /抓到过的价格也不算/);
+});
+
+test('clo model lock drops the fetched prices, so the bot counts the price just confirmed until the next fetch (control: before the lock it counts the fetched one)', async () => {
+  const r = await anthropicRoot('relock');
+  const { fetch } = serve(CHANGED);
+  assert.equal((await clo(r, ['prices', 'fetch'], { fetch })).code, 0);
+  assert.match((await clo(r, ['prices', 'show'])).out, /主模型按抓取的价格/, 'control');
+  assert.notEqual(rowOf(r)[0], null);
+  const lock = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price']);
+  assert.equal(lock.code, 0, `${lock.out}${lock.err}`);
+  assert.match(lock.out, /之前从价格页抓到的价格已清掉/);
+  assert.equal(rowOf(r)[0], null);
+  assert.match((await clo(r, ['prices', 'show'])).out, /主模型按手抄表（锁定价）/);
+  // With no row a lock says nothing about it.
+  const again = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price']);
+  assert.equal(again.code, 0);
+  assert.doesNotMatch(again.out, /抓到的价格已清掉/);
 });

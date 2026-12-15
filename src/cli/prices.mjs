@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { providerOfEffective } from '../clo-plugin/lib/core/config.js';
 import { cronNextAfter, parseCron, resolveFetchCron } from '../clo-plugin/lib/core/cron.js';
 import { cronSeedOf, isLoopbackUrl, PRICE_FETCH_MAX_BYTES, PRICING_URL, runPriceFetch } from '../clo-plugin/lib/core/priceFetch.js';
-import { effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, readLastRun } from '../clo-plugin/lib/core/prices.js';
+import { aboveCeiling, effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, readLastRun } from '../clo-plugin/lib/core/prices.js';
 import { assertNoEnvProxy, CliError, isTestMode, readEffective, readPriceBook, withStore, withStoreAsync } from './common.mjs';
 
 const clock = (ms) => (Number.isInteger(ms) ? new Date(ms + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 16) : '无');
@@ -45,7 +45,7 @@ const sourceText = (r) => (r.source === 'fetched' ? '抓取的价格' : r.source
 export function priceStatusLines(p) {
   if (!p) return [];
   const last = p.last ? `${clock(p.last.at)}：${p.last.ok ? `成功${p.last.changed?.length ? `，变了 ${p.last.changed.join('、')}` : ''}` : `失败（${p.last.code}），保留原来的价格`}` : '还没抓过';
-  const sched = p.cron === null ? '定时抓取：关（prices.fetchCron 是 ""）' : `定时抓取：${p.cron}（上海时间）${p.next ? `，下次 ${clock(p.next)}` : ''}`;
+  const sched = p.cron === null ? '定时抓取：关（prices.fetchCron 是 ""，抓到过的价格也不算）' : `定时抓取：${p.cron}（上海时间）${p.next ? `，下次 ${clock(p.next)}` : ''}`;
   return [
     `价格：主模型按${sourceText(p.roles.primary)}，判定模型按${sourceText(p.roles.decision)}${p.fetchedAt ? `（抓取于 ${clock(p.fetchedAt)}）` : ''}；上次抓取 ${last}；${sched}。抓到的价格只改本地估算，不改外部硬上限。`,
   ];
@@ -89,6 +89,7 @@ async function cmdFetch(ctx, flags) {
   const effective = readEffective(ctx);
   if (!effective) throw new CliError('没有可用的运行配置（effective.json），先运行 clo apply。');
   if (!dryRun && !isAnthropic(effective)) throw new CliError('价格抓取只在模型接口是 Anthropic 时用。OpenRouter 的价格来自它的模型目录（clo model refresh）。要先看看解析结果，用 --dry-run。');
+  if (!dryRun && effective.prices?.fetchCron === '') throw new CliError('价格抓取关着（prices.fetchCron 是 ""），抓到的价格也不算钱。只看解析结果用 --dry-run；要让抓到的价格生效，先把 prices.fetchCron 改成 "default" 或一个 cron 表达式，再 clo apply。');
   const text = fromFile !== undefined ? readPageFile(fromFile) : null;
   let url = PRICING_URL;
   if (text === null) {
@@ -110,7 +111,7 @@ async function cmdFetch(ctx, flags) {
   ctx.out(`读到 ${Object.keys(r.cards).length} 个型号的价格（每百万 token）：`);
   for (const [id, c] of Object.entries(r.cards)) ctx.out(`  ${id}：${rateText(c)}`);
   if (r.changed.length === 0) ctx.out('和现在计费用的价格相同。');
-  for (const c of r.changed) ctx.out(`  变化 ${c.id}：${c.fields.map((f) => `${f.field} ${f.old} → ${f.new}`).join('，')}`);
+  for (const c of r.changed) ctx.out(`  变化 ${c.id}：${c.fields.map((f) => `${f.field} ${f.old} → ${f.new}`).join('，')}${aboveCeiling(r.cards[c.id]) ? '（输出超过每百万 token $30：超过也自动生效，告警里标出来）' : ''}`);
   if (dryRun) ctx.out('这是试运行，什么都没写。');
   else if (r.applied) ctx.out(`已生效：可洛进程下一次算钱就按这些价格${r.changed.length ? '（每个变了的型号记一条告警 price_changed）' : ''}。外部硬上限不受影响。`);
   return 0;

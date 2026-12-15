@@ -11,7 +11,7 @@ import { CHILD_KEY, MODEL_ID_RULES } from '../clo-plugin/lib/core/providers/regi
 import { modelRow } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
-import { PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, readLastRun } from '../clo-plugin/lib/core/prices.js';
+import { effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, readLastRun } from '../clo-plugin/lib/core/prices.js';
 import { isTestMode, launcherOf, lockMatches, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
 import { layoutOf, NODE_ENGINES, nodeInEngines } from './layout.mjs';
@@ -227,10 +227,19 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
         db.close();
       }
       if (last && !last.ok) return `上次抓取价格页面失败（${last.code}），仍按原来的价格算钱。clo prices fetch --dry-run 看看原因`;
-      const lock = readModelsLock(paths, kind);
-      const missing = lock && row ? [lock.primary?.id, lock.decision?.id].filter((id) => id && !Object.hasOwn(row.cards, id)) : [];
-      if (missing.length) return `抓到的价格里没有锁定的 ${missing.join('、')}，这个型号按手抄表算钱`;
-      return { ok: true, detail: row ? '按抓取的价格算钱' : '还没有抓过价格页面，按手抄表（锁定价）算钱' };
+      if (!row) return { ok: true, detail: '还没有抓过价格页面（或锁定后还没抓），按手抄表（锁定价）算钱' };
+      // Which roles the bot counts at a fetched card: the same overlay it uses (prices.js), on the effective file.
+      let eff = null;
+      try {
+        eff = readJson(paths.effectiveJson);
+      } catch {
+        eff = null;
+      }
+      const priced = eff ? effectivePrices(eff, row) : null;
+      const locked = ['primary', 'decision'].filter((r) => priced?.models?.[r]?.price && priced.models[r].priceSource !== 'fetched').map((r) => priced.models[r].id);
+      if (eff?.prices?.fetchCron === '') return { ok: true, detail: '价格抓取关着，按手抄表（锁定价）算钱' };
+      if (locked.length) return `${locked.join('、')} 按手抄表（锁定价）算钱：抓到的价格里没有它，或抓到的长提示价格从低于输入上限的地方开始。clo prices show 看详情`;
+      return { ok: true, detail: '按抓取的价格算钱' };
     }, 'warn');
   }
 
