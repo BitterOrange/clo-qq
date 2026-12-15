@@ -15,7 +15,9 @@
 // before anything lands in the other directory.
 // Nothing here checks for updates on its own, reads a value from .env (the file is copied whole, never parsed) or
 // prints a raw ID. The checksum the installer compares shows a download is intact, not who built it.
-// None of this has run on a real server: it is tested offline only, against stub systemctl and a local release.
+// On a real server this has run two upgrades and one rollback, uninterrupted, between two releases with the same
+// program code (2026-12-15, DECISIONS.md). Everything else is tested offline only, against stub systemctl and a local
+// release.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
@@ -901,12 +903,17 @@ async function cmdRollback(ctx, deps, flags) {
   const chain = upgradeChainOf(ctx);
   if (!chain.length) {
     // The directory an upgrade left behind has no chain of its own: the chain went with the state. Run there, the
-    // owner is told where the state is now (seen on a real server, 2026-12-15: the bare refusal read as a failure).
+    // owner is told which directory took over (seen on a real server, 2026-12-15: the bare refusal read as a
+    // failure). Only for a finished upgrade whose lock is still this one's: a run that stopped halfway, or a rollback
+    // that landed here and left its last step, needs --abort or --continue here, and --status says which. The journal
+    // knows the directory this one handed to, not where the state went after that, so the text says no more.
     const moved = movedOutOf(ctx);
-    const journal = moved.latched ? readJournal(ctx) : null;
-    if (journal && !journal.unreadable && journal.id === moved.bundleId && journal.peerRoot) {
-      throw new CliError(`这个目录已经由 clo upgrade 交给 ${journal.peerRoot}（${journal.id}），现在的状态在那边。回滚要在那个目录里运行：先 cd 到那里，再 bin/clo upgrade --rollback。这里什么都没有改。`);
+    const journal = readJournal(ctx);
+    if (journal && !journal.unreadable && journal.direction === 'upgrade' && journal.phase === 'done' && journal.peerRoot
+      && moved.latched && journal.id === moved.bundleId && !rollbackLockLeft(ctx, upgradePendingOf(ctx))) {
+      throw new CliError(`这个目录当时由 clo upgrade 交给了 ${journal.peerRoot}（${journal.id}），这里已经锁住。回滚要在现在运行的那个目录里运行（没有再升级过的话就是上面那个）：先 cd 到那里，再 bin/clo upgrade --rollback。这里什么都没有改。`);
     }
+    if (journal || moved.latched) throw new CliError('这个目录的状态不是 clo upgrade 带过来的（没有上一个版本的记录），没有可以回滚到的目录。这个目录有升级或迁出的记录：先看 bin/clo upgrade --status，它会说现在该在哪里运行什么。这里什么都没有改。');
     throw new CliError('这个目录的状态不是 clo upgrade 带过来的（没有上一个版本的记录），没有可以回滚到的目录。');
   }
   const entry = chain.at(-1);

@@ -590,6 +590,13 @@ test('the new version fails halfway through taking the state: exit 25, neither d
   assert.equal(journalOf(old).phase, 'handed');
   const st = await m.cli(old, ['upgrade', '--status']);
   assert.match(st.out, /停在半路/);
+  // --rollback here does not say the state is in the new directory (it is not: the adopt did not finish); it sends
+  // the owner to --status, which names --abort.
+  const rbHalf = await m.cli(old, ['upgrade', '--rollback']);
+  assert.equal(rbHalf.code, 1);
+  assert.doesNotMatch(rbHalf.err, /交给了/);
+  assert.match(rbHalf.err, /没有可以回滚到的目录。这个目录有升级或迁出的记录：先看 bin\/clo upgrade --status/);
+  assert.equal(journalOf(old).phase, 'handed', 'nothing changed');
   // Neither starts: the old one is locked, and a second upgrade is refused until this one is settled.
   const again = await m.cli(old, ['upgrade']);
   assert.equal(again.code, 1);
@@ -814,7 +821,7 @@ test('--rollback: the state as it is now goes back, the previous directory unloc
   const oldBefore = treeHash(old);
   const wrongPlace = await m.cli(old, ['upgrade', '--rollback']);
   assert.equal(wrongPlace.code, 1);
-  assert.ok(wrongPlace.err.includes(`这个目录已经由 clo upgrade 交给 ${next}（${upId}），现在的状态在那边。回滚要在那个目录里运行`), wrongPlace.err);
+  assert.ok(wrongPlace.err.includes(`这个目录当时由 clo upgrade 交给了 ${next}（${upId}），这里已经锁住。回滚要在现在运行的那个目录里运行`), wrongPlace.err);
   assert.doesNotMatch(wrongPlace.err, /没有可以回滚到的目录/);
   assert.equal(treeHash(old), oldBefore, 'nothing in the old directory changed');
   assert.equal(movedOutAtRoot(old).bundleId, upId, 'it stays locked');
@@ -1505,6 +1512,12 @@ test('a rollback that stopped before its very last step (the lock file of the pr
     assert.match(st.out, /只差最后一步：它自己的迁出锁文件还没删/);
     assert.match(st.out, /在这里 bin\/clo upgrade --continue/);
     assert.doesNotMatch(st.out, /已经由 clo upgrade 交给/, 'not described as handed over');
+    // Nor by --rollback typed here: the state is here, and the newer directory is not where to go.
+    const rbHere = await m.cli(old, ['upgrade', '--rollback']);
+    assert.equal(rbHere.code, 1);
+    assert.doesNotMatch(rbHere.err, /交给了/, `withJournal=${withJournal}`);
+    assert.match(rbHere.err, /先看 bin\/clo upgrade --status/);
+    assert.equal(movedOutAtRoot(old).latched, true, 'nothing changed');
     const abN = await m.cli(next, ['upgrade', '--abort']);
     assert.equal(abN.code, 1, 'the newer directory cannot take it back');
     // Only that file with that id: another lock is not this command's to remove.
