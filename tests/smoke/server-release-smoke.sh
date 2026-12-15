@@ -11,15 +11,20 @@
 # installed the way a user would install it; --node-dir names another one. The image is the tag debian:12, not a
 # digest.
 #
-# What a pass shows: on Debian 12 userland the installer in --file mode verifies and unpacks the tarball, refuses a
-# wrong checksum and an existing directory, creates no .env, npm ci --omit=dev --ignore-scripts installs the SDK and ws
-# from the registry, and bin/clo apply, doctor and status work on the dry-run template with no key.
+# What a pass shows: on Debian 12 userland the installer's first-install form (--file) verifies the tarball, refuses a
+# wrong checksum, the old --dir form and an XDG_*_HOME set elsewhere, and builds server layout 2 under the home
+# directory (docs/xdg-layout-design.md section 2): the program under ~/.local/share/clo-qq with the marker and the
+# current link, the empty configuration and state directories (owner only), ~/.local/bin/clo; it creates no .env and
+# no config.json; npm ci --omit=dev --ignore-scripts installs the SDK and ws from the registry; a second install is
+# refused; clo apply, doctor and status through ~/.local/bin/clo work on the dry-run template with no key and write
+# nothing into the release directory; and --unpack-only unpacks one release directory and nothing else.
 # What it does not show: the download mode against a real GitHub release, a systemd user service (clo install, clo run
-# under systemd, linger), any connection to QQ or to a model, live mode, or a real server. Nothing here is real QQ
-# acceptance.
+# under systemd, linger), clo upgrade or clo move, any connection to QQ or to a model, live mode, or a real server.
+# Nothing here is real QQ acceptance, and nothing of this layout has run on a real server.
 #
 # --no-container runs the same steps on this machine instead (as the current user, who must not be root, with node on
-# PATH or --node-dir). It needs the npm registry.
+# PATH or --node-dir). It needs the npm registry. The steps run with HOME set to a fresh temporary directory, so
+# nothing is installed under the real home directory of that user.
 set -euo pipefail
 
 fail() {
@@ -33,51 +38,94 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The release directory as it is: every entry but node_modules with its type, mode and size, and the sha256 of every
+# file. Two of these are compared to show that a command wrote nothing into the release.
+listing() {
+  (
+    cd "$1"
+    find . -path ./node_modules -prune -o -printf '%y %m %s %p\n' | LC_ALL=C sort
+    find . -path ./node_modules -prune -o -type f -exec sha256sum {} + | LC_ALL=C sort
+  )
+}
+
+mode_of() { stat -c '%a' "$1"; }
+
 inside() {
-  local assets="$1" installer tarball rel code out
+  local assets="$1" installer tarball rel code out base config state clo before after side
   installer="$assets/clo-server-install.sh"
   tarball="$assets/clo-server.tar.gz"
   for f in "$installer" "$tarball" "$tarball.sha256"; do [ -f "$f" ] || fail "missing $f"; done
   [ "$(id -u)" -ne 0 ] || fail 'the smoke runs as a normal user, as the server version does'
   work="$(mktemp -d)"
+  work="$(CDPATH='' cd -P -- "$work" && pwd -P)"
+  # A home of its own: the first-install form installs under HOME, always.
+  export HOME="$work/home"
+  mkdir "$HOME"
+  unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME
+  base="$HOME/.local/share/clo-qq"
+  config="$HOME/.config/clo-qq"
+  state="$HOME/.local/state/clo-qq"
+  clo="$HOME/.local/bin/clo"
 
   echo '== the checksum file names the asset, so sha256sum -c works next to it'
   (cd "$assets" && sha256sum -c clo-server.tar.gz.sha256)
 
   echo '== installer --verify-only leaves nothing behind'
-  bash "$installer" --file "$tarball" --verify-only --dir "$work"
-  [ -z "$(ls -A "$work")" ] || fail '--verify-only left something in the target folder'
+  bash "$installer" --file "$tarball" --verify-only
+  [ -z "$(ls -A "$HOME")" ] || fail '--verify-only left something under the home directory'
 
-  echo '== a wrong checksum is refused with 4 and nothing is unpacked'
+  echo '== a wrong checksum is refused with 4 and nothing is installed'
   printf '%064d  clo-server.tar.gz\n' 0 > "$work/zero.sha256"
   code=0
-  bash "$installer" --file "$tarball" --sha256-file "$work/zero.sha256" --dir "$work" || code=$?
+  bash "$installer" --file "$tarball" --sha256-file "$work/zero.sha256" || code=$?
   [ "$code" -eq 4 ] || fail "a wrong checksum gave exit $code, not 4"
   rm -f "$work/zero.sha256"
-  [ -z "$(ls -A "$work")" ] || fail 'a refused install left something behind'
+  [ ! -e "$base" ] && [ ! -e "$config" ] && [ ! -e "$state" ] || fail 'a refused install left something behind'
 
-  echo '== installer --file: verify, unpack, npm ci'
-  bash "$installer" --file "$tarball" --dir "$work"
-  set -- "$work"/clo-server-*
-  [ $# -eq 1 ] && [ -d "$1" ] || fail 'expected exactly one clo-server-* directory'
+  echo '== the old form (--dir without --unpack-only) is wrong usage, 2; an XDG_STATE_HOME set elsewhere is refused, 1'
+  mkdir "$work/old" "$work/elsewhere"
+  code=0
+  bash "$installer" --file "$tarball" --dir "$work/old" 2>/dev/null || code=$?
+  [ "$code" -eq 2 ] || fail "--dir without --unpack-only gave exit $code, not 2"
+  code=0
+  XDG_STATE_HOME="$work/elsewhere" bash "$installer" --file "$tarball" || code=$?
+  [ "$code" -eq 1 ] || fail "XDG_STATE_HOME set elsewhere gave exit $code, not 1"
+  [ -z "$(ls -A "$work/old")" ] && [ -z "$(ls -A "$work/elsewhere")" ] && [ ! -e "$base" ] || fail 'a refused install left something behind'
+
+  echo '== installer --file: verify, unpack, npm ci, the directories and the links of the layout'
+  bash "$installer" --file "$tarball"
+  set -- "$base"/releases/*
+  [ $# -eq 1 ] && [ -d "$1" ] && [ ! -L "$1" ] || fail 'expected exactly one directory under releases/'
   rel="$1"
+  case "${rel##*/}" in clo-server-*) ;; *) fail 'the release directory is not named clo-server-*' ;; esac
+  [ "$(ls -A "$base" | LC_ALL=C sort | tr '\n' ' ')" = 'clo-base.json current releases ' ] || fail 'the base holds something other than the marker, current and releases (previous comes with the first upgrade)'
+  [ "$(cat "$base/clo-base.json")" = '{"layout":"xdg","v":1}' ] || fail 'the marker is not the one the program reads'
+  [ -L "$base/current" ] && [ "$(readlink "$base/current")" = "releases/${rel##*/}" ] || fail 'current does not point at the release'
+  [ -L "$clo" ] && [ "$(readlink "$clo")" = "$base/current/bin/clo" ] || fail '~/.local/bin/clo does not point at current/bin/clo'
+  for d in "$base" "$base/releases" "$rel" "$config" "$state"; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ "$(mode_of "$d")" = 700 ] || fail "$d is not a directory with mode 700"
+  done
+  [ "$(mode_of "$base/clo-base.json")" = 600 ] || fail 'the marker is not mode 600'
+  [ -z "$(ls -A "$config")" ] || fail 'the installer put something into the configuration directory (.env and config.json are the user'"'"'s to create)'
+  [ -z "$(ls -A "$state")" ] || fail 'the installer put something into the state directory'
   [ -d "$rel/node_modules/@tencent-connect/qqbot-nodejs" ] && [ -d "$rel/node_modules/ws" ] || fail 'npm ci did not install the SDK and ws'
-  [ ! -e "$rel/.env" ] || fail 'the installer created a .env'
-  [ ! -e "$rel/config.json" ] || fail 'the installer created a config.json'
+  [ ! -e "$rel/.env" ] && [ ! -e "$rel/config.json" ] || fail 'the installer created a .env or a config.json in the release'
   (cd "$rel" && sha256sum -c --quiet MANIFEST.sha256) || fail 'MANIFEST.sha256 does not match after npm ci'
 
-  echo '== a second install into the same folder is refused with 1'
+  echo '== a second install is refused with 1 and changes nothing'
+  before="$(listing "$rel")"
   code=0
-  bash "$installer" --file "$tarball" --dir "$work" || code=$?
-  [ "$code" -eq 1 ] || fail "an existing directory gave exit $code, not 1"
+  bash "$installer" --file "$tarball" || code=$?
+  [ "$code" -eq 1 ] || fail "a second install gave exit $code, not 1"
+  [ "$(ls -A "$base/releases")" = "${rel##*/}" ] || fail 'a refused second install left something under releases/'
 
-  echo '== bin/clo on the dry-run template: apply, doctor, status (no key, no .env, no request to QQ)'
-  cd "$rel"
-  cp config.example.json config.json
-  chmod 600 config.json
-  bin/clo apply
+  echo '== clo through ~/.local/bin/clo on the dry-run template: apply, doctor, status (no key, no .env, no request to QQ)'
+  cd "$HOME"
+  cp "$base/current/config.example.json" "$config/config.json"
+  chmod 600 "$config/config.json"
+  "$clo" apply
   # doctor exits 0 with failed checks too, so the report is read.
-  out="$(bin/clo doctor --json)"
+  out="$("$clo" doctor --json)"
   printf '%s' "$out" | "${CLO_NODE:-node}" -e '
     let text = "";
     process.stdin.on("data", (d) => { text += d; }).on("end", () => {
@@ -92,11 +140,32 @@ inside() {
       console.log(`doctor: ok, layout server, runtime own, ${r.checks.length} checks`);
     });
   ' || fail 'doctor did not pass'
-  bin/clo status
+  "$clo" status
+
+  echo '== apply, doctor and status wrote into the configuration and state directories, and nothing into the release'
+  after="$(listing "$rel")"
+  [ -n "$before" ] && [ "$before" = "$after" ] || fail 'the release directory changed (node_modules aside)'
+  [ -f "$state/runtime/clo/effective.json" ] || fail 'apply did not write effective.json under the state directory'
+  [ -f "$config/versions.lock.json" ] || fail 'apply did not put versions.lock.json into the configuration directory'
+  [ ! -e "$rel/.runtime" ] && [ ! -e "$base/.runtime" ] || fail 'a .runtime appeared in the program base'
+  [ "$(mode_of "$config")" = 700 ] && [ "$(mode_of "$state")" = 700 ] || fail 'the configuration or state directory is no longer mode 700'
+  [ "$(ls -A "$base" | LC_ALL=C sort | tr '\n' ' ')" = 'clo-base.json current releases ' ] || fail 'something appeared in the program base'
+
+  echo '== installer --unpack-only: one release directory in --dir, and nothing else anywhere'
+  side="$work/side"
+  mkdir "$side"
+  before="$(cd "$HOME" && find . -path ./.npm -prune -o -print | LC_ALL=C sort)"
+  bash "$installer" --file "$tarball" --unpack-only --dir "$side" --no-next-steps
+  [ "$(ls -A "$side")" = "${rel##*/}" ] || fail '--unpack-only left something other than the one release directory'
+  [ -d "$side/${rel##*/}/node_modules/ws" ] || fail '--unpack-only did not run npm ci'
+  after="$(cd "$HOME" && find . -path ./.npm -prune -o -print | LC_ALL=C sort)"
+  [ "$before" = "$after" ] || fail '--unpack-only changed something under the home directory'
 
   echo
-  echo 'SMOKE PASSED: verify, unpack, npm ci, apply, doctor and status, in dry-run with no key.'
-  echo 'Not covered: the download from a real release, systemd (clo install, linger), QQ, any model, a real server.'
+  echo 'SMOKE PASSED: verify, the first install of layout 2, npm ci, apply, doctor and status through ~/.local/bin/clo'
+  echo '(dry-run, no key, nothing written into the release), a second install refused, and --unpack-only.'
+  echo 'Not covered: the download from a real release, systemd (clo install, linger), clo upgrade, clo move, QQ, any'
+  echo 'model, a real server. Nothing of this layout has run on a real server.'
 }
 
 assets=''

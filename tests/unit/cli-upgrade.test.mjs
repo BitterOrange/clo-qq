@@ -252,7 +252,7 @@ test('upgrade, dry-run stays dry-run: order of the steps, state carried, the old
 
   // Order: the installer (latest, then the install) and the preflight come before the first stop.
   assert.deepEqual(m.log('installer').map((l) => l.split(' ')[0]), ['--latest', '--version']);
-  assert.match(m.log('installer')[1], new RegExp(`--version v1\\.1\\.0 --repo ${SLUG} --dir ${m.parent} --no-next-steps`));
+  assert.match(m.log('installer')[1], new RegExp(`--version v1\\.1\\.0 --repo ${SLUG} --unpack-only --dir ${m.parent} --no-next-steps`));
   const pre = m.peerLog.find((p) => p.argv[1] === 'preflight');
   const adopt = m.peerLog.find((p) => p.argv[1] === 'adopt');
   assert.ok(pre && adopt, 'both peer commands ran in the new directory');

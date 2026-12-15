@@ -852,14 +852,15 @@ async function cmdForward(ctx, deps, flags) {
     const target = join(parent, `clo-server-${version}`);
     if (existsSync(target)) throw new CliError(`${target} 已经存在，不覆盖。它要是上次升级或回滚留下的、已经不用的目录，先确认里面没有要留的东西，再 rm -rf 它，然后重新运行。`);
 
-    // 2. Download, verify, unpack beside this directory, npm ci. The service is untouched. The journal first: from
+    // 2. Download, verify, unpack beside this directory, npm ci (the installer's --unpack-only form: one release
+    // directory and nothing else; without the flag the installer of this build would make a first install). The service is untouched. The journal first: from
     // here this run makes files (the directory, a copy of .env in it, the packet), and a run that dies must show.
     ctx.out(`升级：${here.version ?? '（没有版本号）'} → ${version}。新版本解到 ${target}，这个目录不动。`);
     const carried = carriedOf(ctx, cfg, unit);
     const journal = openJournal(ctx, { id, direction: 'upgrade', peerRoot: target, peerVersion: version, carried, createdPeer: true });
     let pre;
     try {
-      const inst = runInstaller(ctx, deps, [...(source ?? ['--version', version, '--repo', repo]), '--dir', parent, '--no-next-steps']);
+      const inst = runInstaller(ctx, deps, [...(source ?? ['--version', version, '--repo', repo]), '--unpack-only', '--dir', parent, '--no-next-steps']);
       printLines(ctx.out, inst.stdout);
       printLines(ctx.err, inst.stderr);
       if (inst.status !== 0) {

@@ -19,8 +19,9 @@
 # failed or cancelled shard publishes nothing.
 #
 # What a green run means: the offline tests passed (mock QQ, mock models), and in a debian:12 container the installer
-# verified and unpacked the tarball, npm ci installed the SDK, and bin/clo apply, doctor and status worked in dry-run
-# with no key (tests/smoke/server-release-smoke.sh says exactly what is covered). It does not mean the server version
+# verified the tarball and made a first install (program, configuration and state apart, under a temporary home
+# directory), npm ci installed the SDK, and clo apply, doctor and status worked in dry-run with no key
+# (tests/smoke/server-release-smoke.sh says exactly what is covered). It does not mean the server version
 # ran on a real server: no systemd user service, no linger, no connection to QQ or to a model. It is not real QQ
 # acceptance, and the release notes of every release, final or pre-release, say so.
 #

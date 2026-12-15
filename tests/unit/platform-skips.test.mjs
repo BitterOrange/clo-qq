@@ -141,18 +141,23 @@ const INVENTORY = [
   ['tests/unit/release-server.test.mjs', 'no shipped file reads a file the release lacks, outside the paths the server layout skips', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'the built console runs in the server layout and refuses a config that names openclaw, with and without the marker', 'LINUX_ONLY'],
   ['tests/unit/release-workflow.test.mjs', 'run through bash: only vX.Y.Z and vX.Y.Z-rcN pass the tag and version checks, and only -rcN is created with --prerelease', 'LINUX_ONLY'],
-  ['tests/unit/server-install.test.mjs', '--file: verifies, unpacks, runs npm ci in the directory and prints the steps; no .env, no start', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'first install from --file: the tree of the layout with its modes, npm ci in the release, the clo link, the steps; no .env, no start', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'a wrong, missing or malformed checksum file stops with 4 before anything is unpacked', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'a changed file, an extra file or a bad manifest inside the tarball stops with 4, and nothing is installed', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'a hostile tarball is refused from its listing: absolute path, .., two top-level names, a link, a wrong name, an odd character', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'a tarball with a directory its owner cannot write is still refused with 4 and removed; a release with such a directory installs writable', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'run by sh instead of bash it says so in one line and stops with 2', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'run by sh instead of bash it says so in one line and stops with 2', "t.skip('no dash on this machine')"],
-  ['tests/unit/server-install.test.mjs', 'an existing target, a bad --dir and root are refused with 1, and what was there stays', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'one install per user: a second install is refused with 1 and names clo upgrade; root, no HOME and an odd home path are refused, and nothing is created', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'an XDG_DATA_HOME, XDG_CONFIG_HOME or XDG_STATE_HOME set elsewhere is refused with 1 and never followed; set to the default it installs', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'a failure after the release is unpacked leaves that directory and no current; the next run refuses the directory and deletes nothing', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', '~/.local/bin/clo: made when the name is free, replaced when it is a link into this base, left alone when it is anything else', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', '--unpack-only --dir: one verified release directory with npm ci in it and nothing else; --dir without it is wrong usage', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'the steps of the release smoke test pass on a real first install: the installer, then clo apply, doctor and status through ~/.local/bin/clo', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'Node outside >=24.22.1 <25, no Node, no npm or a missing tool: 1 before any download; CLO_NODE wins over PATH', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'wrong usage is 2: a malformed --version or --repo, --file with --version or --latest, --latest with --version, an unknown argument, no repository to download from', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'download mode asks GitHub for the two assets of its own release, of a tag or of the latest release, https only, and verifies them the same way', 'LINUX_ONLY'],
-  ['tests/unit/server-install.test.mjs', '--verify-only needs no Node, unpacks nothing into the folder and cleans its work folder; a failed npm ci is 5 with the directory in place', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', '--verify-only needs no Node and no HOME, creates nothing and cleans its work folder, in either form', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'install writes the unit, reloads and enables it, prints the linger step and never runs sudo', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'a re-run changes nothing; --start adds a start; a changed unit while active gets the restart hint and no restart', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'another unit file is never touched; a clo-qq.service clo install did not write is refused and left as it is', 'LINUX_ONLY'],
@@ -293,7 +298,9 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // push itself and the alert commands run on Windows too (ops-alerts). And 19 for server layout 2 (the xdg layout):
   // 2 in server-launcher (the launcher reached through the current link and through a symlink to it) and 17 in
   // xdg-layout (trees with symlinks and mode bits under a temp HOME, and the release's own bin/clo run through bash).
-  assert.equal(count('LINUX_ONLY'), 138);
+  // And 5 more in server-install for the installer's two forms (the XDG refusals, the failure after the unpack, the
+  // ~/.local/bin/clo cases, --unpack-only, and the steps of the release smoke test run on this machine).
+  assert.equal(count('LINUX_ONLY'), 143);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

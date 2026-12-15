@@ -2,9 +2,15 @@
 
 Status: **partly implemented, offline-tested only; nothing of this layout has run on a real server.** Implemented so
 far (2026-12-15): section 2 (the paths, layout detection, the "not current" refusal), the first and third bullet of
-section 6, section 7 (the unit text and its comparisons) and the launcher of section 3. Not implemented yet: the
-installer (section 3), `clo upgrade` (sections 4 and 5), the rewrite of `versions.lock.json` at a switch (section 6)
-and `clo move` in this layout (section 8); until they are, `clo upgrade` and `clo move` refuse in the xdg layout.
+section 6, section 7 (the unit text and its comparisons) and section 3 (the launcher, the installer's two forms and
+the smoke test of the release workflow). Not implemented yet: `clo upgrade` (sections 4 and 5), the rewrite of
+`versions.lock.json` at a switch (section 6) and `clo move` in this layout (section 8); until they are,
+`clo upgrade` and `clo move` refuse in the xdg layout, and the old upgrade (plain layout only) calls the installer's
+`--unpack-only` form. Details the installer settled, not the owner's decisions: `--verify-only` works in either form
+and applies none of an install's refusals (it creates nothing; `clo upgrade --check` runs it on an installed
+system); the base and `releases/` are made before the download, because the work directory is inside `releases/`,
+and are removed again (`rmdir`) when the run stops before a release is in place; a `clo-base.json` that is already
+there with other content, or a file where one of the four directories goes, is refused before anything is unpacked.
 Three details the implementation settled, none of them the owner's decisions: a `clo-base.json` that exists and does
 not read as this layout's is refused, not treated as the plain layout; until the first `clo apply` has created
 `~/.config/clo-qq/versions.lock.json`, a reader sees the release's file and a writer starts from it; `clo install`

@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # Installer and verifier for the server release (own runtime, system Node, Debian 12). Run it as the normal user the
-# bot will run as, never as root:
-#   bash clo-server-install.sh [--version vX.Y.Z[-rcN] | --latest] [--dir <parent>] [--repo <owner/name>]
-#   bash clo-server-install.sh --file <tarball> [--sha256-file <file>] [--dir <parent>]
-#   ... --verify-only        stop after the checks; nothing is unpacked into --dir and npm is not run
+# bot will run as, never as root. Two forms.
+#
+# First install (server layout 2, docs/xdg-layout-design.md): the program goes under ~/.local/share/clo-qq, and the
+# configuration and the state get their own directories, outside every release.
+#   bash clo-server-install.sh [--version vX.Y.Z[-rcN] | --latest] [--repo <owner/name>]
+#   bash clo-server-install.sh --file <tarball> [--sha256-file <file>]
+# Unpack only (what bin/clo upgrade calls): one verified release directory in --dir, and nothing else.
+#   bash clo-server-install.sh --unpack-only --dir <parent> [--version ... | --latest | --file ...]
+# In either form:
+#   ... --verify-only        stop after the checks; nothing is unpacked or created and npm is not run
 #   ... --print-top          (for bin/clo upgrade) after the checks, print one line TOP=<top-level directory name>
 #   ... --no-next-steps      (for bin/clo upgrade) do not print the first-install steps at the end
+# --dir without --unpack-only is wrong usage: the old form, which unpacked a release as a directory that also held
+# its own .env and state, is no longer produced.
 # A copy of this script is shipped inside every release as bin/clo-server-install.sh; bin/clo upgrade runs that copy,
 # so an upgrade is checked by the same code as a first install.
 # Without --file it downloads clo-server.tar.gz and clo-server.tar.gz.sha256 from a GitHub release. Which one:
@@ -17,33 +25,45 @@
 # With --file it makes no request before npm: the tarball is already on disk, and its checksum file is
 # <tarball>.sha256 unless --sha256-file names another.
 #
-# What it checks, in this order, before anything lands in --dir:
+# What it checks, in this order, before a release directory is put in place:
 #   1. Node (CLO_NODE, or node on PATH, as bin/clo finds it) is within >=24.22.1 <25, and npm is there.
 #   2. The tarball's sha256 equals the one in the .sha256 file, and that file names the tarball (with an explicit
 #      --sha256-file the name is not compared).
 #   3. The tarball lists one top-level directory named clo-server-*, only plain files and directories, and no
 #      absolute path, no .. and no unusual character.
-#   4. Unpacked in a temporary folder: MANIFEST.sha256 names every file, every sha256 in it matches, and there is no
+#   4. Unpacked in a work folder: MANIFEST.sha256 names every file, every sha256 in it matches, and there is no
 #      directory but the ones those files sit in.
 # The .sha256 file comes from the same release as the tarball. A match shows the download is intact; it does not show
 # who built it. Trust in the release is trust in the GitHub repository it was downloaded from.
 #
-# Then it moves the directory into --dir (default: the current directory), runs npm ci --omit=dev --ignore-scripts in
-# it, and prints the steps left to the user. It does not start the bot and does not install the service.
+# What the first install creates, under the home directory of the user who runs it (the locations are fixed:
+# XDG_DATA_HOME, XDG_CONFIG_HOME and XDG_STATE_HOME are not followed, and one that points elsewhere is refused):
+#   ~/.local/share/clo-qq/releases/clo-server-<version>/   the tarball's content, then npm ci --omit=dev --ignore-scripts
+#   ~/.config/clo-qq/  and  ~/.local/state/clo-qq/         empty, owner only; the user's files and the bot's state
+#   ~/.local/share/clo-qq/clo-base.json                    the marker by which the program knows this layout
+#   ~/.local/share/clo-qq/current -> releases/clo-server-<version>    written last of the three, by a rename
+#   ~/.local/bin/clo -> ~/.local/share/clo-qq/current/bin/clo         only when nothing else is at that name
+# in that order. A failure before the release directory is in place leaves nothing this run created. A failure after
+# it (npm ci) leaves that directory and no current link; the next run refuses the directory and says to delete it.
+# One install per user: when current exists the script refuses, and upgrading is bin/clo upgrade.
+# It prints the steps left to the user. It does not start the bot and does not install the service.
 #
-# It never runs as root and never asks for root rights, changes no system setting, does not install Node, and never
-# reads, prints or writes a key: .env is the user's to create. It refuses to overwrite an existing directory. Proxy
-# variables are dropped as in bin/clo, so curl and npm connect directly; a tarball fetched some other way goes through
-# --file.
+# It never runs as root and never asks for root rights, changes no system setting and no shell profile, does not
+# install Node, and never reads, prints or writes a key: .env is the user's to create. It refuses to overwrite an
+# existing directory. Proxy variables are dropped as in bin/clo, so curl and npm connect directly; a tarball fetched
+# some other way goes through --file.
+# Layout 2 is offline-tested only (and a container check of the install); it has not run on a real server.
 #
 # Exit codes:
 #   0  done (or, with --verify-only, every check passed)
-#   1  refused before anything was unpacked: root, Node or npm missing or out of range, a tool missing, a bad --dir,
-#      or the target directory exists
+#   1  refused before anything was unpacked: root, Node or npm missing or out of range, a tool missing, no HOME, an
+#      XDG_*_HOME set elsewhere, already installed, a bad --dir, or the target directory exists. Also, on a first
+#      install, the marker or the current link could not be written after npm ci (the message says so; the release
+#      directory is left as after exit 5)
 #   2  wrong usage (also: run by sh instead of bash)
 #   3  a download failed
-#   4  a check failed (checksum, listing or manifest); nothing was left in --dir
-#   5  npm ci failed; the directory is in place and verified, and npm ci can be run again inside it
+#   4  a check failed (checksum, listing or manifest); no release directory was left
+#   5  npm ci failed; the release directory is in place and verified (first install: no current link was made)
 # The messages are Chinese (UTF-8), as the other tools'.
 # Run by sh (dash on Debian) instead of bash, the next line says so and stops; it is the only line sh has to read.
 if [ -z "${BASH_VERSION:-}" ]; then echo '请用 bash 运行：bash clo-server-install.sh' >&2; exit 2; fi
@@ -63,6 +83,9 @@ REPO_RE='^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$'
 # Member names a release can hold, and the paths bin/clo and clo install accept (README: letters, digits, . _ / @ + -).
 NAME_RE='^[A-Za-z0-9._@+/-]+$'
 TOP_RE='^clo-server-[0-9A-Za-z][0-9A-Za-z._-]*$'
+# The marker of server layout 2 in the program base: BASE_MARKER and BASE_MARKER_TEXT of src/clo-plugin/lib/core/config.js.
+BASE_MARKER='clo-base.json'
+BASE_MARKER_TEXT='{"layout":"xdg","v":1}'
 
 say() { printf '%s\n' "$*"; }
 die() {
@@ -75,15 +98,20 @@ die() {
 usage() {
   cat <<'USAGE'
 用法：
-  bash clo-server-install.sh [--version <标签> | --latest] [--dir <上级目录>] [--repo <owner/name>]
-      下载一个发布，核对后解开到 <上级目录>（默认是当前目录）。下载哪一版：
+  bash clo-server-install.sh [--version <标签> | --latest] [--repo <owner/name>]
+      第一次安装：下载一个发布，核对后装到 ~/.local/share/clo-qq（程序）；配置放 ~/.config/clo-qq，
+      状态放 ~/.local/state/clo-qq，位置是固定的。一个用户只装一份；已经装过的，升级用 clo upgrade。
+      下载哪一版：
         --version <标签>  指定的那一版，标签写成 v1.0.0（正式发布）或 v1.0.0-rc1（预发布）；
         --latest          最新的正式发布（预发布不算“最新”）；
         都不写            这份脚本所属的那一版（从发布页下载的脚本里写着版本）；脚本里没写版本时是最新的正式发布。
-  bash clo-server-install.sh --file <压缩包> [--sha256-file <文件>] [--dir <上级目录>]
-      不下载，核对并安装已经在本机的压缩包。校验文件默认是 <压缩包>.sha256。
-  加 --verify-only：只核对，不解开到 <上级目录>，不运行 npm。
-  --print-top 和 --no-next-steps 是给 bin/clo upgrade 用的（打印顶层目录名；不打印首次安装的步骤）。
+  bash clo-server-install.sh --file <压缩包> [--sha256-file <文件>]
+      第一次安装，但不下载：核对并安装已经在本机的压缩包。校验文件默认是 <压缩包>.sha256。
+  bash clo-server-install.sh --unpack-only --dir <上级目录> [--version <标签> | --latest | --file <压缩包>]
+      只把一个发布核对后解开到 <上级目录> 并运行 npm ci，别的什么都不建（clo upgrade 用的就是这个）。
+  加 --verify-only：只核对，什么都不解开、不建，不运行 npm。
+  --print-top 和 --no-next-steps 是给 clo upgrade 用的（打印顶层目录名；不打印首次安装的步骤）。
+  --dir 只和 --unpack-only 一起用：以前“解开到 --dir、配置和状态也放在那个目录里”的装法不再提供。
 要先自己装好 Node 24（>=24.22.1 <25）。用普通用户运行，不要用 root。
 USAGE
 }
@@ -91,7 +119,8 @@ USAGE
 version=''
 file=''
 sha_file=''
-dir='.'
+dir=''
+unpack_only=0
 repo="$CLO_REPO_DEFAULT"
 verify_only=0
 latest=0
@@ -112,6 +141,10 @@ while [ $# -gt 0 ]; do
       ;;
     --verify-only)
       verify_only=1
+      shift
+      ;;
+    --unpack-only)
+      unpack_only=1
       shift
       ;;
     --latest)
@@ -142,6 +175,11 @@ if [ -n "$file" ] && [ -n "$version" ]; then die 2 '--file 和 --version 不能�
 if [ "$latest" -eq 1 ] && [ -n "$version" ]; then die 2 '--latest 和 --version 不能一起用。'; fi
 if [ "$latest" -eq 1 ] && [ -n "$file" ]; then die 2 '--file 和 --latest 不能一起用：--file 不下载。'; fi
 if [ -n "$sha_file" ] && [ -z "$file" ]; then die 2 '--sha256-file 只和 --file 一起用。'; fi
+if [ -n "$dir" ] && [ "$unpack_only" -eq 0 ]; then
+  usage >&2
+  die 2 '--dir 只和 --unpack-only 一起用。第一次安装不带 --dir：程序固定装在 ~/.local/share/clo-qq。'
+fi
+if [ "$unpack_only" -eq 1 ] && [ -z "$dir" ]; then die 2 '--unpack-only 要和 --dir <上级目录> 一起用。'; fi
 if [ -z "$file" ]; then
   if [ -z "$repo" ]; then die 2 '这份脚本里没有写仓库（它不是从发布页下载的）。用 --repo <owner/name> 指明，或者用 --file 安装已经下载的压缩包。'; fi
   if ! [[ "$repo" =~ $REPO_RE ]]; then die 2 '--repo 要写成 owner/name。'; fi
@@ -167,6 +205,11 @@ need find
 need sed
 need mktemp
 need chmod
+if [ "$verify_only" -eq 0 ] && [ "$unpack_only" -eq 0 ]; then
+  need ln
+  need readlink
+  need rmdir
+fi
 if [ -z "$file" ]; then need curl; fi
 
 # Node and npm, before any download. The same rule as bin/clo and nodeInEngines in src/cli/layout.mjs.
@@ -201,20 +244,90 @@ if [ "$verify_only" -eq 0 ]; then
   if [ -z "$npm" ]; then die 1 '找不到 npm。它通常和 Node 一起装；请先装好。'; fi
 fi
 
-# Where the release goes. With --verify-only nothing goes there, and the work folder is under the temp directory.
+# Where the release goes. With --verify-only nothing goes anywhere, and the work folder is under the temp directory.
+# first: this run is a first install (neither --verify-only nor --unpack-only).
+first=0
 parent=''
-if [ "$verify_only" -eq 0 ]; then
+base=''
+home=''
+config_dir=''
+state_dir=''
+made_base=0
+made_releases=0
+placed=0
+exists_hint='已经存在，不覆盖。'
+if [ "$verify_only" -eq 1 ]; then
+  work_base="${TMPDIR:-/tmp}"
+elif [ "$unpack_only" -eq 1 ]; then
   [ -d "$dir" ] || die 1 '--dir 指的目录不存在。先建好它。'
   parent="$(CDPATH='' cd -P -- "$dir" && pwd -P)" || die 1 '进不了 --dir 指的目录。'
   [ -w "$parent" ] || die 1 '--dir 指的目录不能写。'
   if ! [[ "$parent/" =~ $NAME_RE ]]; then die 1 '目录路径只能用字母、数字和 . _ / @ + -，不能有空格、%、$、\。换一个目录。'; fi
-  if [ -n "$version" ] && { [ -e "$parent/clo-server-$version" ] || [ -L "$parent/clo-server-$version" ]; }; then
-    die 1 "$parent/clo-server-$version 已经存在，不覆盖。升级用旧目录里的 bin/clo upgrade（见 README）。"
-  fi
-  work_base="$parent"
 else
-  work_base="${TMPDIR:-/tmp}"
+  first=1
+  # The three locations are the defaults under HOME, always (docs/xdg-layout-design.md section 2). The program finds
+  # its configuration and state the same way, so a HOME that is missing leaves nowhere to install to.
+  case "${HOME:-}" in
+    /*) ;;
+    *) die 1 '没有 HOME（或者它不是绝对路径），不知道装到哪里。用要运行可洛的那个普通用户登录后再运行这个脚本。' ;;
+  esac
+  [ -d "$HOME" ] || die 1 'HOME 指的目录不存在，不知道装到哪里。用要运行可洛的那个普通用户登录后再运行这个脚本。'
+  home="$(CDPATH='' cd -P -- "$HOME" && pwd -P)" || die 1 '进不了 HOME 指的目录。'
+  [ -w "$home" ] || die 1 'HOME 指的目录不能写。'
+  if ! [[ "$home/" =~ $NAME_RE ]]; then die 1 '主目录的路径只能用字母、数字和 . _ / @ + -，不能有空格、%、$、\。换一个用户。'; fi
+  # An XDG_*_HOME that points somewhere else is not followed by anything here, and the user should know that before
+  # files are written: the same refusal as clo install (xdgHomesElsewhere in src/clo-plugin/lib/core/config.js).
+  elsewhere=''
+  same_dir() {
+    local a="$1" b="$2"
+    while [ "${a%/}" != "$a" ]; do a="${a%/}"; done
+    [ "$a" = "$HOME/$b" ] || [ "$a" = "${HOME%/}/$b" ] || [ "$a" = "$home/$b" ]
+  }
+  if [ -n "${XDG_DATA_HOME:-}" ] && ! same_dir "$XDG_DATA_HOME" .local/share; then elsewhere="$elsewhere XDG_DATA_HOME"; fi
+  if [ -n "${XDG_CONFIG_HOME:-}" ] && ! same_dir "$XDG_CONFIG_HOME" .config; then elsewhere="$elsewhere XDG_CONFIG_HOME"; fi
+  if [ -n "${XDG_STATE_HOME:-}" ] && ! same_dir "$XDG_STATE_HOME" .local/state; then elsewhere="$elsewhere XDG_STATE_HOME"; fi
+  if [ -n "$elsewhere" ]; then
+    die 1 "这个 shell 设了${elsewhere}，指向默认位置以外的目录。可洛的程序、配置和状态固定在 ~/.local/share/clo-qq、~/.config/clo-qq、~/.local/state/clo-qq，不跟这些变量走。先 unset${elsewhere} 再运行。"
+  fi
+  base="$home/.local/share/clo-qq"
+  config_dir="$home/.config/clo-qq"
+  state_dir="$home/.local/state/clo-qq"
+  parent="$base/releases"
+  # One install per user. current is what an install is; without it a base holds at most a release left by a run
+  # that failed, which is refused by name further down.
+  if [ -e "$base/current" ] || [ -L "$base/current" ]; then
+    die 1 "这个用户已经装过了（$base/current 已经存在），不再装一份。升级用 clo upgrade（见 README）；~/.local/bin 不在 PATH 里时用 $base/current/bin/clo upgrade。"
+  fi
+  for d in "$base" "$parent" "$config_dir" "$state_dir"; do
+    if { [ -e "$d" ] || [ -L "$d" ]; } && { [ ! -d "$d" ] || [ -L "$d" ]; }; then die 1 "$d 已经存在，但不是目录，不动它。先把它挪开。"; fi
+  done
+  # A marker that is already there must be this layout's own (a run that failed after writing it); anything else is
+  # not overwritten.
+  if [ -e "$base/$BASE_MARKER" ] || [ -L "$base/$BASE_MARKER" ]; then
+    marker_now=''
+    if [ -f "$base/$BASE_MARKER" ] && [ ! -L "$base/$BASE_MARKER" ]; then marker_now="$(cat -- "$base/$BASE_MARKER" 2>/dev/null || true)"; fi
+    if [ "$marker_now" != "$BASE_MARKER_TEXT" ]; then die 1 "$base/$BASE_MARKER 已经存在，内容不是这个脚本写的，不覆盖。先把它挪开。"; fi
+  fi
+  exists_hint='已经存在，不覆盖：它是上一次没有装完留下的（没有 current），这个脚本不删它。确认里面没有你放的东西后，自己删掉这一个目录，再运行这个脚本。'
 fi
+if [ -n "$parent" ] && [ -n "$version" ] && { [ -e "$parent/clo-server-$version" ] || [ -L "$parent/clo-server-$version" ]; }; then
+  die 1 "$parent/clo-server-$version $exists_hint"
+fi
+if [ "$first" -eq 1 ]; then
+  # The base and releases/ now, because the work folder must be on the file system of the release directory (the last
+  # step is a rename). Whichever of the two this run made is removed again (rmdir: only when empty) when the run
+  # stops before a release is in place.
+  if [ ! -d "$base" ]; then
+    mkdir -p -- "$base" || die 1 "建不了 $base。"
+    made_base=1
+  fi
+  if [ ! -d "$parent" ]; then
+    mkdir -- "$parent" || die 1 "建不了 $parent。"
+    made_releases=1
+  fi
+  [ -w "$parent" ] || die 1 "$parent 不能写。"
+fi
+if [ -n "$parent" ]; then work_base="$parent"; fi
 
 work=''
 sha_explicit=0
@@ -225,13 +338,18 @@ cleanup() {
     chmod -R u+rwX -- "$work" 2>/dev/null || true
     rm -rf -- "$work" || true
   fi
+  # A first install that stopped before its release was in place: the empty directories this run made go again.
+  if [ "$placed" -eq 0 ]; then
+    if [ "$made_releases" -eq 1 ]; then rmdir -- "$parent" 2>/dev/null || true; fi
+    if [ "$made_base" -eq 1 ]; then rmdir -- "$base" 2>/dev/null || true; fi
+  fi
 }
 trap cleanup EXIT
 work="$(mktemp -d "$work_base/.clo-install.XXXXXX")" || die 1 '建不了临时目录。'
 
 # 1. The tarball and its checksum file.
 if [ -z "$file" ]; then
-  if [ -n "$version" ]; then base="https://github.com/$repo/releases/download/$version"; else base="https://github.com/$repo/releases/latest/download"; fi
+  if [ -n "$version" ]; then url_base="https://github.com/$repo/releases/download/$version"; else url_base="https://github.com/$repo/releases/latest/download"; fi
   tarball="$work/$ASSET"
   sha_file="$work/$ASSET.sha256"
   if [ "$own_version" -eq 1 ]; then
@@ -239,10 +357,10 @@ if [ -z "$file" ]; then
   elif [ -z "$version" ]; then
     say '装最新的正式发布（预发布不算“最新”；还没有正式发布时下载会失败，那时用 --version <标签> 指明预发布）。'
   fi
-  say "下载 $base/$ASSET"
+  say "下载 $url_base/$ASSET"
   # -q first: no curlrc, so no proxy or other setting comes from the user's files. https only, redirects included.
   fetch() {
-    curl -q --fail --location --proto '=https' --proto-redir '=https' --silent --show-error --output "$2" "$base/$1" \
+    curl -q --fail --location --proto '=https' --proto-redir '=https' --silent --show-error --output "$2" "$url_base/$1" \
       || die 3 "下载 $1 失败。检查网络和版本号（不带版本号的地址只给出最新的正式发布，预发布要用 --version 指明）；也可以自己下载压缩包和 .sha256，再用 --file 安装。"
   }
   fetch "$ASSET" "$tarball"
@@ -284,15 +402,15 @@ top=''
 while IFS= read -r line; do
   if ! [[ "$line" =~ $NAME_RE ]]; then bad_listing '文件名里有不该有的字符'; fi
   case "/$line/" in //* | */../* | */./* | *//?*) bad_listing '有绝对路径、.. 或多余的斜杠' ;; esac
-  first="${line%%/*}"
-  if [ -z "$top" ]; then top="$first"; elif [ "$first" != "$top" ]; then bad_listing '顶层不止一个目录'; fi
+  head="${line%%/*}"
+  if [ -z "$top" ]; then top="$head"; elif [ "$head" != "$top" ]; then bad_listing '顶层不止一个目录'; fi
 done <<< "$names"
 if ! [[ "$top" =~ $TOP_RE ]]; then bad_listing '顶层目录不叫 clo-server-*'; fi
 if [ -n "$version" ] && [ "$top" != "clo-server-$version" ]; then bad_listing "顶层目录不是 clo-server-$version"; fi
 
 if [ "$verify_only" -eq 0 ]; then
   target="$parent/$top"
-  if [ -e "$target" ] || [ -L "$target" ]; then die 1 "$target 已经存在，不覆盖。升级用旧目录里的 bin/clo upgrade（见 README）。"; fi
+  if [ -e "$target" ] || [ -L "$target" ]; then die 1 "$target $exists_hint"; fi
 fi
 
 # 4. Unpack in the work folder and check every file against the manifest.
@@ -331,40 +449,105 @@ if [ "$verify_only" -eq 1 ]; then
   exit 0
 fi
 
-# 5. Into place: a rename inside one directory, onto a name that did not exist a moment ago.
-if [ -e "$target" ] || [ -L "$target" ]; then die 1 "$target 已经存在，不覆盖。"; fi
+# 5. Into place. A first install makes the configuration and the state directory first (owner only, by the umask),
+# so nothing of this layout is missing once the release directory is there. Then a rename inside one directory, onto a
+# name that did not exist a moment ago.
+if [ "$first" -eq 1 ]; then
+  mkdir -p -- "$config_dir" || die 1 "建不了 $config_dir。"
+  mkdir -p -- "$state_dir" || die 1 "建不了 $state_dir。"
+fi
+if [ -e "$target" ] || [ -L "$target" ]; then die 1 "$target $exists_hint"; fi
 mv -T -- "$root" "$target"
+placed=1
 say "已解开：$target"
 
 # 6. The SDK and ws, from the lockfile, with no install script.
 say '运行 npm ci --omit=dev --ignore-scripts（只装 QQ SDK 和它依赖的 ws）'
 if ! (cd "$target" && PATH="$node_dir:$PATH" "$npm" ci --omit=dev --ignore-scripts); then
+  if [ "$first" -eq 1 ]; then
+    die 5 "npm ci 失败，安装没有完成（没有建 current，clo 还不能用）。目录已经解开并核对过：$target。查清原因后，自己删掉这一个目录，再重新运行这个脚本。"
+  fi
   die 5 "npm ci 失败。目录已经解开并核对过：$target。查清原因后在这个目录里重新运行 npm ci --omit=dev --ignore-scripts。"
 fi
 
+if [ "$first" -eq 0 ]; then
+  say "已装好：$target"
+  if [ "$next_steps" -eq 1 ]; then say '只解开了这一个目录（--unpack-only）：没有建 current、配置目录和状态目录，也没有建 clo 的链接。'; fi
+  exit 0
+fi
+
+# 7. The marker, then current. The program reads the marker to know this layout and refuses to run while current is
+# missing, so current is the last of the two and is put in place by a rename: it is either absent or complete.
+if ! printf '%s\n' "$BASE_MARKER_TEXT" > "$base/$BASE_MARKER"; then die 1 "写不了 $base/$BASE_MARKER，安装没有完成（没有建 current）。"; fi
+if [ -e "$base/current" ] || [ -L "$base/current" ]; then die 1 "$base/current 在安装过程中出现了（另一次安装？），不覆盖。"; fi
+if ! ln -s -- "releases/$top" "$work/current" || ! mv -T -- "$work/current" "$base/current"; then
+  die 1 "建不了 $base/current，安装没有完成。"
+fi
+
+# 8. ~/.local/bin/clo, a convenience and nothing more: made when the name is free, replaced when it is a link into
+# this base, left alone otherwise. No shell profile is edited. Nothing here can fail the install, which is complete.
+bin_dir="$home/.local/bin"
+bin_link="$bin_dir/clo"
+bin_target="$base/current/bin/clo"
+bin_state=made
+if [ -L "$bin_link" ]; then
+  # Where the link points: its target's directory, resolved (through current, so it ends inside releases/); for a
+  # link that cannot be followed, the target as written.
+  was="$(readlink -- "$bin_link" 2>/dev/null || true)"
+  case "$was" in /*) ;; *) was="$bin_dir/$was" ;; esac
+  was_dir="$(CDPATH='' cd -P -- "${was%/*}" 2>/dev/null && pwd -P)" || was_dir="${was%/*}"
+  case "$was_dir/" in "$base"/*) bin_state=replaced ;; *) bin_state=foreign ;; esac
+elif [ -e "$bin_link" ]; then
+  bin_state=foreign
+fi
+if [ "$bin_state" != foreign ]; then
+  if ! { mkdir -p -- "$bin_dir" && ln -s -- "$bin_target" "$work/clo" && mv -T -- "$work/clo" "$bin_link"; } 2>/dev/null; then bin_state=failed; fi
+fi
+how_line='下面写的 clo 就是 ~/.local/bin/clo；~/.local/bin 不在 PATH 里时（command -v clo 没有输出），'
+case "$bin_state" in
+  made) bin_line="已建链接：$bin_link -> $bin_target" ;;
+  replaced) bin_line="已换掉指向这里的旧链接：$bin_link -> $bin_target" ;;
+  foreign)
+    bin_line="$bin_link 已经有别的东西，没有动它。运行可洛用完整路径：$bin_target"
+    how_line='这台机器上的 ~/.local/bin/clo 不是这次装的可洛，所以下面写的 clo 都要'
+    ;;
+  *)
+    bin_line="没能建 $bin_link（安装本身已经完成）。运行可洛用完整路径：$bin_target"
+    how_line='~/.local/bin/clo 没有建成，所以下面写的 clo 都要'
+    ;;
+esac
+
 if [ "$next_steps" -eq 0 ]; then
   say "已装好：$target"
+  say "$bin_line"
   exit 0
 fi
 
 cat <<NEXT
 
 已装好：$target
-这一步只做了下载、核对、解包和 npm ci。机器人没有启动，服务也没有装。
+  程序：$base（current 指向正在用的版本；发布目录里只有程序，不要往里放东西）
+  配置：$config_dir（.env、config.json 放这里）
+  状态：$state_dir（账本、日志等，程序自己写）
+$bin_line
+这一步只做了下载、核对、解包、npm ci 和上面这些目录、链接。机器人没有启动，服务也没有装。
 服务器版只在一台真实服务器上跑过一次，只在测试群里（2026-12-15，一次样本），真实群没有跑过。
-其余只做过离线测试和容器里的安装检查，这不是真实 QQ 验收。
+那一次用的是旧布局（程序、配置和状态在同一个目录里）。现在这种布局只做过离线测试和容器里的安装检查，
+没有在真实服务器上跑过。这不是真实 QQ 验收。
 
-接下来由你自己做（用这个普通用户，在这个目录里；完整说明见目录里的 README.md）：
-  cd $target
-  1. cp -n .env.example .env && chmod 600 .env
+接下来由你自己做（用这个普通用户；完整说明见 $base/current/README.md）。
+$how_line
+把 clo 换成 ~/.local/share/clo-qq/current/bin/clo。这个脚本不改任何 shell 配置。
+  1. cp -n ~/.local/share/clo-qq/current/.env.example ~/.config/clo-qq/.env && chmod 600 ~/.config/clo-qq/.env
      用编辑器填密钥。不要把密钥贴到聊天或命令行里；这个脚本不读也不写 .env。
-  2. cp -n config.example.json config.json && chmod 600 config.json
+  2. cp -n ~/.local/share/clo-qq/current/config.example.json ~/.config/clo-qq/config.json && chmod 600 ~/.config/clo-qq/config.json
      再按 README 改（模板已经写好 "runtime": "own"，模式是 dry-run）。
-  3. bin/clo apply
-  4. bin/clo doctor
-  5. bin/clo install            装成 systemd 用户服务（加 --start 同时启动）
+  3. clo apply
+  4. clo doctor
+  5. clo install            装成 systemd 用户服务（加 --start 同时启动）
   6. sudo loginctl enable-linger <用户>
      你自己运行一次；这个脚本不运行 sudo。不开的话，退出登录后服务会停。
-从开发机搬过来（已经有账本和确认）时，不做第 2 步，改用 bin/clo move import <包目录>，
-见 README 的“从开发机搬到服务器”。
+从开发机，或者从旧布局的目录（clo-server-<版本>/，配置和状态在里面）搬过来（已经有账本和确认）时，
+不做第 2 步，改用 clo move import <包目录>，见 README 的“从开发机搬到服务器”。
+以后升级用 clo upgrade，不再运行这个脚本。
 NEXT

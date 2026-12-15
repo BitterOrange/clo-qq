@@ -137,8 +137,9 @@ exit 0
     return JSON.parse(r.stdout);
   };
 
-  // 1. The first install, by the installer a user would run.
-  const first = run(BASH, [join(ROOT, 'server', 'install.sh'), '--file', builtA.tarball, '--dir', srv], base);
+  // 1. The first release directory, unpacked by the installer (--unpack-only: a plain release directory beside which
+  // this upgrade, still the one of the old layout, puts the next; the installer's first-install form makes layout 2).
+  const first = run(BASH, [join(ROOT, 'server', 'install.sh'), '--file', builtA.tarball, '--unpack-only', '--dir', srv], base);
   assert.equal(first.status, 0, `${first.stdout}\n${first.stderr}`);
   const old = join(srv, 'clo-server-v1.0.0');
   const next = join(srv, 'clo-server-v1.0.1');

@@ -351,12 +351,17 @@ test('the workflow and the smoke script say what a green run does not show', () 
   assert.equal(smoke.split('\n')[0], '#!/usr/bin/env bash');
   assert.ok(smoke.includes('set -euo pipefail'));
   for (const part of ['What it does not show:', 'a systemd user service', 'Nothing here is real QQ', 'debian:12 bash /smoke.sh --inside /assets', '--user "$uid:$gid"', ':/assets:ro', ':/opt/node:ro', '--verify-only',
-    `bash "$installer" --file "$tarball" --dir "$work"`, 'bin/clo apply', 'bin/clo doctor --json', 'bin/clo status']) {
+    'bash "$installer" --file "$tarball"\n', 'bash "$installer" --file "$tarball" --unpack-only --dir "$side" --no-next-steps\n', 'clo="$HOME/.local/bin/clo"\n', '"$clo" apply\n', 'out="$("$clo" doctor --json)"\n', '"$clo" status\n',
+    // It installs under a home of its own, never under the home of whoever runs it, and with no XDG variable left over.
+    'export HOME="$work/home"\n', 'unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME\n', 'Nothing of this layout has run on a real server', 'clo upgrade or clo move',
+    // What it asserts about the layout: the marker, current, the modes, an untouched release, a refused second install.
+    `[ "$(cat "$base/clo-base.json")" = '{"layout":"xdg","v":1}' ]`, '[ "$(readlink "$clo")" = "$base/current/bin/clo" ]', '[ "$(mode_of "$d")" = 700 ]', '[ -n "$before" ] && [ "$before" = "$after" ]', '[ "$code" -eq 1 ] || fail "a second install gave exit $code, not 1"']) {
     assert.ok(smoke.includes(part), part);
   }
   // It installs from the three assets by their fixed names, as a user would, and as a normal user.
   for (const name of [ASSET_TARBALL, ASSET_INSTALLER]) assert.ok(smoke.includes(name), name);
   assert.ok(smoke.includes("[ \"$(id -u)\" -ne 0 ] || fail 'the smoke runs as a normal user"));
-  assert.doesNotMatch(smoke, /--privileged|\bsudo\b|--cap-add|docker\.sock|CLO_[A-Z_]*(KEY|SECRET)|bin\/clo (start|run|install|mode)/);
+  assert.doesNotMatch(smoke, /--privileged|\bsudo\b|--cap-add|docker\.sock|CLO_[A-Z_]*(KEY|SECRET)|(bin\/clo|"\$clo") (start|run|install|mode|upgrade|move)\b/);
+  assert.match('"$clo" install --start', /(bin\/clo|"\$clo") (start|run|install|mode|upgrade|move)\b/, 'positive control: a command that starts or installs the service would be caught');
   assert.match('docker run --privileged x', /--privileged/, 'positive control');
 });
