@@ -956,6 +956,7 @@ function d3ChangeLines(r) {
   const lines = [];
   if (r.saved && r.changed) lines.push('原来那条 D3 记在原来的接收方组合下，换回去时照样适用。');
   if (r.dropped) lines.push('原来那条 D3 记录时模型还没锁定（或和锁定的不一致），它说的不是现在锁定的组合，存不成按组合的记录，已清除。');
+  if (r.replaced) lines.push('D3：你最近记录的那条是给现在的组合说的，已替换这个组合以前的记录（clo d3 list 查看）。');
   if (r.restored) {
     const rec = d3RecordFor(r.acks, r.to);
     if (r.changed) lines.push(`D3：现在的接收方组合以前记录过（${String(rec?.at ?? '').slice(0, 10)}），那条记录现在适用，不用重新记录（clo d3 list 查看）。`);

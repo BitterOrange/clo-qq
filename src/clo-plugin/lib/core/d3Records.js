@@ -7,7 +7,7 @@
 // acks.d3For, what acks.d3 was decided for ({ set } when the set was settled, { names } with the model names config.json
 // gave when it was not, e.g. an OpenRouter selector before the first lock), and acks.d3Records, one record per set the
 // owner decided for: { set, text, at }. A change of the set never files the text in use under a set it was not decided
-// for, and never replaces another text kept for a set. Group notices are not kept per set (owner, 2026-12-15: "告知不用
+// for, and never replaces a text kept for another set (a fresh text for a set replaces that set's older one). Group notices are not kept per set (owner, 2026-12-15: "告知不用
 // 按组合保留，照旧清除"): the callers clear them as before.
 import { displayNameOf } from './providers/modelLines.js';
 import { SEARCH_OFF } from './providers/searchRegistry.js';
@@ -123,28 +123,37 @@ export function recordD3In(acks, set, text, at, names = null) {
  * acks after the set in use moves from `from` to `to` (toNames: the model names of the config that renders `to`).
  *
  * The text in use goes only where it was decided: bound to a set, it is kept for that set (added only when that set
- * has no record); bound to names, it is kept for `to` when the names are `to`'s; written before acks.d3For (unbound),
- * it is kept for `from`, the set it applied to, when that set has no record yet. A record already kept for a set is
- * never replaced. Then `to`'s record applies; without one, a model change (keep: false) leaves no D3, and a change that
- * never cleared D3 (keep: true: a first lock, turning search off) keeps the text and records it for `to`.
- * Returns { acks, restored, saved, dropped }: restored when `to`'s own record applies; saved when the text in use is
- * kept for a set other than `to`; dropped when a text in use could not be kept for any set and is gone.
+ * has no record); bound to names, it is a fresh decision for `to` when the names are `to`'s and replaces `to`'s older
+ * record, and it is dropped when they are not (keep or not: it was decided for other models); written before
+ * acks.d3For (unbound), it is kept for `from`, the set it applied to, when that set has no record yet. Then `to`'s
+ * record applies; without one, a model change (keep: false) leaves no D3, and a change that never cleared D3 (keep:
+ * true: a first lock, turning search off) keeps the text and records it for `to`.
+ * Returns { acks, restored, replaced, saved, dropped }: restored when an older record of `to` applies; replaced when
+ * the fresh text replaced an older, different record of `to`; saved when the text in use
+ * is kept for a set other than `to`; dropped when a text in use could not be kept for any set and is gone.
  */
 export function moveD3(acks, from, to, at, { keep = false, toNames = null } = {}) {
   let records = recordsOf(acks);
   const inUse = hasText(acks?.d3) ? acks.d3.trim() : '';
   const bound = d3ForOf(acks);
   let home = null;
+  let fresh = false;
+  let otherNames = false;
   if (inUse) {
     if (bound?.set) home = bound.set;
-    else if (bound?.names) home = to && sameNames(bound.names, toNames) ? to : null;
-    else home = from;
+    else if (bound?.names) {
+      const same = sameNames(bound.names, toNames);
+      if (same && to) { home = to; fresh = true; }
+      else if (!same) otherNames = true;
+    } else home = from;
   }
-  if (home) records = addIfNone(records, home, inUse, at);
+  const older = fresh ? d3RecordFor({ d3Records: records }, to) : null;
+  const replaced = Boolean(older) && older.text !== inUse;
+  if (home) records = fresh ? upsert(records, home, inUse, at) : addIfNone(records, home, inUse, at);
   const saved = Boolean(home) && !sameD3Set(home, to);
   const own = to ? records.find((r) => sameD3Set(r.set, to)) : null;
-  if (own) return { acks: withD3(acks, own.text, { set: { ...to } }, records), restored: true, saved, dropped: false };
-  if (keep && inUse) {
+  if (own) return { acks: withD3(acks, own.text, { set: { ...to } }, records), restored: !fresh, replaced, saved, dropped: false };
+  if (keep && inUse && !otherNames) {
     if (to) return { acks: withD3(acks, inUse, { set: { ...to } }, upsert(records, to, inUse, at)), restored: false, saved, dropped: false };
     return { acks: withD3(acks, inUse, acks.d3For ?? null, records), restored: false, saved, dropped: false };
   }

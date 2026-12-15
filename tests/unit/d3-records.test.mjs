@@ -264,3 +264,103 @@ test('console, OpenRouter: edit the model, clo ack d3, then refresh: the text go
   assert.equal(configOf(r2).acks.d3, '');
   assert.deepEqual(configOf(r2).acks.d3Records.map((x) => [x.set.primary, x.text]), [['anthropic/claude-opus-5.5', 'for opus']]);
 });
+
+// Review finding (blocking): a text bound to names went to `to` on a keep change (a first lock, search off) even when
+// the names were not `to`'s. Now it is dropped; the matching names are the control.
+test('moveD3, keep: a text bound to other names is dropped; bound to `to`\'s names it is kept (control)', () => {
+  const opusNames = { chat: 'openrouter', primary: 'opus-latest', decision: 'anthropic/claude-haiku-5.5', search: 'none' };
+  const typed = recordD3In({}, null, 'typed for opus', AT, opusNames);
+  const control = moveD3(typed, null, A, AT, { keep: true, toNames: opusNames });
+  assert.deepEqual([control.acks.d3, control.dropped], ['typed for opus', false]);
+  assert.deepEqual(control.acks.d3For, { set: A });
+  assert.deepEqual(control.acks.d3Records.map((r) => [r.set.primary, r.text]), [[A.primary, 'typed for opus']]);
+  const edited = moveD3(typed, null, B, AT, { keep: true, toNames: { ...opusNames, primary: 'anthropic/claude-sonnet-5.5' } });
+  assert.deepEqual([edited.acks.d3, edited.dropped], ['', true]);
+  assert.equal(edited.acks.d3For, undefined);
+  assert.deepEqual(edited.acks.d3Records ?? [], []);
+  // Search off: names that held a search provider are not the names without search.
+  const withSearch = recordD3In({}, null, 'typed with search', AT, { ...opusNames, search: 'perplexity-search' });
+  const off = moveD3(withSearch, null, A, AT, { keep: true, toNames: opusNames });
+  assert.deepEqual([off.acks.d3, off.dropped], ['', true]);
+  // Not settled yet (no `to`): matching names keep the binding, other names drop the text.
+  assert.deepEqual(moveD3(typed, null, null, AT, { keep: true, toNames: opusNames }).acks.d3For, { names: opusNames });
+  assert.equal(moveD3(typed, null, null, AT, { keep: true, toNames: { ...opusNames, decision: 'anthropic/claude-sonnet-5' } }).acks.d3, '');
+});
+
+// Review finding (should-fix): a text bound to `to`'s names is a fresh decision for `to` and replaces its older record.
+test('moveD3: a fresh text for `to`\'s names replaces `to`\'s older record (control: a text bound to another set does not)', () => {
+  const names = { chat: 'openrouter', primary: 'opus-latest', decision: 'anthropic/claude-haiku-5.5', search: 'none' };
+  const old = recordD3In(recordD3In({}, A, 'opus old', AT), B, 'sonnet', AT);
+  const typed = recordD3In(old, null, 'opus new', AT, names);
+  const moved = moveD3(typed, B, A, AT, { toNames: names });
+  assert.deepEqual([moved.acks.d3, moved.restored, moved.replaced], ['opus new', false, true]);
+  assert.deepEqual(moved.acks.d3Records.map((r) => [r.set.primary, r.text]).sort(), [[A.primary, 'opus new'], [B.primary, 'sonnet']]);
+  // Control: the text bound to B (a set) moving to A restores A's own record and leaves it as it was.
+  const back = moveD3(old, B, A, AT);
+  assert.deepEqual([back.acks.d3, back.restored, back.replaced], ['opus old', true, false]);
+  assert.deepEqual(back.acks.d3Records.map((r) => [r.set.primary, r.text]).sort(), [[A.primary, 'opus old'], [B.primary, 'sonnet']]);
+});
+
+const editConfig = (r, f) => {
+  const c = configOf(r);
+  f(c);
+  writeFileSync(join(r, 'config.json'), `${JSON.stringify(c, null, 2)}\n`);
+};
+
+test('console, OpenRouter: clo ack d3 before the first lock, then the model edited: the first lock drops it (control: not edited, kept)', async () => {
+  const p = fakeProvider();
+  const fresh = (label) => {
+    const r = root(label, null);
+    const cfg = enabledConfig();
+    cfg.acks = { ...cfg.acks, q0Recorded: true, d3: '' };
+    writeFileSync(join(r, 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`);
+    return r;
+  };
+  const control = fresh('d3-firstlock-control');
+  const ackC = await clo(control, ['ack', 'd3', 'typed for opus']);
+  assert.equal(ackC.code, 0, `${ackC.out}${ackC.err}`);
+  assert.ok(configOf(control).acks.d3For?.names, 'bound to the names before the first lock');
+  const lockedC = await clo(control, ['model', 'refresh', '--qq-platform-notified'], { fetch: p.fetch });
+  assert.equal(lockedC.code, 0, `${lockedC.out}${lockedC.err}`);
+  assert.equal(configOf(control).acks.d3, 'typed for opus');
+  assert.deepEqual(configOf(control).acks.d3Records.map((x) => [x.set.primary, x.text]), [['anthropic/claude-opus-5.5', 'typed for opus']]);
+
+  const r = fresh('d3-firstlock-edited');
+  const acked = await clo(r, ['ack', 'd3', 'typed for opus']);
+  assert.equal(acked.code, 0, `${acked.out}${acked.err}`);
+  assert.match(acked.out, /锁定之前又改了模型的话，它不算数/);
+  editConfig(r, (c) => { c.claudeModel.id = 'anthropic/claude-sonnet-5.5'; });
+  const locked = await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: p.fetch });
+  assert.equal(locked.code, 0, `${locked.out}${locked.err}`);
+  const acks = configOf(r).acks;
+  assert.equal(acks.d3, '');
+  assert.equal(acks.d3For, undefined);
+  assert.deepEqual(acks.d3Records ?? [], []);
+  assert.match(locked.out, /存不成按组合的记录，已清除/);
+  assert.match(locked.out, /要重新 clo ack d3/);
+});
+
+test('console, OpenRouter: a fresh clo ack d3 for edited-back names replaces the set\'s older record (control: back without a new ack restores)', async () => {
+  const p = fakeProvider();
+  const r = root('d3-fresh-replaces');
+  await readyForLive(r, p, { d3: 'opus old' });
+  editConfig(r, (c) => { c.claudeModel.id = 'anthropic/claude-sonnet-5.5'; });
+  assert.equal((await clo(r, ['ack', 'd3', 'sonnet'])).code, 0);
+  assert.equal((await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: p.fetch })).code, 0);
+  editConfig(r, (c) => { c.claudeModel.id = 'opus-latest'; });
+  assert.equal((await clo(r, ['ack', 'd3', 'opus new'])).code, 0);
+  const refreshed = await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: p.fetch });
+  assert.equal(refreshed.code, 0, `${refreshed.out}${refreshed.err}`);
+  const acks = configOf(r).acks;
+  assert.equal(acks.d3, 'opus new');
+  assert.deepEqual(acks.d3Records.map((x) => [x.set.primary, x.text]).sort(), [['anthropic/claude-opus-5.5', 'opus new'], ['anthropic/claude-sonnet-5.5', 'sonnet']]);
+  assert.match(refreshed.out, /已替换这个组合以前的记录/);
+  assert.doesNotMatch(refreshed.out, /那条记录现在适用/);
+  // Control: back to Sonnet without a new ack, the Sonnet record applies (restored, not replaced).
+  editConfig(r, (c) => { c.claudeModel.id = 'anthropic/claude-sonnet-5.5'; });
+  const back = await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: p.fetch });
+  assert.equal(back.code, 0, `${back.out}${back.err}`);
+  assert.equal(configOf(r).acks.d3, 'sonnet');
+  assert.match(back.out, /那条记录现在适用/);
+  assert.doesNotMatch(back.out, /已替换/);
+});
