@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { anthropicAdapter as A, mapUsage } from '../../src/clo-plugin/lib/core/providers/anthropicAdapter.js';
 import { createChatClient } from '../../src/clo-plugin/lib/core/providers/modelChat.js';
 import { ANTHROPIC_EFFORTS, ANTHROPIC_VERSION } from '../../src/clo-plugin/lib/core/providers/registry.js';
+import { MODEL_IDS, MODEL_TABLE } from '../../src/clo-plugin/lib/core/providers/modelLines.js';
 import { checkResult } from '../fixtures/fake-adapter.mjs';
 import { FAKE_ANTHROPIC_KEY } from '../harness/fake-keys.mjs';
 
@@ -66,7 +67,7 @@ test('turn body: the whitelist only, the system string byte-exact in one cached 
 test('turn body: Opus efforts only, never none; Anthropic model ids only', () => {
   for (const effort of ANTHROPIC_EFFORTS.primary) assert.equal(turn({ effort }).output_config.effort, effort);
   for (const effort of ['none', 'minimal', '', undefined, 'LOW']) assert.throws(() => turn({ effort }), TypeError, String(effort));
-  for (const model of ['anthropic/claude-opus-5.5', 'claude-opus-latest', 'claude-opus-5-5-20261001', 'gpt-5', 'claude-fable-5-1', '']) {
+  for (const model of ['anthropic/claude-opus-5.5', 'claude-opus-latest', 'claude-opus-5-5-20261001', 'gpt-5', 'claude-mythos-5-1', 'claude-opus-4-8', 'claude-opus-5-7', '']) {
     assert.throws(() => turn({ model }), TypeError, model);
   }
   for (const maxTokens of [0, -1, 1.5, '3000', null]) assert.throws(() => turn({ maxTokens }), TypeError, String(maxTokens));
@@ -88,6 +89,40 @@ test('decision body: thinking disabled at effort low with the schema as format, 
   assert.equal(A.systemTextOf(body), 'judge');
   for (const effort of ['low', 'medium', 'high', 'max', undefined]) assert.throws(() => decision({ effort }), TypeError, String(effort));
   assert.throws(() => decision({ schema: { name: 'x' } }), TypeError);
+});
+
+// Per model (modelLines.js): the turn body has the same shape on every model; the decision turns thinking off with the
+// model's own type, or, on a model that always thinks, sends no thinking key at the configured effort.
+test('every model of the table: the turn body has one shape; the decision follows the model\'s thinking rule', () => {
+  const opusTurn = turn();
+  for (const model of MODEL_IDS) {
+    const body = turn({ model });
+    assert.deepEqual(body, { ...opusTurn, model }, model);
+    assert.equal(Object.hasOwn(body, 'thinking'), false, model);
+    assert.deepEqual(forbiddenIn(body), [], model);
+    for (const effort of MODEL_TABLE[model].primaryEfforts) assert.equal(turn({ model, effort }).output_config.effort, effort);
+    assert.throws(() => turn({ model, effort: 'none' }), TypeError, `${model}: no none on the primary`);
+  }
+  const base = { max_tokens: 200, system: 'judge', messages: [{ role: 'user', content: '{"x":1}' }] };
+  const format = { type: 'json_schema', schema: SCHEMA.schema };
+  // Haiku 5.5: exactly the body the paid probe saw (the existing pinned shape above).
+  assert.deepEqual(decision(), { model: HAIKU, ...base, thinking: { type: 'disabled' }, output_config: { effort: 'low', format } });
+  assert.deepEqual(decision({ model: 'claude-sonnet-5-5' }), { model: 'claude-sonnet-5-5', ...base, thinking: { type: 'between_tools' }, output_config: { effort: 'low', format } });
+  for (const model of ['claude-opus-5', 'claude-sonnet-5']) {
+    assert.deepEqual(decision({ model }), { model, ...base, thinking: { type: 'disabled' }, output_config: { effort: 'low', format } }, model);
+  }
+  for (const model of ['claude-fable-5-2', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-5-5']) {
+    assert.throws(() => decision({ model }), TypeError, `${model}: none is refused, it always thinks`);
+    const body = decision({ model, effort: 'low', maxTokens: 2000 });
+    assert.deepEqual(body, { model, ...base, max_tokens: 2000, output_config: { effort: 'low', format } }, model);
+    assert.equal(Object.hasOwn(body, 'thinking'), false);
+    assert.deepEqual(forbiddenIn(body), []);
+    for (const effort of ['medium', 'high']) assert.equal(decision({ model, effort, maxTokens: 2000 }).output_config.effort, effort);
+    for (const effort of ['xhigh', 'max']) assert.throws(() => decision({ model, effort, maxTokens: 2000 }), TypeError, `${model} ${effort}`);
+  }
+  // Control in the same run: a model that can turn thinking off refuses low (only none) on the decision.
+  for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5']) assert.throws(() => decision({ model, effort: 'low' }), TypeError, model);
+  for (const model of ['claude-mythos-5-2', 'claude-haiku-4-5', 'anthropic/claude-haiku-5.5']) assert.throws(() => decision({ model }), TypeError, model);
 });
 
 test('content: text blocks joined in order; thinking and redacted thinking dropped', () => {

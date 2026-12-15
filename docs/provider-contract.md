@@ -145,16 +145,27 @@ An adapter is a plain object. It never fetches, prices or pauses.
   messages: [{ role: 'user', content: user }],
   output_config: { effort } }
 ```
-No `thinking` key: Opus 5.5 thinking is adaptive and cannot be disabled. `effort` must be in `ANTHROPIC_EFFORTS.primary`, and `turnBody` throws `TypeError` otherwise.
+No `thinking` key, on every model: each 5.x model then thinks adaptively, and on Fable and Opus 5.5 thinking cannot be disabled. `effort` must be in the model's `primaryEfforts` (`low`..`max` on every model), and `turnBody` throws `TypeError` otherwise.
 
-**Decision body**, for effort `'none'`, the only effort allowed (decision D9):
+**The model table** (`src/clo-plugin/lib/core/providers/modelLines.js`, user's decision of 2026-12-15) is the only list of models that are sent, on both kinds. `model` must be a bare table id; anything else throws `TypeError`. The id shape alone (`MODEL_ID_RULES.anthropic`, `claude-(fable|opus|sonnet|haiku)-5[-N]`) is not enough. 4.x and older ids, Mythos ids, `-latest`, dated snapshots and 5.x ids not in the table are refused, each with a reason (`refusalOf`).
+
+| Model | OpenRouter id | Decision thinking off | Decision efforts |
+|---|---|---|---|
+| `claude-fable-5-2`, `claude-fable-5-1`, `claude-fable-5` | `anthropic/claude-fable-5.2`, `-5.1`, `-5` | none: always thinks (`disabled` is a 400) | `low`, `medium`, `high`; `maxTokens` at least 2000 |
+| `claude-opus-5-5` | `anthropic/claude-opus-5.5` | none: cannot be disabled | `low`, `medium`, `high`; `maxTokens` at least 2000 |
+| `claude-opus-5` | `anthropic/claude-opus-5` | `{type: 'disabled'}`, effort high or below | `none` |
+| `claude-sonnet-5-5` | `anthropic/claude-sonnet-5.5` | `{type: 'between_tools'}` (`disabled` is a 400; no other model takes it), effort high or below | `none` (refused via OpenRouter: how it is sent there is unverified) |
+| `claude-sonnet-5` | `anthropic/claude-sonnet-5` | `{type: 'disabled'}`; the effort limit is undocumented, so allowed at low only (dev choice) | `none` |
+| `claude-haiku-5-5` | `anthropic/claude-haiku-5.5` | `{type: 'disabled'}`, effort high or below | `none` |
+
+**Decision body**, for effort `'none'` (decision D9) on a model that can turn thinking off:
 ```
 { model, max_tokens: maxTokens, system,
   messages: [{ role: 'user', content: user }],
-  thinking: { type: 'disabled' },
+  thinking: { type: <the model's thinking-off type> },
   output_config: { effort: 'low', format: { type: 'json_schema', schema: schema.schema } } }
 ```
-`schema.schema` is the same object as today's `RESPONSE_FORMAT.json_schema.schema`. Haiku 5.5 was seen accepting this combination (thinking disabled, effort low, a format) once in probe plan 1 (2026-12-03), and once with the search-decision schema in plan 2 (2026-12-04); one sample each, see section 14.
+On a model that always thinks (Fable, Opus 5.5), effort `low`, `medium` or `high`, and no `thinking` key: `output_config: { effort, format }`. `schema.schema` is the same object as today's `RESPONSE_FORMAT.json_schema.schema`. Haiku 5.5 was seen accepting this combination (thinking disabled, effort low, a format) once in probe plan 1 (2026-12-03), and once with the search-decision schema in plan 2 (2026-12-04); one sample each, see section 14. **Unverified:** every other model's decision body, and every other model's turn body; they were checked only against the offline mock (`tests/harness/mock-anthropic.mjs`), which encodes the rules above.
 
 **Response, `classify` on a 2xx**
 - `message.content`: the `text` blocks of `content`, joined in order. A `content` that is not an array gives `error/no_choice`. Blocks of type `thinking` and `redacted_thinking` are dropped.
@@ -442,7 +453,7 @@ Without `providers`, behaviour and every generated file are exactly today's. Wit
 
 ### 9.3 Lock
 - `models.lock` (OpenRouter) is unchanged.
-- New: `models.priceBooks.anthropic = { checkedOn, source, models: { <id>: price } }` and `models.locks.anthropic = { primary: { id, selector, price }, decision: { id, price } }`.
+- New: `models.priceBooks.anthropic = { checkedOn, source, models: { <id>: price } }`, one row for each model of the table (eight since 2026-12-15, read off the pricing page that day; every id must be in the table) and `models.locks.anthropic = { primary: { id, selector, price }, decision: { id, price } }`.
 - `readModelsLock(paths, kind = 'openrouter')`.
 
 ### 9.4 livePreconditions(cfg, facts)
@@ -463,7 +474,8 @@ Without `providers`, behaviour and every generated file are exactly today's. Wit
 checkAnthropicModels({ fetch, baseUrl, key, ids, signal }) -> { ok, rows: [{ id, maxTokens, caps }], problems: string[] }
 ```
 - It sends `GET {baseUrl}/v1/models/{id}` with `x-api-key` and `anthropic-version`, `redirect: 'error'`, and the Key in the header only.
-- It refuses when a needed capability is missing: the configured effort level, thinking `disabled` for the decision model, and structured outputs for the decision model.
+- It refuses when a needed capability is missing: the configured effort level, structured outputs for the decision model, and the decision model's thinking-off type when it has one (`thinking_disabled`, or `thinking_between_tools` for Sonnet 5.5). A decision model that always thinks (Fable, Opus 5.5) needs no thinking leaf.
+- **Known limit:** the `between_tools` leaf (`capabilities.thinking.types.between_tools.supported`) is not in the reference either (`documented: false`). Until a real model read shows the path, `key_valid` fails as unknown with Sonnet 5.5 as the decision model. Not loosened.
 - **Unverified:** the JSON paths of those capability leaves and whether the call is free. Keep them in one constant table marked unverified, and confirm them with the free call before locking.
 - `clo model refresh` (the OpenRouter catalog) never touches `models.locks.anthropic` or `models.priceBooks`.
 

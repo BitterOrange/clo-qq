@@ -108,7 +108,7 @@ QQ 开放平台 ⇄ WebSocket（官方 SDK，只订阅意图 1 << 25）
 | 管理员 | `qq.owner.groupMember[群 ID]` | 按群列稳定成员 ID。没有 owner 的群不能 live |
 | 允许的群 | `qq.allowedGroupIds`、`qq.groups` | 这是群 ID，不是发送者 ID。准入群的普通成员都能聊天 |
 | 允许的私聊 | `qq.allowedDmUserIds` | 这一版必须为空 |
-| 模型 | `claudeModel`、`decisionModel` | 见第 6 节 |
+| 模型 | `claudeModel`、`decisionModel`；直连 Anthropic 时型号在 `providers.anthropic.models` | Claude 5.x 的 Fable、Opus、Sonnet、Haiku，默认 Opus 5.5 和 Haiku 5.5，见第 6 节 |
 | 模型接口 | `providers`、`activeProvider` | 不写就是 OpenRouter。只能用 `clo provider use` 换，见第 6 节 |
 | 搜索 | `searchProvider`、`search`、`qq.groups[id].search` | 默认 `none`。`openrouter-sonar` 和 `perplexity-search` 同一时间只用一个；后者可以 live（用户定的，2026-12-05），机器人在测试群里用它跑过一次（2026-12-09，一次样本，三条消息），真实群没有跑过。只能用 `clo search enable --provider` 换，见第 6 节 |
 | 预算和超时 | `budget`、`timeouts` | 见第 8 节 |
@@ -208,18 +208,21 @@ gate 在自写通道里，模型调用之前运行，不给任何上游代码打
 
 两种接口，同一时间只用一个。不做自动切换、优先级，也不在失败后换另一个接口或另一个型号。不流式，不把流式片段发到 QQ。服务方的文字不进 QQ、日志和错误信息。
 
+**型号：** 两种接口都可以用 Claude 5.x 的任何一个 Fable、Opus、Sonnet、Haiku 型号（用户定的，2026-12-15，见 `DECISIONS.md` 的“用户定的（2026-12-15，型号和价格）”）：Fable 5.2、5.1、5，Opus 5.5、5，Sonnet 5.5、5，Haiku 5.5。默认还是主模型 Opus 5.5、判定模型 Haiku 5.5。程序按型号 ID 的前缀认出型号线，每个型号的请求格式写在 `src/clo-plugin/lib/core/providers/modelLines.js` 的型号表里，表里没有的不发。4.x 和更早的型号拒绝（请求格式和价格表只覆盖 5.x），Mythos 拒绝（只对通过验证的组织开放）。在型号表里加 5.x 以外的型号要先由用户同意。思考：Fable 和 Opus 5.5 关不掉思考，判定的 `effort` 不能是 `none`，要写 `low`、`medium` 或 `high`，`maxTokens` 至少 2000；Opus 5、Sonnet 5、Haiku 5.5 用 `disabled` 关思考，Sonnet 5.5 用 `between_tools` 关，判定的 `none` 都发成关思考加 effort low。除 Haiku 5.5 以外，这些请求格式只在离线测试里验证过，真实接口没有试过。换型号是改 `config.json` 再运行命令（见下），只改配置不生效。
+
 **OpenRouter**（默认的接口）：
 
-- 主模型选择器 `opus-latest` 由 `clo model refresh` 解析成目录里的具体型号并固定，新版上架不会自动切换。判定模型默认 `anthropic/claude-haiku-5.5`，`effort:none`。
+- 主模型可以写选择器 `fable-latest`、`opus-latest`（默认）、`sonnet-latest`、`haiku-latest`，或者具体型号（`anthropic/claude-sonnet-5.5` 这样的）。选择器由 `clo model refresh` 解析成目录里这条型号线的最高版本并固定，新版上架不会自动切换；解析出的型号不在型号表里（比如新的大版本）就拒绝，要你写具体型号。目录里要有这条线的别名行（`~anthropic/claude-<线>-latest`）才能核对，除 Opus 以外有没有这一行没有核实过，没有就拒绝。判定模型默认 `anthropic/claude-haiku-5.5`，`effort:none`；判定模型不能写选择器。Sonnet 5.5 上判定的 `none` 拒绝（OpenRouter 怎么转这个值没有核实）。
+- 换型号：改 `config.json` 的 `claudeModel.id`、`decisionModel.id`（和 `effort`、`maxTokens`），运行 `clo model refresh`（或 `clo model set-primary|set-decision <id>`），再 `clo stop`、`clo start`。
 - 请求里写的是 OpenRouter 的 API 模型 ID（形如 `anthropic/<实际模型 ID>`）。以前 OpenClaw 的模型引用（`openrouter/anthropic/…`）已经不用。
 - 只接受 `anthropic/` 下的具体型号。不用 `openrouter/auto`、`:suffix`、`~` 别名，`fallbacks` 为空，不在失败时悄悄改成其他厂商模型。主模型必须支持工具调用（请求里不带工具，这条目录检查是以前留下的，还在代码里）。
 - 价格超过每百万 token 输出 $30 或同型号涨价，要 `--confirm-price`。
 
 **Anthropic**（用项目自己的 `fetch` 直连 Messages API，不用 SDK）：
 
-- 只接受具体型号：主模型 `claude-opus-5-5`，判定模型 `claude-haiku-5-5`。不接受 `-latest`、带日期的快照和别的型号线，也没有选择器，要换型号就改配置。
-- 接口不返回价格。价格是手抄进 `versions.lock.json` 的价格表，`clo model lock --provider anthropic` 从它锁定，第一次和涨价时都要 `--confirm-price`，输出超过每百万 token $30 同样要。费用按 token 乘锁定价在本地算。
-- 主模型的 `effort` 不能是 `none`（Opus 关不掉思考）。判定模型的 `none` 发成关闭思考加 effort low。这两条是开发时定的，付费探测里各见过一次（2026-12-03）：Opus 在 effort low 下带思考，Haiku 关闭思考加 effort low 加输出格式被接受。
+- 只接受型号表里的具体型号，写在 `providers.anthropic.models.primary` 和 `.decision`（形如 `claude-fable-5-2`，不带 `anthropic/`），默认 `claude-opus-5-5` 和 `claude-haiku-5-5`。不接受 `-latest`、带日期的快照，也没有选择器。换型号：改这两项（和 `claudeModel`、`decisionModel` 的 `effort`、`maxTokens`），运行 `clo model lock --provider anthropic --confirm-price`（启用 QQ 时加 `--qq-platform-notified`），再 `clo stop`、`clo start`。
+- 接口不返回价格。价格是手抄进 `versions.lock.json` 的价格表（8 个型号都有，2026-12-15 按价格页抄的），`clo model lock --provider anthropic` 从它锁定，第一次和涨价时都要 `--confirm-price`，输出超过每百万 token $30 同样要（Fable 都超过，每次锁定都要）。费用按 token 乘锁定价在本地算。用户 2026-12-15 定了价格页抓取：抓到的价格涨价、降价都自动生效，只告警，不再要 `--confirm-price`；第一次选型号和输出超过 $30 仍要它（开发时定的，用户还没有确认）。抓取还没有实现，现在只有手抄的价格表。
+- 主模型的 `effort` 不能是 `none`。判定模型的 `none` 发成关思考加 effort low（关思考的方式见上面的“型号”）。这两条是开发时定的，付费探测里各见过一次（2026-12-03）：Opus 5.5 在 effort low 下带思考，Haiku 5.5 关闭思考加 effort low 加输出格式被接受。别的型号没有真实试过。
 - 不发 `stream`、`fallbacks`、beta 请求头、`speed`、`inference_geo`、工具。响应明确写着走美国区（`usage.inference_geo` 正好是 `us`）时按 1.1 倍结算，算正常，不告警也不暂停，这是用户接受的（`DECISIONS.md` 的“用户定的（2026-12-03，直连 Anthropic 和 Perplexity）”）；Anthropic 上的预留也按 1.1 倍算。这一项读不到或是别的值，或者不是标准速度（快速模式、读不到）时，按更贵的价格结算，告警并暂停付费（`anthropic_price_unexpected`），owner 解除。美国区这条只在离线测试里验证过，真实响应里没有见过 `us`。
 
 **两种接口都一样：** 启用 QQ 时任何模型变更都要 `--qq-platform-notified`，表示用户已向平台报告（协议 §4.2）。`clo provider use` 也算一次模型变更，而且回复所需的消息换了接收方，所以它清除每个群的“已告知”（包括 `/clo notice` 的记录和提示过的成员名单）和 D3 记录，重新记录 D3 之后才能 live，没重新告知的群在 live 下只回 owner 命令和 `/clo notice`。
@@ -477,7 +480,7 @@ PowerShell 脚本要求：可重复执行、路径含空格可用、输出不泄
 
 走官方接口不等于合规。下面这些**没有解决**，写文档和回答用户时都要如实说。这些都不是法律意见。
 
-- **协议 §4.2：** 开发者须保证所用模型具备合法资质（含备案），如实向用户说明，并向平台提供模型信息，变更时也要报告，否则承担连带责任。Opus、Haiku、Sonar 看来都在范围内，备案情况和执行力度都未核实。这由每个部署者自己决定，用 `clo ack d3` 记录（D3；在终端里运行 `clo mode live`、`clo upgrade`、`clo setup` 时也会请部署者输入），程序不替部署者判断，项目也没有核实。向平台提供模型信息和报告变更也由部署者负责。
+- **协议 §4.2：** 开发者须保证所用模型具备合法资质（含备案），如实向用户说明，并向平台提供模型信息，变更时也要报告，否则承担连带责任。所用的 Claude 型号（默认 Opus 和 Haiku，可以换成别的 5.x 型号）和 Sonar 看来都在范围内，备案情况和执行力度都未核实。这由每个部署者自己决定，用 `clo ack d3` 记录（D3；在终端里运行 `clo mode live`、`clo upgrade`、`clo setup` 时也会请部署者输入），程序不替部署者判断，项目也没有核实。向平台提供模型信息和报告变更也由部署者负责。
 - **处罚：** 实测通过不代表安全，Q0 测的是能力，不是封号概率。换号不保证隔离风险，“相关账号”的范围没有定义，解封的说法也矛盾。
 - **过滤机制（运营规范 5.1、8(1)）：** 未设过滤机制算违规，最高下架。提示词加本地检查算不算机制、只过滤机器人自己的发言够不够，都不清楚。这些都没有得到平台确认，按未知处理。
 - **生成内容标识（协议 §6.3）和数据规则（规则 5.10、11(2)、11(4)）：** 要求依法标识，要求征得同意、披露、可删除、限制向第三方提供。这些对私用机器人如何适用不清楚，资料页说明和口头告知不一定足够。告知是决策点 D5。

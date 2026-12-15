@@ -634,9 +634,9 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 | 允许的群 | `clo group add` | 空。空表示全部关闭 |
 | 把群友显示名发给主模型 | 每群一个，`clo group set <群> --display-names on\|off`，不用重启 | 关。新加的群也是关。开之前先告知这个群 |
 | 管理员 | `clo owner add` | 空。没有 owner 的群不能 live |
-| 主模型 | `claudeModel` | `opus-latest`，解析后固定成具体型号 |
+| 主模型 | `claudeModel`（直连 Anthropic 时型号在 `providers.anthropic.models.primary`） | `opus-latest`，解析后固定成具体型号。可以换成 Claude 5.x 的别的型号，见“模型” |
 | 提示词缓存 | `claudeModel.cacheRetention`（旧配置里的，模板里已经没有） | 不用写。程序总是发 5 分钟的缓存标记，预留按短缓存的写入价算，这一项不改变发送和预留。旧配置里留着也接受，但只能是 `short`，写别的值 `clo apply` 拒绝；doctor 提醒一句可以删掉（用户定的，2026-12-14） |
-| 判定模型 | `decisionModel` | `anthropic/claude-haiku-5.5` |
+| 判定模型 | `decisionModel`（直连 Anthropic 时型号在 `providers.anthropic.models.decision`） | `anthropic/claude-haiku-5.5` |
 | 日预算 | `budget` | 本地 $2.5/上海日 |
 | 插话 | `interject`，再按群打开 | 每群默认关。开了之后冷却 8 分钟，6 次/时，8 次/天 |
 | 免打扰 | `quietHours` | 23:00–08:00，只影响插话 |
@@ -652,8 +652,12 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 .\scripts\clo.ps1 model set-decision <id> --qq-platform-notified
 ```
 
+- **能用哪些型号（只做了离线测试）：** Claude 5.x 的 Fable 5.2、5.1、5，Opus 5.5、5，Sonnet 5.5、5，Haiku 5.5，主模型和判定模型各选一个（你 2026-12-15 定的，见 `DECISIONS.md`）。程序按型号 ID 的前缀认出型号线，每个型号怎么发请求写在型号表里（`src/clo-plugin/lib/core/providers/modelLines.js`），表里没有的不发。4.x 和更早的型号拒绝，Mythos 拒绝（只对通过验证的组织开放），新出的型号要先加进型号表。默认的 Opus 5.5 和 Haiku 5.5 以外，别的型号的请求格式没有真实试过。
+- **换型号（OpenRouter）：** 改 `config.json` 的 `claudeModel.id`（选择器 `fable-latest`、`opus-latest`、`sonnet-latest`、`haiku-latest`，或 `anthropic/claude-sonnet-5.5` 这样的具体型号）和 `decisionModel.id`（只能写具体型号），需要时一起改 `effort`、`maxTokens`；运行 `model refresh`（或 `set-primary`、`set-decision`），按提示加 `--confirm-price`、`--qq-platform-notified`；再停下、启动可洛进程。只改配置不生效：`clo apply` 发现配置和锁定不一致就拒绝，`clo mode live` 也不过。
+- **换型号（直连 Anthropic）：** 改 `config.json` 的 `providers.anthropic.models.primary` 和 `.decision`（形如 `claude-fable-5-2`），需要时改 `claudeModel`、`decisionModel` 的 `effort`、`maxTokens`；运行 `model lock --provider anthropic --confirm-price`（启用 QQ 时加 `--qq-platform-notified`）；再停下、启动可洛进程。
+- **思考和 `effort`：** Fable 和 Opus 5.5 关不掉思考：做判定模型时 `effort` 不能是 `none`，要写 `low`、`medium` 或 `high`，`maxTokens` 至少 2000，判定会贵一些。别的型号做判定模型时 `effort` 写 `none`，发成关思考加 effort low（Sonnet 5.5 用 `between_tools` 关，其他用 `disabled`）。走 OpenRouter 时 Sonnet 5.5 的判定不接受 `none`（OpenRouter 怎么转这个值没有核实）。直连 Anthropic 时，主模型的 `effort` 是 `xhigh` 或 `max` 而 `maxTokens` 低于 64000，`clo apply` 提醒一句（思考可能占满输出），不拒绝。直连 Anthropic 时 `key_valid` 会读型号信息：判定模型是 Sonnet 5.5 时要读到 `between_tools` 这一项，接口说明里没有它，读不到就不过，这是已知限制。
 - 只接受目录里存在的 `anthropic/` 具体型号，不接受 `openrouter/auto`、`:suffix` 和 `~` 别名，没有 fallback。
-- 新版 Opus 上架不会自动切换，`refresh` 才切换。
+- 选择器解析成目录里这条型号线的最高版本。新版上架不会自动切换，`refresh` 才切换；新版不在型号表里（比如新的大版本）就拒绝，要你写具体型号。目录里要有这条线的别名行（`~anthropic/claude-<线>-latest`）才能核对，除 Opus 以外有没有这一行没有核实过，没有就拒绝。
 - 启用 QQ 时，**任何模型变更**都要加 `--qq-platform-notified`，表示你已向平台报告（§4.2）。
 - 价格超过每百万 token 输出 $30，或同一型号涨价，要加 `--confirm-price`。
 
@@ -683,7 +687,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
 - **从 OpenRouter 换走时一并解除的付费暂停：** `key_read_failed`、`residual`、`openrouter_key_limit`、`provider_fail` 这四种只有再读到 OpenRouter 的 Key 才会解除，`clo budget clear-pause` 也不管它们；Key 被作废、账户关了时，换接口是唯一的出路。所以从 OpenRouter 换到别的接口时，它们会被删掉，残差计数、余额探测、限额记录、连败计数和读 Key 的状态也一起清掉，换完只打印一行“换接口时已一并解除”，日志记一条 `paid_resumed`。**`residual` 说明 OpenRouter 的 Key 上有本机账本解释不了的花费，可能是 Key 泄露了；换走不会替你查。换之前先去 OpenRouter 上看这个 Key 的用量，有疑问就作废它。** `status` 在 `residual` 那一行说“没有命令能提前解除”，从 OpenRouter 换走是这句话的例外。其他付费暂停（比如 `usage_missing`、`crash_unsettled`）照样拒绝换。只用模拟环境验证过
 - **硬上限声明（`clo ack hard-cap`）：** Anthropic 的 Key 读不到花费和限额，也没有按 Key 的每日限额，能拦住请求的只有工作区的月度花费上限和预付费余额。所以只接受这一种：专用的非默认工作区的月度上限（`--kind workspace_monthly`，`--usd` 写那个上限），加上关闭了自动充值的预付费额度（`--prepaid-no-reload`）。高于本地日预算的 31 倍时还要加 `--confirm`。声明绑定 `.env` 里当时那个 Key：之后换了 Key，`clo start` 拒绝启动，可洛进程启动时暂停付费（`status` 里的“硬上限未核实”），只有停下进程重新声明才解除。**这个上限只靠你的话，程序核实不了。出错的一天最多可能花到这个月度上限**，比 OpenRouter 的每日限额弱。
 - **live 多查三项：** `hard_cap`（声明完整、能放下一次必答预留、绑定的就是现在的 Key）；`key_valid`（D3 记录之后，用这个 Key 读一次两个型号的信息）；`provider_rules`（这条接口进 live 的规则已经记在 `CLAUDE.md` 和 `DECISIONS.md`）。OpenRouter 的 Key 限额和对账两项这时不查。
-- **型号和价格：** 只接受具体型号，现在是 `claude-opus-5-5` 和 `claude-haiku-5-5`。接口不返回价格，价格是手抄进 `versions.lock.json` 的价格表，第一次锁定和价格表涨价时都要 `--confirm-price`。
+- **型号和价格：** 只接受型号表里的具体型号（见上面的“模型”），默认 `claude-opus-5-5` 和 `claude-haiku-5-5`。接口不返回价格，价格是手抄进 `versions.lock.json` 的价格表（8 个型号，2026-12-15 按价格页抄的），第一次锁定和价格表涨价时都要 `--confirm-price`，输出超过每百万 token $30 的（Fable）每次锁定都要。你 2026-12-15 定了让程序定期从价格页读价格、涨跌都自动生效，这一项还没有实现。
 - **`status` 显示什么：** “模型接口：anthropic（anthropic）”；“对账：不可用（本地估算）”；声明的核对没过时还有一行“硬上限未核实”。
 - **不对账：** 花费只按价格表在本地算，真实数字以 Anthropic 控制台的账单为准，要你自己对照。没有结算的记录（HTTP 错误、中止、缺用量）一直按预留额计入，直到你运行 `clo budget accept-unsettled`。付费暂停（`provider_fail`、`anthropic_*`）用 `clo budget clear-pause` 解除，原因还在就立刻再暂停。有未结算记录时，先 `accept-unsettled` 再 `clear-pause`。
 
@@ -766,7 +770,7 @@ Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度�
 
 ## 数据和隐私
 
-**发给第三方的：** 准入群里的消息，部分会发给 OpenRouter 和模型提供方。判定用 Haiku，回答用 Opus，服务方不一定是 Anthropic 本身。普通消息也可能要过一次判定，并带上近期发言；回答时带上近期群消息；回答过的内容之后还会再发给模型。发言人用代号，开了显示名开关的群，回答请求还带显示名。以前的版本里，OpenClaw Gateway 每次启动都会尝试连接 `clawhub.ai`（OpenClaw 的插件目录）；这一版没有 OpenClaw，按代码不再连那里，这一点没有用抓包确认过。直连 Anthropic 时，这些消息直接发给 Anthropic，不经过 OpenRouter，判定和回答都一样。
+**发给第三方的：** 准入群里的消息，部分会发给 OpenRouter 和模型提供方。判定和回答用配置里选的 Claude 型号（默认判定用 Haiku 5.5，回答用 Opus 5.5），服务方不一定是 Anthropic 本身。普通消息也可能要过一次判定，并带上近期发言；回答时带上近期群消息；回答过的内容之后还会再发给模型。发言人用代号，开了显示名开关的群，回答请求还带显示名。以前的版本里，OpenClaw Gateway 每次启动都会尝试连接 `clawhub.ai`（OpenClaw 的插件目录）；这一版没有 OpenClaw，按代码不再连那里，这一点没有用抓包确认过。直连 Anthropic 时，这些消息直接发给 Anthropic，不经过 OpenRouter，判定和回答都一样。
 
 **联网搜索（打开时）：** 检索词经 OpenRouter 发给 Perplexity，对话直连 Anthropic 时也一样。搜索接口是 `perplexity-search`（只在测试群里跑过一次）时，检索词直接发给 Perplexity，不经过 OpenRouter，那边不调用模型，返回的是网页的标题和摘录。打开了搜索的群里，@ 她和回复她的消息也会先发给判定模型一次（带近期发言），用来决定要不要搜。见上面“联网搜索”。
 

@@ -128,7 +128,8 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     }
     const primary = eff?.models?.primary;
     // Only a concrete model under the provider's own id rule: on OpenRouter an anthropic/ model with no router, no
-    // :suffix variant and no ~ alias; on Anthropic an Opus, Sonnet or Haiku id with no alias and no date.
+    // :suffix variant and no ~ alias; on Anthropic a 5.x Fable, Opus, Sonnet or Haiku id with no alias and no date. An
+    // Anthropic id that is not in the model table (modelLines.js) is then refused by the adapter, as a bad effort is.
     if (!primary || typeof primary.id !== 'string' || !adapter.idRule.test(primary.id)) {
       log('turn_refused', { eventKey, reason: 'model' });
       return { started: false, reason: 'model' };

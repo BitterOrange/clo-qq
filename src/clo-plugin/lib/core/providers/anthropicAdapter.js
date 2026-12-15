@@ -3,11 +3,10 @@
 // tools, tool_choice or sampling parameters. Provider text never leaves: error messages, request ids, stop details,
 // thinking text and tool bodies stay here; only short scalars come out. docs/provider-contract.md section 3.2.
 // Facts marked unverified there are assumptions until the paid probe has seen the real API.
-import { ANTHROPIC_EFFORTS, ANTHROPIC_VERSION, blocksText, MODEL_ID_RULES, noteBlocks } from './registry.js';
+import { DECISION_OFF_EFFORT, modelRow } from './modelLines.js';
+import { ANTHROPIC_VERSION, blocksText, MODEL_ID_RULES, noteBlocks } from './registry.js';
 
 const MAX_STRING = 128;
-// The decision call runs with thinking off, which Haiku 5.5 accepts at effort high or below; low keeps it short.
-const DECISION_EFFORT = 'low';
 // Matched on error.message, which itself never leaves this module. Unverified wording.
 const CREDITS_PREFIX = 'Your credit balance is too low';
 const SPEND_LIMIT_PREFIX = 'You have reached your specified';
@@ -106,10 +105,13 @@ function classify(status, body, requestedModel) {
   return { ...out, kind: 'ok', reason: null };
 }
 
+// The model's row in modelLines.js: only a bare id that is in the table is ever sent.
 function checkCommon({ model, maxTokens, system, user }) {
-  if (typeof model !== 'string' || !MODEL_ID_RULES.anthropic.test(model)) throw new TypeError('anthropic: model id');
+  const row = typeof model === 'string' && MODEL_ID_RULES.anthropic.test(model) ? modelRow(model) : null;
+  if (!row || row.id !== model) throw new TypeError('anthropic: model id');
   if (!Number.isInteger(maxTokens) || maxTokens <= 0) throw new TypeError('anthropic: maxTokens');
   if (typeof system !== 'string' || typeof user !== 'string') throw new TypeError('anthropic: system and user are strings');
+  return row;
 }
 
 export const anthropicAdapter = Object.freeze({
@@ -123,12 +125,13 @@ export const anthropicAdapter = Object.freeze({
     headers: { 'x-api-key': key, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' },
   }),
 
-  // The main turn. Opus 5.5 thinking is adaptive and cannot be turned off, so there is no thinking key and effort is
-  // the control. One cache breakpoint, at the end of the system block, with the default five-minute lifetime.
+  // The main turn, the same shape on every model: no thinking key (each 5.x model then thinks adaptively; on Fable and
+  // Opus 5.5 it cannot be turned off), so effort is the control. One cache breakpoint, at the end of the system block,
+  // with the default five-minute lifetime.
   // systemNote: a turn's search notes, as a second block after the cache breakpoint (see the OpenRouter adapter).
   turnBody({ model, effort, maxTokens, system, user, systemNote }) {
-    checkCommon({ model, maxTokens, system, user });
-    if (!ANTHROPIC_EFFORTS.primary.includes(effort)) throw new TypeError('anthropic: primary effort');
+    const row = checkCommon({ model, maxTokens, system, user });
+    if (!row.primaryEfforts.includes(effort)) throw new TypeError('anthropic: primary effort');
     return {
       model,
       max_tokens: maxTokens,
@@ -138,20 +141,26 @@ export const anthropicAdapter = Object.freeze({
     };
   },
 
-  // The decision call: effort 'none' only, sent as thinking disabled at a low effort, so thinking cannot use up the
-  // small max_tokens. Unverified: that Haiku 5.5 takes this with a format.
+  // The decision call. On a model that can turn thinking off, effort 'none' only, sent as that model's thinking-off
+  // type (disabled, or between_tools on Sonnet 5.5) at a low effort, so thinking cannot use up the small max_tokens.
+  // On a model that cannot (Fable, Opus 5.5), effort low, medium or high with no thinking key: it thinks, and the
+  // config needs a larger max_tokens for it. Seen once with a real API (2026-12-03): Haiku 5.5 with disabled and a
+  // format. Every other model's decision body is unverified.
   decisionBody({ model, effort, maxTokens, system, user, schema }) {
-    checkCommon({ model, maxTokens, system, user });
-    if (!ANTHROPIC_EFFORTS.decision.includes(effort)) throw new TypeError('anthropic: decision effort');
+    const row = checkCommon({ model, maxTokens, system, user });
+    if (!row.decisionEfforts.includes(effort)) throw new TypeError('anthropic: decision effort');
     if (!isObj(schema?.schema)) throw new TypeError('anthropic: decision schema');
-    return {
+    const off = effort === 'none';
+    if (off && !(row.thinkingOff && row.thinkingOff.efforts.includes(DECISION_OFF_EFFORT))) throw new TypeError('anthropic: decision effort');
+    const body = {
       model,
       max_tokens: maxTokens,
       system,
       messages: [{ role: 'user', content: user }],
-      thinking: { type: 'disabled' },
-      output_config: { effort: DECISION_EFFORT, format: { type: 'json_schema', schema: schema.schema } },
     };
+    if (off) body.thinking = { type: row.thinkingOff.type };
+    body.output_config = { effort: off ? DECISION_OFF_EFFORT : effort, format: { type: 'json_schema', schema: schema.schema } };
+    return body;
   },
 
   // The system string as sent: the plain string of a decision, or the one text block of a turn. '' for anything else,

@@ -91,6 +91,7 @@
 | 主模型 | 选择器 `opus-latest`，锁定为 `anthropic/claude-opus-5.5`，目录价 $4/$20 | `clo model refresh` 写入 `models.lock`。OpenClaw 上 Q5 和 Q6 真实调用过；现在的运行时上测试群和两次探测调用过 |
 | 判定模型 | `anthropic/claude-haiku-5.5`，目录价 $0.1/$0.5 | OpenClaw 上 Q5 和 Q7 真实调用过；现在的运行时上测试群的 Q7 调用过 |
 | 直连 Anthropic 的型号 | `claude-opus-5-5`、`claude-haiku-5-5`，价格表 $4/$20、$0.1/$0.5（手抄进 `versions.lock.json`，接口不返回价格） | `clo model lock --provider anthropic` 写入 `models.locks.anthropic`。付费探测和 2026-12-09 测试群里调用过 |
+| 其他可选型号 | Fable 5.2、5.1、5，Opus 5，Sonnet 5.5、5（两种接口都能选，见 README 的“模型”）；价格表 2026-12-15 按价格页抄进 `versions.lock.json` | 只做了离线测试，没有真实调用过 |
 
 ## 内存
 

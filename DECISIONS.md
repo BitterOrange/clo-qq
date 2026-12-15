@@ -830,6 +830,42 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 没标记的告警 | 90 天（`retention.reservationDays`）后删 | 以前一直留着 |
 | `clo status` 的文字 | 最多列最新 20 条，`--ack` 只标记列出的 | `--json` 和 `clo alerts list` 列全部 |
 
+## 用户定的（2026-12-15，型号和价格）
+
+用户原话（2026-12-15）：
+
+> 按你的建议改记录那句，联系方式先不加。“文中写死了 Opus 和 Haiku”，我要加设置，尝试支持Claude的全部模型（Fable/Opus/Sonnet/Haiku），你可以匹配当前的模型的id（例如前缀，claude-fable 等）自动体现模型使用的不同。然后，在配置文件修改所使用的模型。为了计费，你也还需要预留一个像现在硬编码Opus。或者干脆你写爬虫，定期（每天/在配置文件中用cron表达式配置/手动触发）从 https://platform.claude.com/docs/en/about-claude/pricing 读取并更新API价格
+
+- “按你的建议改记录那句”指开发代理的建议：`persona/group-notice-lines.zh.json` 每套文字第 2 段的“本机的记录只有编号、判定和费用，不存消息正文和显示名。”改成“本机的记录只有编号（含收到过提示的成员的加密编号）、判定和费用，不存消息正文和显示名。”，再重新固定 `tests/fixtures/group-notice-lines.sha256`。不加联系方式。
+- 开发代理接着问了两个问题，用户选的（选项原文）：
+  - 抓到的价格和本地价格表不同时怎么办：“全部自动”。选项说明：涨价、降价都自动生效，只告警。最省事，但解析出错把价格读低了时，本地预算会少算，直到你发现为止。问题里还说：读失败或解析结果不合理时一律保留旧表并告警；外部硬上限不受影响。
+  - 支持哪些型号：“只支持 5.x (Recommended)”。选项说明：Fable 5/5.1/5.2、Opus 5/5.5、Sonnet 5/5.5、Haiku 5.5；4.x 和 Mythos 拒绝并说明原因。
+- **放宽的规则：** `CLAUDE.md` §6 的“同型号涨价要 `--confirm-price`”，对直连 Anthropic 时从价格页抓到的价格不再适用（涨价、降价都自动生效，只告警）。手抄的价格表和 OpenRouter 目录的价格照旧。
+- 换型号仍然算一次模型变更：启用 QQ 时要 `--qq-platform-notified`；`clo provider use` 和 `clo search enable` 清除 D3 和“已告知”的规则不变。
+
+这一轮分三步做：型号（第一步）、告知和 D3 文字里的型号名（第二步）、价格页抓取（第三步）。
+
+**第一步做了的（型号）。** 只做了离线测试（单元测试、模拟的 OpenRouter 和 Anthropic 接口、真实的可洛进程加 mock QQ 和 mock 模型），**除了默认的 Opus 5.5 和 Haiku 5.5，别的型号没有真实调用过**。
+
+- **型号表：** 新文件 `src/clo-plugin/lib/core/providers/modelLines.js`，列出 8 个型号（Fable 5.2、5.1、5，Opus 5.5、5，Sonnet 5.5、5，Haiku 5.5）、每个型号在两种接口上的 ID、判定怎么关思考、能用哪些 `effort`。程序按 ID 的前缀认型号线；表里没有的不发。4.x 和更早的型号、Mythos、`-latest`、带日期的快照、表里没有的 5.x 型号都拒绝，各说原因。
+- **两种接口都能选：** OpenRouter 改 `claudeModel.id`、`decisionModel.id`，主模型多了选择器 `fable-latest`、`sonnet-latest`、`haiku-latest`；直连 Anthropic 改 `providers.anthropic.models`。改完运行 `clo model refresh`（或 `set-primary`、`set-decision`）或 `clo model lock --provider anthropic`，只改配置不生效。`clo provider add anthropic` 的默认型号还是 Opus 5.5 和 Haiku 5.5。
+- **请求格式：** 回合的请求在每个型号上一样（不带 `thinking`），Opus 5.5 和 Haiku 5.5 的请求和以前逐字节相同。判定：Fable 和 Opus 5.5 关不掉思考，`effort` 写 `low`、`medium`、`high`，不带 `thinking`；Opus 5、Sonnet 5、Haiku 5.5 发 `thinking: {type: "disabled"}`，Sonnet 5.5 发 `{type: "between_tools"}`，都加 effort low。
+- **价格表：** `versions.lock.json` 的 Anthropic 价格表按 2026-12-15 读到的价格页补齐 8 个型号（Fable 5.2 $8/$40，Fable 5.1 和 5 $10/$50，Opus 5 $5/$25，Sonnet 5.5 和 5 $2/$10，缓存价各自照抄；Opus 5.5 和 Haiku 5.5 没变）。Sonnet 5 的 $2/$10 是价格页脚注说的“首发价已经转为标准价”。
+- “为了计费……预留一个像现在硬编码Opus”：手抄的价格表就是这个预留，抓取失败时用它（第三步）。
+
+## 开发时定的，用户还没有确认（2026-12-15，型号和价格）
+
+| 事项 | 做法 | 说明 |
+|---|---|---|
+| 只发型号表里的 | 型号 ID 的形状对还不够，必须在 `modelLines.js` 的表里，表里写着这个型号的请求格式；新出的 5.x 型号要先加进表才能用 | 表外的型号请求格式和价格都没有核对过 |
+| Sonnet 5 关思考 | 用 `disabled`，只在 effort low 下（判定本来就发 low） | 迁移指南说 `disabled` 能关，没写 effort 上限 |
+| OpenRouter 上 Sonnet 5.5 的判定 | `effort: none` 拒绝 | Sonnet 5.5 不接受 `disabled`，OpenRouter 怎么转 `none` 没有核实 |
+| 关不掉思考的型号做判定 | `effort` 只能 `low`、`medium`、`high`，`maxTokens` 至少 2000（直连 Anthropic 时由配置检查，OpenRouter 上照旧由目录检查，并且按型号表也算） | 思考计入 `max_tokens`，200 放不下；判定会贵一些 |
+| 选择器 | 解析出的最高版本必须在型号表里，否则拒绝；目录里要有这条线的别名行 | 以前 `opus-latest` 遇到新的大版本会解析过去，现在拒绝、要你写具体型号。除 Opus 以外别名行有没有没有核实 |
+| 锁价要 `--confirm-price` 的情况 | 不变：第一次锁定、换型号、手抄价格表变了、输出超过每百万 token $30 都要；Fable 输出超过 $30，每次锁定都要 | 抓价（第三步）按用户的“全部自动”不再要它，但第一次选型号和输出超过 $30 仍要 |
+| 高 effort 的提醒 | 直连 Anthropic 时，主模型 `effort` 是 `xhigh` 或 `max`、`maxTokens` 低于 64000 时提醒一句，不拒绝 | 迁移指南的建议值 |
+| Sonnet 5.5 的型号检查 | `key_valid` 要读到 `capabilities.thinking.types.between_tools.supported`，这条路径接口说明里没有，读不到就不过 | 已知限制，没有放宽；判定模型是 Sonnet 5.5 时直连 Anthropic 进不了 live，等真实读一次型号信息再定 |
+
 ## 待定（决策点 D）
 
 | 编号 | 问题 | 依据 |

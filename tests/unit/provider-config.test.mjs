@@ -11,6 +11,7 @@ import { activeKindOf, buildEffective, ConfigError, createEffectiveReader, lockF
 import { replyHoldMicros } from '../../src/clo-plugin/lib/core/ledger.js';
 import { worstCaseMicros } from '../../src/clo-plugin/lib/core/providers/cost.js';
 import { lockFromPriceBook } from '../../src/clo-plugin/lib/core/models.js';
+import { MODEL_IDS } from '../../src/clo-plugin/lib/core/providers/modelLines.js';
 import { CAPABILITIES, DEFAULT_BASE } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { FAKE_ANTHROPIC_KEY, FAKE_OPENROUTER_KEY } from '../harness/fake-keys.mjs';
 import { baseConfig, CATALOG, clo, configOf, effectiveOf, fakeProvider, makeRoot, readJson, recordProvider, TEST_ANTHROPIC_BOOK, testEnv, withProviders, writePriceBook } from './_cli-helper.mjs';
@@ -207,7 +208,7 @@ test('OpenRouter entries take no models; Anthropic entries need concrete Opus, S
   const or = withBlock();
   or.providers.openrouter.models = { primary: 'anthropic/claude-opus-5.5' };
   assert.ok(errorsOf(or).includes('providers.openrouter.models'));
-  for (const id of ['claude-opus-latest', 'claude-opus-5-5-20261101', 'claude-fable-5-1', 'anthropic/claude-opus-5.5', 'claude-opus-5.5', '', 5, undefined]) {
+  for (const id of ['claude-opus-latest', 'claude-opus-5-5-20261101', 'claude-mythos-5-1', 'claude-opus-4-8', 'claude-opus-5-7', 'anthropic/claude-opus-5.5', 'claude-opus-5.5', '', 5, undefined]) {
     const c = withBlock();
     c.providers.anthropic.models.primary = id;
     assert.ok(errorsOf(c).includes('providers.anthropic.models.primary'), String(id));
@@ -218,11 +219,54 @@ test('OpenRouter entries take no models; Anthropic entries need concrete Opus, S
   const none = withBlock();
   delete none.providers.anthropic.models;
   assert.ok(errorsOf(none).includes('providers.anthropic.models'));
-  for (const id of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5']) {
+  for (const id of MODEL_IDS) {
     const c = withBlock();
     c.providers.anthropic.models.primary = id;
     valid(c);
   }
+  // The error names why: Mythos and 4.x have their own reason.
+  const why = (id) => {
+    const c = withBlock();
+    c.providers.anthropic.models.primary = id;
+    return validateBusinessConfig(c, { env: {} }).errors.find((e) => e.path === 'providers.anthropic.models.primary')?.message ?? '';
+  };
+  assert.match(why('claude-mythos-5-2'), /Mythos/);
+  assert.match(why('claude-haiku-4-5'), /4\.x/);
+  assert.match(why('claude-opus-5-7'), /型号表/);
+  assert.equal(why('claude-fable-5-2'), '', 'control: a table id has no error');
+});
+
+test('efforts per model on an active Anthropic entry: models that always think take no none and need room to think', () => {
+  const on = (primary, decision, over = {}) => {
+    const c = withBlock('anthropic');
+    c.providers.anthropic.models = { primary, decision };
+    Object.assign(c.claudeModel, over.claudeModel ?? {});
+    Object.assign(c.decisionModel, over.decisionModel ?? {});
+    return c;
+  };
+  // A decision on Fable or Opus 5.5: none refused; low with a small max_tokens refused; low with 2000 passes.
+  for (const decision of ['claude-fable-5-2', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-5-5']) {
+    assert.ok(errorsOf(on('claude-opus-5-5', decision)).includes('decisionModel.effort'), `${decision}: none`);
+    assert.ok(errorsOf(on('claude-opus-5-5', decision, { decisionModel: { effort: 'low', maxTokens: 200 } })).includes('decisionModel.maxTokens'), decision);
+    valid(on('claude-opus-5-5', decision, { decisionModel: { effort: 'low', maxTokens: 2000 } }));
+    assert.ok(errorsOf(on('claude-opus-5-5', decision, { decisionModel: { effort: 'xhigh', maxTokens: 2000 } })).includes('decisionModel.effort'), `${decision}: xhigh`);
+  }
+  // A decision on a model that can turn thinking off: none only, at the default small max_tokens.
+  for (const decision of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5']) {
+    valid(on('claude-opus-5-5', decision));
+    assert.ok(errorsOf(on('claude-opus-5-5', decision, { decisionModel: { effort: 'low', maxTokens: 2000 } })).includes('decisionModel.effort'), decision);
+  }
+  // Every model as the primary, every effort but none.
+  for (const primary of MODEL_IDS) {
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) valid(on(primary, 'claude-haiku-5-5', { claudeModel: { effort, maxTokens: 64000 } }));
+    assert.ok(errorsOf(on(primary, 'claude-haiku-5-5', { claudeModel: { effort: 'none' } })).includes('claudeModel.effort'), primary);
+  }
+  // xhigh or max with a max_tokens below 64000 warns, and does not refuse.
+  const small = validateBusinessConfig(on('claude-fable-5-2', 'claude-haiku-5-5', { claudeModel: { effort: 'xhigh', maxTokens: 3000 } }), { env: {} });
+  assert.deepEqual(small.errors, []);
+  assert.ok(small.warnings.some((w) => w.path === 'claudeModel.maxTokens'));
+  const roomy = validateBusinessConfig(on('claude-fable-5-2', 'claude-haiku-5-5', { claudeModel: { effort: 'xhigh', maxTokens: 64000 } }), { env: {} });
+  assert.equal(roomy.warnings.some((w) => w.path === 'claudeModel.maxTokens'), false, 'control: no warning with room');
 });
 
 test('efforts on an active Anthropic entry: the primary has no none, the decision only none', () => {

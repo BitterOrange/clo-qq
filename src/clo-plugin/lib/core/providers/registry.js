@@ -27,14 +27,15 @@ export const PROBE_KEY_ENV = Object.freeze({ anthropic: 'CLO_TEST_ANTHROPIC_API_
 export const DEFAULT_BASE = Object.freeze({ openrouter: 'https://openrouter.ai/api/v1', anthropic: 'https://api.anthropic.com' });
 export const ANTHROPIC_VERSION = '2026-10-21';
 
-// Concrete model ids only. OpenRouter: anthropic/ and nothing routed, suffixed or aliased (as turn.js). Anthropic: an
-// Opus, Sonnet or Haiku id; no -latest, no dated snapshot, no other model line.
+// Concrete model ids only. OpenRouter: anthropic/ and nothing routed, suffixed or aliased (as turn.js). Anthropic: a
+// 5.x Fable, Opus, Sonnet or Haiku id; no -latest, no dated snapshot, no other model line. The shape alone is not
+// enough to send: an id must also be in modelLines.js MODEL_TABLE (modelRow), which says what its requests look like.
 export const MODEL_ID_RULES = Object.freeze({
   openrouter: /^anthropic\/[A-Za-z0-9][A-Za-z0-9._-]*$/,
-  anthropic: /^claude-(?:opus|sonnet|haiku)-\d{1,2}(?:-\d{1,2})?$/,
+  anthropic: /^claude-(?:fable|opus|sonnet|haiku)-5(?:-\d{1,2})?$/,
 });
-// Efforts accepted on the Anthropic kind. Opus 5.5 cannot turn thinking off, so the primary has no 'none'. The decision
-// has only 'none' (thinking disabled), because adaptive thinking would use up its small max_tokens.
+// The efforts of the two default models (Opus 5.5 and Haiku 5.5), kept for older callers. Each model's own efforts are
+// modelLines.js effortsFor: a model whose thinking cannot be turned off has no decision 'none'.
 export const ANTHROPIC_EFFORTS = Object.freeze({
   primary: Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']),
   decision: Object.freeze(['none']),

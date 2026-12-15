@@ -558,7 +558,10 @@ test('a key endpoint that refuses stops the run with no paid call', async () => 
 
 test('the catalog can stop the run before any paid call', async () => {
   const cases = [
-    ['a newer Opus', (c) => [...c, { ...c[0], id: 'anthropic/claude-opus-6', created: 200 }], 'catalog_primary_id_differs'],
+    // A newer major is not in the model table, so the selector itself refuses it.
+    ['a newer Opus', (c) => [...c, { ...c[0], id: 'anthropic/claude-opus-6', created: 200 }], 'catalog_selector_refused'],
+    // The selector resolves to another table model than the probe's.
+    ['another Opus', (c) => c.map((r) => (r.id === 'anthropic/claude-opus-5.5' ? { ...r, id: 'anthropic/claude-opus-5' } : r)), 'catalog_primary_id_differs'],
     ['no alias row', (c) => c.filter((r) => !r.id.startsWith('~')), 'catalog_selector_refused'],
     ['alias price differs', (c) => c.map((r) => (r.id.startsWith('~') ? { ...r, pricing: { ...r.pricing, completion: '0.0001' } } : r)), 'catalog_selector_refused'],
     ['price above the ceiling', (c) => c.map((r) => (r.id.includes('opus') ? { ...r, pricing: { ...r.pricing, completion: '0.00005' } } : r)), 'catalog_primary_price_above_ceiling'],

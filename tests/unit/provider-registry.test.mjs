@@ -64,8 +64,8 @@ test('model id rules: concrete ids only', () => {
   const an = R.MODEL_ID_RULES.anthropic;
   for (const id of ['anthropic/claude-opus-5.5', 'anthropic/claude-haiku-5.5']) assert.equal(or.test(id), true, id);
   for (const id of ['openrouter/auto', 'anthropic/claude-opus-5.5:nitro', '~anthropic/claude-opus-latest', 'openai/gpt-x', 'claude-opus-5-5']) assert.equal(or.test(id), false, id);
-  for (const id of ['claude-opus-5-5', 'claude-haiku-5-5', 'claude-sonnet-5', 'claude-haiku-4-5']) assert.equal(an.test(id), true, id);
-  for (const id of ['claude-opus-latest', 'claude-haiku-4-5-20251001', 'claude-haiku-20251001', 'claude-fable-5-1', 'claude-mythos-5',
+  for (const id of ['claude-opus-5-5', 'claude-haiku-5-5', 'claude-sonnet-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-opus-5']) assert.equal(an.test(id), true, id);
+  for (const id of ['claude-opus-latest', 'claude-haiku-4-5-20251001', 'claude-haiku-20251001', 'claude-haiku-4-5', 'claude-opus-4-8', 'claude-mythos-5',
     'anthropic/claude-opus-5.5', 'claude-opus-5-5-fast', 'claude-opus-5-5[1m]', ' claude-opus-5-5', 'claude-opus-5.5']) assert.equal(an.test(id), false, id);
   assert.deepEqual([...R.ANTHROPIC_EFFORTS.primary], ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.deepEqual([...R.ANTHROPIC_EFFORTS.decision], ['none']);

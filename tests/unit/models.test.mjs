@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ANTHROPIC_CAPABILITY_LEAVES, anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromPriceBook, priceBookProblems, priceFor, resolveSelector, searchLockUsable, searchPriceBookProblems, validateModels } from '../../src/clo-plugin/lib/core/models.js';
 import { computeMicros, worstCaseMicros } from '../../src/clo-plugin/lib/core/providers/cost.js';
 import { ANTHROPIC_VERSION } from '../../src/clo-plugin/lib/core/providers/registry.js';
+import { MODEL_IDS } from '../../src/clo-plugin/lib/core/providers/modelLines.js';
 import { FAKE_ANTHROPIC_KEY } from '../harness/fake-keys.mjs';
 
 const reasoning = { mandatory: true, supported_efforts: ['max', 'xhigh', 'high', 'medium', 'low'], default_effort: 'high' };
@@ -38,9 +39,50 @@ test('opus-latest resolves to the highest concrete version', () => {
   assert.equal(resolveSelector('opus-latest', catalog()), 'anthropic/claude-opus-5.5');
 });
 
-test('versions compare as numbers, so 5.10 is above 5.5', () => {
+test('versions compare as numbers, so 5.10 is above 5.5, and a version the model table lacks is refused', () => {
+  // Compared as strings, 5.5 would be on top and resolve; as numbers 5.10 is, and it is not in the table.
   const c = [...catalog(), row('anthropic/claude-opus-5.10', 200), row('~anthropic/claude-opus-latest-dup', 1)];
-  assert.equal(resolveSelector('opus-latest', c), 'anthropic/claude-opus-5.10');
+  assert.throws(() => resolveSelector('opus-latest', c), /claude-opus-5\.10 is not in the model table/);
+  const fable = [row('anthropic/claude-fable-5', 10), row('anthropic/claude-fable-5.1', 20), row('anthropic/claude-fable-5.2', 30), row('~anthropic/claude-fable-latest', 30)];
+  assert.equal(resolveSelector('fable-latest', fable), 'anthropic/claude-fable-5.2', 'control: the top of a line in the table resolves');
+});
+
+test('the four selectors: each picks its own line, Mythos and 4.x rows never count, a newer major is refused', () => {
+  const lines = [
+    row('anthropic/claude-fable-5.1', 20), row('anthropic/claude-fable-5.2', 40), row('~anthropic/claude-fable-latest', 40),
+    row('anthropic/claude-mythos-5.2', 60), row('anthropic/claude-mythos-6', 70), row('~anthropic/claude-mythos-latest', 70),
+    row('anthropic/claude-opus-4.8', 5), row('anthropic/claude-opus-5', 50), row('anthropic/claude-opus-5.5', 100), row('~anthropic/claude-opus-latest', 100),
+    row('anthropic/claude-sonnet-4.6', 6), row('anthropic/claude-sonnet-5', 52), row('anthropic/claude-sonnet-5.5', 110),
+    row('anthropic/claude-haiku-4.5', 7), HAIKU,
+  ];
+  assert.equal(resolveSelector('fable-latest', lines), 'anthropic/claude-fable-5.2');
+  assert.equal(resolveSelector('opus-latest', lines), 'anthropic/claude-opus-5.5');
+  // Without the line's alias row the choice cannot be checked; with it, it resolves.
+  assert.throws(() => resolveSelector('sonnet-latest', lines), /alias row is absent/);
+  assert.equal(resolveSelector('sonnet-latest', [...lines, row('~anthropic/claude-sonnet-latest', 110)]), 'anthropic/claude-sonnet-5.5');
+  assert.equal(resolveSelector('haiku-latest', [...lines, { ...HAIKU, id: '~anthropic/claude-haiku-latest' }]), 'anthropic/claude-haiku-5.5');
+  assert.throws(() => resolveSelector('mythos-latest', lines), /refused model id/, 'there is no Mythos selector');
+  // A newer major of a line is refused, not sent: the table does not list it.
+  const six = [...lines, row('anthropic/claude-opus-6', 200)];
+  assert.throws(() => resolveSelector('opus-latest', six), /claude-opus-6 is not in the model table/);
+});
+
+test('validateModels: Mythos and 4.x refused with their reason, a model that always thinks takes no none', () => {
+  const lines = [...catalog(), row('anthropic/claude-mythos-5.2', 10), row('anthropic/claude-opus-4.8', 10), row('anthropic/claude-fable-5.2', 10),
+    { ...HAIKU, id: 'anthropic/claude-sonnet-5', reasoning: { mandatory: false, supported_efforts: ['low', 'medium', 'high'] } }];
+  const primaryErr = (id, over = {}) => validateModels(cfg({ claudeModel: { id, effort: 'low', maxTokens: 3000, contextTokens: 24000, ...over } }), lines, { confirmPrice: true }).errors;
+  assert.ok(primaryErr('anthropic/claude-mythos-5.2').some((e) => /Mythos/.test(e.message)));
+  assert.ok(primaryErr('anthropic/claude-opus-4.8').some((e) => /4\.x/.test(e.message)));
+  assert.deepEqual(primaryErr('anthropic/claude-fable-5.2'), [], 'control: a table id passes');
+  // The catalog says reasoning is optional; the table says Fable always thinks.
+  const optional = lines.map((m) => (m.id === 'anthropic/claude-fable-5.2' ? { ...m, reasoning: { mandatory: false, supported_efforts: ['low', 'none'] } } : m));
+  const none = validateModels(cfg({ claudeModel: { id: 'anthropic/claude-fable-5.2', effort: 'none', maxTokens: 3000, contextTokens: 24000 } }), optional, { confirmPrice: true }).errors;
+  assert.ok(none.some((e) => e.path === 'claudeModel.effort' && /mandatory/.test(e.message)));
+  // The decision: none on Sonnet 5.5 is refused on OpenRouter; none on Sonnet 5 passes (control).
+  const decision = (id, effort) => validateModels(cfg({ decisionModel: { id, effort, maxTokens: 200 } }), [...lines, { ...HAIKU, id: 'anthropic/claude-sonnet-5.5' }]).errors;
+  assert.ok(decision('anthropic/claude-sonnet-5.5', 'none').some((e) => e.path === 'decisionModel.effort'));
+  assert.deepEqual(decision('anthropic/claude-sonnet-5', 'none'), []);
+  assert.ok(decision('anthropic/claude-mythos-5.2', 'low').some((e) => /Mythos/.test(e.message)));
 });
 
 test('opus-latest refuses when the top version is not the newest row', () => {
@@ -390,6 +432,56 @@ test('checkAnthropicModels refuses a missing capability: the effort sent, struct
   // Positive control on the configured effort: medium on the primary.
   const medium = anthropicModelChecks(anthropicCfg({ claudeModel: { id: 'opus-latest', effort: 'medium', maxTokens: 3000, contextTokens: 24000 } }));
   assert.deepEqual((await check(modelsApi({ 'claude-opus-5-5': noLow }), medium)).problems, []);
+});
+
+test('checkAnthropicModels per model: Sonnet 5.5 needs between_tools, a model that always thinks needs no thinking-off leaf', async () => {
+  const sonnet = modelBody('claude-sonnet-5-5');
+  sonnet.capabilities.thinking.types.between_tools = { supported: true };
+  const models = (decision, effort = 'none', maxTokens = 200) => [
+    { role: 'primary', id: 'claude-opus-5-5', effort: 'low', maxTokens: 3000 },
+    { role: 'decision', id: decision, effort, maxTokens },
+  ];
+  const ok = await check(modelsApi({ 'claude-sonnet-5-5': sonnet }), models('claude-sonnet-5-5'));
+  assert.deepEqual(ok.problems, []);
+  assert.deepEqual(ok.rows[1].caps, { effort: true, structured_outputs: true, thinking_between_tools: true });
+  // The leaf is not in the reference: absent, it is unknown, and that refuses (the known limit; never loosened).
+  assert.equal(ANTHROPIC_CAPABILITY_LEAVES.thinking_between_tools.documented, false);
+  assert.deepEqual((await check(modelsApi(), models('claude-sonnet-5-5'))).problems, ['decision:capability_unknown:thinking_between_tools']);
+  const fable = await check(modelsApi(), models('claude-fable-5-2', 'low', 2000));
+  assert.deepEqual(fable.problems, []);
+  assert.deepEqual(Object.keys(fable.rows[1].caps), ['effort', 'structured_outputs']);
+  // An id the table lacks is refused before any read.
+  const api = modelsApi();
+  assert.deepEqual((await check(api, models('claude-haiku-4-5'))).problems, ['decision:bad_id']);
+  assert.deepEqual(api.calls.map((c) => c.url), ['http://127.0.0.1:9/v1/models/claude-opus-5-5'], 'control: the good id was read');
+});
+
+test('the project price book lists every model of the table, at the rates of the pricing page read on 2026-12-15', () => {
+  const book = JSON.parse(readFileSync(join(ROOT, 'versions.lock.json'), 'utf8')).models.priceBooks.anthropic;
+  assert.deepEqual(Object.keys(book.models).sort(), [...MODEL_IDS].sort());
+  const card = (inputPerM, outputPerM, cacheReadPerM, cacheWritePerM, cacheWrite1hPerM) => ({ inputPerM, outputPerM, cacheReadPerM, cacheWritePerM, cacheWrite1hPerM });
+  assert.deepEqual(book.models['claude-fable-5-2'], card(8, 40, 0.2, 10, 16));
+  assert.deepEqual(book.models['claude-fable-5-1'], card(10, 50, 0.25, 12.5, 20));
+  assert.deepEqual(book.models['claude-fable-5'], card(10, 50, 1, 12.5, 20));
+  assert.deepEqual(book.models['claude-opus-5'], card(5, 25, 0.5, 6.25, 10));
+  assert.deepEqual(book.models['claude-sonnet-5-5'], card(2, 10, 0.1, 2.5, 4));
+  assert.deepEqual(book.models['claude-sonnet-5'], card(2, 10, 0.2, 2.5, 4));
+  assert.equal(book.checkedOn, '2026-12-15');
+  // Fable's output is above the $30 ceiling: its first lock needs --confirm-price, which a Sonnet lock would need anyway.
+  const fable = { primary: 'claude-fable-5-2', decision: 'claude-haiku-5-5' };
+  const refused = lockFromPriceBook(fable, book, { previous: lockFromPriceBook(IDS, book, { confirmPrice: true }).lock });
+  assert.ok(refused.errors.some((e) => e.path === 'primary' && /above \$30/.test(e.message)));
+  assert.equal(lockFromPriceBook(fable, book, { confirmPrice: true }).ok, true, 'control: passes with the flag');
+  // A relock of the same ids at the same price needs nothing, Fable included.
+  const locked = lockFromPriceBook(fable, book, { confirmPrice: true }).lock;
+  const again = lockFromPriceBook(fable, book, { previous: locked });
+  assert.ok(again.errors.some((e) => /above \$30/.test(e.message)), 'the output ceiling still asks on every lock');
+  const sonnet = { primary: 'claude-sonnet-5-5', decision: 'claude-sonnet-5' };
+  const sl = lockFromPriceBook(sonnet, book, { confirmPrice: true }).lock;
+  assert.deepEqual(lockFromPriceBook(sonnet, book, { previous: sl }).errors, [], 'a relock at the same price, under the ceiling');
+  for (const bad of ['claude-mythos-5-2', 'claude-haiku-4-5', 'anthropic/claude-opus-5.5']) {
+    assert.equal(lockFromPriceBook({ primary: bad, decision: 'claude-haiku-5-5' }, book, { confirmPrice: true }).ok, false, bad);
+  }
 });
 
 test('checkAnthropicModels: limits, HTTP errors, a wrong id, the network; short codes only, never provider text', async () => {

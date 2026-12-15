@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { baseConfig, CATALOG, catalogRow, clo, configOf, effectiveOf, enabledConfig, fakeProvider, makeRoot, readJson, readyForLive, recordProvider, TEST_ANTHROPIC_BOOK, withProviders, writePriceBook } from './_cli-helper.mjs';
+import { baseConfig, CATALOG, catalogRow, clo, configOf, effectiveOf, enabledConfig, fakeProvider, makeRoot, readJson, readyForLive, recordProvider, ROOT, TEST_ANTHROPIC_BOOK, withProviders, writePriceBook } from './_cli-helper.mjs';
 
 const roots = [];
 const root = (label, cfg) => {
@@ -95,13 +95,14 @@ test('refused ids: auto, other vendors, suffixes, aliases, unknown', async () =>
 
 test('a price above the ceiling needs --confirm-price', async () => {
   const r = root('price');
-  const dear = catalogRow('anthropic/claude-opus-dear', 60, { pricing: { prompt: '0.00001', completion: '0.00004' } });
+  // Fable 5.2's real output price ($40/M) is above the $30 ceiling.
+  const dear = catalogRow('anthropic/claude-fable-5.2', 60, { pricing: { prompt: '0.000008', completion: '0.00004' } });
   const p = fakeProvider({ catalog: [...CATALOG(), dear] });
-  const refused = await clo(r, ['model', 'set-primary', 'anthropic/claude-opus-dear'], { fetch: p.fetch });
+  const refused = await clo(r, ['model', 'set-primary', 'anthropic/claude-fable-5.2'], { fetch: p.fetch });
   assert.equal(refused.code, 1);
   assert.match(refused.err, /--confirm-price/);
   assert.equal(configOf(r).claudeModel.id, 'opus-latest');
-  const ok = await clo(r, ['model', 'set-primary', 'anthropic/claude-opus-dear', '--confirm-price'], { fetch: p.fetch });
+  const ok = await clo(r, ['model', 'set-primary', 'anthropic/claude-fable-5.2', '--confirm-price'], { fetch: p.fetch });
   assert.equal(ok.code, 0, `${ok.out}${ok.err}`);
 });
 
@@ -121,24 +122,33 @@ test('a price rise on the same model also needs --confirm-price', async () => {
   assert.equal(lockOf(r).lock.primary.price.inputPerM, 6);
 });
 
+// A catalog from before Opus 5.5 was listed: opus-latest resolves to Opus 5. newOpus then lists Opus 5.5, the newest
+// row; a new model must be in the model table to be taken at all (a newer major is refused, see models.test.mjs).
+const beforeOpus55 = () => CATALOG().filter((m) => m.id !== 'anthropic/claude-opus-5.5' && m.id !== 'anthropic/claude-opus-5.5:thinking')
+  .map((m) => (m.id.startsWith('~') ? { ...m, created: 50 } : m));
+const newOpus = (p) => {
+  p.state.catalog.push(catalogRow('anthropic/claude-opus-5.5', 200));
+  p.state.catalog.find((m) => m.id.startsWith('~')).created = 200;
+};
+
 test('a new Opus does not take over until refresh, and refresh then needs the notice', async () => {
   const r = root('newopus', enabledConfig());
-  const p = fakeProvider();
+  const p = fakeProvider({ catalog: beforeOpus55() });
   await clo(r, ['model', 'refresh'], { fetch: p.fetch });
-  p.state.catalog.push(catalogRow('anthropic/claude-opus-5.6', 200));
-  p.state.catalog.find((m) => m.id.startsWith('~')).created = 200;
+  assert.equal(effectiveOf(r).models.primary.id, 'anthropic/claude-opus-5', 'positive control: the older top');
+  newOpus(p);
 
   const check = await clo(r, ['model', 'check'], { fetch: p.fetch });
   assert.equal(check.code, 0);
   assert.match(check.out, /与锁定不同/);
-  assert.equal(effectiveOf(r).models.primary.id, 'anthropic/claude-opus-5.5', 'check writes nothing');
+  assert.equal(effectiveOf(r).models.primary.id, 'anthropic/claude-opus-5', 'check writes nothing');
 
   const before = snapshot(r);
   const refused = await clo(r, ['model', 'refresh'], { fetch: p.fetch });
   assert.equal(refused.code, 1);
   assert.deepEqual(snapshot(r), before);
   assert.equal((await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: p.fetch })).code, 0);
-  assert.equal(effectiveOf(r).models.primary.id, 'anthropic/claude-opus-5.6');
+  assert.equal(effectiveOf(r).models.primary.id, 'anthropic/claude-opus-5.5');
 });
 
 test('check reports failures, and writes nothing', async () => {
@@ -194,14 +204,9 @@ test('a budget too small for one required turn is called out', async () => {
   assert.match(res.out, /永远得不到额度/);
 });
 
-const newOpus = (p) => {
-  p.state.catalog.push(catalogRow('anthropic/claude-opus-5.6', 200));
-  p.state.catalog.find((m) => m.id.startsWith('~')).created = 200;
-};
-
 test('set-primary to the same selector counts as a change when it resolves to a new model', async () => {
   const r = root('sameselector', enabledConfig());
-  const p = fakeProvider();
+  const p = fakeProvider({ catalog: beforeOpus55() });
   await clo(r, ['model', 'refresh'], { fetch: p.fetch });
   const same = await clo(r, ['model', 'set-primary', 'opus-latest'], { fetch: p.fetch });
   assert.equal(same.code, 0, `positive control, nothing new: ${same.out}${same.err}`);
@@ -213,23 +218,23 @@ test('set-primary to the same selector counts as a change when it resolves to a 
   assert.equal(refused.code, 1);
   assert.match(refused.err, /--qq-platform-notified/);
   assert.deepEqual(snapshot(r), before);
-  assert.equal(effectiveOf(r).models.primary.id, 'anthropic/claude-opus-5.5');
+  assert.equal(effectiveOf(r).models.primary.id, 'anthropic/claude-opus-5');
 
   assert.equal((await clo(r, ['model', 'set-primary', 'opus-latest', '--qq-platform-notified'], { fetch: p.fetch })).code, 0);
-  assert.equal(lockOf(r).lock.primary.id, 'anthropic/claude-opus-5.6');
+  assert.equal(lockOf(r).lock.primary.id, 'anthropic/claude-opus-5.5');
   assert.equal(lockOf(r).changes.length, 1);
 });
 
 test('a set command does not carry along the other model: it refuses and points at refresh', async () => {
   const r = root('otherslot', enabledConfig());
-  const p = fakeProvider();
+  const p = fakeProvider({ catalog: beforeOpus55() });
   await clo(r, ['model', 'refresh'], { fetch: p.fetch });
   newOpus(p);
   let before = snapshot(r);
   // With the flag given, so that this refusal cannot be the platform-notice one.
   const decision = await clo(r, ['model', 'set-decision', 'anthropic/claude-sonnet-5.5', '--qq-platform-notified'], { fetch: p.fetch });
   assert.equal(decision.code, 1);
-  assert.match(decision.err, /主模型现在解析到 anthropic\/claude-opus-5\.6/);
+  assert.match(decision.err, /主模型现在解析到 anthropic\/claude-opus-5\.5/);
   assert.match(decision.err, /clo model refresh/);
   assert.deepEqual(snapshot(r), before);
 
@@ -369,4 +374,44 @@ test('model lock: changing the models in use while QQ is enabled needs --qq-plat
   assert.deepEqual(lockOf(r).changes.at(-1), { ...lockOf(r).changes.at(-1), kind: 'anthropic', primary: 'claude-sonnet-5-5', qqPlatformNotified: true });
   const shown = await clo(r, ['model', 'show']);
   assert.match(shown.out, /接口 anthropic（anthropic）（在用）：锁定 主模型 claude-sonnet-5-5/);
+});
+
+test('model lock: any 5.x model from the project book by editing config.json; Mythos and 4.x refused with the reason', async () => {
+  const r = bookRoot('book-lines', { active: 'anthropic' });
+  // The project's own book (versions.lock.json), so the rates are the published ones.
+  const project = JSON.parse(readFileSync(join(ROOT, 'versions.lock.json'), 'utf8')).models.priceBooks.anthropic;
+  writePriceBook(r, project);
+  const edit = (models, over = {}) => {
+    const cfg = configOf(r);
+    cfg.providers.anthropic.models = models;
+    Object.assign(cfg.decisionModel, over);
+    writeFileSync(join(r, 'config.json'), JSON.stringify(cfg, null, 2));
+  };
+  // Fable 5.2 answers, Sonnet 5.5 decides: Fable's output ($40/M) is above $30, so --confirm-price is asked.
+  edit({ primary: 'claude-fable-5-2', decision: 'claude-sonnet-5-5' });
+  const ask = await clo(r, ['model', 'lock', '--provider', 'anthropic']);
+  assert.equal(ask.code, 1);
+  assert.match(ask.err, /confirm-price/);
+  const ok = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price']);
+  assert.equal(ok.code, 0, `${ok.out}${ok.err}`);
+  assert.deepEqual(effectiveOf(r).models.primary.price, project.models['claude-fable-5-2']);
+  assert.equal(effectiveOf(r).models.decision.id, 'claude-sonnet-5-5');
+  // A decision on a model that always thinks: the config refuses effort none, then a small max_tokens; 2000 and low pass.
+  edit({ primary: 'claude-sonnet-5', decision: 'claude-opus-5-5' });
+  const none = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price']);
+  assert.notEqual(none.code, 0);
+  assert.match(`${none.out}${none.err}`, /decisionModel\.effort/);
+  edit({ primary: 'claude-sonnet-5', decision: 'claude-opus-5-5' }, { effort: 'low', maxTokens: 2000 });
+  const thinking = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price']);
+  assert.equal(thinking.code, 0, `${thinking.out}${thinking.err}`);
+  assert.equal(effectiveOf(r).models.decision.id, 'claude-opus-5-5');
+  // Mythos and 4.x: refused, with the reason, and nothing is locked.
+  const lockBefore = lockOf(r).locks.anthropic;
+  for (const [id, why] of [['claude-mythos-5-2', /Mythos/], ['claude-haiku-4-5', /4\.x/]]) {
+    edit({ primary: 'claude-opus-5-5', decision: id }, { effort: 'none', maxTokens: 200 });
+    const res = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price']);
+    assert.notEqual(res.code, 0, id);
+    assert.match(`${res.out}${res.err}`, why, id);
+    assert.deepEqual(lockOf(r).locks.anthropic, lockBefore, `${id}: nothing locked`);
+  }
 });

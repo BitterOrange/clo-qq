@@ -260,10 +260,10 @@ export async function startBot({ tmp, env, args, label = 'bot', cwd }) {
 
 // The providers block of an Anthropic stack: the implicit OpenRouter entry made explicit, the active Anthropic entry on
 // the mock, and the acks the console writes. A null ack leaves the hard-cap ack out.
-function anthropicProviders(cfg, model, ack) {
+function anthropicProviders(cfg, model, ack, ids = MODEL_IDS.anthropic) {
   cfg.providers = {
     openrouter: { kind: 'openrouter', keyEnv: KEY_ENV.openrouter },
-    anthropic: { kind: 'anthropic', keyEnv: KEY_ENV.anthropic, baseUrl: model.base, models: { ...MODEL_IDS.anthropic } },
+    anthropic: { kind: 'anthropic', keyEnv: KEY_ENV.anthropic, baseUrl: model.base, models: { primary: ids.primary, decision: ids.decision } },
   };
   cfg.activeProvider = 'anthropic';
   cfg.acks.provider = { name: 'anthropic', at: D2_ACK.at };
@@ -286,7 +286,7 @@ function searchConfig(cfg, searchMock, groups, provider = SONAR, capAck = SEARCH
   for (const [id, g] of Object.entries(groups)) cfg.qq.groups[id].search = g.search ?? true;
 }
 
-function businessConfig({ qq, model, port, groups, mode, over, kind, hardCapAck, searchMock, searchProvider, searchCapAck }) {
+function businessConfig({ qq, model, port, groups, mode, over, kind, hardCapAck, searchMock, searchProvider, searchCapAck, ids }) {
   const cfg = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
   cfg.runtime = 'own';
   cfg.mode = mode;
@@ -294,7 +294,7 @@ function businessConfig({ qq, model, port, groups, mode, over, kind, hardCapAck,
   cfg.gatewayPort = port;
   // On anthropic too: anything still sent to the OpenRouter base lands in the Anthropic mock's `other`.
   cfg.openrouter = { baseUrl: model.base };
-  if (kind === 'anthropic') anthropicProviders(cfg, model, hardCapAck);
+  if (kind === 'anthropic') anthropicProviders(cfg, model, hardCapAck, ids);
   cfg.qq.enabled = true;
   cfg.qq.appId = APP_ID;
   cfg.qq.apiBaseUrl = qq.base;
@@ -322,7 +322,9 @@ const portOf = (base) => Number(new URL(base).port);
  * PROVIDER. On anthropic only:
  *   hardCapAck: the ack written to config.json (default D2_ACK; null for none);
  *   hardCapKey: the Key the attestation is bound to (default the Key the bot gets; null for no binding);
- *   liftStartPause: see liftProviderRulesPause below (default true).
+ *   liftStartPause: see liftProviderRulesPause below (default true);
+ *   anthropicModels: { primary, decision } for the Anthropic entry instead of Opus 5.5 and Haiku 5.5, with the mock
+ *     lock's prices; claudeModel and decisionModel efforts come from the config option as usual.
  * search: true turns search on (own runtime only; docs/search-contract.md). On OpenRouter the one mock answers chat,
  * decisions and search; on anthropic a second mock OpenRouter answers search, as decision D5 has it, and is
  * stack.search. Either way stack.search is the mock that answers search, and the bot holds the search Key.
@@ -334,9 +336,18 @@ const portOf = (base) => Number(new URL(base).port);
 export async function startOwnStack({
   label, groups = { [GROUP_A]: {} }, mode = 'live', config = {}, effective = {}, script, decision, env = {}, ready = true, start = true, waitReady = true, editPrompt, entry,
   provider, hardCapAck = D2_ACK, hardCapKey = FAKE_ANTHROPIC_KEY, liftStartPause = true, search = false,
-  searchCapAck = SEARCH_CAP_ACK, searchCapKey = FAKE_PERPLEXITY_KEY,
+  searchCapAck = SEARCH_CAP_ACK, searchCapKey = FAKE_PERPLEXITY_KEY, anthropicModels,
 } = {}) {
   const kind = stackKind(provider);
+  if (anthropicModels && kind !== 'anthropic') throw new Error('anthropicModels is for an anthropic stack');
+  // The models of the Anthropic entry, with the mock lock's prices carried over to those ids.
+  const ids = anthropicModels ? { primary: anthropicModels.primary, decision: anthropicModels.decision } : MODEL_IDS[kind];
+  const modelsLock = structuredClone(MODEL_LOCKS[kind]);
+  if (anthropicModels) {
+    modelsLock.primary.id = ids.primary;
+    modelsLock.primary.selector = ids.primary;
+    modelsLock.decision.id = ids.decision;
+  }
   const tmp = makeTmp(`own-${label}`);
   const { startMockQq } = await import('./mock-qq.mjs');
   const qq = await startMockQq({ ready });
@@ -362,9 +373,9 @@ export async function startOwnStack({
 
   const paths = resolvePaths({ CLO_TEST_ROOT: tmp });
   for (const d of [paths.cloDir, paths.logsDir, paths.gatewayCwd, join(paths.runtime, 'pids')]) mkdirSync(d, { recursive: true });
-  const cfg = businessConfig({ qq, model, port, groups, mode, over: config, kind, hardCapAck, searchMock, searchProvider, searchCapAck });
+  const cfg = businessConfig({ qq, model, port, groups, mode, over: config, kind, hardCapAck, searchMock, searchProvider, searchCapAck, ids });
   writeFileSync(paths.configJson, `${JSON.stringify(cfg, null, 2)}\n`);
-  const built = buildEffective(cfg, { paths, modelsLock: MODEL_LOCKS[kind], searchLock: searchProvider === PERPLEXITY ? PERPLEXITY_SEARCH_LOCK : searchProvider ? SEARCH_LOCK : null, env: { CLO_TEST_ROOT: tmp } });
+  const built = buildEffective(cfg, { paths, modelsLock, searchLock: searchProvider === PERPLEXITY ? PERPLEXITY_SEARCH_LOCK : searchProvider ? SEARCH_LOCK : null, env: { CLO_TEST_ROOT: tmp } });
   const eff = deepMerge(deepMerge(built, E2E_RELAXED), effective);
   const writeEffective = (next) => writeAtomic(paths.effectiveJson, JSON.stringify(next, null, 2));
   writeEffective(eff);
@@ -482,7 +493,7 @@ export async function startOwnStack({
      * of Perplexity's Search API on perplexity-search), or null. */
     search: searchMock,
     /** The model ids this stack's lock carries. */
-    ids: MODEL_IDS[kind],
+    ids,
     /** The provider-neutral view of a recorded model request (tests/harness/model-view.mjs). */
     view,
     /** Whether a recorded request carried exactly this Key in its kind's header. */

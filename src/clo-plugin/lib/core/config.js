@@ -6,8 +6,9 @@ import { POLICY_CATEGORIES, POLICY_V1_SHA256 } from './contentPolicy.js';
 import { DECISION_INPUT_TOKENS, usdToMicros } from './ledger.js';
 import { searchLockUsable } from './models.js';
 import { DEFAULT_LOG_DAYS } from './logRotate.js';
+import { isSelector, MODEL_IDS, MODEL_TABLE, modelRow, refusalOf, SELECTORS } from './providers/modelLines.js';
 import {
-  ANTHROPIC_EFFORTS, hardCapAckProblems, KEY_ENV, MODEL_ID_RULES, PROVIDER_ENTRY_FIELDS, PROVIDER_KINDS, PROVIDER_NAME_RE,
+  hardCapAckProblems, KEY_ENV, MODEL_ID_RULES, PROVIDER_ENTRY_FIELDS, PROVIDER_KINDS, PROVIDER_NAME_RE,
   providerOfConfig, providerOfEffective, providerRulesRecorded,
 } from './providers/registry.js';
 import {
@@ -27,6 +28,10 @@ const SECRET_KEY = /^(client_?secret|app_?secret|api_?key|secret|token|password)
 const DEFAULT_MAX_PART_CHARS = 1500;
 // Optional. Left out, the ledger's own defaults apply.
 const BUDGET_WAITS = ['decisionRetryMs', 'creditsRetryMs', 'unsettledClearMs', 'unsettledClearReads'];
+// A decision on a model that always thinks needs room for the thinking (as models.js on OpenRouter).
+const MANDATORY_THINKING_MIN_TOKENS = 2000;
+// The migration guide's advice for max_tokens at effort xhigh or max. A warning only.
+const XHIGH_MIN_TOKENS = 64000;
 
 // The process that answers QQ is the project's own runtime (src/bot/main.mjs), the only one this build has. The field
 // stays optional in config.json: written, it must be 'own'; left out, it is 'own' (DECISIONS.md, 用户定的（2026-12-12，
@@ -158,7 +163,10 @@ function validateModelBlock(block, path, err) {
   if (!isObj(block)) return err(path, 'required');
   if (!isStr(block.id)) return err(`${path}.id`, 'required');
   if (block.id === 'openrouter/auto') err(`${path}.id`, 'openrouter/auto is not allowed');
-  else if (block.id !== 'opus-latest' && !/^anthropic\/[^:\s]+$/.test(block.id)) err(`${path}.id`, 'must be opus-latest or an anthropic/ model id with no :suffix');
+  else if (isSelector(block.id)) {
+    if (path === 'decisionModel') err(`${path}.id`, 'the selector is for the primary model only');
+  } else if (!/^anthropic\/[^:\s]+$/.test(block.id)) err(`${path}.id`, `must be one of ${Object.keys(SELECTORS).join(', ')} or an anthropic/ model id with no :suffix`);
+  else if (refusalOf(block.id)) err(`${path}.id`, `${refusalOf(block.id)}; supported: ${MODEL_IDS.map((id) => MODEL_TABLE[id].openrouterId).join(', ')}`);
   if (!isStr(block.effort)) err(`${path}.effort`, 'required');
   if (!isPosInt(block.maxTokens)) err(`${path}.maxTokens`, 'must be a positive integer');
   return undefined;
@@ -196,7 +204,6 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   // (5-minute, no ttl) cache marker; nothing reads this key to choose it, so 'short' only states what is sent.
   if (cfg.claudeModel?.cacheRetention !== undefined && cfg.claudeModel.cacheRetention !== 'short') err('claudeModel.cacheRetention', 'must be short');
   validateModelBlock(cfg.decisionModel, 'decisionModel', err);
-  if (cfg.decisionModel?.id === 'opus-latest') err('decisionModel.id', 'the selector is for the primary model only');
 
   validateSearch(cfg, err, testMode);
   if (!isObj(cfg.timeouts) || !isPos(cfg.timeouts.decisionMs) || !isPos(cfg.timeouts.turnSeconds)) err('timeouts', 'decisionMs and turnSeconds must be positive');
@@ -307,7 +314,7 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   // so the key is accepted, whatever it holds, and does nothing; doctor says so (R3).
   if (cfg.openrouter?.baseUrl !== undefined && !(testMode && isLoopbackUrl(cfg.openrouter.baseUrl))) err('openrouter.baseUrl', 'allowed only in test mode, on loopback');
 
-  validateProviders(cfg, err, testMode);
+  validateProviders(cfg, err, testMode, (path, message) => { warnings.push({ path, message }); });
   // The READY username clo ack identity saw, kept so clo upgrade can compare it with the one after the upgrade.
   if (cfg.acks?.identityConfirmedUsername !== undefined && typeof cfg.acks.identityConfirmedUsername !== 'string') err('acks.identityConfirmedUsername', 'must be a string; set it with clo ack identity');
 
@@ -373,7 +380,7 @@ const FAILOVER_FIELDS = ['fallbacks', 'priority', 'failover', 'order', 'backup']
 
 // The optional providers block. Without it nothing new is checked and every generated file is as before. The provider
 // is never guessed: activeProvider names the entry, and acks.provider records that the console made that choice.
-function validateProviders(cfg, err, testMode) {
+function validateProviders(cfg, err, testMode, warn) {
   // The effective file's field. In config.json it would let the live checks look at one kind while the bot runs another.
   if (cfg.apiProvider !== undefined) err('apiProvider', 'belongs to the generated effective file only; use providers and activeProvider');
   for (const f of FAILOVER_FIELDS) {
@@ -424,8 +431,10 @@ function validateProviders(cfg, err, testMode) {
           if (f !== 'primary' && f !== 'decision') err(`${at}.models.${f}`, 'allowed: primary, decision');
         }
         for (const role of ['primary', 'decision']) {
-          if (!(typeof m[role] === 'string' && MODEL_ID_RULES.anthropic.test(m[role]))) {
-            err(`${at}.models.${role}`, 'must be a concrete Opus, Sonnet or Haiku id such as claude-opus-5-5: no -latest, no date, no other line');
+          const id = m[role];
+          if (!(typeof id === 'string' && MODEL_ID_RULES.anthropic.test(id) && modelRow(id)?.id === id)) {
+            const why = typeof id === 'string' && !id.startsWith('anthropic/') ? refusalOf(id) : null;
+            err(`${at}.models.${role}`, `${why ? `${why}. ` : ''}must be one of ${MODEL_IDS.join(', ')}: no -latest, no date, no anthropic/ prefix`);
           }
         }
       }
@@ -441,9 +450,21 @@ function validateProviders(cfg, err, testMode) {
   const kind = providers[active]?.kind;
   if (!PROVIDER_KINDS.includes(kind)) return;
   if (kind === 'anthropic') {
-    // Opus 5.5 cannot turn thinking off. The decision runs with thinking disabled, so its small max_tokens holds JSON.
-    if (!ANTHROPIC_EFFORTS.primary.includes(cfg.claudeModel?.effort)) err('claudeModel.effort', `on Anthropic: one of ${ANTHROPIC_EFFORTS.primary.join(', ')}`);
-    if (!ANTHROPIC_EFFORTS.decision.includes(cfg.decisionModel?.effort)) err('decisionModel.effort', `on Anthropic: ${ANTHROPIC_EFFORTS.decision.join(', ')}`);
+    // Efforts per model (modelLines.js). A decision on a model that can turn thinking off runs with it off ('none'), so
+    // its small max_tokens holds the JSON; on one that cannot (Fable, Opus 5.5) it thinks, and needs room for that.
+    const ids = providers[active].models;
+    const primary = modelRow(ids?.primary);
+    const decision = modelRow(ids?.decision);
+    if (primary && !primary.primaryEfforts.includes(cfg.claudeModel?.effort)) err('claudeModel.effort', `on Anthropic with ${primary.id}: one of ${primary.primaryEfforts.join(', ')}`);
+    if (decision) {
+      if (!decision.decisionEfforts.includes(cfg.decisionModel?.effort)) err('decisionModel.effort', `on Anthropic with ${decision.id}: one of ${decision.decisionEfforts.join(', ')}`);
+      else if (decision.mandatoryThinking && !(isPosInt(cfg.decisionModel?.maxTokens) && cfg.decisionModel.maxTokens >= MANDATORY_THINKING_MIN_TOKENS)) {
+        err('decisionModel.maxTokens', `must be at least ${MANDATORY_THINKING_MIN_TOKENS}: ${decision.id} always thinks`);
+      }
+    }
+    if (primary && ['xhigh', 'max'].includes(cfg.claudeModel?.effort) && isPosInt(cfg.claudeModel?.maxTokens) && cfg.claudeModel.maxTokens < XHIGH_MIN_TOKENS) {
+      warn('claudeModel.maxTokens', `effort ${cfg.claudeModel.effort} 时低于 ${XHIGH_MIN_TOKENS}，思考可能占满输出、回复被截断`);
+    }
   }
 }
 

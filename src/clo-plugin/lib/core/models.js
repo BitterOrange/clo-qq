@@ -1,10 +1,13 @@
-// Catalog validation, the opus-latest selector, prices and hold arithmetic. For Anthropic direct: the price book, its
-// lock, and the model capability read.
+// Catalog validation, the OpenRouter selectors (fable-latest, opus-latest, sonnet-latest, haiku-latest), prices and
+// hold arithmetic. For Anthropic direct: the price book, its lock, and the model capability read.
+import { canonicalId, DECISION_OFF_EFFORT, modelRow, refusalOf, SELECTORS } from './providers/modelLines.js';
 import { ANTHROPIC_VERSION, MODEL_ID_RULES } from './providers/registry.js';
 import { SEARCH_LOCK_ID, SEARCH_PERPLEXITY, SEARCH_SONAR } from './providers/searchRegistry.js';
 
-const OPUS_ROW = /^anthropic\/claude-opus-(\d+)(?:\.(\d+))?$/;
-const ALIAS_ROW = '~anthropic/claude-opus-latest';
+// A concrete row of one model line on OpenRouter, and the alias row OpenRouter keeps for the line's newest model.
+// Whether OpenRouter has an alias row for every line is unverified; without one the selector refuses.
+const lineRow = (line) => new RegExp(`^anthropic\\/claude-${line}-(\\d+)(?:\\.(\\d+))?$`);
+const aliasRow = (line) => `~anthropic/claude-${line}-latest`;
 const ANTHROPIC_ID = /^anthropic\/[^:\s~]+$/;
 const DEFAULT_MAX_OUTPUT_PER_M = 30;
 const MANDATORY_REASONING_MIN_TOKENS = 2000;
@@ -33,26 +36,32 @@ function pricingEqual(a, b) {
   return shape(a) === shape(b);
 }
 
+// A selector resolves to the highest version of its line in the catalog. That row must be the newest of the line, match
+// the line's alias row in price and reasoning, and be in the model table (modelLines.js): a newer major, or any model
+// the table does not list, is refused, never sent. Mythos rows never match (the line names leave it out).
 export function resolveSelector(id, catalog) {
   if (id === 'openrouter/auto') throw new Error('openrouter/auto is not allowed');
-  if (id !== 'opus-latest') {
+  if (!Object.hasOwn(SELECTORS, id)) {
     if (!ANTHROPIC_ID.test(id)) throw new Error(`refused model id ${id}: anthropic/ only, no :suffix, no ~ alias`);
     return id;
   }
+  const line = SELECTORS[id];
+  const pattern = lineRow(line);
   const versions = catalog
-    .map((m) => ({ m, match: OPUS_ROW.exec(m.id ?? '') }))
+    .map((m) => ({ m, match: pattern.exec(m.id ?? '') }))
     .filter((r) => r.match)
     .map((r) => ({ m: r.m, major: Number(r.match[1]), minor: Number(r.match[2] ?? 0) }))
     .sort((a, b) => b.major - a.major || b.minor - a.minor);
-  if (versions.length === 0) throw new Error('opus-latest: no concrete Opus row in the catalog');
+  if (versions.length === 0) throw new Error(`${id}: no concrete ${line[0].toUpperCase()}${line.slice(1)} row in the catalog`);
   const top = versions[0].m;
   if (versions.some((v) => v.m !== top && (v.m.created ?? 0) > (top.created ?? 0))) {
-    throw new Error(`opus-latest: ${top.id} is the highest version but not the newest row. Choose an id explicitly.`);
+    throw new Error(`${id}: ${top.id} is the highest version but not the newest row. Choose an id explicitly.`);
   }
-  const alias = rowOf(ALIAS_ROW, catalog);
-  if (!alias) throw new Error('opus-latest: the alias row is absent, so the choice cannot be checked. Choose an id explicitly.');
+  if (!canonicalId(top.id)) throw new Error(`${id}: ${top.id} is not in the model table (${refusalOf(top.id)}). Choose an id explicitly.`);
+  const alias = rowOf(aliasRow(line), catalog);
+  if (!alias) throw new Error(`${id}: the alias row is absent, so the choice cannot be checked. Choose an id explicitly.`);
   if (!pricingEqual(top, alias) || !reasoningEqual(top, alias)) {
-    throw new Error(`opus-latest: ${top.id} differs from the alias row in price or reasoning. Choose an id explicitly.`);
+    throw new Error(`${id}: ${top.id} differs from the alias row in price or reasoning. Choose an id explicitly.`);
   }
   return top.id;
 }
@@ -90,6 +99,7 @@ function checkRow(path, id, block, catalog, err) {
     return null;
   }
   if (!ANTHROPIC_ID.test(id)) err(path, `${id} is refused: anthropic/ only, no :suffix, no ~ alias`);
+  else if (refusalOf(id)) err(path, `${id} is refused: ${refusalOf(id)}`);
   const limit = row.top_provider?.max_completion_tokens;
   if (Number.isFinite(limit) && block.maxTokens > limit) err(`${path}.maxTokens`, `above the provider limit ${limit}`);
   return row;
@@ -114,7 +124,8 @@ export function validateModels(cfg, catalog, { confirmPrice = false, qqPlatformN
       if (!params.includes('reasoning')) err('claudeModel', 'the model does not support reasoning');
       const r = row.reasoning ?? {};
       const effort = cfg.claudeModel.effort;
-      if (effort === 'none' && r.mandatory === true) err('claudeModel.effort', 'none is refused: reasoning is mandatory on this model');
+      // Mandatory by the catalog, or by the model table (Fable, Opus 5.5), whatever the catalog says.
+      if (effort === 'none' && (r.mandatory === true || modelRow(primaryId)?.mandatoryThinking)) err('claudeModel.effort', 'none is refused: reasoning is mandatory on this model');
       if (effort !== 'none' && !(r.supported_efforts ?? []).includes(effort)) err('claudeModel.effort', `${effort} is not a supported effort`);
       try {
         const ceiling = cfg.budget?.maxOutputUsdPerMtok ?? DEFAULT_MAX_OUTPUT_PER_M;
@@ -131,7 +142,10 @@ export function validateModels(cfg, catalog, { confirmPrice = false, qqPlatformN
     if (!(row.supported_parameters ?? []).includes('response_format')) err('decisionModel', 'the model does not support response_format');
     const r = row.reasoning ?? {};
     const effort = cfg.decisionModel.effort;
-    if (r.mandatory === true) {
+    const tableRow = modelRow(decisionId);
+    // How OpenRouter turns 'none' into a request for Sonnet 5.5, which refuses thinking disabled, is unverified: refused.
+    if (effort === 'none' && tableRow?.thinkingOff?.type === 'between_tools') err('decisionModel.effort', 'none is refused on OpenRouter for this model: how it would be sent is unverified');
+    if (r.mandatory === true || tableRow?.mandatoryThinking) {
       if (effort === 'none') err('decisionModel.effort', 'none is refused: reasoning is mandatory on this model');
       else {
         warnings.push({ path: 'decisionModel', message: 'reasoning is mandatory on this model, so decisions cost more' });
@@ -210,7 +224,7 @@ export function priceBookProblems(book) {
   }
   for (const [id, price] of Object.entries(book.models)) {
     const at = `models.${id}`;
-    if (!MODEL_ID_RULES.anthropic.test(id)) out.push({ path: at, message: 'not a concrete Anthropic model id' });
+    if (!MODEL_ID_RULES.anthropic.test(id) || !modelRow(id)) out.push({ path: at, message: 'not a concrete Anthropic model id in the model table' });
     cardProblems(price, at, BOOK_MODEL_FIELDS, out);
     if (isObj(price) && price.long !== undefined) {
       cardProblems(price.long, `${at}.long`, LONG_FIELDS, out);
@@ -251,8 +265,8 @@ export function lockFromPriceBook(ids, book, { previous = null, confirmPrice = f
   const lock = {};
   for (const role of ['primary', 'decision']) {
     const id = ids?.[role];
-    if (!(typeof id === 'string' && MODEL_ID_RULES.anthropic.test(id))) {
-      err(role, 'not a concrete Anthropic model id');
+    if (!(typeof id === 'string' && MODEL_ID_RULES.anthropic.test(id) && modelRow(id)?.id === id)) {
+      err(role, `not a supported Anthropic model id: ${refusalOf(id) ?? 'not the bare id'}`);
       continue;
     }
     const price = isObj(book?.models) && Object.hasOwn(book.models, id) ? book.models[id] : null;
@@ -273,8 +287,8 @@ export function lockFromPriceBook(ids, book, { previous = null, confirmPrice = f
   return errors.length ? { ok: false, errors, lock: null } : { ok: true, errors, lock };
 }
 
-// The decision is sent with thinking disabled and this effort (decision D9): config effort 'none' maps here.
-export const ANTHROPIC_DECISION_SENT_EFFORT = 'low';
+// The decision is sent with thinking off and this effort (decision D9): config effort 'none' maps here.
+export const ANTHROPIC_DECISION_SENT_EFFORT = DECISION_OFF_EFFORT;
 
 // Where GET /v1/models/{id} says a model can do what this project sends. The API documents a full capability tree
 // with `supported` at each leaf; a path marked documented: false is not in the reference, so a model whose answer
@@ -284,6 +298,8 @@ export const ANTHROPIC_CAPABILITY_LEAVES = Object.freeze({
   effort: Object.freeze({ path: Object.freeze(['capabilities', 'effort', '<effort>', 'supported']), documented: true }),
   structured_outputs: Object.freeze({ path: Object.freeze(['capabilities', 'structured_outputs', 'supported']), documented: true }),
   thinking_disabled: Object.freeze({ path: Object.freeze(['capabilities', 'thinking', 'types', 'disabled', 'supported']), documented: false }),
+  // Sonnet 5.5 turns thinking off with between_tools. Not in the reference's capability example either.
+  thinking_between_tools: Object.freeze({ path: Object.freeze(['capabilities', 'thinking', 'types', 'between_tools', 'supported']), documented: false }),
 });
 
 function leaf(body, name, effort) {
@@ -306,7 +322,14 @@ export function anthropicModelChecks(cfg) {
 }
 
 const sentEffort = (role, effort) => (role === 'decision' && effort === 'none' ? ANTHROPIC_DECISION_SENT_EFFORT : effort);
-const needsOf = (role) => (role === 'decision' ? ['effort', 'structured_outputs', 'thinking_disabled'] : ['effort']);
+// A decision with thinking off needs that model's thinking-off type; on a model that always thinks, only effort and the
+// format. The primary needs effort.
+function needsOf(role, id) {
+  if (role !== 'decision') return ['effort'];
+  const off = modelRow(id)?.thinkingOff;
+  if (!off) return ['effort', 'structured_outputs'];
+  return ['effort', 'structured_outputs', off.type === 'between_tools' ? 'thinking_between_tools' : 'thinking_disabled'];
+}
 
 // Reads each model with the Key in one header, never in the URL, and never follows a redirect. Whether this call is free
 // is not documented. It never throws, and its problems are short codes: no provider text and no Key leaves it.
@@ -322,7 +345,7 @@ export async function checkAnthropicModels({ fetch, baseUrl, key, models, signal
   for (const m of models) {
     const role = m?.role === 'decision' ? 'decision' : 'primary';
     const id = m?.id;
-    if (!(typeof id === 'string' && MODEL_ID_RULES.anthropic.test(id))) {
+    if (!(typeof id === 'string' && MODEL_ID_RULES.anthropic.test(id) && modelRow(id)?.id === id)) {
       problems.push(`${role}:bad_id`);
       continue;
     }
@@ -338,7 +361,7 @@ export async function checkAnthropicModels({ fetch, baseUrl, key, models, signal
     else if (!(Number.isInteger(m.maxTokens) && m.maxTokens <= maxTokens)) problems.push(`${role}:max_tokens_above_limit`);
     const effort = sentEffort(role, m.effort);
     const caps = {};
-    for (const name of needsOf(role)) {
+    for (const name of needsOf(role, id)) {
       caps[name] = leaf(body, name, effort);
       if (caps[name] === null) problems.push(`${role}:capability_unknown:${name}`);
       else if (caps[name] === false) problems.push(`${role}:capability_missing:${name}`);

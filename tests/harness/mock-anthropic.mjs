@@ -142,7 +142,33 @@ export const ERROR_STEP_NAMES = Object.freeze(Object.keys(ERROR_STEPS));
 // capabilities.structured_outputs.supported, capabilities.thinking.types.<type>.supported). The thinking.types.disabled
 // leaf is UNVERIFIED: the reference's example shows enabled and adaptive only.
 const efforts = (levels) => ({ supported: true, ...Object.fromEntries(['low', 'medium', 'high', 'xhigh', 'max'].map((l) => [l, { supported: levels.includes(l) }])) });
+// The thinking types each model of the table takes (per the model reference): Fable and Opus 5.5 only adaptive,
+// Sonnet 5.5 adaptive and between_tools, the others adaptive and disabled. between_tools is accepted by Sonnet 5.5 only.
+const OFF_TYPE = Object.freeze({
+  'claude-fable-5-2': null, 'claude-fable-5-1': null, 'claude-fable-5': null, 'claude-opus-5-5': null,
+  'claude-opus-5': 'disabled', 'claude-sonnet-5-5': 'between_tools', 'claude-sonnet-5': 'disabled', 'claude-haiku-5-5': 'disabled',
+});
+const modelEntry = (id, name) => ({
+  type: 'model', id, display_name: name, max_input_tokens: 1000000, max_tokens: 128000,
+  capabilities: {
+    structured_outputs: { supported: true },
+    thinking: {
+      supported: true,
+      types: {
+        enabled: { supported: false }, adaptive: { supported: true }, disabled: { supported: OFF_TYPE[id] === 'disabled' },
+        ...(OFF_TYPE[id] === 'between_tools' ? { between_tools: { supported: true } } : {}),
+      },
+    },
+    effort: efforts(['low', 'medium', 'high', 'xhigh', 'max']),
+  },
+});
 export const defaultModels = () => ({
+  'claude-fable-5-2': modelEntry('claude-fable-5-2', 'mock fable 5.2'),
+  'claude-fable-5-1': modelEntry('claude-fable-5-1', 'mock fable 5.1'),
+  'claude-fable-5': modelEntry('claude-fable-5', 'mock fable 5'),
+  'claude-opus-5': modelEntry('claude-opus-5', 'mock opus 5'),
+  'claude-sonnet-5-5': modelEntry('claude-sonnet-5-5', 'mock sonnet 5.5'),
+  'claude-sonnet-5': modelEntry('claude-sonnet-5', 'mock sonnet 5'),
   'claude-opus-5-5': {
     type: 'model', id: 'claude-opus-5-5', display_name: 'mock opus', max_input_tokens: 1000000, max_tokens: 128000,
     capabilities: {
@@ -178,7 +204,10 @@ function refusalOf(req, body, n) {
   if (typeof body.model !== 'string' || !Number.isInteger(body.max_tokens) || body.max_tokens <= 0 || !Array.isArray(body.messages) || body.messages.length === 0) {
     return { status: 400, body: errorBody('invalid_request_error', 'mock: model, max_tokens and messages are required', n), why: 'required' };
   }
-  // Documented: Opus 5.5 refuses thinking disabled at every effort; Haiku 5.5 refuses it at xhigh and max.
+  // Documented: Opus 5.5 refuses thinking disabled at every effort; Haiku 5.5 refuses it at xhigh and max. The same rule
+  // per model of the table: Fable and Opus 5.5 take no thinking-off type, Sonnet 5.5 only between_tools (which no other
+  // model takes), the rest disabled; any thinking-off type at xhigh or max is a 400; enabled is a 400 everywhere.
+  // Sonnet 5's limit is not documented; the mock refuses it above high like the others.
   const thinking = body.thinking?.type;
   const effort = body.output_config?.effort;
   if (/^claude-opus-5-5$/.test(body.model) && (thinking === 'disabled' || thinking === 'enabled')) {
@@ -186,6 +215,14 @@ function refusalOf(req, body, n) {
   }
   if (/^claude-haiku-5-5$/.test(body.model) && thinking === 'disabled' && (effort === 'xhigh' || effort === 'max')) {
     return { status: 400, body: errorBody('invalid_request_error', `output_config.effort '${effort}' is not supported when thinking is disabled on this model.`, n), why: 'thinking_haiku' };
+  }
+  if (thinking !== undefined && thinking !== 'adaptive' && Object.hasOwn(OFF_TYPE, body.model)) {
+    if (thinking !== OFF_TYPE[body.model]) {
+      return { status: 400, body: errorBody('invalid_request_error', `"thinking.type.${thinking}" is not supported for this model.`, n), why: 'thinking_type' };
+    }
+    if (effort === 'xhigh' || effort === 'max') {
+      return { status: 400, body: errorBody('invalid_request_error', `output_config.effort '${effort}' is not supported when thinking is disabled on this model.`, n), why: 'thinking_effort' };
+    }
   }
   return null;
 }

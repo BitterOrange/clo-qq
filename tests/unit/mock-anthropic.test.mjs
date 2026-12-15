@@ -95,6 +95,29 @@ test('the mock refuses what the project must never send; the same request withou
   assert.equal(m.rejected().length, cases.length);
 });
 
+test('the mock holds each model to its thinking rule: the adapter decision body is answered, another thinking type is refused', async () => {
+  const body = (model, effort = 'none', maxTokens = 200) => anthropicAdapter.decisionBody({ model, effort, maxTokens, system: 'DECIDE', user: '{"trigger":"name"}', schema: SCHEMA });
+  const rejectedBefore = m.rejected().length;
+  // Positive controls: the adapter's own body for each model is answered.
+  for (const model of ['claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-haiku-5-5']) assert.equal((await raw(body(model))).status, 200, model);
+  for (const model of ['claude-fable-5-2', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-5-5']) assert.equal((await raw(body(model, 'low', 2000))).status, 200, model);
+  assert.equal(m.rejected().length, rejectedBefore, 'nothing refused so far');
+  const off = (model, type, effort = 'low') => ({ ...body('claude-haiku-5-5'), model, thinking: { type }, output_config: { effort, format: { type: 'json_schema', schema: SCHEMA.schema } } });
+  const cases = [
+    ['disabled on Sonnet 5.5', off('claude-sonnet-5-5', 'disabled'), 'thinking_type'],
+    ['disabled on Fable 5.2', off('claude-fable-5-2', 'disabled'), 'thinking_type'],
+    ['between_tools on Opus 5', off('claude-opus-5', 'between_tools'), 'thinking_type'],
+    ['between_tools on Haiku 5.5', off('claude-haiku-5-5', 'between_tools'), 'thinking_type'],
+    ['between_tools at xhigh on Sonnet 5.5', off('claude-sonnet-5-5', 'between_tools', 'xhigh'), 'thinking_effort'],
+    ['disabled at max on Opus 5', off('claude-opus-5', 'disabled', 'max'), 'thinking_effort'],
+  ];
+  for (const [label, b, why] of cases) {
+    const res = await raw(b);
+    assert.equal(res.status, 400, label);
+    assert.equal(m.requests.at(-1).rejected, why, label);
+  }
+});
+
 test('named error steps read through the adapter: each limit class, with no provider text in the Result', async () => {
   const expected = {
     credits402: [402, 'anthropic_credits'],

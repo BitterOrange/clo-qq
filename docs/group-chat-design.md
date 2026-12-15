@@ -305,7 +305,7 @@ export function loadFixedLines(file)   // { policyDropped, modelFailed }
 
 ```js
 export async function fetchCatalog({ fetch, baseUrl })
-export function resolveSelector(id, catalog)   // 'opus-latest' -> concrete id, or throws. Rules: the selector rules in the research notes
+export function resolveSelector(id, catalog)   // 'fable-latest' | 'opus-latest' | 'sonnet-latest' | 'haiku-latest' -> the top concrete id of that line, which must be in the model table (providers/modelLines.js), or throws. Rules: the selector rules in the research notes
 export function validateModels(cfg, catalog, { confirmPrice, qqPlatformNotified, change })  // { ok, errors }
 export function priceFor(id, catalog)          // { inputPerM, outputPerM, cacheReadPerM, cacheWritePerM }
 export function callWorstMicros(price, { contextTokens, maxTokens })   // contextTokens*inputPerM + maxTokens*outputPerM
@@ -753,6 +753,8 @@ Alerts go to the event log and the `alerts` table, read by `status`. No proactiv
   "acks": { "q0Recorded": false, "d3": "", "identityConfirmedAppId": "" }
 }
 ```
+
+`claudeModel.id` may also be `fable-latest`, `sonnet-latest` or `haiku-latest`, or any OpenRouter id of the model table (`src/clo-plugin/lib/core/providers/modelLines.js`: the 5.x Fable, Opus, Sonnet and Haiku models); `decisionModel.id` takes a concrete table id only. 4.x and Mythos ids are refused. On the Anthropic kind the ids are in `providers.anthropic.models` instead (user's decision of 2026-12-15; offline-tested only).
 
 `localNumbers` must stay empty, because wiring a number into a crisis reply would change what is said to a person in danger (`DECISIONS.md`). `numbersVerifiedOn` is still in the template, and nothing reads or validates it.
 

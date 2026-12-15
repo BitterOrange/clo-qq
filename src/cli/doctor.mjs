@@ -8,6 +8,7 @@ import { checkSentinels, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.
 import { movedOutAtRoot, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { extractPolicySection } from '../clo-plugin/lib/core/render.js';
 import { CHILD_KEY, MODEL_ID_RULES } from '../clo-plugin/lib/core/providers/registry.js';
+import { modelRow } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
 import { isTestMode, launcherOf, lockMatches, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
@@ -199,7 +200,7 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
     if (!provider) return 'config.json 没有指定能用的模型接口（providers、activeProvider）';
     if (kind === 'openrouter') return { ok: true, detail: provider.implicit ? 'OpenRouter（默认）' : `${provider.name}（OpenRouter）` };
     const models = cfg.providers?.[provider.name]?.models ?? {};
-    const badIds = ['primary', 'decision'].filter((r) => !MODEL_ID_RULES[kind].test(models[r] ?? ''));
+    const badIds = ['primary', 'decision'].filter((r) => !MODEL_ID_RULES[kind].test(models[r] ?? '') || modelRow(models[r])?.id !== models[r]);
     if (badIds.length) return `${provider.name} 的模型 ID 不符合要求：${badIds.join('、')}`;
     const lock = readModelsLock(paths, kind);
     if (lock && !lockMatches(cfg, lock, kind)) return `${provider.name} 锁定的模型和配置不一致，重新锁定（clo model lock --provider ${provider.name}）`;
