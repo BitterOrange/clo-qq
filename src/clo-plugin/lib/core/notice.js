@@ -2,6 +2,7 @@
 // text applies to a group, and whether a recorded notice still covers the recipients in use now. The texts live in
 // persona/group-notice-lines.zh.json and never enter the system prompt.
 import { readFileSync } from 'node:fs';
+import { canonicalId, displayNameOf, modelRow } from './providers/modelLines.js';
 import { providerOfEffective } from './providers/registry.js';
 import { groupSearchOn, searchOfEffective } from './providers/searchRegistry.js';
 
@@ -11,23 +12,50 @@ export const NOTICE_MAX_PARTS = 4;
 // The one fixed ack when no part of the notice went out. Fixed text: no reason, code or figure reaches the group.
 export const NOTICE_FAILED_ACK = '告知没有发出，原因见本机 clo status。';
 
-// {chat, search} for the group now, or null when the effective file names no chat provider this build knows.
+// The placeholders every variant carries once each: the models in use are filled in when the notice is sent.
+export const NOTICE_SLOTS = Object.freeze(['{primary}', '{decision}']);
+
+// {chat, search, models: {primary, decision}} for the group now, or null when the effective file names no chat
+// provider this build knows. models holds the table ids of the models in use (either id form maps to one), or null for
+// an id the model table does not know: such a notice cannot be filled and is never sent.
 export function noticeVariantOf(eff, groupId) {
   const chat = providerOfEffective(eff)?.kind ?? null;
   if (!NOTICE_CHATS.includes(chat)) return null;
   const search = groupSearchOn(eff, groupId) ? searchOfEffective(eff).provider : 'none';
   if (!NOTICE_SEARCHES.includes(search)) return null;
-  return { chat, search };
+  return { chat, search, models: { primary: canonicalId(eff?.models?.primary?.id), decision: canonicalId(eff?.models?.decision?.id) } };
+}
+
+// The parts with the model names in place ("Opus 5.5"), or null when either model is not in the table or a part does
+// not carry each placeholder exactly once. Nothing with a placeholder left in it is returned.
+export function fillNotice(parts, models) {
+  const primary = models?.primary ? displayNameOf(canonicalId(models.primary)) : null;
+  const decision = models?.decision ? displayNameOf(canonicalId(models.decision)) : null;
+  if (!primary || !decision || !Array.isArray(parts)) return null;
+  const out = parts.map((p) => p.replace('{primary}', primary).replace('{decision}', decision));
+  return out.some((p) => /[{}]/.test(p)) ? null : out;
 }
 
 export const noticeKey = (variant) => `${variant.chat}.${variant.search}`;
 
-// A recorded notice covers the group now when it named the same chat provider, and either search is off here now or it
-// named the same search provider. A record left behind by a missed clear never covers new recipients; search turned off
-// does not ask for a new notice.
+// Whether a recorded notice named the models in use now. A record from before the notice named its models (no models
+// field) said "Opus" and "Haiku" with no version: it covers only while the primary is an Opus and the decision a Haiku.
+function sameModels(recorded, current) {
+  const now = current.models;
+  if (!now?.primary || !now?.decision) return false;
+  if (recorded.models === undefined || recorded.models === null) {
+    return modelRow(now.primary)?.line === 'opus' && modelRow(now.decision)?.line === 'haiku';
+  }
+  return recorded.models.primary === now.primary && recorded.models.decision === now.decision;
+}
+
+// A recorded notice covers the group now when it named the same chat provider and the same models, and either search is
+// off here now or it named the same search provider. A record left behind by a missed clear never covers new
+// recipients or other models; search turned off does not ask for a new notice.
 export function noticeCovers(recorded, current) {
   if (!recorded || !current || typeof recorded !== 'object') return false;
   if (recorded.chat !== current.chat || !NOTICE_CHATS.includes(current.chat)) return false;
+  if (!sameModels(recorded, current)) return false;
   return current.search === 'none' || recorded.search === current.search;
 }
 
@@ -36,8 +64,9 @@ export function groupNoticed(group, recorded, current) {
   return group?.noticeGiven === true || noticeCovers(recorded, current);
 }
 
-// Reads and checks the file: every variant is 1 to NOTICE_MAX_PARTS non-empty strings, and memberLine is one line. The
-// length of a part is the exit's to check against the part size in use.
+// Reads and checks the file: every variant is 1 to NOTICE_MAX_PARTS non-empty strings that together carry {primary} and
+// {decision} exactly once each and no other {…}, and memberLine is one line with no placeholder. The length of a filled
+// part is the exit's to check against the part size in use.
 export function loadNoticeLines(file) {
   const parsed = JSON.parse(readFileSync(file, 'utf8'));
   const variants = parsed?.variants;
@@ -51,10 +80,15 @@ export function loadNoticeLines(file) {
       for (const p of parts) {
         if (typeof p !== 'string' || !p.trim()) throw new Error(`notice lines: ${key} has a bad part`);
       }
+      const all = parts.join('\n');
+      const tokens = all.match(/\{[^{}]*\}/g) ?? [];
+      if (/[{}]/.test(all.replace(/\{[^{}]*\}/g, '')) || tokens.length !== NOTICE_SLOTS.length || NOTICE_SLOTS.some((t) => !tokens.includes(t))) {
+        throw new Error(`notice lines: ${key} needs {primary} and {decision} once each`);
+      }
       out[key] = [...parts];
     }
   }
   const line = parsed.memberLine;
-  if (typeof line !== 'string' || !line.trim() || /[\r\n]/.test(line)) throw new Error('notice lines: memberLine missing');
+  if (typeof line !== 'string' || !line.trim() || /[\r\n{}]/.test(line)) throw new Error('notice lines: memberLine missing');
   return { variants: out, memberLine: line };
 }

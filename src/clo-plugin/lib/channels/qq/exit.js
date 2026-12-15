@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { loadFixedLines } from '../../core/contentPolicy.js';
 import { crashpoint, hourBucket, shanghaiDay } from '../../core/ids.js';
 import { refShape } from '../../core/log.js';
-import { loadNoticeLines, NOTICE_FAILED_ACK, noticeKey } from '../../core/notice.js';
+import { fillNotice, loadNoticeLines, NOTICE_FAILED_ACK, noticeKey } from '../../core/notice.js';
 import { checkFormForQq, clipToSentence, removeUrls, shapeForQq, splitParts } from './text.js';
 
 // The token alone, whatever punctuation or symbols wrap it. Shaping can reveal one from inside backticks, tildes or a code block.
@@ -382,6 +382,10 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       return fail('notice_unreadable', 'notice_unreadable');
     }
     if (!Array.isArray(parts) || parts.length === 0) return fail('unknown_variant');
+    // The model names go in here, from the models the gate named; a model the table does not know leaves the notice
+    // unsent, so a placeholder never reaches QQ. Length and policy are checked on the filled text.
+    parts = fillNotice(parts, variant?.models);
+    if (!parts) return fail('unknown_model', 'notice_unknown_model');
     const maxParts = Math.min(eff.qq.maxPartsGroup, eff.limits.sendGroupPerMin, eff.limits.sendAccountPerMin);
     if (parts.length > maxParts || parts.some((p) => [...p].length > eff.qq.maxPartChars)) return fail('notice_too_long', 'notice_too_long');
     const rawIds = [ref.groupId, ref.messageId, eff.qq.appId].filter(Boolean);

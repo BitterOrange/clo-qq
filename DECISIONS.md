@@ -853,6 +853,14 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 - **价格表：** `versions.lock.json` 的 Anthropic 价格表按 2026-12-15 读到的价格页补齐 8 个型号（Fable 5.2 $8/$40，Fable 5.1 和 5 $10/$50，Opus 5 $5/$25，Sonnet 5.5 和 5 $2/$10，缓存价各自照抄；Opus 5.5 和 Haiku 5.5 没变）。Sonnet 5 的 $2/$10 是价格页脚注说的“首发价已经转为标准价”。
 - “为了计费……预留一个像现在硬编码Opus”：手抄的价格表就是这个预留，抓取失败时用它（第三步）。
 
+**第二步做了的（告知和 D3 文字里的型号名）。** 只做了离线测试（单元测试、模拟 QQ 加真实出口、真实的可洛进程加 mock QQ 和 mock 模型，两种接口各跑一遍），没有在真实 QQ 群里发过。
+
+- **记录那句：** 6 套文字第 2 段都改成了用户同意的那句（“本机的记录只有编号（含收到过提示的成员的加密编号）、判定和费用，不存消息正文和显示名。”），`tests/fixtures/group-notice-lines.sha256` 重新固定。没有加联系方式。
+- **型号名：** 6 套文字第 1 段的“回答用 Opus，判断要不要接话用 Haiku。”改成“回答用 {primary}，判断要不要接话用 {decision}。”，发送时由出口按在用的型号填成“Opus 5.5”这样的名字（按型号 ID 的前缀），再查长度和内容规则。每套文字必须各有一个 `{primary}`、`{decision}`，没有别的 `{…}`，读文件时就查。型号不在型号表里就不发，只回固定的“告知没有发出”，告警 `notice_unknown_model`，占位符到不了 QQ。文件开头的说明改成“文字里的模型名由程序按在用的型号填进去”，“草稿”两个字还在，文字仍待 owner 过目。
+- **告知记录带型号：** `/clo notice` 的记录多存了当时的两个型号 ID；型号换了，这条记录就不再算已告知。这一版之前发的记录没有型号，文字只写了“Opus”“Haiku”，所以只在主模型是 Opus、判定模型是 Haiku 时还算数。
+- **D3 要点：** 在终端里问 D3 时，要点里写在用的型号名（直连 Anthropic 用接口配置的型号；OpenRouter 用和配置对得上的锁定型号，没锁定的选择器写成“Opus（opus-latest，clo model refresh 后固定）”）。
+- 长草稿 `persona/group-notice.zh.md` 和 README 里写死的 Opus、Haiku 改成按配置填，默认 Opus 5.5、Haiku 5.5。
+
 ## 开发时定的，用户还没有确认（2026-12-15，型号和价格）
 
 | 事项 | 做法 | 说明 |
@@ -864,6 +872,9 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 选择器 | 解析出的最高版本必须在型号表里，否则拒绝；目录里要有这条线的别名行 | 以前 `opus-latest` 遇到新的大版本会解析过去，现在拒绝、要你写具体型号。除 Opus 以外别名行有没有没有核实 |
 | 锁价要 `--confirm-price` 的情况 | 不变：第一次锁定、换型号、手抄价格表变了、输出超过每百万 token $30 都要；Fable 输出超过 $30，每次锁定都要 | 抓价（第三步）按用户的“全部自动”不再要它，但第一次选型号和输出超过 $30 仍要 |
 | 高 effort 的提醒 | 直连 Anthropic 时，主模型 `effort` 是 `xhigh` 或 `max`、`maxTokens` 低于 64000 时提醒一句，不拒绝 | 迁移指南的建议值 |
+| 换型号清除告知和 D3 | 在用的主模型或判定模型真的变了时（`clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`），清除 D3、每个群的“已告知”、`/clo notice` 的记录和提示过的成员名单，和换接口一样；只是价格变了不清；第一次锁定不算；live 下拒绝，先回 dry-run | 以前只有换接口和打开、换搜索才清。现在告知和 D3 里写着型号名，型号换了原来的告知就不对了。比以前严 |
+| 告知里的型号名 | 由出口按型号 ID 填（“Opus 5.5”），型号不在型号表里就不发，告警 `notice_unknown_model` | 占位符不能发到 QQ |
+| 这一版之前的告知记录 | 没有型号的记录只在主模型是 Opus、判定模型是 Haiku 时算已告知（版本不论） | 那时的文字只写了“Opus”“Haiku” |
 | Sonnet 5.5 的型号检查 | `key_valid` 要读到 `capabilities.thinking.types.between_tools.supported`，这条路径接口说明里没有，读不到就不过 | 已知限制，没有放宽；判定模型是 Sonnet 5.5 时直连 Anthropic 进不了 live，等真实读一次型号信息再定 |
 
 ## 待定（决策点 D）

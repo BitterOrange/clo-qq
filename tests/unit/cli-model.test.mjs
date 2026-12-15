@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { baseConfig, CATALOG, catalogRow, clo, configOf, effectiveOf, enabledConfig, fakeProvider, makeRoot, readJson, readyForLive, recordProvider, ROOT, TEST_ANTHROPIC_BOOK, withProviders, writePriceBook } from './_cli-helper.mjs';
+import { baseConfig, CATALOG, catalogRow, clo, configOf, effectiveOf, enabledConfig, fakeProvider, GROUP_ID, makeRoot, readJson, readyForLive, recordProvider, ROOT, TEST_ANTHROPIC_BOOK, withDb, withProviders, writePriceBook } from './_cli-helper.mjs';
 
 const roots = [];
 const root = (label, cfg) => {
@@ -260,7 +260,7 @@ test('a bad id on a set command still reports through the model check, with a lo
   }
 });
 
-test('a model change that the resulting config would refuse writes neither config nor lock', async () => {
+test('a refused model change writes neither config nor lock', async () => {
   const r = root('commitrefused');
   const p = fakeProvider();
   await readyForLive(r, p);
@@ -275,12 +275,72 @@ test('a model change that the resulting config would refuse writes neither confi
   assert.match(res.err, /d3/);
   assert.deepEqual(snapshot(r), before);
 
-  cfg.acks.d3 = 'test-only decision';
-  writeFileSync(join(r, 'config.json'), JSON.stringify(cfg));
+  // A change of the models in use is refused while live (it clears D3); in dry-run it goes.
+  assert.equal((await clo(r, ['mode', 'dry-run'])).code, 0);
   const ok = await clo(r, ['model', 'set-primary', 'anthropic/claude-sonnet-5.5', ...notified], { fetch: p.fetch });
-  assert.equal(ok.code, 0, `positive control, the new model renders under its new lock while live: ${ok.out}${ok.err}`);
-  assert.equal(effectiveOf(r).mode, 'live');
+  assert.equal(ok.code, 0, `positive control, the new model renders under its new lock: ${ok.out}${ok.err}`);
   assert.equal(effectiveOf(r).models.primary.id, 'anthropic/claude-sonnet-5.5');
+});
+
+// Developer's choice of 2026-12-15, not yet confirmed by the owner: the notice and the D3 text name the models, so a
+// change of the models in use clears D3, every group's mark and the bot's notices, as a provider change does.
+test('a change of the models in use clears D3 and every notice, and is refused while live; a price relock clears nothing', async () => {
+  const r = root('modelclears');
+  const p = fakeProvider();
+  await readyForLive(r, p);
+  withDb(r, (store) => store.markNotice(store.key(GROUP_ID), { chat: 'openrouter', search: 'none', models: { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' } }));
+  assert.equal((await clo(r, ['mode', 'live'], { fetch: p.fetch })).code, 0);
+  const before = snapshot(r);
+  const live = await clo(r, ['model', 'set-primary', 'anthropic/claude-sonnet-5.5', '--qq-platform-notified'], { fetch: p.fetch });
+  assert.equal(live.code, 1);
+  assert.match(live.err, /live 下不能换在用的模型/);
+  assert.deepEqual(snapshot(r), before, 'nothing written');
+
+  // Control: a refresh that resolves to the same models, while live, keeps D3, the mark and the notice.
+  const same = await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: p.fetch });
+  assert.equal(same.code, 0, `${same.out}${same.err}`);
+  assert.equal(configOf(r).acks.d3, 'test-only decision');
+  assert.equal(configOf(r).qq.groups[GROUP_ID].noticeGiven, true);
+  assert.notEqual(withDb(r, (store) => store.noticeOf(store.key(GROUP_ID))), null);
+  assert.doesNotMatch(same.out, /已清除/);
+
+  assert.equal((await clo(r, ['mode', 'dry-run'])).code, 0);
+  const changed = await clo(r, ['model', 'set-primary', 'anthropic/claude-sonnet-5.5', '--qq-platform-notified'], { fetch: p.fetch });
+  assert.equal(changed.code, 0, `${changed.out}${changed.err}`);
+  assert.match(changed.out, /已清除每个群的“已告知”和 D3 记录/);
+  assert.equal(configOf(r).acks.d3, '');
+  assert.equal(configOf(r).qq.groups[GROUP_ID].noticeGiven, false);
+  assert.equal(withDb(r, (store) => store.noticeOf(store.key(GROUP_ID))), null, 'the /clo notice record goes');
+});
+
+test('model lock --provider anthropic: a change of the models in use clears D3 and every notice; a relock of the same ids does not', async () => {
+  const r = bookRoot('book-clears', { active: 'anthropic', qq: true });
+  const book = TEST_ANTHROPIC_BOOK();
+  book.models['claude-sonnet-5-5'] = { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.1, cacheWritePerM: 2.5, cacheWrite1hPerM: 4 };
+  writePriceBook(r, book);
+  assert.equal((await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price'])).code, 0);
+  const cfg = configOf(r);
+  cfg.acks.d3 = 'test-only decision';
+  cfg.qq.groups[GROUP_ID].noticeGiven = true;
+  writeFileSync(join(r, 'config.json'), JSON.stringify(cfg, null, 2));
+  withDb(r, (store) => store.markNotice(store.key(GROUP_ID), { chat: 'anthropic', search: 'none', models: { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' } }));
+
+  const again = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price']);
+  assert.equal(again.code, 0, `control: the same ids: ${again.out}${again.err}`);
+  assert.equal(configOf(r).acks.d3, 'test-only decision');
+  assert.equal(configOf(r).qq.groups[GROUP_ID].noticeGiven, true);
+  assert.notEqual(withDb(r, (store) => store.noticeOf(store.key(GROUP_ID))), null);
+
+  const next = configOf(r);
+  next.providers.anthropic.models.primary = 'claude-sonnet-5-5';
+  writeFileSync(join(r, 'config.json'), JSON.stringify(next, null, 2));
+  const changed = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price', '--qq-platform-notified']);
+  assert.equal(changed.code, 0, `${changed.out}${changed.err}`);
+  assert.match(changed.out, /已清除每个群的“已告知”和 D3 记录/);
+  assert.equal(configOf(r).acks.d3, '');
+  assert.equal(configOf(r).qq.groups[GROUP_ID].noticeGiven, false);
+  assert.equal(configOf(r).providers.anthropic.models.primary, 'claude-sonnet-5-5', 'the edit stays');
+  assert.equal(withDb(r, (store) => store.noticeOf(store.key(GROUP_ID))), null);
 });
 
 test('check compares prices when the model is the same', async () => {

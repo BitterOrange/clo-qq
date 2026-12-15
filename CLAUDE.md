@@ -225,7 +225,7 @@ gate 在自写通道里，模型调用之前运行，不给任何上游代码打
 - 主模型的 `effort` 不能是 `none`。判定模型的 `none` 发成关思考加 effort low（关思考的方式见上面的“型号”）。这两条是开发时定的，付费探测里各见过一次（2026-12-03）：Opus 5.5 在 effort low 下带思考，Haiku 5.5 关闭思考加 effort low 加输出格式被接受。别的型号没有真实试过。
 - 不发 `stream`、`fallbacks`、beta 请求头、`speed`、`inference_geo`、工具。响应明确写着走美国区（`usage.inference_geo` 正好是 `us`）时按 1.1 倍结算，算正常，不告警也不暂停，这是用户接受的（`DECISIONS.md` 的“用户定的（2026-12-03，直连 Anthropic 和 Perplexity）”）；Anthropic 上的预留也按 1.1 倍算。这一项读不到或是别的值，或者不是标准速度（快速模式、读不到）时，按更贵的价格结算，告警并暂停付费（`anthropic_price_unexpected`），owner 解除。美国区这条只在离线测试里验证过，真实响应里没有见过 `us`。
 
-**两种接口都一样：** 启用 QQ 时任何模型变更都要 `--qq-platform-notified`，表示用户已向平台报告（协议 §4.2）。`clo provider use` 也算一次模型变更，而且回复所需的消息换了接收方，所以它清除每个群的“已告知”（包括 `/clo notice` 的记录和提示过的成员名单）和 D3 记录，重新记录 D3 之后才能 live，没重新告知的群在 live 下只回 owner 命令和 `/clo notice`。
+**两种接口都一样：** 启用 QQ 时任何模型变更都要 `--qq-platform-notified`，表示用户已向平台报告（协议 §4.2）。`clo provider use` 也算一次模型变更，而且回复所需的消息换了接收方，所以它清除每个群的“已告知”（包括 `/clo notice` 的记录和提示过的成员名单）和 D3 记录，重新记录 D3 之后才能 live，没重新告知的群在 live 下只回 owner 命令和 `/clo notice`。换在用的型号（`clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`，型号真的变了时）也一样清除，因为 `/clo notice` 的文字和 D3 要点里写着型号名；只是价格变了不清；live 下换型号拒绝，先回 dry-run。这一条是开发时定的（2026-12-15），用户还没有确认，只做了离线测试。
 
 ### 默认搜索方案（这一版未启用）
 
@@ -319,7 +319,7 @@ gate 在自写通道里，模型调用之前运行，不给任何上游代码打
 - 默认不保存完整长期群聊档案；日志默认只留事件 ID、判定、耗时、费用及错误分类。调试原文日志必须显式开启并有到期清理。
 - 列清所有数据层的实际保留行为：内存上下文、`clo.db`、`events.jsonl`、`gateway.log`（可洛进程的输出，名字是以前留下的）、以前的版本留下的 OpenClaw 数据、OpenRouter 和模型提供方。现状见 `README.md` 的“数据保留”。不能只清理自己的缓存，就宣称上游聊天记录也已删除。
 - **已知缺口：** 这一版没有 OpenClaw，按代码不再写会话库，这一点没有用真实运行或抓包确认过。以前的版本在 `.runtime/state/` 留下的会话库（回合正文、思考文字、服务方错误原文）可能还在磁盘上；程序不删（规则“不直接删除未知上游数据库文件”），doctor 列出还在的遗留，确认没有 Gateway 在跑之后由用户自己删。按人删除仍然做不到（`clo.db` 的记录、OpenRouter 和模型提供方那边）。这些要向用户和群友披露。
-- 清楚告知使用者：回复所需消息会发送给 OpenRouter 及实际模型提供方，判定也会把准入的普通文字发给它们；联网搜索会把搜索词经 OpenRouter 发给 Perplexity，对话接口是 Anthropic 时也是；搜索接口是 `perplexity-search` 时，搜索词直接发给 Perplexity，不经过 OpenRouter，那边不调用模型。告知要按在用的搜索接口写。以前的 OpenClaw Gateway 每次启动都会尝试访问 `clawhub.ai`；这一版没有 OpenClaw，按代码不再连那里，这一点没有用抓包确认过，告知照这样写。告知由 owner 触发（用户 2026-12-11 放宽了以前“机器人不发声明”这一条，见 `DECISIONS.md` 的“用户定的（2026-12-14，告知、D3、安装向导和运维）”）：owner 在群里 @可洛 发 `/clo notice`，她用固定文字被动回复（不经模型，走同一个出口，`persona/group-notice-lines.zh.json`，文字还是草稿，待 owner 过目），确认发出后这个群记为已告知；owner 也可以自己告知（`persona/group-notice.zh.md` 是长草稿）后 `clo group notice-done`。发出的告知不等于同意，新进群的人看不到它，只有第一次 @ 她时回复末尾的一行提示。这些只做了离线测试。
+- 清楚告知使用者：回复所需消息会发送给 OpenRouter 及实际模型提供方，判定也会把准入的普通文字发给它们；联网搜索会把搜索词经 OpenRouter 发给 Perplexity，对话接口是 Anthropic 时也是；搜索接口是 `perplexity-search` 时，搜索词直接发给 Perplexity，不经过 OpenRouter，那边不调用模型。告知要按在用的搜索接口写。以前的 OpenClaw Gateway 每次启动都会尝试访问 `clawhub.ai`；这一版没有 OpenClaw，按代码不再连那里，这一点没有用抓包确认过，告知照这样写。告知由 owner 触发（用户 2026-12-11 放宽了以前“机器人不发声明”这一条，见 `DECISIONS.md` 的“用户定的（2026-12-14，告知、D3、安装向导和运维）”）：owner 在群里 @可洛 发 `/clo notice`，她用固定文字被动回复（不经模型，走同一个出口，`persona/group-notice-lines.zh.json`，文字还是草稿，待 owner 过目；文字里的型号名由程序按在用的型号填进去，型号不在型号表里就不发），确认发出后这个群记为已告知；owner 也可以自己告知（`persona/group-notice.zh.md` 是长草稿）后 `clo group notice-done`。发出的告知不等于同意，新进群的人看不到它，只有第一次 @ 她时回复末尾的一行提示。这些只做了离线测试。
 
 ### 7.7 提醒能力
 

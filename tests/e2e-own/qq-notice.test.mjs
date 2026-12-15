@@ -3,14 +3,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
-import { loadNoticeLines } from '../../src/clo-plugin/lib/core/notice.js';
+import { fillNotice, loadNoticeLines } from '../../src/clo-plugin/lib/core/notice.js';
 import { fullAt, nextId, push } from '../fixtures/qq-events.mjs';
 import { assertEveryPostLegal, GROUP_A, MEMBER, OWNER, PROVIDER, sleep, startOwnStack } from '../harness/own.mjs';
 import { MEMBER2 } from '../harness/shared.mjs';
 
 const REPLY = '普通回答。';
 const LINES = loadNoticeLines(new URL('../../persona/group-notice-lines.zh.json', import.meta.url));
-const PARTS = LINES.variants[`${PROVIDER === 'anthropic' ? 'anthropic' : 'openrouter'}.none`];
+// The stack runs Opus 5.5 with Haiku 5.5 on either provider: the notice names them.
+const PARTS = fillNotice(LINES.variants[`${PROVIDER === 'anthropic' ? 'anthropic' : 'openrouter'}.none`], { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' });
 let s;
 
 before(async () => {
@@ -46,6 +47,8 @@ test('pending, then /clo notice, then replies with the line once per member, kep
   const notice = await send('/clo notice', OWNER);
   assert.equal(notice.row.reason, 'cmd_notice');
   assert.deepEqual(bodies(), PARTS);
+  assert.ok(bodies().join('\n').includes('回答用 Opus 5.5，判断要不要接话用 Haiku 5.5。'), 'the models in use, by name');
+  assert.doesNotMatch(bodies().join('\n'), /[{}]/, 'no placeholder reached QQ');
   for (const b of s.postBodies()) assert.equal(b.msg_id, notice.id);
   assert.equal(s.modelRequests().length, 0, 'the notice never goes through the model');
 

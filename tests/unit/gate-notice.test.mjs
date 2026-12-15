@@ -6,12 +6,16 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { commandRoute, parseCommand } from '../../src/clo-plugin/lib/core/commands.js';
-import { loadNoticeLines, NOTICE_CHATS, NOTICE_MAX_PARTS, NOTICE_SEARCHES, noticeCovers, noticeVariantOf } from '../../src/clo-plugin/lib/core/notice.js';
+import { fillNotice, loadNoticeLines, NOTICE_CHATS, NOTICE_MAX_PARTS, NOTICE_SEARCHES, noticeCovers, noticeVariantOf } from '../../src/clo-plugin/lib/core/notice.js';
 import { anthropicEffective, GROUP_A, GROUP_B, loadRealPolicy, makeEffective, makeHarness, MEMBER, MEMBER2, OWNER, perplexityEffective, ROOT, searchEffective, tempDir } from '../fixtures/inbound.mjs';
 
 const NOTICE_FILE = join(ROOT, 'persona', 'group-notice-lines.zh.json');
-const untold = (over = {}) => makeEffective({ qq: { groups: { [GROUP_A]: { noticeGiven: false, ...over } } } });
-const lined = (over = {}) => makeEffective({ qq: { groups: { [GROUP_A]: { memberLine: true, ...over } } } });
+// The notice names the models in use, so the effective files here run on table ids (the shared fixture's fake ids
+// have no name to show).
+const MODELS = { primary: { id: 'anthropic/claude-opus-5.5' }, decision: { id: 'anthropic/claude-haiku-5.5' } };
+const OH = { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' };
+const untold = (over = {}) => makeEffective({ models: MODELS, qq: { groups: { [GROUP_A]: { noticeGiven: false, ...over } } } });
+const lined = (over = {}) => makeEffective({ models: MODELS, qq: { groups: { [GROUP_A]: { memberLine: true, ...over } } } });
 const cmd = (h, text, senderId = OWNER) => h.event({ text, senderId, isRealAt: true });
 
 test('commandRoute: /clo notice alone is the notice command; anything more is ordinary text', () => {
@@ -20,9 +24,9 @@ test('commandRoute: /clo notice alone is the notice command; anything more is or
   for (const t of ['/clo notice now', '/clo notice all', '/notice']) assert.equal(commandRoute(parseCommand(t)), 'unknown', t);
 });
 
-test('noticeCovers: the same chat provider, and the same search provider unless search is off now', () => {
-  const r = (chat, search) => ({ chat, search, at: 1 });
-  const c = (chat, search) => ({ chat, search });
+test('noticeCovers: the same chat provider and models, and the same search provider unless search is off now', () => {
+  const r = (chat, search, models = OH) => ({ chat, search, models, at: 1 });
+  const c = (chat, search, models = OH) => ({ chat, search, models });
   assert.equal(noticeCovers(r('openrouter', 'none'), c('openrouter', 'none')), true, 'positive control');
   assert.equal(noticeCovers(r('openrouter', 'openrouter-sonar'), c('openrouter', 'openrouter-sonar')), true);
   assert.equal(noticeCovers(r('openrouter', 'openrouter-sonar'), c('openrouter', 'none')), true, 'search turned off asks for no new notice');
@@ -34,52 +38,116 @@ test('noticeCovers: the same chat provider, and the same search provider unless 
   assert.equal(noticeCovers(r('openrouter', 'none'), null), false);
 });
 
-test('the variant follows the chat provider in use and this group\'s search', () => {
-  assert.deepEqual(noticeVariantOf(makeEffective(), GROUP_A), { chat: 'openrouter', search: 'none' });
-  assert.deepEqual(noticeVariantOf(anthropicEffective(), GROUP_A), { chat: 'anthropic', search: 'none' });
-  assert.deepEqual(noticeVariantOf(searchEffective(), GROUP_A), { chat: 'openrouter', search: 'openrouter-sonar' });
-  assert.deepEqual(noticeVariantOf(perplexityEffective(), GROUP_A), { chat: 'openrouter', search: 'perplexity-search' });
-  const off = searchEffective();
-  off.qq.groups[GROUP_A].search = false;
-  assert.deepEqual(noticeVariantOf(off, GROUP_A), { chat: 'openrouter', search: 'none' }, 'search on globally, off in this group');
-  assert.equal(noticeVariantOf({ ...makeEffective(), apiProvider: { kind: 'other', name: 'x' } }, GROUP_A), null);
+test('noticeCovers: a notice covers only the models it named; a record from before names covers only Opus with Haiku', () => {
+  const other = { primary: 'claude-fable-5-2', decision: 'claude-sonnet-5-5' };
+  const opus5 = { primary: 'claude-opus-5', decision: 'claude-haiku-5-5' };
+  const r = (models) => ({ chat: 'anthropic', search: 'none', models, at: 1 });
+  const c = (models) => ({ chat: 'anthropic', search: 'none', models });
+  assert.equal(noticeCovers(r(other), c(other)), true, 'positive control: the same models');
+  assert.equal(noticeCovers(r(OH), c(other)), false, 'other models');
+  assert.equal(noticeCovers(r(OH), c(opus5)), false, 'another Opus version is another model');
+  assert.equal(noticeCovers(r({ primary: OH.primary, decision: 'claude-sonnet-5' }), c(OH)), false, 'another decision model');
+  assert.equal(noticeCovers(r(null), c(OH)), true, 'positive control: a record from before covers Opus with Haiku, which its text said');
+  assert.equal(noticeCovers(r(null), c(opus5)), true, 'any Opus with a Haiku: that text named no version');
+  assert.equal(noticeCovers(r(null), c(other)), false, 'a record from before never covers other lines');
+  assert.equal(noticeCovers(r(OH), c({ primary: null, decision: OH.decision })), false, 'a model the table does not know is never covered');
 });
 
-test('every notice variant passes the real content policy, fits the parts, and names its recipients', () => {
+test('noticeVariantOf: the chat provider and, when this group has search on, the search provider in use', () => {
+  const v = (eff) => noticeVariantOf(eff, GROUP_A);
+  assert.deepEqual(v(makeEffective({ models: MODELS })), { chat: 'openrouter', search: 'none', models: OH });
+  assert.deepEqual(v(anthropicEffective()), { chat: 'anthropic', search: 'none', models: OH });
+  assert.deepEqual(v(searchEffective({ models: MODELS })), { chat: 'openrouter', search: 'openrouter-sonar', models: OH });
+  assert.deepEqual(v(perplexityEffective({ models: MODELS })), { chat: 'openrouter', search: 'perplexity-search', models: OH });
+  const off = searchEffective({ models: MODELS });
+  off.qq.groups[GROUP_A].search = false;
+  assert.deepEqual(v(off), { chat: 'openrouter', search: 'none', models: OH }, 'search on globally, off in this group');
+  assert.deepEqual(v(makeEffective()).models, { primary: null, decision: null }, 'ids the model table does not know name no model');
+  assert.equal(v({ ...makeEffective(), apiProvider: { kind: 'other', name: 'x' } }), null);
+});
+
+test('every notice variant, filled for several model pairs, passes the real content policy, fits the parts, and names its recipients and models', () => {
   const lines = loadNoticeLines(NOTICE_FILE);
   const policy = loadRealPolicy();
   const eff = makeEffective();
   const maxParts = Math.min(eff.qq.maxPartsGroup, eff.limits.sendGroupPerMin, eff.limits.sendAccountPerMin);
   assert.equal(maxParts, NOTICE_MAX_PARTS);
+  const pairs = [
+    [OH, 'Opus 5.5', 'Haiku 5.5'],
+    [{ primary: 'claude-fable-5-2', decision: 'claude-sonnet-5-5' }, 'Fable 5.2', 'Sonnet 5.5'],
+    [{ primary: 'anthropic/claude-sonnet-5', decision: 'anthropic/claude-opus-5' }, 'Sonnet 5', 'Opus 5'],
+  ];
+  const OLD = '本机的记录只有编号、判定和费用，不存消息正文和显示名。';
+  const NEW = '本机的记录只有编号（含收到过提示的成员的加密编号）、判定和费用，不存消息正文和显示名。';
   let n = 0;
   for (const chat of NOTICE_CHATS) {
     for (const search of NOTICE_SEARCHES) {
-      const parts = lines.variants[`${chat}.${search}`];
+      const raw = lines.variants[`${chat}.${search}`];
       n += 1;
-      assert.ok(parts.length >= 1 && parts.length <= NOTICE_MAX_PARTS, `${chat}.${search}`);
-      for (const p of parts) {
-        assert.ok(p.length <= eff.qq.maxPartChars, `${chat}.${search} part too long`);
-        assert.equal(policy.check(p).hit, false, `${chat}.${search}`);
-        assert.equal(policy.checkLeak(p, { secrets: [], rawIds: [] }).hit, false);
-        assert.doesNotMatch(p, /https?:|www\./, 'no URL');
+      assert.ok(raw.length >= 1 && raw.length <= NOTICE_MAX_PARTS, `${chat}.${search}`);
+      assert.equal(raw.join('\n').split('{primary}').length, 2, 'one {primary}');
+      assert.equal(raw.join('\n').split('{decision}').length, 2, 'one {decision}');
+      assert.ok(raw.join('\n').includes(NEW), `${chat}.${search}: the records sentence the owner agreed`);
+      assert.equal(raw.join('\n').includes(OLD), false, `${chat}.${search}: the old records sentence is gone`);
+      assert.doesNotMatch(raw.join('\n'), /联系方式|邮箱|微信号/, 'no contact method was added');
+      for (const [models, primary, decision] of pairs) {
+        const parts = fillNotice(raw, models);
+        assert.ok(parts, `${chat}.${search} fills for ${primary}`);
+        const whole = parts.join('\n');
+        assert.doesNotMatch(whole, /[{}]/, 'no placeholder left');
+        for (const p of parts) {
+          assert.ok([...p].length <= eff.qq.maxPartChars, `${chat}.${search} part too long`);
+          assert.equal(policy.check(p).hit, false, `${chat}.${search}`);
+          assert.equal(policy.checkLeak(p, { secrets: [], rawIds: [] }).hit, false);
+          assert.doesNotMatch(p, /https?:|www\./, 'no URL');
+        }
+        assert.match(whole, /AI/);
+        assert.match(whole, /不是真人/);
+        assert.ok(whole.includes(`回答用 ${primary}，判断要不要接话用 ${decision}。`), `${chat}.${search}: ${primary}/${decision}`);
+        assert.match(whole, chat === 'anthropic' ? /直接发给 Anthropic，不经过 OpenRouter/ : /经 OpenRouter 转给/);
+        if (search === 'none') assert.doesNotMatch(whole, /联网搜索/);
+        if (search === 'openrouter-sonar') assert.match(whole, /经 OpenRouter 发给 Perplexity/);
+        if (search === 'perplexity-search') assert.match(whole, /直接发给 Perplexity 的搜索接口/);
+        assert.doesNotMatch(whole, /备案/, 'never claims a filing');
+        assert.doesNotMatch(whole, /\d{3,}/, 'no phone number');
       }
-      const whole = parts.join('\n');
-      assert.match(whole, /AI/);
-      assert.match(whole, /不是真人/);
-      assert.match(whole, /Opus/);
-      assert.match(whole, /Haiku/);
-      assert.match(whole, chat === 'anthropic' ? /直接发给 Anthropic，不经过 OpenRouter/ : /经 OpenRouter 转给/);
-      if (search === 'none') assert.doesNotMatch(whole, /联网搜索/);
-      if (search === 'openrouter-sonar') assert.match(whole, /经 OpenRouter 发给 Perplexity/);
-      if (search === 'perplexity-search') assert.match(whole, /直接发给 Perplexity 的搜索接口/);
-      assert.doesNotMatch(whole, /备案/, 'never claims a filing');
-      assert.doesNotMatch(whole, /\d{3,}/, 'no phone number');
     }
   }
   assert.equal(n, 6);
   assert.equal(policy.check(lines.memberLine).hit, false);
   assert.match(lines.memberLine, /AI/);
   assert.match(readFileSync(NOTICE_FILE, 'utf8'), /草稿/, 'marked as a draft until the owner has seen it');
+});
+
+test('fillNotice: a model the table does not know, Mythos or 4.x fills nothing', () => {
+  const parts = loadNoticeLines(NOTICE_FILE).variants['openrouter.none'];
+  assert.ok(fillNotice(parts, OH), 'positive control');
+  for (const models of [
+    { primary: 'anthropic/fake-opus', decision: OH.decision },
+    { primary: OH.primary, decision: 'claude-mythos-5-2' },
+    { primary: 'claude-opus-4-8', decision: OH.decision },
+    { primary: null, decision: OH.decision },
+    null,
+  ]) assert.equal(fillNotice(parts, models), null, JSON.stringify(models));
+  assert.equal(fillNotice(['{primary} {other}'], OH), null, 'an unknown placeholder never goes out');
+});
+
+test('loadNoticeLines refuses a variant without both placeholders, or with another one', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const good = JSON.parse(readFileSync(NOTICE_FILE, 'utf8'));
+  const file = join(tempDir(), 'lines.json');
+  writeFileSync(file, JSON.stringify(good));
+  assert.ok(loadNoticeLines(file), 'positive control');
+  const bad = (mutate) => {
+    const v = structuredClone(good);
+    mutate(v);
+    writeFileSync(file, JSON.stringify(v));
+    return () => loadNoticeLines(file);
+  };
+  assert.throws(bad((v) => { v.variants['anthropic.none'][0] = v.variants['anthropic.none'][0].replace('{decision}', 'Haiku'); }), /once each/);
+  assert.throws(bad((v) => { v.variants['anthropic.none'][1] += '{primary}'; }), /once each/);
+  assert.throws(bad((v) => { v.variants['openrouter.none'][1] += '{search}'; }), /once each/);
+  assert.throws(bad((v) => { v.memberLine += '{primary}'; }), /memberLine/);
 });
 
 test('the notice texts are pinned: a change shows in review', () => {
@@ -136,15 +204,21 @@ test('/clo notice in live: sent with the variant in use, marked; the group then 
   const h = makeHarness({ effective: untold() });
   const n = await h.send(cmd(h, '/clo notice'));
   assert.equal(h.state(n), 'completed:cmd_notice');
-  assert.deepEqual(h.exit.notices[0].variant, { chat: 'openrouter', search: 'none' });
+  assert.deepEqual(h.exit.notices[0].variant, { chat: 'openrouter', search: 'none', models: OH });
   assert.equal(h.exit.notices[0].ref.messageId, n.messageId, 'a passive reply to the owner\'s message');
   const rec = h.store.noticeOf(h.store.key(GROUP_A));
   assert.equal(rec.chat, 'openrouter');
   assert.equal(rec.search, 'none');
+  assert.deepEqual(rec.models, OH, 'the models the text named');
   assert.equal(h.decideCalls.length + h.dispatched.length, 0, 'never through the model');
   const e = await h.sendAndFlush(h.at());
   assert.equal(h.state(e), 'completed:sent');
-  // A provider change leaves the record behind it: it no longer covers.
+  // A model change leaves the record behind it: it no longer covers.
+  h.eff.current = untold();
+  h.eff.current.models.primary.id = 'anthropic/claude-fable-5.2';
+  const model = await h.sendAndFlush(h.at());
+  assert.equal(h.state(model), 'skipped:notice_pending', 'another model');
+  // A provider change likewise.
   h.eff.current = anthropicEffective({ qq: { groups: { [GROUP_A]: { noticeGiven: false } } } });
   const after = await h.sendAndFlush(h.at());
   assert.equal(h.state(after), 'skipped:notice_pending');

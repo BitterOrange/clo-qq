@@ -710,21 +710,32 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
       };
     },
 
-    // The notice a /clo notice sent to a group: {chat, search, at}, or null.
+    // The notice a /clo notice sent to a group: {chat, search, models, at}, or null. models is {primary, decision} (the
+    // model ids the text named), or null for a record written before the notice named its models.
     noticeOf(groupKey) {
       const raw = getControl(`${NOTICE_SENT_PREFIX}${groupKey}`);
       if (raw === null) return null;
       try {
         const v = JSON.parse(raw);
-        return v && typeof v === 'object' && typeof v.chat === 'string' && typeof v.search === 'string' ? { chat: v.chat, search: v.search, at: Number(v.at) } : null;
+        if (!(v && typeof v === 'object' && typeof v.chat === 'string' && typeof v.search === 'string')) return null;
+        const m = v.models;
+        const models = m && typeof m === 'object' && typeof m.primary === 'string' && typeof m.decision === 'string' ? { primary: m.primary, decision: m.decision } : null;
+        return { chat: v.chat, search: v.search, models, at: Number(v.at) };
       } catch {
         return null;
       }
     },
-    markNotice(groupKey, { chat, search }) {
+    markNotice(groupKey, { chat, search, models = null }) {
       checkToken(chat, 'notice chat');
       checkToken(search, 'notice search');
-      setControl(`${NOTICE_SENT_PREFIX}${groupKey}`, JSON.stringify({ chat, search, at: now() }), 'gate');
+      const rec = { chat, search, at: now() };
+      if (models !== null) {
+        if (typeof models !== 'object' || typeof models.primary !== 'string' || typeof models.decision !== 'string') throw new TypeError('store: bad notice models');
+        checkToken(models.primary, 'notice model');
+        checkToken(models.decision, 'notice model');
+        rec.models = { primary: models.primary, decision: models.decision };
+      }
+      setControl(`${NOTICE_SENT_PREFIX}${groupKey}`, JSON.stringify(rec), 'gate');
     },
     // One group's notice and member rows, or with null every group's, and a new salt, so no old hash can match again.
     clearNotices(groupKey = null) {

@@ -3,8 +3,9 @@
 // or start.ps1's output file never get a question, and piped input is never read as an answer.
 // How a line is read from the terminal: terminal.mjs.
 import { activeKindOf } from '../clo-plugin/lib/core/config.js';
+import { displayNameOf, isSelector, SELECTORS } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { SEARCH_PERPLEXITY, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
-import { readConfig, writeConfig } from './common.mjs';
+import { readConfig, readModelsLock, writeConfig } from './common.mjs';
 
 // io: { interactive, readLine } (a context, or a test's stand-in). Returns the answer trimmed, or null: no terminal,
 // end of input, or an empty line.
@@ -31,13 +32,37 @@ const SEARCH_ROUTE = {
   [SEARCH_PERPLEXITY]: '；联网搜索直连 Perplexity 的搜索接口，那边不调用模型',
 };
 
-// The §4.2 points as the owner sees them before typing the D3 decision. The routes follow the config in use.
-export function d3Points(cfg) {
+// The id a role runs on: on Anthropic the entry's id; on OpenRouter the locked id when the lock is for what the config
+// names (the selector it resolved, or the same id), else the configured id.
+function modelIdOf(cfg, lock, role) {
+  if (activeKindOf(cfg) === 'anthropic') return cfg.providers?.[cfg.activeProvider]?.models?.[role] ?? null;
+  const configured = (role === 'primary' ? cfg.claudeModel : cfg.decisionModel)?.id ?? null;
+  const locked = lock?.[role];
+  if (locked?.id && (locked.id === configured || (role === 'primary' && isSelector(configured) && locked.selector === configured))) return locked.id;
+  return configured;
+}
+
+// "Opus 5.5"; for a selector not yet locked, its line and that it is fixed at clo model refresh; else the id as written.
+function modelLabel(id) {
+  const name = displayNameOf(id);
+  if (name) return name;
+  if (isSelector(id)) {
+    const line = SELECTORS[id];
+    return `${line[0].toUpperCase()}${line.slice(1)}（${id}，clo model refresh 后固定）`;
+  }
+  return typeof id === 'string' && id ? id : '（未配置）';
+}
+
+// The §4.2 points as the owner sees them before typing the D3 decision. The routes and the model names follow the config
+// in use; lock is the models lock of the active kind (readModelsLock), or null.
+export function d3Points(cfg, lock = null) {
   const chat = CHAT_ROUTE[activeKindOf(cfg)] ?? CHAT_ROUTE.openrouter;
   const search = searchOnInConfig(cfg) ? (SEARCH_ROUTE[searchProviderOf(cfg)] ?? '') : '';
+  const primary = modelLabel(modelIdOf(cfg, lock, 'primary'));
+  const decision = modelLabel(modelIdOf(cfg, lock, 'decision'));
   return [
     'D3 还没有记录。QQ 开放平台协议 §4.2：开发者要保证所用模型具备合法资质（含备案），如实向用户说明，并向平台提供模型信息，模型变更时也要报告。',
-    `这里用的是 Anthropic 的 Claude（回答用 Opus，判定用 Haiku），${chat}${search}。`,
+    `这里用的是 Anthropic 的 Claude（回答用 ${primary}，判定用 ${decision}），${chat}${search}。`,
     '这些模型的备案情况项目没有核实，程序也不替你判断。D3 记录的是你本人对这件事的决定。记录下来不代表问题已经解决，这也不是法律意见。',
   ].join('\n');
 }
@@ -45,7 +70,13 @@ export function d3Points(cfg) {
 // Shows the points, asks for the decision and a y. Returns the decision, or null when nothing is to be recorded.
 export function askD3(ctx, cfg, io = ctx) {
   if (!io.interactive) return null;
-  ctx.out(d3Points(cfg));
+  let lock = null;
+  try {
+    lock = readModelsLock(ctx.paths, activeKindOf(cfg));
+  } catch {
+    lock = null;
+  }
+  ctx.out(d3Points(cfg, lock));
   const text = askLine(ctx, '请输入你的决定（原样记入 config.json 的 acks.d3；直接回车不记录）：', io);
   if (!text) {
     ctx.out('没有记录 D3。');

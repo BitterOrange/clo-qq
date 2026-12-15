@@ -103,6 +103,22 @@ test('the points follow the chat provider and the search provider in use', () =>
   assert.match(d3Points({ ...anth, searchProvider: 'perplexity-search' }), /直连 Perplexity 的搜索接口，那边不调用模型/);
 });
 
+test('the points name the models in use: the Anthropic entry, the OpenRouter lock, or the selector before a lock', () => {
+  const cfg = enabledConfig();
+  cfg.claudeModel.id = 'opus-latest';
+  cfg.decisionModel.id = 'anthropic/claude-haiku-5.5';
+  assert.match(d3Points(cfg), /回答用 Opus（opus-latest，clo model refresh 后固定），判定用 Haiku 5\.5/, 'a selector not locked yet');
+  const lock = { primary: { id: 'anthropic/claude-opus-5.5', selector: 'opus-latest' }, decision: { id: 'anthropic/claude-haiku-5.5' } };
+  assert.match(d3Points(cfg, lock), /回答用 Opus 5\.5，判定用 Haiku 5\.5/, 'the resolved id from the lock');
+  const stale = { primary: { id: 'anthropic/claude-opus-5', selector: 'claude-opus-5' }, decision: lock.decision };
+  cfg.claudeModel.id = 'anthropic/claude-fable-5.2';
+  assert.match(d3Points(cfg, stale), /回答用 Fable 5\.2/, 'a lock for another id is not what the config names');
+  const anth = withProviders(enabledConfig(), { active: 'anthropic' });
+  anth.providers.anthropic.models = { primary: 'claude-sonnet-5-5', decision: 'claude-opus-5' };
+  assert.match(d3Points(anth, lock), /回答用 Sonnet 5\.5，判定用 Opus 5/, 'Anthropic: the entry ids, whatever the lock says');
+  assert.doesNotMatch(d3Points(anth, lock), /Haiku/);
+});
+
 test('clo run and the bot never ask: neither imports the prompt (control: clo.mjs and upgrade.mjs do)', () => {
   const src = (p) => readFileSync(join(ROOT, p), 'utf8');
   assert.match(src('src/cli/clo.mjs'), /from '\.\/prompt\.mjs'/);

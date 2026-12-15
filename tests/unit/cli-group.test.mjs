@@ -226,8 +226,10 @@ test('a group without an owner gets a Chinese reminder that names the next comma
 });
 
 test('the notice in the console: list shows how a group was told, --member-line switches the line, remove drops the records', async () => {
-  const { withDb } = await import('./_cli-helper.mjs');
+  const { fakeProvider, withDb } = await import('./_cli-helper.mjs');
   const r = root('notice');
+  // A notice covers the models it named, so the models are locked first (a record without models covers Opus with Haiku).
+  assert.equal((await clo(r, ['model', 'refresh'], { fetch: fakeProvider().fetch })).code, 0);
   assert.equal((await clo(r, ['group', 'add', '测试群', '--id', GROUP_ID])).code, 0);
   assert.equal((await clo(r, ['group', 'add', '第二群', '--id', 'SECONDGROUP0000AAAA'])).code, 0);
   let list = (await clo(r, ['group', 'list'])).out;

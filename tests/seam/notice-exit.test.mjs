@@ -4,12 +4,14 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { ApiError } from '@tencent-connect/qqbot-nodejs';
 import '../harness/net-guard.mjs';
-import { loadNoticeLines, NOTICE_FAILED_ACK } from '../../src/clo-plugin/lib/core/notice.js';
+import { fillNotice, loadNoticeLines, NOTICE_FAILED_ACK } from '../../src/clo-plugin/lib/core/notice.js';
 import { assertEveryPostLegal, GROUP_A, makeEffective, MEMBER2, OWNER, ROOT, seamStack } from '../fixtures/inbound.mjs';
 
 const LINES = loadNoticeLines(join(ROOT, 'persona', 'group-notice-lines.zh.json'));
-const PARTS = LINES.variants['openrouter.none'];
-const untold = (over = {}) => makeEffective({ qq: { groups: { [GROUP_A]: { noticeGiven: false, memberLine: true, ...over } } } });
+// The notice names the models in use: the effective file runs on table ids (the shared fixture's fake ids have no name).
+const MODELS = { primary: { id: 'anthropic/claude-opus-5.5' }, decision: { id: 'anthropic/claude-haiku-5.5' } };
+const PARTS = fillNotice(LINES.variants['openrouter.none'], { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' });
+const untold = (over = {}, models = MODELS) => makeEffective({ models, qq: { groups: { [GROUP_A]: { noticeGiven: false, memberLine: true, ...over } } } });
 const noticeCmd = (h) => h.event({ text: '/clo notice', senderId: OWNER, isRealAt: true });
 const contents = (h) => h.posts().map((p) => p.body.content);
 
@@ -39,6 +41,24 @@ test('/clo notice: every part goes out as a passive reply to the owner\'s messag
   await h.sendAndFlush(h.at({ senderId: MEMBER2 }));
   assert.equal(contents(h).at(-1), `${h.replyText}\n${LINES.memberLine}`, 'another member\'s first @');
   assertEveryPostLegal(h, { minPosts: 5 });
+  await h.close();
+});
+
+test('/clo notice names the models in use; a model the table does not know sends no part and no placeholder', async () => {
+  const h = await seamStack({ effective: untold({}, { primary: { id: 'anthropic/fake-opus' }, decision: { id: 'anthropic/claude-haiku-5.5' } }) });
+  const bad = await h.send(noticeCmd(h));
+  assert.equal(h.state(bad), 'failed:notice_unknown_model');
+  assert.deepEqual(contents(h), [NOTICE_FAILED_ACK], 'only the fixed ack');
+  assert.ok(h.store.listAlerts().some((a) => a.kind === 'notice_unknown_model'));
+  assert.equal(h.store.noticeOf(h.store.key(GROUP_A)), null);
+  h.eff.current = untold({}, { primary: { id: 'anthropic/claude-fable-5.2' }, decision: { id: 'anthropic/claude-sonnet-5.5' } });
+  h.nextTurn();
+  const ok = await h.send(noticeCmd(h));
+  assert.equal(h.state(ok), 'completed:cmd_notice', 'positive control: a model in the table');
+  const sent = contents(h).slice(1);
+  assert.ok(sent.join('\n').includes('回答用 Fable 5.2，判断要不要接话用 Sonnet 5.5。'));
+  for (const p of contents(h)) assert.doesNotMatch(p, /\{primary\}|\{decision\}|[{}]/);
+  assert.deepEqual(h.store.noticeOf(h.store.key(GROUP_A)).models, { primary: 'claude-fable-5-2', decision: 'claude-sonnet-5-5' });
   await h.close();
 });
 

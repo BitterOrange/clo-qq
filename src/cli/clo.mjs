@@ -30,6 +30,7 @@ import { INSTALL_REFUSED, LIVE_REFUSED, movedOutMessage } from '../clo-plugin/li
 import { assertNotMovedOut, cmdMove } from './move.mjs';
 import { cmdUpgrade, settleUpgradeMode, upgradePendingOf } from './upgrade.mjs';
 import { promptD3IfMissing, recordD3 } from './prompt.mjs';
+import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { cmdSetup } from './setup.mjs';
 
 const USAGE = `用法：clo <命令>
@@ -908,9 +909,30 @@ function budgetWarning(ctx, cfg, effective) {
   if (worst !== null && worst > cfg.budget.addressedUsd * 1e6) ctx.out(`提醒：一次必答回合预留 ${usd(worst)}，超过日预算 $${cfg.budget.addressedUsd}，这样 @ 永远得不到额度。`);
 }
 
+// The model names the group notice and the D3 text show for a lock ("Opus 5.5|Haiku 5.5"); an id the names do not
+// cover stands for itself.
+const shownPair = (lock) => ['primary', 'decision'].map((r) => displayNameOf(lock?.[r]?.id) ?? String(lock?.[r]?.id ?? '')).join('|');
+
+// Whether a new lock changes the models the notice and D3 named. A first lock changes nothing that was told; a price
+// relock of the same ids changes nothing either.
+const shownModelsChanged = (oldLock, lock) => Boolean(oldLock) && shownPair(oldLock) !== shownPair(lock);
+
+const MODEL_CHANGE_LIVE = 'live 下不能换在用的模型：换型号会清除 D3 和每个群的“已告知”（告知和 D3 里写着模型名）。先 clo mode dry-run，换好后重新告知、重新 clo ack d3，再 clo mode live。';
+const MODEL_CHANGE_CLEARED = '在用的模型换了：已清除每个群的“已告知”和 D3 记录（包括 /clo notice 的记录和提示过的成员名单），因为告知和 D3 里写着模型名。要重新告知各群：在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>；并重新 clo ack d3 <决定>。';
+
+// The config after a change of the models in use: no D3 and no group marked told. The caller also clears the bot's
+// notices once the config is written.
+function clearedForModelChange(cfg) {
+  const next = structuredClone(cfg);
+  next.acks = { ...next.acks, d3: '' };
+  for (const g of Object.values(next.qq?.groups ?? {})) g.noticeGiven = false;
+  return next;
+}
+
 // slot names the one model a set command is about: the other must still resolve to what is locked, and this one counts
 // as changed when it resolves differently, even under the same selector. Without a slot the caller has decided both.
-function commitModels(ctx, next, catalog, flags, { changed: named, slot = null }) {
+function commitModels(ctx, nextIn, catalog, flags, { changed: named, slot = null }) {
+  let next = nextIn;
   const oldLock = readModelsLock(ctx.paths);
   let changed = named;
   const resolved = slot && oldLock ? tryResolve(next, catalog) : null;
@@ -928,14 +950,19 @@ function commitModels(ctx, next, catalog, flags, { changed: named, slot = null }
   for (const w of v.warnings) ctx.out(`提醒：${w.path} ${w.message}`);
   const lock = lockFromCatalog(next, catalog);
   if (raisedPrice(oldLock, lock) && !confirmPrice) throw new CliError('目录价格比锁定时高，加 --confirm-price 才接受。');
+  const shownChanged = shownModelsChanged(oldLock, lock);
+  if (shownChanged && (next.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError(MODEL_CHANGE_LIVE);
+  if (shownChanged) next = clearedForModelChange(next);
   assertApplicable(ctx, next, { lock });
   writeConfig(ctx, next);
   writeModelsLock(ctx, lock, { qqPlatformNotified, changed });
+  if (shownChanged) clearBotNotices(ctx);
   const { effective } = apply(ctx, next);
   budgetWarning(ctx, next, effective);
   ctx.log('cli_model', { model: lock.primary.id, count: changed ? 1 : 0 });
   ctx.out(`已锁定：主模型 ${lock.primary.id}，判定模型 ${lock.decision.id}。`);
   if (changed && next.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
+  if (shownChanged) ctx.out(MODEL_CHANGE_CLEARED);
   return 0;
 }
 
@@ -993,13 +1020,19 @@ function lockFromBook(ctx, cfg, flags) {
   if (changed && active && cfg.qq?.enabled && !qqPlatformNotified) {
     throw new CliError('启用 QQ 时更换在用的模型，要先由你本人向平台报告模型变更（QQ 协议 §4.2），再加 --qq-platform-notified。');
   }
-  assertApplicable(ctx, cfg, { lock, lockKind: kind });
+  const shownChanged = active && shownModelsChanged(previous, lock);
+  if (shownChanged && (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError(MODEL_CHANGE_LIVE);
+  const next = shownChanged ? clearedForModelChange(cfg) : cfg;
+  assertApplicable(ctx, next, { lock, lockKind: kind });
+  if (shownChanged) writeConfig(ctx, next);
   writeModelsLock(ctx, lock, { kind, qqPlatformNotified, changed });
-  const { effective } = apply(ctx, cfg);
-  if (active) budgetWarning(ctx, cfg, effective);
+  if (shownChanged) clearBotNotices(ctx);
+  const { effective } = apply(ctx, next);
+  if (active) budgetWarning(ctx, next, effective);
   ctx.log('cli_model', { model: lock.primary.id, count: changed ? 1 : 0, kind });
   ctx.out(`已锁定接口 ${name}：主模型 ${lock.primary.id}，判定模型 ${lock.decision.id}。价格取自 versions.lock.json 的价格表（核对日期 ${book.checkedOn}），接口本身不返回价格，费用按这份价格在本地计算。`);
   if (changed && active && cfg.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
+  if (shownChanged) ctx.out(MODEL_CHANGE_CLEARED);
   if (!active) ctx.out(`这个接口现在没在用。切换用 clo provider use ${name} --confirm，那也算一次模型变更。`);
   return 0;
 }
