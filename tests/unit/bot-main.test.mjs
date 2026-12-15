@@ -112,7 +112,9 @@ function site(qq, { runtime = 'own', or = null, over = {}, kind = 'openrouter', 
   return { dir, db, eff, effectivePath, closeFile: `${db}.terminal_close`, eventLog: join(dir, 'events.jsonl') };
 }
 
-const envFor = (s, over = {}) => ({ CLO_EFFECTIVE_PATH: s.effectivePath, CLO_QQ_APP_ID: s.eff.qq.appId, CLO_QQ_APP_SECRET: SECRET, OPENROUTER_API_KEY: KEY, ...over });
+// Test mode (CLO_TEST_ROOT): the Anthropic price fetcher then reads only a loopback address, so these runs never reach
+// the pricing page.
+const envFor = (s, over = {}) => ({ CLO_TEST_ROOT: s.dir, CLO_EFFECTIVE_PATH: s.effectivePath, CLO_QQ_APP_ID: s.eff.qq.appId, CLO_QQ_APP_SECRET: SECRET, OPENROUTER_API_KEY: KEY, ...over });
 
 // Records what the entry hands the contract factories, and what the gate hands the turn runner.
 function stubFactories({ onTurn } = {}) {
@@ -941,6 +943,40 @@ test('services on anthropic: the Anthropic adapter on CLO_PROVIDER_API_KEY; the 
     assert.equal(orServices.getKey(), KEY);
   } finally {
     orServices.close();
+  }
+});
+
+test('services: the price fetcher is started on open and stopped on close; the money side reads the fetched prices, the fetcher the file as written', async () => {
+  const qq = await mockQq();
+  const s = anthropicSite(qq);
+  const made = [];
+  const factories = {
+    createPriceScheduler: (args) => {
+      const sched = { args, started: 0, stopped: 0, start() { sched.started += 1; }, stop() { sched.stopped += 1; } };
+      made.push(sched);
+      return sched;
+    },
+  };
+  const services = openBotServices(s.effectivePath, { env: anthropicEnv(s), fetch: async () => { throw new Error('no network in this test'); }, factories });
+  let closed = false;
+  try {
+    assert.equal(made.length, 1);
+    assert.equal(made[0].started, 1);
+    assert.equal(made[0].stopped, 0);
+    assert.equal(made[0].args.testMode, true, 'CLO_TEST_ROOT: only a loopback address would be read');
+    assert.equal(made[0].args.store, services.store);
+    const before = services.ledger.holdMicros('reply_required');
+    assert.equal(services.getEffective().models.primary.priceSource, undefined, 'control: no fetched row, the lock');
+    const card = { ...s.eff.models.primary.price, outputPerM: s.eff.models.primary.price.outputPerM * 2 };
+    services.store.setControl('price_book_fetched:anthropic', JSON.stringify({ fetchedAt: Date.now(), url: 'https://platform.claude.com/docs/en/about-claude/pricing.md', cards: { 'claude-opus-5-5': card } }), 'test');
+    assert.equal(services.getEffective().models.primary.priceSource, 'fetched');
+    assert.ok(services.ledger.holdMicros('reply_required') > before, 'the ledger holds at the fetched price');
+    assert.equal(made[0].args.getEffective().models.primary.priceSource, undefined, 'the fetcher compares against the file as written');
+    services.close();
+    closed = true;
+    assert.equal(made[0].stopped, 1);
+  } finally {
+    if (!closed) services.close();
   }
 });
 

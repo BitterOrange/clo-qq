@@ -861,6 +861,14 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 - **D3 要点：** 在终端里问 D3 时，要点里写在用的型号名（直连 Anthropic 用接口配置的型号；OpenRouter 用和配置对得上的锁定型号，没锁定的选择器写成“Opus（opus-latest，clo model refresh 后固定）”）。
 - 长草稿 `persona/group-notice.zh.md` 和 README 里写死的 Opus、Haiku 改成按配置填，默认 Opus 5.5、Haiku 5.5。
 
+**第三步做了的（价格页抓取）。** 只做了离线测试（单元测试，抓取用的是假的 fetch 和截取的页面片段）。解析器在开发容器里对真实页面读过一次（用 curl 经开发环境的代理取下页面，再离线解析）：2026-12-15 读到 8 个型号，和手抄的价格表一致。机器人自己的请求没有在真实网络上跑过。
+
+- **只在直连 Anthropic 时用。** OpenRouter 的价格照旧来自它的模型目录（`clo model refresh`）。
+- **怎么读：** 可洛进程按 `config.json` 的 `prices.fetchCron`（上海时间的五段 cron 表达式；不写或 `"default"` 是每天 4 点的某一分，`""` 关掉）读价格页的 Markdown（`https://platform.claude.com/docs/en/about-claude/pricing.md`），只用 GET，不带 Key，也不带任何用户数据。手动用 `clo prices fetch`，`--dry-run` 只显示会改什么、什么都不写，`--from-file` 解析一份存下来的页面（只能和 `--dry-run` 一起用）。`clo prices show`、`clo status` 显示现在按哪份价格算钱、上次和下次抓取。
+- **全部自动：** 抓到的价格涨价、降价都自动生效，每个变了的型号记一条告警 `price_changed`，不要 `--confirm-price`。只用于已经锁定的型号。存在 `clo.db`（随 `clo move`、`clo upgrade` 带走），不改 `config.json` 和 `versions.lock.json`。
+- **保留旧表：** 读失败、页面格式不对、结果不合理时整份不用，保留原来的价格（上次抓到的，没有就是锁定价），告警 `price_fetch_failed`，doctor 提醒一句。
+- **为了计费的预留：** 手抄的价格表照旧是底子，第一次锁定从它来；一次都没抓成功时按它算钱。
+
 ## 开发时定的，用户还没有确认（2026-12-15，型号和价格）
 
 | 事项 | 做法 | 说明 |
@@ -875,6 +883,13 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 换型号清除告知和 D3 | 在用的主模型或判定模型真的变了时（`clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`），清除 D3、每个群的“已告知”、`/clo notice` 的记录和提示过的成员名单，和换接口一样；只是价格变了不清；第一次锁定不算；live 下拒绝，先回 dry-run | 以前只有换接口和打开、换搜索才清。现在告知和 D3 里写着型号名，型号换了原来的告知就不对了。比以前严 |
 | 告知里的型号名 | 由出口按型号 ID 填（“Opus 5.5”），型号不在型号表里就不发，告警 `notice_unknown_model` | 占位符不能发到 QQ |
 | 这一版之前的告知记录 | 没有型号的记录只在主模型是 Opus、判定模型是 Haiku 时算已告知（版本不论） | 那时的文字只写了“Opus”“Haiku” |
+| 抓价：怎么算“结果不合理” | 整页一起判断，一处不对就整份不用：表头和每个价格格子的格式；每个型号缓存读 < 输入 < 输出，5 分钟缓存写是输入的 1.2–1.3 倍，1 小时缓存写是 1.9–2.1 倍；至少读到 4 个型号；在用的型号必须在；每个价格和上次抓到的、锁定价、手抄表比都在 1/3 到 3 倍之间；长提示价从哪里开始不能低于一次调用能发的输入 | 3 倍以外的变动要发新版本、改手抄表。网页（HTML）不解析，只认 Markdown |
+| 抓价：调用中途价格变了 | 按开始时和结束时两个价格里贵的结算 | 价格变的那一刻不会少算 |
+| 抓价：默认时间 | 每天上海时间 4 点，分钟由这台机器 `clo.db` 的盐算出来，每台机器固定、彼此错开；`status` 显示算出来的表达式 | 不让所有安装同一分钟去读 |
+| 抓价：分钟只能写一个数 | cron 表达式的分钟只能是一个数，一天最多 24 次 | 价格一天变不了几次 |
+| 抓价：启动时补抓 | 上次成功抓取超过一天（或从没抓过）时，启动后 1 到 5 分钟补抓一次 | 机器关着错过了定时 |
+| 抓价：dry-run 也抓 | 只要接口是 Anthropic，dry-run 和 live 都按时抓 | 抓价不花钱，不调模型 |
+| 抓价：告警内容 | `price_changed` 每个型号一条，只有型号、变了几项、第一项的名字和新旧价格；`price_fetch_failed` 只有原因代码 | 告警不带页面文字 |
 | Sonnet 5.5 的型号检查 | `key_valid` 要读到 `capabilities.thinking.types.between_tools.supported`，这条路径接口说明里没有，读不到就不过 | 已知限制，没有放宽；判定模型是 Sonnet 5.5 时直连 Anthropic 进不了 live，等真实读一次型号信息再定 |
 
 ## 待定（决策点 D）

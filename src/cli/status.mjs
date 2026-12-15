@@ -11,6 +11,7 @@ import { botNoticeCovers, maskId, readConfig, readEffective } from './common.mjs
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
 import { readJournal, upgradeStatusLines } from './upgrade.mjs';
 import { alertLine } from './alerts.mjs';
+import { priceStatusLines, priceStatusOf } from './prices.mjs';
 
 const HEARTBEAT_FRESH_MS = 90000;
 // clo status lists the newest unread alerts only; --json and clo alerts list have all of them.
@@ -95,6 +96,8 @@ export function collectStatus(ctx) {
         noticeSent: botNoticeCovers(store, effective, id), owners: owned[id]?.length ?? 0,
       }));
       report.day = shanghaiDay(at);
+      // On the Anthropic kind: which prices the bot counts with, and how the price fetcher last went.
+      report.prices = priceStatusOf(store, effective, at);
     } finally {
       store.close();
     }
@@ -187,6 +190,7 @@ export function formatStatus(s) {
   // Shown once a providers block exists, or whenever the provider is not the implicit OpenRouter one.
   if (p && !p.implicit) {
     lines.push(p.kind ? `模型接口：${p.name}（${p.kind}）` : '模型接口：config.json 没有指定能用的接口，不能调用模型');
+    lines.push(...priceStatusLines(s.prices ?? null));
     if (p.kind && !p.keyReadable) lines.push('对账：不可用（本地估算）。这个接口读不到 Key 的花费和限额，花费只按本地估算；未结算记录要用 clo budget accept-unsettled 结清，付费暂停要用 clo budget clear-pause 解除。');
   }
   if (p?.hardCapPaused) {

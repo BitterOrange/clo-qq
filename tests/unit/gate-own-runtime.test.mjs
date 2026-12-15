@@ -689,6 +689,35 @@ test('own on anthropic: a reply settles computed from its tokens at the locked p
   assert.deepEqual({ m: orow.actual_micros, src: orow.source }, { m: 10000, src: 'model.usage' });
 });
 
+test('own on anthropic: a price that changes during the call (the price fetcher) settles at the dearer of the two; a rise counts, a fall does not lower it', async () => {
+  const priced = (h, outputPerM) => {
+    const next = structuredClone(h.eff.current);
+    next.models.primary.price.outputPerM = outputPerM;
+    return next;
+  };
+  const rise = stack({ kind: 'anthropic' });
+  rise.usage = { ...ANTHROPIC_USAGE };
+  const e0 = await rise.ask({ text: '一个问题' });
+  assert.equal(rise.reservations(e0)[0].actual_micros, ANTHROPIC_MICROS, 'control: no change, the locked price');
+  rise.run = async (turn) => {
+    rise.eff.current = priced(rise, 40);
+    rise.exit.collect(turn.turnId, { text: REPLY }, { kind: 'final' });
+    return { started: true, hostError: false, aborted: false, usage: { ...ANTHROPIC_USAGE } };
+  };
+  const e1 = await rise.ask({ text: '另一个问题' });
+  // 40 output tokens at $40/M instead of $20/M: 800 micros more.
+  assert.equal(rise.reservations(e1)[0].actual_micros, ANTHROPIC_MICROS + 800);
+
+  const fall = stack({ kind: 'anthropic' });
+  fall.run = async (turn) => {
+    fall.eff.current = priced(fall, 10);
+    fall.exit.collect(turn.turnId, { text: REPLY }, { kind: 'final' });
+    return { started: true, hostError: false, aborted: false, usage: { ...ANTHROPIC_USAGE } };
+  };
+  const e2 = await fall.ask({ text: '一个问题' });
+  assert.equal(fall.reservations(e2)[0].actual_micros, ANTHROPIC_MICROS, 'held at $20/M, the dearer one');
+});
+
 test('own on anthropic: US-only inference settles at 1.1x within its hold and pauses nothing; an unknown geo or fast mode pauses paid work until the owner looks', async () => {
   const h = stack({ kind: 'anthropic' });
   h.usage = { ...ANTHROPIC_USAGE };

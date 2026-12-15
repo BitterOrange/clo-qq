@@ -3,11 +3,13 @@
 // services open; the turn runner hands its text to the exit.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createEffectiveReader } from '../clo-plugin/lib/core/config.js';
+import { createEffectiveReader, resolvePaths } from '../clo-plugin/lib/core/config.js';
 import { loadPolicy } from '../clo-plugin/lib/core/contentPolicy.js';
 import { createDecider } from '../clo-plugin/lib/core/decision.js';
 import { createLedger } from '../clo-plugin/lib/core/ledger.js';
 import { createLog } from '../clo-plugin/lib/core/log.js';
+import { createPriceScheduler } from '../clo-plugin/lib/core/priceFetch.js';
+import { createPricedReader } from '../clo-plugin/lib/core/prices.js';
 import { adapterFor } from '../clo-plugin/lib/core/providers/index.js';
 import { createChatClient } from '../clo-plugin/lib/core/providers/modelChat.js';
 import { createPerplexitySearchAdapter } from '../clo-plugin/lib/core/providers/perplexitySearchAdapter.js';
@@ -218,6 +220,17 @@ export function createOwnDispatch({ makeRunner, client, getEffective, readSystem
   };
 }
 
+// The hand-entered Anthropic price book of this install's versions.lock.json, for the fetcher's bounds; null when
+// unreadable.
+function handBookOf(env) {
+  try {
+    const book = JSON.parse(readFileSync(resolvePaths(env).versionsLock, 'utf8'))?.models?.priceBooks?.anthropic?.models;
+    return book && typeof book === 'object' ? book : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Opens the services, or throws before anything is open when effective.json is missing or invalid.
  * The provider is the one effective.json names now; a later change to it reaches no request (providerBaseOf), and
@@ -226,14 +239,17 @@ export function createOwnDispatch({ makeRunner, client, getEffective, readSystem
  */
 export function openBotServices(effectivePath, { env = process.env, fetch = globalThis.fetch, now = Date.now, factories = {} } = {}) {
   if (!effectivePath) throw new Error('effective path is not set');
-  const getEffective = createEffectiveReader(effectivePath);
-  const eff = getEffective();
+  const readEffective = createEffectiveReader(effectivePath);
+  const eff = readEffective();
   if (!eff) throw new Error('effective config is missing or invalid');
   const cp = eff.contentPolicy;
   const policy = loadPolicy({ policyFile: cp.policyFile, sha256: cp.sha256, rulesFile: cp.rulesFile, crisisFile: cp.crisisFile });
   const runGen = randomUUID();
   const log = createLog(eff.paths.eventLog, { gen: runGen.slice(0, 8) });
   const store = openStore(eff.paths.db, { runGen });
+  // Everything that counts money reads the file with the fetched Anthropic prices laid over the locked ones (prices.js).
+  // The price fetcher itself reads the file as written.
+  const getEffective = createPricedReader(readEffective, store);
   const provider = providerOfEffective(eff);
   const kind = provider?.kind ?? null;
   // The Key of the kind opened with, and only while the file still names that kind: the ledger's Key read and the
@@ -286,10 +302,16 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
         return null;
       }
     };
+    // The Anthropic price fetcher (priceFetch.js): its own schedule, GET only, no Key. Off on any other kind.
+    const testMode = Boolean(env.CLO_TEST_ROOT);
+    const prices = (factories.createPriceScheduler ?? createPriceScheduler)({
+      store, fetch, getEffective: readEffective, now, log, testMode, handBook: () => handBookOf(env),
+    });
+    prices.start();
     let closed = false;
     return {
       effectivePath, store, ledger, policy, getEffective, decide, log, runGen, client, getKey, readSystemPrompt, provider, searchClient, getSearchKey, searchStep,
-      searchProvider, searchRules,
+      searchProvider, searchRules, prices,
       secrets: () => liveSecrets(env),
       /** The dispatchTurn the gate calls. getExit returns the exit once the connection has made it. */
       createDispatch(getExit) {
@@ -299,6 +321,7 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
         if (closed) return;
         closed = true;
         try {
+          prices.stop();
           ledger.stopTimers();
         } finally {
           store.close();

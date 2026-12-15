@@ -2,7 +2,7 @@
 import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { activeKindOf, ConfigError, livePreconditions, OPENROUTER_BASE_URL, providerOfConfig } from '../clo-plugin/lib/core/config.js';
+import { activeKindOf, ConfigError, livePreconditions, OPENROUTER_BASE_URL, providerOfConfig, providerOfEffective } from '../clo-plugin/lib/core/config.js';
 import { checkSentinels, loadPolicy, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.js';
 import { shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { createLedger, SEARCH_LAST_READ } from '../clo-plugin/lib/core/ledger.js';
@@ -16,7 +16,7 @@ import {
 } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCapControlKey, KEY_ENV, liveStartCheck, providerRecord, providerRulesRecorded } from '../clo-plugin/lib/core/providers/registry.js';
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
+import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
 import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
@@ -32,6 +32,7 @@ import { cmdUpgrade, settleUpgradeMode, upgradePendingOf } from './upgrade.mjs';
 import { promptD3IfMissing, recordD3 } from './prompt.mjs';
 import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { cmdSetup } from './setup.mjs';
+import { cmdPrices, priceStatusLines, priceStatusOf } from './prices.mjs';
 
 const USAGE = `用法：clo <命令>
   setup                              安装向导：在终端里一步步做第一次设置，停在 dry-run
@@ -52,6 +53,9 @@ const USAGE = `用法：clo <命令>
   model show | set-primary <id> | set-decision <id> | refresh | check
         lock --provider <接口>               按价格表锁定这个接口的模型价格
         [--confirm-price] [--qq-platform-notified]
+  prices show [--json]               Anthropic 接口：现在按哪份价格算钱、上次和下次抓取价格页面
+         fetch [--dry-run] [--from-file <页面文件>] [--json]
+                                     现在读一次价格页面；--dry-run 只显示会改什么，什么都不写
   provider list | show | add anthropic
            use <接口> --confirm [--qq-platform-notified]   换模型接口，算一次模型变更
   search show [--provider <搜索接口>] | lock [--provider <搜索接口>] [--confirm-price]
@@ -79,7 +83,7 @@ const USAGE = `用法：clo <命令>
           --rollback                 换回上一个版本的目录（把现在的状态带回去）
           --continue | --abort | --status   升级停在半路时：接着做、撤销、看现在在哪一步`;
 
-const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback', '--alert-webhook', '--no-alert-webhook']);
+const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback', '--alert-webhook', '--no-alert-webhook', '--dry-run']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -331,7 +335,7 @@ export async function gatherLiveFacts(ctx, cfg, { rulesRecorded = providerRulesR
   facts.providerRulesRecorded = Boolean(kind) && rulesRecorded(kind) === true;
   // ledger.holdMicros('reply_required') itself, on the effective file just rendered, so the ledger's own hold rule
   // applies. Without a price it is null, and 'models' or the ledger refuses anyway.
-  facts.requiredHoldMicros = requiredHoldMicros(readEffective(ctx));
+  facts.requiredHoldMicros = requiredHoldMicros(readPricedEffective(ctx));
   const secrets = parseEnvFile(ctx.paths.envFile, ALL_KEY_ENVS);
   const envKey = kind ? (secrets[KEY_ENV[kind]] ?? null) : null;
   return withStoreAsync(ctx, async (store) => {
@@ -703,7 +707,7 @@ function hardCapNote(snap) {
 
 function cmdBudget(ctx, { positional }) {
   const sub = positional[0] ?? 'show';
-  const effective = readEffective(ctx);
+  const effective = readPricedEffective(ctx);
   return withStore(ctx, (store) => {
     const ledger = createLedger({ store, getEffective: () => effective, fetch: ctx.fetch, getKey: () => null, log: ctx.log, now: ctx.now });
     // The kind spending under the effective file. Without a Key read the provider column is always 0 and nothing
@@ -905,7 +909,8 @@ function raisedPrice(oldLock, lock) {
 const samePrice = (a, b) => PRICE_KEYS.every((k) => a.price[k] === b.price[k]);
 
 function budgetWarning(ctx, cfg, effective) {
-  const worst = requiredHoldMicros(effective);
+  // With the fetched Anthropic prices, when there are any: the bot holds at those.
+  const worst = requiredHoldMicros(effective ? readPricedEffective(ctx) ?? effective : effective);
   if (worst !== null && worst > cfg.budget.addressedUsd * 1e6) ctx.out(`提醒：一次必答回合预留 ${usd(worst)}，超过日预算 $${cfg.budget.addressedUsd}，这样 @ 永远得不到额度。`);
 }
 
@@ -1283,6 +1288,13 @@ async function cmdModel(ctx, { positional, flags }) {
   if (sub === 'show') {
     ctx.out(`配置：主模型 ${cfg.claudeModel.id}（effort ${cfg.claudeModel.effort}，maxTokens ${cfg.claudeModel.maxTokens}），判定模型 ${cfg.decisionModel.id}（effort ${cfg.decisionModel.effort}，maxTokens ${cfg.decisionModel.maxTokens}）`);
     showBookLocks(ctx, cfg);
+    {
+      const eff = readEffective(ctx);
+      if (eff && providerOfEffective(eff)?.kind === 'anthropic') {
+        const p = existsSync(ctx.paths.db) ? withStore(ctx, (store) => priceStatusOf(store, eff, ctx.now())) : priceStatusOf(null, eff, ctx.now());
+        for (const line of priceStatusLines(p)) ctx.out(line);
+      }
+    }
     if (!lock) {
       ctx.out('锁定：还没有。运行 clo model refresh。没有锁定时不能进入 live。');
       return 0;
@@ -1853,6 +1865,7 @@ const COMMANDS = {
   budget: cmdBudget,
   policy: cmdPolicy,
   model: cmdModel,
+  prices: cmdPrices,
   ack: cmdAck,
   provider: cmdProvider,
   search: cmdSearch,

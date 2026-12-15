@@ -8,7 +8,7 @@ import { checkDisplayName, speakerLabel } from './displayName.js';
 import { crashpoint, hourBucket, isQuietHours, shanghaiDay } from './ids.js';
 import { refShape } from './log.js';
 import { groupNoticed, noticeVariantOf } from './notice.js';
-import { settleMicros } from './providers/cost.js';
+import { settleDearer, settleMicros } from './providers/cost.js';
 import { HARD_CAP_PAUSE, hardCapPauseKey, PRICE_ALERT, PRICE_PAUSE, providerOfEffective } from './providers/registry.js';
 import { groupSearchOn } from './providers/searchRegistry.js';
 import { CRISIS_ELIGIBLE, evaluateOrdinary, extractUrls, pickRepresentative, selectNameRecords } from './rules.js';
@@ -224,8 +224,17 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     });
   }
 
-  // {micros, source, flags} for a reply's usage, or null. The price is the primary's of the effective file given.
-  const replyCost = (usage, eff) => settleMicros(usage, eff?.models?.primary?.price, { kind: settleKind(eff), runtime: 'own' });
+  // {micros, source, flags} for a reply's usage, or null. The price is the primary's of the effective file given (the
+  // one the hold was made under). On Anthropic the price can change during a call (the price fetcher), so the usage is
+  // also priced at the current price and the dearer settlement counts (settleDearer).
+  const replyCost = (usage, eff) => {
+    const kind = settleKind(eff);
+    const held = settleMicros(usage, eff?.models?.primary?.price, { kind, runtime: 'own' });
+    if (kind !== 'anthropic') return held;
+    const nowEff = getEffective();
+    if (!nowEff || nowEff === eff || settleKind(nowEff) !== kind || nowEff.models?.primary?.id !== eff?.models?.primary?.id) return held;
+    return settleDearer(held, settleMicros(usage, nowEff.models.primary.price, { kind, runtime: 'own' }));
+  };
 
   function armSweep() {
     if (sweepTimer || stopped) return;

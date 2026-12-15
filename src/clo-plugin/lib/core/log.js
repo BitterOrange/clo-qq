@@ -11,6 +11,8 @@ export const LOG_KEYS = new Set([
   'status', 'error_type', 'provider_name', 'provider_code',
   'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens',
   'refState', 'refKey', 'refLen', 'refPrefix',
+  // The price fetcher's price_changed alert: which rate, and its old and new USD per million tokens.
+  'field', 'oldRate', 'newRate',
 ]);
 
 const MAX_VALUE_CHARS = 128;

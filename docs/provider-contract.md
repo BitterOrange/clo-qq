@@ -16,7 +16,7 @@ Status: built and tested offline; the bot itself ran on the real Anthropic API o
 - **Provider text stays inside the adapter.** Error messages, `request_id`, `stop_details.explanation`, thinking text and tool bodies never leave it. They never reach a log, an `Error`, the ledger or QQ. Only the short scalars listed in section 4 leave.
 - **Keys stay out of sight.** A Key goes only in a request header. It never appears in a URL, a log, a command line, an `Error`, a result or test output.
 - **Retry only what was never sent.** The one retry is for `not_sent/connect`, at most once, before the deadline, and only after `beforeRetry` allows it. No HTTP status is retried: not 429, not 529, not 5xx.
-- **The one fetch site.** Only `modelChat.js` (chat), `models.js` (catalog and model reads) and `ledger.js` (OpenRouter `/key`) may call `fetch` for a model provider. The `@anthropic-ai/sdk` and `openai` packages are never imported. K1 extends the `qq-single-exit.test.mjs` scan to `src/bot` and to `src/tools`, where only the probe files may fetch, and plants an offender under a bot-like path.
+- **The one fetch site.** Only `modelChat.js` (chat), `models.js` (catalog and model reads) and `ledger.js` (OpenRouter `/key`) may call `fetch` for a model provider. `priceFetch.js` also calls `fetch`, for one GET of the Anthropic pricing page with no Key and no user data (section 9.6). The `@anthropic-ai/sdk` and `openai` packages are never imported. K1 extends the `qq-single-exit.test.mjs` scan to `src/bot` and to `src/tools`, where only the probe files may fetch, and plants an offender under a bot-like path.
 
 ## 1. Module map
 
@@ -447,7 +447,8 @@ Without `providers`, behaviour and every generated file are exactly today's. Wit
 ### 9.2 Effective file
 - `eff.apiProvider = { name, kind, baseUrl, hardCap }`, present only with runtime own and `providers` set. `hardCap` is a copy of `acks.hardCap[name]`, or `null` when there is none. The bot's start check reads it (section 7).
 - The effective file never carries `providers` or `activeProvider`. `providerOfEffective` gives `null` if it does.
-- With the anthropic kind active, `models.primary` and `models.decision` take their ids from the entry, with `selector = id`. Their prices come from `versions.lock.json` `models.locks.anthropic`: the primary price has `cacheWrite1hPerM`, the decision price has the `long` card.
+- With the anthropic kind active, `models.primary` and `models.decision` take their ids from the entry, with `selector = id`. Their prices come from `versions.lock.json` `models.locks.anthropic`: the primary price has `cacheWrite1hPerM`, the decision price has the `long` card. The bot and the console lay the fetched prices over them when they count money (section 9.6); the file itself is never rewritten with them.
+- With the anthropic kind active, `prices = { fetchCron, url? }`: `fetchCron` as configured or `'default'`; `url` only in test mode, on loopback. No other kind has the field.
 - `openrouter: { baseUrl }` is always emitted.
 - `isEffectiveShape` returns null for an `apiProvider.kind` it does not know.
 
@@ -478,6 +479,17 @@ checkAnthropicModels({ fetch, baseUrl, key, ids, signal }) -> { ok, rows: [{ id,
 - **Known limit:** the `between_tools` leaf (`capabilities.thinking.types.between_tools.supported`) is not in the reference either (`documented: false`). Until a real model read shows the path, `key_valid` fails as unknown with Sonnet 5.5 as the decision model. Not loosened.
 - **Unverified:** the JSON paths of those capability leaves and whether the call is free. Keep them in one constant table marked unverified, and confirm them with the free call before locking.
 - `clo model refresh` (the OpenRouter catalog) never touches `models.locks.anthropic` or `models.priceBooks`.
+
+### 9.6 Price source on Anthropic (owner's decision of 2026-12-15; offline-tested only)
+- The hand-entered book (`models.priceBooks.anthropic`) stays the base: `clo model lock --provider anthropic` locks from it, with `--confirm-price` on a first lock, a different id, a changed book price, and an output rate above $30/M.
+- `priceFetch.js` reads `https://platform.claude.com/docs/en/about-claude/pricing.md` (GET, `Accept: text/markdown`, `User-Agent: clo-price-fetch`, `redirect: 'manual'` with at most one redirect to the same scheme and host, 15 s, 512 KiB). An HTML body or another content type is never parsed.
+- `parsePricingMarkdown`: the first pipe table under `## Model pricing`, header `Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens`; footnote `<sup>` markers and links stripped; every rate cell `$N / MTok`. Rows of models outside the model table (4.x, Mythos, an unknown 5.x) are skipped. Haiku 5.5's `(for prompts up to N tokens)` and `(for prompts over N tokens)` rows give its short and long cards. Any other row of a supported model that cannot be read fails the whole page.
+- `checkFetched`: the book's card rules; cache read < input < output; 5-minute write 1.2–1.3x input and 1-hour write 1.9–2.1x input; at least 4 models; every model in use present; every rate within 3x of the previous fetch, the lock and the hand book; a long card beginning below the role's input bound is refused.
+- A good result is kept in `clo.db`, control `price_book_fetched:anthropic` = `{ fetchedAt, url, cards }`; each run writes `price_fetch_last` = `{ at, ok, code, changed }`. Changes raise `price_changed` (`{model, count, field, oldRate, newRate}`, one per model); a failure keeps the old row and raises `price_fetch_failed` (`{code}`). Rises and falls alike apply with no `--confirm-price` (the owner's decision "全部自动").
+- `prices.js` `effectivePrices(eff, row)`: only on the anthropic kind, only for a role whose price is locked, only from a card for that very id that fits the role's input bound; such a role gains `priceSource: 'fetched'` and `priceFetchedAt`. The bot wraps its reader once (`createPricedReader`) and hands that to the ledger, the gate, the decider and the turn runner; `clo budget`, `clo mode live`, `status` and `clo prices` read the same overlay.
+- A call held at one price that settles after a change settles at the dearer of the two (`settleDearer` in `cost.js`): the gate for replies, the decider for decisions.
+- Schedule: `prices.fetchCron` in Asia/Shanghai (`cron.js`), default daily at 04:MM with MM from the store's salt, `''` off, the minute field one number. Runs in dry-run and live alike, only on the anthropic kind. At start a last good fetch older than a day, or none, is caught up once after 1–5 minutes. In test mode only a loopback `prices.url` is read.
+- Unverified: whether the page keeps this shape; the bot's own request has never run on a real network. The parser read the real page once in the development container (fetched with curl through that environment's proxy, then parsed offline).
 
 ## 10. Console, lifecycle, doctor (K5)
 
@@ -525,10 +537,11 @@ checkAnthropicModels({ fetch, baseUrl, key, ids, signal }) -> { ok, rows: [{ id,
 ### 11.1 Alerts
 - `PRICE_ALERT` (`price_unexpected`, detail `{flags}`). Never raised for US-only inference alone, which is a note, not a flag (section 6).
 - `cost_above_computed` (K9 only).
+- `price_changed` and `price_fetch_failed` (the price fetcher, section 9.6).
 - `paid_paused` with `{reason}`, as today.
 
 ### 11.2 Logs
-- No new log keys. The retry event is `anthropic_retry` with `{attempt, reason: 'connect'}`.
+- The retry event is `anthropic_retry` with `{attempt, reason: 'connect'}`. The price fetcher added the keys `field`, `oldRate` and `newRate` (numbers only) for `price_changed`, and logs `price_fetch` with `{code, count, model}`.
 - Never logged: request ids, provider messages, Keys, Key hashes.
 
 ### 11.3 Live on a kind whose Key cannot be read

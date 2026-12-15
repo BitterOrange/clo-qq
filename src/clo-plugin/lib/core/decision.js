@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { mappedCopy, normalizeCopy } from './contentPolicy.js';
 import { createOpenRouterClient } from './openrouterChat.js';
-import { settleMicros } from './providers/cost.js';
+import { settleDearer, settleMicros } from './providers/cost.js';
 import { openrouterAdapter } from './providers/openrouterAdapter.js';
 import { CAPABILITIES } from './providers/registry.js';
 
@@ -204,9 +204,12 @@ const costMicros = (usage) => {
 // What the call cost. A provider that reports a cost settles from it, as before. One that does not is priced from its
 // tokens at the locked price ('computed'), with flags for anything the price could not take at the standard rate;
 // usage that cannot be priced gives null, so the hold stays counted. An unknown kind prices nothing.
-function costOf(kind, usage, price) {
+// nowPrice: the price in effect when the call came back. When it differs from the one the call started under (the price
+// fetcher changed it meanwhile), the dearer settlement counts.
+function costOf(kind, usage, price, nowPrice = price) {
   if (CAPABILITIES[kind]?.reportsCost === true) return { actualMicros: costMicros(usage) };
-  const s = settleMicros(usage, price, { kind });
+  const held = settleMicros(usage, price, { kind });
+  const s = nowPrice && nowPrice !== price ? settleDearer(held, settleMicros(usage, nowPrice, { kind })) : held;
   return { actualMicros: s?.micros ?? null, costSource: 'computed', costFlags: s?.flags ?? [] };
 }
 
@@ -223,6 +226,15 @@ export function createDecider({ client = null, fetch = globalThis.fetch, getKey,
   const adapter = chat.adapter ?? openrouterAdapter;
   let prompt = null;
   let withSearch = null;
+  // The decision price in effect now, for the same model as the call; null when the file reads otherwise.
+  const currentDecisionPrice = (eff) => {
+    try {
+      const nowEff = getEffective();
+      return nowEff?.models?.decision?.id === eff.models.decision.id ? nowEff.models.decision.price ?? null : null;
+    } catch {
+      return null;
+    }
+  };
   const loadPrompt = (eff) => {
     prompt ??= readFileSync(promptFile ?? eff.paths.decisionPromptFile, 'utf8');
     return prompt;
@@ -287,7 +299,7 @@ export function createDecider({ client = null, fetch = globalThis.fetch, getKey,
     if (r.kind === 'aborted') return finish(skip('timeout', { model, httpStatus: r.status }));
     if (r.kind === 'not_sent') return finish(skip('http', { model, httpStatus: r.status, ...(reportsCost ? {} : { paid: false }) }));
     if (r.reason === 'network') return finish(skip('http', { model, httpStatus: r.status }));
-    const base = { model, ...costOf(adapter.kind, r.usage, eff.models.decision.price), httpStatus: r.status };
+    const base = { model, ...costOf(adapter.kind, r.usage, eff.models.decision.price, currentDecisionPrice(eff)), httpStatus: r.status };
     if (r.reason === 'http' || r.reason === 'moderation' || r.reason === 'provider_error') {
       return finish(skip('http', {
         ...base,

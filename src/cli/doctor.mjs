@@ -11,6 +11,7 @@ import { CHILD_KEY, MODEL_ID_RULES } from '../clo-plugin/lib/core/providers/regi
 import { modelRow } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
+import { PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, readLastRun } from '../clo-plugin/lib/core/prices.js';
 import { isTestMode, launcherOf, lockMatches, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
 import { layoutOf, NODE_ENGINES, nodeInEngines } from './layout.mjs';
@@ -209,6 +210,29 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
     if (provider.caps.hardCap === 'attested') notes.push('硬上限靠 clo ack hard-cap 声明');
     return { ok: true, detail: `${provider.name}（${kind}）：${notes.join('；')}` };
   });
+
+  // The Anthropic price fetcher (clo prices): only on that kind. A warning, never a failure; a bad prices block already
+  // fails config_valid.
+  if (kind === 'anthropic') {
+    attempt('prices', () => {
+      if (!existsSync(paths.db)) return { ok: true, detail: '还没有抓过价格页面，按手抄表（锁定价）算钱' };
+      const db = new DatabaseSync(paths.db, { readOnly: true });
+      let row;
+      let last;
+      try {
+        const get = (k) => db.prepare('SELECT value FROM control WHERE key=?').get(k)?.value ?? null;
+        row = readFetchedRow(get(PRICE_FETCHED_KEY));
+        last = readLastRun(get(PRICE_LAST_KEY));
+      } finally {
+        db.close();
+      }
+      if (last && !last.ok) return `上次抓取价格页面失败（${last.code}），仍按原来的价格算钱。clo prices fetch --dry-run 看看原因`;
+      const lock = readModelsLock(paths, kind);
+      const missing = lock && row ? [lock.primary?.id, lock.decision?.id].filter((id) => id && !Object.hasOwn(row.cards, id)) : [];
+      if (missing.length) return `抓到的价格里没有锁定的 ${missing.join('、')}，这个型号按手抄表算钱`;
+      return { ok: true, detail: row ? '按抓取的价格算钱' : '还没有抓过价格页面，按手抄表（锁定价）算钱' };
+    }, 'warn');
+  }
 
   attempt('live_gate', () => {
     if (!cfg) return '没有配置';

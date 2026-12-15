@@ -829,7 +829,7 @@ The host config, its tool deny list and the rules for it were removed with OpenC
 
 `scripts\clo.ps1` passes to `src/cli/clo.mjs`:
 
-`apply`; `mode show|dry-run|live`; `pause [--group <label>|--all]`; `resume [--group <label>|--all|--interject]`; `status`; `group list|add <label> --id <id>|remove <label>|set <label> --interject on|off --name-mention on|off --member-line on|off|notice-done <label>`; `owner add <label> --id <id>`; `targets arm --minutes <n>|list [--reveal]|clear`; `budget show|accept-unsettled`; `policy test <file>|rule disable <id> --reason <text>|hash`; `model show|set-primary <id>|set-decision <id>|refresh|check` with `--confirm-price` and `--qq-platform-notified` (required for any model change when `qq.enabled`); `ack identity|q0|d3 <value>`; `doctor`; `start`; `stop`.
+`apply`; `mode show|dry-run|live`; `pause [--group <label>|--all]`; `resume [--group <label>|--all|--interject]`; `status`; `group list|add <label> --id <id>|remove <label>|set <label> --interject on|off --name-mention on|off --member-line on|off|notice-done <label>`; `owner add <label> --id <id>`; `targets arm --minutes <n>|list [--reveal]|clear`; `budget show|accept-unsettled`; `policy test <file>|rule disable <id> --reason <text>|hash`; `model show|set-primary <id>|set-decision <id>|refresh|check` with `--confirm-price` and `--qq-platform-notified` (required for any model change when `qq.enabled`); `prices show|fetch [--dry-run] [--from-file <page>]` (Anthropic only: the pricing-page fetch, `docs/provider-contract.md` section 9.6; offline-tested only); `ack identity|q0|d3 <value>`; `doctor`; `start`; `stop`.
 
 **Discovery:** group IDs and owner IDs must be learned somehow, and non-admitted traffic normally writes nothing. `targets arm` sets `discovery_until` (15 minutes at most, dry-run only). While armed, the gate writes raw `group_openid` and `member_openid` to `discovery`, no text or names. `list` masks unless `--reveal`. `clear` and any `mode live` wipe the table. This is the only place raw IDs rest in SQLite.
 
@@ -1103,7 +1103,7 @@ A provider_fail streak that reached the limit ends when the pause clears under a
 4. `clo apply` and `clo start` refuse `mode:'live'` in `config.json` unless `effective.json` is already live. Otherwise hand-editing the file would skip every precondition in §7.3.
 5. `clo apply` refuses when the config names a model other than the locked one, rather than running on the old lock. Only `clo model` changes the lock.
 6. `clo group add` refuses while live: the new group would be admitted before the notice is given.
-7. `clo mode live` makes no OpenRouter request while `acks.d3` is empty. `key_readable` and `reconciled` then show as failed along with `d3`. Same-model price rises need `--confirm-price`, not only the absolute ceiling in `validateModels`.
+7. `clo mode live` makes no OpenRouter request while `acks.d3` is empty. `key_readable` and `reconciled` then show as failed along with `d3`. Same-model price rises need `--confirm-price`, not only the absolute ceiling in `validateModels`. The exception is a price the fetcher read from the Anthropic pricing page: rises and falls alike apply with an alert only (owner's decision of 2026-12-15, `docs/provider-contract.md` section 9.6).
 8. The console reads keys from `.env` only, never from its own environment, so a key set in the shell is not used.
 
 **Corrections to §7.6 Lifecycle**

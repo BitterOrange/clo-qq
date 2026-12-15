@@ -10,6 +10,7 @@ import { ensurePrivateDirs, tryNarrowMode } from '../clo-plugin/lib/core/private
 import { renderWorkspace, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { backupFileOf, openStore } from '../clo-plugin/lib/core/store.js';
 import { noticeCovers, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
+import { effectivePrices, PRICE_FETCHED_KEY, readFetchedRow } from '../clo-plugin/lib/core/prices.js';
 import { layoutOf } from './layout.mjs';
 import { IS_WINDOWS } from './platform.mjs';
 import { terminalOf } from './terminal.mjs';
@@ -259,6 +260,18 @@ function writeIfChanged(path, text) {
 
 export function readEffective(ctx) {
   return createEffectiveReader(ctx.paths.effectiveJson)();
+}
+
+// The effective file with the Anthropic prices the price fetcher kept in clo.db laid over the locked ones, as the bot
+// counts with them (prices.js). Reading never creates clo.db; without it, or on another kind, the file as written.
+export function readPricedEffective(ctx) {
+  const eff = readEffective(ctx);
+  if (!eff || providerOfEffective(eff)?.kind !== 'anthropic' || !existsSync(ctx.paths.db)) return eff;
+  try {
+    return withStore(ctx, (store) => effectivePrices(eff, readFetchedRow(store.getControl(PRICE_FETCHED_KEY))));
+  } catch {
+    return eff;
+  }
 }
 
 // The provider the install runs on, as providerRecord gives it: the control `clo provider use` writes; without one (no

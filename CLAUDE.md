@@ -112,6 +112,7 @@ QQ 开放平台 ⇄ WebSocket（官方 SDK，只订阅意图 1 << 25）
 | 模型接口 | `providers`、`activeProvider` | 不写就是 OpenRouter。只能用 `clo provider use` 换，见第 6 节 |
 | 搜索 | `searchProvider`、`search`、`qq.groups[id].search` | 默认 `none`。`openrouter-sonar` 和 `perplexity-search` 同一时间只用一个；后者可以 live（用户定的，2026-12-05），机器人在测试群里用它跑过一次（2026-12-09，一次样本，三条消息），真实群没有跑过。只能用 `clo search enable --provider` 换，见第 6 节 |
 | 预算和超时 | `budget`、`timeouts` | 见第 8 节 |
+| 价格抓取 | `prices.fetchCron` | 只在模型接口是 Anthropic 时用。不写或写 `"default"` 是每天上海时间 4 点的某一分（分钟按安装固定），`""` 关掉，也可以写五段 cron 表达式（上海时间，分钟只能是一个数）。见第 6 节 |
 | 插话 | `interject`、`groups[id].interject`、`names` | 每群默认关 |
 | 免打扰 | `quietHours` | 只影响插话，时区只支持 `Asia/Shanghai` |
 | 保留时间 | `retention` | 上下文最多 40 条、24 小时 |
@@ -221,7 +222,8 @@ gate 在自写通道里，模型调用之前运行，不给任何上游代码打
 **Anthropic**（用项目自己的 `fetch` 直连 Messages API，不用 SDK）：
 
 - 只接受型号表里的具体型号，写在 `providers.anthropic.models.primary` 和 `.decision`（形如 `claude-fable-5-2`，不带 `anthropic/`），默认 `claude-opus-5-5` 和 `claude-haiku-5-5`。不接受 `-latest`、带日期的快照，也没有选择器。换型号：改这两项（和 `claudeModel`、`decisionModel` 的 `effort`、`maxTokens`），运行 `clo model lock --provider anthropic --confirm-price`（启用 QQ 时加 `--qq-platform-notified`），再 `clo stop`、`clo start`。
-- 接口不返回价格。价格是手抄进 `versions.lock.json` 的价格表（8 个型号都有，2026-12-15 按价格页抄的），`clo model lock --provider anthropic` 从它锁定，第一次和涨价时都要 `--confirm-price`，输出超过每百万 token $30 同样要（Fable 都超过，每次锁定都要）。费用按 token 乘锁定价在本地算。用户 2026-12-15 定了价格页抓取：抓到的价格涨价、降价都自动生效，只告警，不再要 `--confirm-price`；第一次选型号和输出超过 $30 仍要它（开发时定的，用户还没有确认）。抓取还没有实现，现在只有手抄的价格表。
+- 接口不返回价格。手抄进 `versions.lock.json` 的价格表（8 个型号都有，2026-12-15 按价格页抄的）是底子：`clo model lock --provider anthropic` 从它锁定，第一次锁定要 `--confirm-price`，输出超过每百万 token $30 同样要（Fable 都超过，每次锁定都要），手抄表涨价后重新锁定也要。
+- 价格页抓取（用户定的，2026-12-15，见 `DECISIONS.md` 的“用户定的（2026-12-15，型号和价格）”）：可洛进程按 `prices.fetchCron`（默认每天一次）读价格页的 Markdown（`https://platform.claude.com/docs/en/about-claude/pricing.md`，只用 GET，不带 Key，也不带用户的任何数据），也可以用 `clo prices fetch` 手动读，`--dry-run` 只看不写。抓到的价格涨价、降价都自动生效，只告警（`price_changed`），不要 `--confirm-price`，这放宽了“同型号涨价要 `--confirm-price`”，只对 Anthropic 上抓到的价格。抓到的价格只用于已经锁定的型号，存在 `clo.db`，不改 `config.json` 和 `versions.lock.json`。读失败、页面格式不对、解析结果不合理（比如和锁定价、手抄表或上次抓到的价格差 3 倍以上）时整份不用，保留原来的价格并告警（`price_fetch_failed`）。解析把价格读低了时本地估算会少算，直到发现为止；外部硬上限不受影响。第一次选型号和输出超过 $30 仍要 `--confirm-price`（开发时定的，用户还没有确认）。费用按 token 乘当时的价格在本地算，调用中途价格变了按两个价格里贵的算。抓取只做了离线测试；解析器在开发容器里对真实页面读过一次（用 curl 经开发环境的代理取下页面，再离线解析）；机器人自己的请求没有在真实网络上跑过。OpenRouter 的价格照旧来自它的模型目录，不抓这个页面。
 - 主模型的 `effort` 不能是 `none`。判定模型的 `none` 发成关思考加 effort low（关思考的方式见上面的“型号”）。这两条是开发时定的，付费探测里各见过一次（2026-12-03）：Opus 5.5 在 effort low 下带思考，Haiku 5.5 关闭思考加 effort low 加输出格式被接受。别的型号没有真实试过。
 - 不发 `stream`、`fallbacks`、beta 请求头、`speed`、`inference_geo`、工具。响应明确写着走美国区（`usage.inference_geo` 正好是 `us`）时按 1.1 倍结算，算正常，不告警也不暂停，这是用户接受的（`DECISIONS.md` 的“用户定的（2026-12-03，直连 Anthropic 和 Perplexity）”）；Anthropic 上的预留也按 1.1 倍算。这一项读不到或是别的值，或者不是标准速度（快速模式、读不到）时，按更贵的价格结算，告警并暂停付费（`anthropic_price_unexpected`），owner 解除。美国区这条只在离线测试里验证过，真实响应里没有见过 `us`。
 
@@ -352,7 +354,7 @@ gate 在自写通道里，模型调用之前运行，不给任何上游代码打
 Key 限额低于本地预算不算错误，只是每天实际花费先碰到它。`budget.keyDailyLimitUsd` 按实际限额写；实际限额和配置不符时 `clo mode live` 拒绝、读 Key 时告警，这条已经实现，只在模拟环境验证过。没写 `budget.searchKeyDailyLimitUsd` 就不能打开 `openrouter-sonar` 的搜索。搜索接口是 `perplexity-search` 时，搜索花费只是本地计数，没法对账，出错时最多可能把声明的余额花完，`status` 和 `budget` 要照实写；声明绑定的 Key 换了、或没有声明，就不搜索（回答照常），只有重新 `clo ack search-cap` 才解除；余额用完（402）单独暂停搜索，owner 解除。这些只离线验证过。
 
 - 要求 live 前配置非零预算。OpenRouter 上 Key 要可读且有每日限额；Anthropic 上要有绑定在用 Key 的硬上限声明，可洛进程和 `clo start` 每次启动都重新核对，Key 换了就不启动或暂停付费（`hard_cap_unverified`），只有重新声明才解除。否则只运行不调用模型的 dry-run。
-- 单次输出、token 和并发都有上限（请求里没有工具，也就没有工具轮数）。回复前按最坏情况预留。回合程序对确认没发出去的连接错误会在期限内重试一次，重试之前为这次调用单独预留一份最坏数，和第一份走同样的检查，预留不下就不重试（用户定的；2026-12-14 起代码照做，见 `DECISIONS.md`）。这些预留是本地估算，不是回合费用的硬上限：真正的硬上限在 OpenRouter 上是 Key 的日限额，在 Anthropic 上是声明的工作区月度上限，而月度上限意味着出错的一天最多可能花到它。报告费用时要说清本地估算的精度。
+- 单次输出、token 和并发都有上限（请求里没有工具，也就没有工具轮数）。回复前按最坏情况预留。回合程序对确认没发出去的连接错误会在期限内重试一次，重试之前为这次调用单独预留一份最坏数，和第一份走同样的检查，预留不下就不重试（用户定的；2026-12-14 起代码照做，见 `DECISIONS.md`）。这些预留是本地估算，不是回合费用的硬上限：真正的硬上限在 OpenRouter 上是 Key 的日限额，在 Anthropic 上是声明的工作区月度上限，而月度上限意味着出错的一天最多可能花到它。Anthropic 上的本地估算按价格页抓到的价格算（第 6 节），解析读低了会少算，直到发现为止，硬上限不受影响。报告费用时要说清本地估算的精度。
 - 不要把上游没返回 usage 当作免费。回复发出却没有用量数字、可洛进程被杀：暂停新增付费请求。单次模型拒答、`/stop`、回合超时只影响这一个回合，预留额记成未结算，主模型连续 3 次失败才暂停。OpenRouter 上没有 Key 扣费的未结算行 15 分钟且至少读 3 次 Key 后按 0 结清。Anthropic 上读不到 Key，未结算行一直按预留额计入，直到 owner 用 `clo budget accept-unsettled` 结清。这是用户确认的取舍（`DECISIONS.md`）。
 - OpenRouter 上，对账残差超过阈值或读不到 Key 时暂停付费。Anthropic 上不对账，也不放 Admin Key，`status` 显示“对账：不可用（本地估算）”；它的付费暂停（`provider_fail`、`anthropic_*`）由 owner 用 `clo budget clear-pause` 解除，原因还在就立刻再暂停。
 

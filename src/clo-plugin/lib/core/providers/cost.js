@@ -238,3 +238,14 @@ export function searchWorstMicros({ inputTokens, maxTokens }, price) {
   if (input === undefined || output === undefined) throw new TypeError('searchWorstMicros: token counts must be numbers');
   return ceilMicros(input * r.inputPerM + output * r.outputPerM + r.requestUsd * 1e6);
 }
+
+// A call held at one price that settles after the price changed (the price fetcher, prices.js): both settlements are
+// worked out and the dearer one counts, with the flags of both, so a change during a call never under-counts. Either
+// side may be null (that price could not settle the usage); both null is null.
+export function settleDearer(a, b) {
+  if (!a) return b ?? null;
+  if (!b || b === a) return a;
+  const [hi, lo] = b.micros > a.micros ? [b, a] : [a, b];
+  const flags = [...new Set([...(hi.flags ?? []), ...(lo.flags ?? [])])];
+  return { ...hi, flags };
+}

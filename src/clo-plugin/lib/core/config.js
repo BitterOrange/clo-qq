@@ -6,6 +6,7 @@ import { POLICY_CATEGORIES, POLICY_V1_SHA256 } from './contentPolicy.js';
 import { DECISION_INPUT_TOKENS, usdToMicros } from './ledger.js';
 import { searchLockUsable } from './models.js';
 import { DEFAULT_LOG_DAYS } from './logRotate.js';
+import { parseCron } from './cron.js';
 import { isSelector, MODEL_IDS, MODEL_TABLE, modelRow, refusalOf, SELECTORS } from './providers/modelLines.js';
 import {
   hardCapAckProblems, KEY_ENV, MODEL_ID_RULES, PROVIDER_ENTRY_FIELDS, PROVIDER_KINDS, PROVIDER_NAME_RE,
@@ -315,10 +316,30 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   if (cfg.openrouter?.baseUrl !== undefined && !(testMode && isLoopbackUrl(cfg.openrouter.baseUrl))) err('openrouter.baseUrl', 'allowed only in test mode, on loopback');
 
   validateProviders(cfg, err, testMode, (path, message) => { warnings.push({ path, message }); });
+  validatePrices(cfg, err, testMode);
   // The READY username clo ack identity saw, kept so clo upgrade can compare it with the one after the upgrade.
   if (cfg.acks?.identityConfirmedUsername !== undefined && typeof cfg.acks.identityConfirmedUsername !== 'string') err('acks.identityConfirmedUsername', 'must be a string; set it with clo ack identity');
 
   return { ok: errors.length === 0, errors, warnings };
+}
+
+// prices: the Anthropic price fetcher (priceFetch.js). fetchCron: absent or "default" (daily at 04:MM Shanghai time, MM
+// fixed per install), "" (off), or a five-field expression whose minute is one number. url: test mode only, on loopback.
+const PRICES_FIELDS = ['fetchCron', 'url'];
+function validatePrices(cfg, err, testMode) {
+  const p = cfg.prices;
+  if (p === undefined) return;
+  if (!isObj(p)) {
+    err('prices', 'must be an object');
+    return;
+  }
+  for (const f of Object.keys(p)) if (!PRICES_FIELDS.includes(f)) err(`prices.${f}`, 'unknown field');
+  const c = p.fetchCron;
+  if (c !== undefined && c !== 'default' && c !== '') {
+    const parsed = parseCron(c);
+    if (!parsed.ok) err('prices.fetchCron', `"default", "" (off) or a five-field cron expression in Asia/Shanghai time: ${parsed.error}`);
+  }
+  if (p.url !== undefined && !(testMode && isLoopbackUrl(p.url))) err('prices.url', 'allowed only in test mode, on loopback');
 }
 
 // A provider with a fixed host of its own: a search base is that host, or loopback in test mode. Others (Sonar) go to
@@ -590,6 +611,11 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
   // Only a config with a providers block gets the field, so every other effective file stays as it was.
   const apiProvider = apiProviderOf(cfg);
   if (apiProvider) effective.apiProvider = apiProvider;
+  // Only on the Anthropic kind, where the price fetcher runs, so every other effective file stays as it was.
+  if (activeKindOf(cfg) === 'anthropic') {
+    effective.prices = { fetchCron: cfg.prices?.fetchCron ?? 'default' };
+    if (cfg.prices?.url !== undefined) effective.prices.url = cfg.prices.url;
+  }
   // Only with search on, so every effective file written with it off stays as it was.
   if (searchOnInConfig(cfg)) {
     effective.search = searchOf(cfg, searchLock);
