@@ -1428,11 +1428,11 @@ test('the release pipeline and the installer are described as run once, with onl
   assert.match('curl -fsSL https://example.com/x.sh | bash', piped, 'positive control: the pattern sees a piped install');
   for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['DECISIONS', DECISIONS], ['server-layout', LAYOUT]]) assert.doesNotMatch(text, piped, `${name} never pipes a download into a shell`);
   // What is and is not claimed.
-  for (const item of ['**现在只有一个预发布 `v1.0.0-rc1`（2026-12-15），还没有正式发布。**', '返回 404', '**两种发布，地址不一样**（用户定的，2026-12-11）', '第一个标签是 `v1.0.0-rc1`，由仓库所有者推送', '**在第一个正式发布出来之前，它一直返回 404，有了 `v1.0.0-rc1` 也一样。**', '2026-12-15 对着 `v1.0.0-rc1` 看过一次',
+  for (const item of ['**现在有两个预发布 `v1.0.0-rc1` 和 `v1.0.0-rc2`（都是 2026-12-15，程序代码相同），还没有正式发布。**', '返回 404', '**两种发布，地址不一样**（用户定的，2026-12-11）', '第一个标签是 `v1.0.0-rc1`，由仓库所有者推送', '**在第一个正式发布出来之前，它一直返回 404，有了 `v1.0.0-rc1` 也一样。**', '2026-12-15 对着 `v1.0.0-rc1` 看过一次',
     '**它装的是它自己那一版。**', '`--latest` 装最新的正式发布', '`v1.0.0-rc.1`、`v1.0.0-beta`、`v1.0` 这些都不接受', '`gh release create --prerelease`', '`>=24.22.1 <25`', '**不说明是谁构建的**', '没有签名', '**CI 通过只是离线的。**', '不是真实 QQ 验收', '**升级不是自动的。**', '`release.yml` 在 GitHub Actions 上跑通', '不要把这些值贴到聊天里，也不要写进命令行']) {
     assert.ok(flow.includes(item), `the flow says ${item}`);
   }
-  assert.match(README.slice(0, 3500), /\*\*服务器版（测试群里跑过一次）：\*\*[^\n]*\*\*现在只有这一个预发布，还没有正式发布\*\*/, 'the status part says only the pre-release exists');
+  assert.match(README.slice(0, 3500), /\*\*服务器版（测试群里跑过一次）：\*\*[^\n]*\*\*现在有这两个预发布，还没有正式发布\*\*/, 'the status part says only the two pre-releases exist');
   const published = ['已经发布', '已发布到', '第一个发布已经', 'the first release was', 'releases so far'];
   assert.throws(() => assertGone(`${flow}\n第一个发布已经可以下载。`, published, 'planted'), /still says/, 'positive control');
   for (const [name, text] of [['README', section], ['server-layout', LAYOUT]]) assertGone(text, published, name);
@@ -1459,13 +1459,13 @@ test('the release pipeline and the installer are described as run once, with onl
   assert.throws(() => assertGone(`${LAYOUT}\nThe release is never marked as a prerelease.`, oldTags, 'planted'), /still says/, 'positive control');
   for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['DECISIONS', DECISIONS], ['server-layout', LAYOUT], ['CLAUDE.md', read('CLAUDE.md')], ['release.yml', read('.github/workflows/release.yml')], ['install.sh', installer]]) assertGone(text, oldTags, name);
   for (const [name, text] of [['server-layout', LAYOUT], ['DEPLOYMENT', DEPLOYMENT], ['CLAUDE.md', read('CLAUDE.md')]]) assert.ok(text.includes('v1.0.0-rc1') && /pre-release|预发布/.test(text), `${name} names the pre-release tag`);
-  assert.ok(LAYOUT.includes('is published with `--prerelease`') && LAYOUT.includes('`CLO_VERSION_DEFAULT`') && LAYOUT.includes('observed once on 2026-12-15 with only `v1.0.0-rc1` published'));
+  assert.ok(LAYOUT.includes('is published with `--prerelease`') && LAYOUT.includes('`CLO_VERSION_DEFAULT`') && LAYOUT.includes('observed on 2026-12-15, once with only `v1.0.0-rc1` published and once with `v1.0.0-rc1` and `v1.0.0-rc2`'));
   const chosen = sectionOf(DECISIONS, '## 开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）', '## 待定（决策点 D）');
   for (const item of ['**用户还没有逐条确认**', '安装脚本装自己那一版', '`CLO_VERSION_DEFAULT`', '**这两条过滤模式没有在 GitHub 上试过**', '`--prerelease` 发布出来的是不是不算“最新发布”', '拒绝 root', '没有签名', '`contents: write`', '发布流程从来没有产生过一个真实的发布', '没有推送过标签', '**服务器版仍然没有在真实服务器上跑过**']) {
     assert.ok(chosen.includes(item), `the choices have ${item}`);
   }
   // The contract and DEPLOYMENT say the same about the pipeline, and CLAUDE.md lists the new files.
-  assert.ok(LAYOUT.includes('**One pre-release has been published: the owner pushed `v1.0.0-rc1` on 2026-12-15 and the workflow ran once on GitHub Actions; no final release exists**'));
+  assert.ok(LAYOUT.includes('**Two pre-releases have been published, both on 2026-12-15: `v1.0.0-rc1` (tests unsharded) and `v1.0.0-rc2` (tests sharded); the workflow ran once in each layout on GitHub Actions; no final release exists**'));
   assert.ok(LAYOUT.includes('It is not real QQ acceptance.') && LAYOUT.includes('it does not show who built it'));
   assert.match(DEPLOYMENT, /\| 发布流程（`\.github\/workflows\/release\.yml`） \| \*\*在 GitHub Actions 上跑通过一次（2026-12-15，一次样本，已观察）：\*\*/);
   const taskBook = read('CLAUDE.md');
@@ -1571,7 +1571,7 @@ test('clo upgrade is documented as offline-tested only, with the user\'s five de
     assert.ok(user.includes(item), `the user's section has ${item}`);
   }
   for (const item of ['**用户还没有逐条确认**', 'live 只在全部检查通过后才放回去', '新旧目录并排', '`bin/clo-server-install.sh`', '只说明下载完整，不说明是谁构建的', '旧版本导出，新版本接手', '**不拿现在的用户名补上**', '`--confirm-model-change`', '`--accept-no-rollback`',
-    '回滚带回的是现在的状态', '`--abort` 会删掉没做完的新目录', '**只做了离线测试，没有在真实服务器上跑过；现在只有 `v1.0.0-rc1` 一个发布，没有可以升到的版本，所以也没有从真实的发布下载过升级。**', '**没有验证的：**']) {
+    '回滚带回的是现在的状态', '`--abort` 会删掉没做完的新目录', '**只做了离线测试，没有在真实服务器上跑过；2026-12-15 起有 `v1.0.0-rc1` 和 `v1.0.0-rc2` 两个预发布（程序代码相同），从前一个升到后一个还没有试过，所以也没有从真实的发布下载过升级。**', '**没有验证的：**']) {
     assert.ok(dev.includes(item), `the development section has ${item}`);
   }
   // The full re-check before live is a development choice: it must not be filed as the user's.
@@ -1583,14 +1583,14 @@ test('clo upgrade is documented as offline-tested only, with the user\'s five de
   // CLAUDE.md: the mode row names the one exception and who decided what.
   const modeRow = CLAUDE.split('\n').find((l) => l.startsWith('| 模式 | `mode` |')) ?? '';
   for (const item of ['只有 `clo mode` 能写 `live`', '记录在案的例外只有一个', '`clo upgrade`', '用户定的，2026-12-11', '全部检查重新通过之后', '开发时加的，用户还没有确认', '留在 dry-run']) assert.ok(modeRow.includes(item), `the mode row has ${item}`);
-  assert.match(CLAUDE, /服务器版的升级用 `bin\/clo upgrade`[^\n]*\*\*它只做了离线测试，没有在真实服务器上跑过，也还没有任何发布可以升到。\*\*/);
+  assert.match(CLAUDE, /服务器版的升级用 `bin\/clo upgrade`[^\n]*\*\*它只做了离线测试，没有在真实服务器上跑过，现在有两个预发布（`v1.0.0-rc1`、`v1.0.0-rc2`）可以试，还没有试过。\*\*/);
   assert.match(read('src/cli/common.mjs'), /The one recorded\n\/\/ exception is clo upgrade/);
 
   // README: the section, one command per block, the limits.
   const section = sectionOf(README, '##### 升级（`clo upgrade`，只做了离线测试）', '##### 从开发机搬到服务器');
   const blocks = [...section.matchAll(/```bash\n([\s\S]*?)\n```/g)].map((m) => m[1]);
   assert.deepEqual(blocks, ['bin/clo upgrade --check', 'bin/clo upgrade', 'bin/clo upgrade --version v1.0.1', 'bin/clo upgrade --file clo-server.tar.gz', 'bin/clo upgrade --rollback', 'bin/clo upgrade --status', 'bin/clo upgrade --continue', 'bin/clo upgrade --abort']);
-  for (const item of ['**`clo upgrade` 没有在真实服务器上跑过，也还没有任何发布可以升到。**', '**升级只在你运行这条命令时发生。**', '**旧目录旁边**', '**同一个 AppID 任何时刻只有一个消费者：**', '**模式和升级前一样。**', '用户还没有确认', '**每个群的“已告知”和 D3 记录保留**', '**机器人身份确认自动保留**',
+  for (const item of ['**`clo upgrade` 没有在真实服务器上跑过，现在有两个预发布（`v1.0.0-rc1`、`v1.0.0-rc2`）可以试，还没有试过。**', '**升级只在你运行这条命令时发生。**', '**旧目录旁边**', '**同一个 AppID 任何时刻只有一个消费者：**', '**模式和升级前一样。**', '用户还没有确认', '**每个群的“已告知”和 D3 记录保留**', '**机器人身份确认自动保留**',
     '**确定不再回去之前，不要删旧目录**', '核对通过只说明下载完整，不说明是谁构建的', '**没有验证的：**', '**手动的办法仍然可以**', '`clo move cancel`']) {
     assert.ok(section.includes(item), `the README section has ${item}`);
   }
@@ -1633,12 +1633,12 @@ test('clo upgrade is documented as offline-tested only, with the user\'s five de
     '**What returns is N\'s state as it is now**', 'There is no down-migration', 'is **not** backfilled', 'a development safeguard the user has not confirmed']) {
     assert.ok(contract.includes(item), `the contract has ${item}`);
   }
-  assert.match(LAYOUT.slice(LAYOUT.indexOf('## 10. Not verified')), /`clo upgrade` and `clo upgrade --rollback` \(§9b\) have never run on a server, and no later release exists to upgrade to \(only `v1\.0\.0-rc1`\)/);
+  assert.match(LAYOUT.slice(LAYOUT.indexOf('## 10. Not verified')), /`clo upgrade` and `clo upgrade --rollback` \(§9b\) have never run on a server, although a later release now exists to upgrade to \(`v1\.0\.0-rc2`, 2026-12-15; same program code as `v1\.0\.0-rc1`\)/);
   // DEPLOYMENT: the step and the status row.
   const dep = sectionOf(DEPLOYMENT, '## 服务器版（测试群里跑过一次）', '## 测试结果');
-  assert.match(dep, /^10\. 升级：在正在用的发布目录里 `bin\/clo upgrade`（\*\*只做了离线测试，没有在真实服务器上跑过，也还没有任何发布可以升到\*\*/m);
+  assert.match(dep, /^10\. 升级：在正在用的发布目录里 `bin\/clo upgrade`（\*\*只做了离线测试，没有在真实服务器上跑过，现在有两个预发布（`v1.0.0-rc1`、`v1.0.0-rc2`）可以试，还没有试过\*\*/m);
   const depRow = dep.split('\n').find((l) => l.startsWith('| `clo upgrade`（')) ?? '';
-  for (const item of ['**只做了离线测试，没有在真实服务器上跑过；现在只有 `v1.0.0-rc1` 一个发布，没有可以升到的版本，所以没有从真实的发布下载过升级。**', '**没有验证的：**', '两个版本的代码相同', '用户还没有确认', '测的只是两边的程序对预检材料里一个改过的版本号怎么回答', '不是真的杀进程']) assert.ok(depRow.includes(item), `the DEPLOYMENT row has ${item}`);
+  for (const item of ['**只做了离线测试，没有在真实服务器上跑过；2026-12-15 起有 `v1.0.0-rc1` 和 `v1.0.0-rc2` 两个预发布（程序代码相同），从前一个升到后一个还没有试过，所以没有从真实的发布下载过升级。**', '**没有验证的：**', '两个版本的代码相同', '用户还没有确认', '测的只是两边的程序对预检材料里一个改过的版本号怎么回答', '不是真的杀进程']) assert.ok(depRow.includes(item), `the DEPLOYMENT row has ${item}`);
   // Nothing in the upgrade texts claims a server run or a deployment.
   const ran = ['已在服务器上升级', '在真实服务器上升级过', '已完成部署', 'was run on a server', 'verified on a server'];
   assert.throws(() => assertGone(`${section}已在服务器上升级过一次`, ran, 'planted'), /still says/, 'positive control');
