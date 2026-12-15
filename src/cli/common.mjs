@@ -412,7 +412,10 @@ export function assertApplicable(ctx, cfg, { allowLive = false, lock, lockKind =
     // A group added by hand while live would be read before anyone there has been told. After the lock checks, so a
     // missing or mismatched lock is named as such; D3 then counts only as the record of the set this render sends to.
     const d3Set = d3SetOfConfig(ctx, cfg, { lock, lockKind });
-    const problems = liveConfigProblems(cfg, { d3Set });
+    // A single acks.d3 from before the records counts by the same rule status, doctor and d3 list use (d3SetsOf).
+    const applied = d3SetOfEffective(readEffective(ctx));
+    const legacyHome = applied && d3Set ? (sameD3Set(applied, d3Set) ? d3Set : null) : (applied ?? d3Set);
+    const problems = liveConfigProblems(cfg, { d3Set, legacyHome });
     if (problems.length) {
       throw new CliError(`live 下这份 config.json 不满足前置条件（${problems.join('、')}）。先 clo mode dry-run，改好后再 clo mode live，它会重新检查。`);
     }

@@ -481,8 +481,9 @@ const notFresh = (ctx) => FRESH_BLOCKERS(ctx.paths).filter(([, p]) => existsSync
 // same pair again. With changed recipients it is a model change: every notice is cleared as any other. D3 follows the
 // recipient set (d3Records.js d3Settle): acks.d3 was the record of the set of `from`, which ran; the set of `to` takes
 // its own record if the owner made one before, else none; every record stays filed under its own set and travels with
-// config.json. A single acks.d3 from before the records is filed under the set of `from` (it ran, so it is settled and
-// unambiguous), else dropped. Without from and to (a staged render) D3 is left as it is. report, when given, gets what
+// config.json. A single acks.d3 from before the records is filed under the set of `from` only when the recipients are
+// unchanged and the models that land are settled (then `from` is that same settled set); else it is dropped: the packet
+// does not say whether the old version's set was settled, and a D3 is filed only under a settled set. Without from and to (a staged render) D3 is left as it is. report, when given, gets what
 // became of D3: { d3: { changed, restored, kept, migrated, legacyDropped, strayDropped, empty, fromHasRecord } }
 // (fromHasRecord: the set of `from` has its own record, which stays filed there). toSettled false: the models that land
 // are not settled (no matching lock), so `to` has no set and no D3 counts there until they are.
@@ -499,7 +500,7 @@ export function adoptConfig(cfg, { recipientsChanged, from = null, to = null, to
   }
   if (from || to) {
     const fromSet = d3SetOf(from);
-    const r = d3Settle(next.acks, { from: fromSet, to: toSettled ? d3SetOf(to) : null, legacyHome: fromSet, at });
+    const r = d3Settle(next.acks, { from: fromSet, to: toSettled ? d3SetOf(to) : null, legacyHome: toSettled && !recipientsChanged ? fromSet : null, at });
     next = { ...next, acks: r.acks };
     if (report) report.d3 = { changed: r.changed, restored: r.restored, kept: r.kept, migrated: r.migrated, legacyDropped: r.legacyDropped, strayDropped: r.strayDropped, empty: r.empty, fromHasRecord: Boolean(d3RecordFor(r.acks, fromSet)) };
   } else if (recipientsChanged) {
@@ -1204,7 +1205,7 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
     if (!settledNow) ctx.out(`D3：但接收方组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致），现在没有 D3；按组合记下的记录都还在，组合定下来后它自己的那条照样适用。${D3_NEEDS_LOCK}。`);
   }
   if (pending.d3?.migrated) ctx.out('以前的版本记的那条 D3（只有 acks.d3，没有按组合记）已记到升级前在用的那个接收方组合下。');
-  if (pending.d3?.legacyDropped) ctx.out('以前的版本记的那条 D3（只有 acks.d3）定不下是给哪个接收方组合记的（升级前模型没锁定），没有保留，已清除。');
+  if (pending.d3?.legacyDropped) ctx.out('以前的版本记的那条 D3（只有 acks.d3）定不下是给哪个接收方组合记的（接收方变了，或升级后的模型还没锁定），没有保留，已清除；live 之前要重新 clo ack d3 <决定>。');
   if (pending.d3?.strayDropped) ctx.out('config.json 里的 acks.d3 不是任何接收方组合的记录（手改过，或是开发中的版本留下的），不算数，已清除；按组合记下的记录没有动。');
   // D3 missing and the owner at a terminal: the §4.2 points, and the decision typed in (DECISIONS.md, 用户定的
   // （2026-12-14，告知、D3、安装向导和运维）). Before the live check, so a recorded D3 lets live come back; after a change

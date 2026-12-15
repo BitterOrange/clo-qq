@@ -780,7 +780,8 @@ const hasText = (v) => typeof v === 'string' && v.trim().length > 0;
 
 // The part of the live preconditions that lives in config.json, so a hand edit can break it while live.
 // d3Set: the settled D3 set the config sends to (d3Records.js), null when not settled; a caller without one leaves it out.
-export function liveConfigProblems(cfg, { d3Set } = {}) {
+// legacyHome: the set a single acks.d3 from before the records applied to (common.mjs d3SetsOf); defaults to d3Set.
+export function liveConfigProblems(cfg, { d3Set, legacyHome = d3Set } = {}) {
   const failed = [];
   const qq = cfg?.qq ?? {};
   const allowed = Array.isArray(qq.allowedGroupIds) ? qq.allowedGroupIds : [];
@@ -791,7 +792,7 @@ export function liveConfigProblems(cfg, { d3Set } = {}) {
   if (!(hasText(qq.appId) && cfg?.acks?.identityConfirmedAppId === qq.appId)) failed.push('identity');
   if (cfg?.acks?.q0Recorded !== true) failed.push('q0');
   // Only the record of the set in use counts (d3Records.js d3InForce); a hand-written acks.d3 never does.
-  if (!d3InForce(cfg, d3Set)) failed.push('d3');
+  if (!d3InForce(cfg, d3Set, legacyHome)) failed.push('d3');
   // Search turned on by hand while live, or moved by hand to a provider whose rules are not recorded, would spend
   // before they are.
   if (searchOnInConfig(cfg) && !searchRulesRecorded(searchProviderOf(cfg))) failed.push('search_rules');

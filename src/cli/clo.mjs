@@ -1512,7 +1512,11 @@ function cmdD3(ctx, { positional, flags }) {
     if (!Number.isInteger(n) || n < 1 || n > records.length) throw new CliError('clo d3 forget 后面写 clo d3 list 列出的编号。');
     const rec = records[n - 1];
     const inUse = sameD3Set(rec.set, current);
-    if (inUse && (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError('live 下不能删现在适用的这条 D3：live 要有 D3。先 clo mode dry-run。');
+    // While live, neither the set config.json renders now nor the set the running effective.json sends to may lose its
+    // record: an unsaved edit to config.json must not let the running set's D3 go.
+    const { applied } = d3SetsOf(ctx, cfg);
+    const running = sameD3Set(rec.set, applied);
+    if ((inUse || running) && (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError('live 下不能删正在用或现在适用的这条 D3：live 要有 D3。先 clo mode dry-run。');
     cfg.acks = forgetD3In(cfg.acks, rec.set, current);
     writeConfig(ctx, cfg);
     ctx.log('cli_d3_forget', { count: 1 });

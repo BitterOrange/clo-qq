@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { d3InForce, d3Legacy, d3RecordsProblems, d3SetOf, d3Settle, d3SettleLines, forgetD3In, recordD3In } from '../../src/clo-plugin/lib/core/d3Records.js';
 import { RECIPIENTS_V, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
+import { liveConfigProblems } from '../../src/clo-plugin/lib/core/config.js';
 import { importConfig } from '../../src/cli/move.mjs';
 import { adoptConfig } from '../../src/cli/upgrade.mjs';
 import { APP_ID, baseConfig, clo, configOf, effectiveOf, enabledConfig, FAKE_KEY, FAKE_SECRET, fakeProvider, fakeTerminal, GROUP_ID, makeRoot, markRunning, readyForLive, recordProvider, TEST_ANTHROPIC_BOOK, TEST_PERPLEXITY_BOOK, withDb, withProviders, writePriceBook } from './_cli-helper.mjs';
@@ -180,8 +181,17 @@ test('console: record for A, switch to B (empty: live refused, asked at a termin
   // The record in use cannot be forgotten while live (control), and can in dry-run.
   const liveForget = await clo(r, ['d3', 'forget', '1']);
   assert.equal(liveForget.code, 1);
-  assert.match(liveForget.err, /live 下不能删现在适用的这条 D3/);
+  assert.match(liveForget.err, /live 下不能删正在用或现在适用的这条 D3/);
   assert.equal(configOf(r).acks.d3, 'test-only decision');
+  // An unsaved edit to config.json (another model, no refresh) leaves no current set, but the running effective.json
+  // still sends to A: its record cannot be forgotten while live either.
+  const savedPrimary = configOf(r).claudeModel.id;
+  editConfig(r, (c) => { c.claudeModel.id = 'anthropic/claude-sonnet-5.5'; });
+  const editedForget = await clo(r, ['d3', 'forget', '1']);
+  assert.equal(editedForget.code, 1, `${editedForget.out}${editedForget.err}`);
+  assert.match(editedForget.err, /live 下不能删正在用或现在适用的这条 D3/);
+  assert.deepEqual(texts(configOf(r).acks), [[A.primary, 'test-only decision']]);
+  editConfig(r, (c) => { c.claudeModel.id = savedPrimary; });
   assert.equal((await clo(r, ['mode', 'dry-run'])).code, 0);
   const forgot = await clo(r, ['d3', 'forget', '1']);
   assert.equal(forgot.code, 0, `${forgot.out}${forgot.err}`);
@@ -363,6 +373,12 @@ test('d3InForce: only the record of the set in use counts; a legacy text counts 
   assert.equal(d3InForce({ acks: { d3: 'from before' } }, A, null), '', 'legacy: no set it can have applied to');
   assert.equal(d3InForce({ acks: { d3: 'from before' } }), 'from before', 'legacy: no set passed (config rules only)');
   assert.equal(d3InForce({ acks: { d3: 'dev', d3For: {} } }, A), '', 'a development version\'s');
+  // liveConfigProblems (clo apply, clo start) takes the same legacyHome as status and doctor.
+  const legacyCfg = { acks: { d3: 'from before' } };
+  assert.ok(!liveConfigProblems(legacyCfg, { d3Set: A }).includes('d3'), 'control: its own set by default');
+  assert.ok(!liveConfigProblems(legacyCfg, { d3Set: A, legacyHome: A }).includes('d3'), 'control: its own set');
+  assert.ok(liveConfigProblems(legacyCfg, { d3Set: A, legacyHome: null }).includes('d3'), 'no set it can have applied to');
+  assert.ok(liveConfigProblems(legacyCfg, { d3Set: A, legacyHome: B }).includes('d3'), 'applied to another set');
 });
 
 test('console migration: a single acks.d3 from before the records is filed under the set it applied to at clo mode live; before any lock, the first lock drops it and says so', async () => {
