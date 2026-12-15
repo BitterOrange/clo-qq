@@ -639,7 +639,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 锁 | 整条命令期间持有一把按用户的升级锁（`~/.local/state/clo-qq/upgrade.lock`），第二个 `clo upgrade` 拒绝；持有者确实不在了才回收。目录的启动锁只在导出和导入那两小段持有 | 下载和 `npm ci` 期间一直占着启动锁的话，崩溃后 systemd 的重启会反复以 75 退出 |
 | 身份确认先扣住 | 接手时不把身份确认写进新目录，先记在数据库的 `upgrade_pending` 里；等到这次启动之后的 READY，AppID 和用户名都和确认过的一样才写回去。这期间手动 `clo mode live` 会因为 `identity` 被拒绝 | U4 的做法 |
 | 以前的确认不补记用户名 | `clo ack identity` 从这一版开始同时记下当时的 READY 用户名（`acks.identityConfirmedUsername`）。以前做的确认只有 AppID，**不拿现在的用户名补上**，这样的确认过不了升级，要重新确认一次；确认时还没连上过、读不到用户名的也一样 | 现在的用户名不是 owner 当时看到并确认的那个。还没有任何服务器安装，受影响的只有开发时做出来的状态 |
-| 接收方变了要两个参数 | 新版本从同一份配置算出的接收方（对话接口和它的主机、主模型、判定模型、搜索接口和它的型号、主机）和旧版本运行时的不同，升级先拒绝，要 `--confirm-model-change`，启用 QQ 时还要 `--qq-platform-notified`。带上以后：告知和 D3 清除，`versions.lock.json` 的变更历史记一条 `kind: upgrade`，新目录留在 dry-run | U3 的后半句。`config.json` 里的接口和这套安装记录的不一致（手改过）时预检直接不通过 |
+| 接收方变了要两个参数 | 新版本从同一份配置算出的接收方（对话接口和它的主机、主模型、判定模型、搜索接口和它的型号、主机）和旧版本运行时的不同，升级先拒绝，要 `--confirm-model-change`，启用 QQ 时还要 `--qq-platform-notified`。带上以后：告知和 D3 清除（D3 这一半后来改了：换成新组合的记录，见“用户定的（2026-12-15，D3 按接收方组合记录）”），`versions.lock.json` 的变更历史记一条 `kind: upgrade`，新目录留在 dry-run | U3 的后半句。`config.json` 里的接口和这套安装记录的不一致（手改过）时预检直接不通过 |
 | 数据库格式变了 | 新版本的数据库版本比现在的高时，升级先拒绝，要 `--accept-no-rollback`：升级后 `--rollback` 会被拒绝，没有往回转换 | 回滚时由旧版本的代码自己判断读不读得了；读不了就在停服务之前拒绝，不丢数据。现在还没有这样的版本。没有用真的换了格式的数据库测过：测的是两边的程序对预检材料里一个改过的版本号怎么回答（升级要 `--accept-no-rollback`；回滚被旧代码拒绝，退出码 23，服务没有停） |
 | 回滚带回的是现在的状态 | `--rollback` 把**现在的** `clo.db`（升级之后的花费、去重、计数、未结算）带回上一个目录，换掉那里升级前的旧副本；不合并，不恢复旧副本。那个目录原来的锁必须还是那次升级留下的那一把；回滚后这个目录锁住。再回滚一次会再往前退一个目录（如果还在） | 恢复旧副本会少算升级之后花的钱，并且重复回复已经处理过的消息 |
 | 不能往回装、不能重装 | 目标版本和现在相同：指明了 `--version` 就拒绝，默认目标已经是现在这一版就说“已经是最新”并正常退出。目标比现在旧：拒绝，指向 `--rollback`。没有 `--force` | 上一个目录已经删掉时，往回只能手动 `clo move export` 再导入（导入时会查数据库版本） |
@@ -899,6 +899,8 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 抓价：启动时补抓 | 上次成功抓取超过一天（或从没抓过）时，启动后 1 到 5 分钟补抓一次 | 机器关着错过了定时 |
 | 抓价：dry-run 也抓 | 只要接口是 Anthropic，dry-run 和 live 都按时抓 | 抓价不花钱，不调模型 |
 | 抓价：告警内容 | `price_changed` 每个型号一条，只有型号、变了几项、第一项的名字和新旧价格，新价格输出超过 $30 时另带 `code: above_ceiling`；`price_fetch_failed` 只有原因代码 | 告警不带页面文字 |
+| 抓价：长提示词价格不见了 | 锁定价、手抄表或上次抓到的价格里某个型号有长提示词的价格（Haiku 5.5 超过 100,000 token 的那一行），抓到的页面里没有了：整份不用，告警 `price_fetch_failed`（`check_long_dropped`） | 审查发现：以前这样的页面能通过，长提示词会按短提示词的价格算，少算约 5 倍。少了一行是页面格式变了，不是价格变了 |
+| 抓价和锁定同时发生 | 每次 `clo model lock --provider anthropic` 先清掉抓到的价格、记一个锁定序号，再写锁定。抓价在读页面之前读这个序号，写之前再核对（同一个事务），变了就这次读到的都不用（`superseded`），不告警 | 审查发现：以前读页面途中锁定的话，锁定清掉抓到的价格之后，读完的这次又把锁定之前读到的页面写回去 |
 | 抓价：cron 表达式 | 永远对不上任何一天的表达式（比如 `0 4 31 2 *`）在 `clo apply` 时拒绝 | 不然抓取悄悄地一直不跑 |
 | Sonnet 5.5 的型号检查 | `key_valid` 要读到 `capabilities.thinking.types.between_tools.supported`，这条路径接口说明里没有，读不到就不过 | 已知限制，没有放宽；判定模型是 Sonnet 5.5 时直连 Anthropic 进不了 live，等真实读一次型号信息再定 |
 | Sonnet 5.5 做判定模型 | 现在两种接口上都不能 live：OpenRouter 上 `none` 被拒，Anthropic 上 `key_valid` 不过（上一行） | 它做主模型不受影响 |
@@ -922,11 +924,11 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 
 | 事项 | 做法 | 说明 |
 |---|---|---|
-| 组合是什么 | 对话接口的种类（`openrouter` 或 `anthropic`）、主模型 ID、判定模型 ID、搜索接口（`none`、`openrouter-sonar`、`perplexity-search`）。按运行配置（`effective.json`）里实际会发的算 | 搜索的型号和地址由搜索接口定（Sonar 固定是 `perplexity/sonar-pro`），对话接口的地址在测试之外也是固定的，所以不单列 |
-| 存在哪里 | `config.json` 的 `acks.d3` 照旧是现在的组合适用的那句话（所有 live 检查照旧读它）；`acks.d3Records` 每个组合一条：组合、原话、记录时间。最多 32 条，超出时删最早的 | 记录跟着 `config.json` 走 |
-| 什么时候换 | `clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`（型号真的变了）、`clo provider use`、`clo search enable`、`clo upgrade`（接收方变了）：先把现在的那句存到原来的组合下，再取新组合的记录，没有就空着 | 和以前清除 D3 的地方一样 |
+| 组合是什么 | 对话接口的种类（`openrouter` 或 `anthropic`）和它的主机、主模型 ID、判定模型 ID、搜索接口（`none`、`openrouter-sonar`、`perplexity-search`）和它的型号、主机。按运行配置（`effective.json`）里实际会发的算 | 和 `clo upgrade` 比较接收方时用的是同样几项，所以升级时只要接收方变了（新版本换了搜索型号或主机也算），组合就变了，旧记录不会被当成新组合的。以前只有前四项，审查发现新版本只换了搜索型号时 D3 会被悄悄保留，改成现在这样 |
+| 存在哪里 | `config.json` 的 `acks.d3` 照旧是现在的组合适用的那句话（所有 live 检查照旧读它）；`acks.d3For` 记着这句话是给哪个组合说的（模型还没锁定、或配置里的模型和锁定的不一致时，记的是配置里写的模型名）；`acks.d3Records` 每个组合一条：组合、原话、记录时间。最多 32 条，超出时删最早的 | 记录跟着 `config.json` 走 |
+| 什么时候换 | `clo model refresh`、`set-primary`、`set-decision`、`clo model lock --provider anthropic`（型号真的变了）、`clo provider use`、`clo search enable`、`clo upgrade`（接收方变了）：现在的那句只存到它说的那个组合下（`acks.d3For`；那个组合已经有记录时不动那条记录），再取新组合的记录，没有就空着。记的是配置里的模型名时，锁定后的组合用的正是这些模型名才算它的，否则清掉并说一句 | 和以前清除 D3 的地方一样。审查发现：以前“原来的组合”按上一次 `clo apply` 的结果算，而文档教的做法是先改 `config.json` 再 `clo ack d3`、再锁定，这样给新型号说的那句会被存到旧型号下、覆盖旧型号原来那句。现在按这句话是给谁说的来存，任何已有记录都不会被换掉 |
 | 不清 D3 的变化 | 第一次锁定模型、`clo search disable`：那句话照旧适用，并记到新的组合下；新组合自己有记录时用它的 | 以前这两种不清 D3，现在也不清 |
-| 旧版本的 D3 | 只有一句、没有组合的 D3，在下一次换组合时记到原来的组合下（那时按 `effective.json` 算得出来）；算不出来（比如模型还没锁定）就清掉，并且说一句 | 不猜它属于哪个组合 |
+| 旧版本的 D3 | 只有一句、没有组合（也没有 `acks.d3For`）的 D3，在下一次换组合时记到原来的组合下（那时按 `effective.json` 算得出来），那个组合还没有记录才记；算不出来（比如模型还没锁定）就清掉，并且说一句 | 不猜它属于哪个组合 |
 | `clo move import` | 清掉 `acks.d3` 和所有按组合的记录 | 以前导入就清 D3：换了机器，所在地区可能变了，这对每个组合都一样 |
 | `clo upgrade` | 记录跟着 `config.json` 带到新目录；接收方变了时按上面换，新组合以前记录过就不问 | |
 | 删记录 | `clo d3 list` 列出（含原话），`clo d3 forget <编号>` 删一条；live 下不能删现在适用的那条 | |

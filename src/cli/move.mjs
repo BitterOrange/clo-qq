@@ -87,6 +87,7 @@ export function importConfig(cfg) {
   next.acks = { ...next.acks, d3: '', identityConfirmedAppId: '' };
   // D3 is kept per recipient set (d3Records.js), but every record was given for the host left behind: they all go.
   delete next.acks.d3Records;
+  delete next.acks.d3For;
   // The READY username the ack was given for (clo ack identity) goes with the ack.
   delete next.acks.identityConfirmedUsername;
   return next;

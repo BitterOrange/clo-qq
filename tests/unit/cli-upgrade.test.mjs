@@ -19,6 +19,7 @@ import { validateBusinessConfig } from '../../src/clo-plugin/lib/core/config.js'
 import { MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutAtRoot, movedOutText } from '../../src/clo-plugin/lib/core/moved.js';
 import { ACTIVE_PROVIDER_CONTROL } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { recipientsOf, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
+import { d3SetOf } from '../../src/clo-plugin/lib/core/d3Records.js';
 import { openStore, SCHEMA_VERSION } from '../../src/clo-plugin/lib/core/store.js';
 import { APP_ID, clo, enabledConfig, fakeProvider, fakeTerminal, FAKE_KEY, FAKE_SECRET, GROUP_ID, OWNER_ID, pristineVersionsLock, readJson } from './_cli-helper.mjs';
 
@@ -200,6 +201,7 @@ const effOf = (root) => readJson(join(root, '.runtime', 'clo', 'effective.json')
 const dropD3Records = (root) => {
   const c = cfgOf(root);
   delete c.acks.d3Records;
+  delete c.acks.d3For;
   writeFileSync(join(root, 'config.json'), `${JSON.stringify(c, null, 2)}\n`);
 };
 const journalOf = (root) => readJson(join(root, '.runtime', 'clo', 'upgrade.json'));
@@ -1560,13 +1562,15 @@ test('D3 per recipient set: after a change of recipients to a set with its own e
   const m = machine('d3back');
   const old = await oldRoot(m, { live: true });
   const eff = effOf(old);
-  const realPrimary = eff.models.primary.id;
+  const renderedNow = d3SetOf(recipientsOf(eff));
   eff.models.primary.id = 'anthropic/claude-something-older';
   writeFileSync(join(old, '.runtime', 'clo', 'effective.json'), `${JSON.stringify(eff, null, 2)}\n`);
   // The D3 in use belongs to the older set; the set this version renders has its own record from before.
   const c = cfgOf(old);
+  // Written as a version from before acks.d3For: the text in use belongs to the set that ran.
   c.acks.d3 = 'for the older set';
-  c.acks.d3Records = [{ set: { chat: 'openrouter', primary: realPrimary, decision: eff.models.decision.id, search: 'none' }, text: 'for the set rendered now', at: '2026-12-01T00:00:00.000Z' }];
+  delete c.acks.d3For;
+  c.acks.d3Records = [{ set: renderedNow, text: 'for the set rendered now', at: '2026-12-01T00:00:00.000Z' }];
   writeFileSync(join(old, 'config.json'), `${JSON.stringify(c, null, 2)}\n`);
   const term = fakeTerminal(['never read', 'y']);
   Object.assign(m.hooks, { isTTY: true, readLine: term.readLine });

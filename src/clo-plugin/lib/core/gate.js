@@ -513,7 +513,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       if (!refusal) {
         exit.beginTurn(turn);
         try {
-          result = await callDispatch(turn, flight);
+          result = await callDispatch(turn, flight, eff);
         } catch {
           // Whether the model ran is unknown, so settlement treats it as having run.
           log('dispatch_error', { eventKey: rec.eventKey });
@@ -682,7 +682,9 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // The gate's deadline aborts the run, and
   // a run that has not ended within the grace after any abort is left behind: its hold stays unsettled, any late text
   // finds the turn closed at the exit, and late usage still settles the hold.
-  async function callDispatch(turn, flight) {
+  // eff: the effective config the turn's hold was made under, so late usage is priced as settleReply prices it (the
+  // dearer of that price and the current one).
+  async function callDispatch(turn, flight, eff) {
     const { signal } = flight.controller;
     let run;
     try {
@@ -708,7 +710,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       if (outcome !== ABANDONED) return outcome;
       log('turn_abandoned', { eventKey: turn.eventKey, groupKey: turn.groupKey, tier: turn.tier });
       run.then((late) => tryQuietly(() => {
-        const known = replyCost(late?.usage, getEffective());
+        const known = replyCost(late?.usage, eff ?? getEffective());
         if (known) {
           ledger.applyLateUsage(turn.eventKey, { actualMicros: known.micros, source: known.source, model: late.usage.model });
           priceUnexpected(known.flags);

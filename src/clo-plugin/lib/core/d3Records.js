@@ -1,18 +1,22 @@
 // D3 per recipient set (owner, 2026-12-15: "那可以分模型记录D3，如果换回旧的模型就不用再询问了"). A D3 decision belongs
-// to the set of recipients it was made for: the chat kind, the primary and decision model ids, and the search provider
-// (whose model and host are fixed by the provider: SEARCH_MODEL, searchOwnBase). Hosts are left out: outside test mode
-// they are fixed per kind.
+// to the set of recipients it was made for: the chat kind and host, the primary and decision model ids, and the search
+// provider with its model and host. That is everything recipients.js compares, so a change clo upgrade counts as a
+// change of recipients (a new search model or host between versions included) is always a change of the set too.
 //
 // config.json keeps acks.d3, the decision that applies to the set in use now (every live check reads it, as before),
-// and acks.d3Records, one record per set the owner decided for: { set, text, at }. A change of the set saves the text
-// in use under the old set and takes the new set's record, if there is one. Group notices are not kept per set (owner,
-// 2026-12-15: "告知不用按组合保留，照旧清除"): the callers clear them as before.
+// acks.d3For, what acks.d3 was decided for ({ set } when the set was settled, { names } with the model names config.json
+// gave when it was not, e.g. an OpenRouter selector before the first lock), and acks.d3Records, one record per set the
+// owner decided for: { set, text, at }. A change of the set never files the text in use under a set it was not decided
+// for, and never replaces another text kept for a set. Group notices are not kept per set (owner, 2026-12-15: "告知不用
+// 按组合保留，照旧清除"): the callers clear them as before.
 import { displayNameOf } from './providers/modelLines.js';
 import { SEARCH_OFF } from './providers/searchRegistry.js';
 import { RECIPIENTS_V } from './recipients.js';
 
 export const D3_RECORDS_MAX = 32;
-const SET_FIELDS = ['chat', 'primary', 'decision', 'search'];
+const SET_FIELDS = ['chat', 'chatHost', 'primary', 'decision', 'search', 'searchModel', 'searchHost'];
+const NAME_FIELDS = ['chat', 'primary', 'decision', 'search'];
+const NONE = 'none';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = (v) => typeof v === 'string' && v.length > 0;
@@ -21,20 +25,50 @@ const hasText = (v) => typeof v === 'string' && v.trim().length > 0;
 /** The D3 set of a recipients record (recipients.js recipientsOf), or null when a model is not settled yet. */
 export function d3SetOf(recipients) {
   if (recipients?.v !== RECIPIENTS_V || !isObj(recipients.chat)) return null;
-  const { kind, primary, decision } = recipients.chat;
+  const { kind, host, primary, decision } = recipients.chat;
   if (!isStr(kind) || !isStr(primary) || !isStr(decision)) return null;
-  return { chat: kind, primary, decision, search: recipients.search?.provider ?? SEARCH_OFF };
+  const search = recipients.search;
+  const or = (v) => (isStr(v) ? v : NONE);
+  return {
+    chat: kind, chatHost: or(host), primary, decision,
+    search: search?.provider ?? SEARCH_OFF, searchModel: or(search?.model), searchHost: or(search?.host),
+  };
 }
 
 const isSet = (s) => isObj(s) && SET_FIELDS.every((f) => isStr(s[f]));
 export const sameD3Set = (a, b) => isSet(a) && isSet(b) && SET_FIELDS.every((f) => a[f] === b[f]);
+const isNames = (n) => isObj(n) && NAME_FIELDS.every((f) => isStr(n[f]));
+const sameNames = (a, b) => isNames(a) && isNames(b) && NAME_FIELDS.every((f) => a[f] === b[f]);
+
+/**
+ * What acks.d3 was decided for: { set } or { names } (the config's model names when no set was settled), or null when
+ * there is no D3 or it is unknown (written before acks.d3For).
+ */
+export function d3ForOf(acks) {
+  if (!hasText(acks?.d3)) return null;
+  const f = acks.d3For;
+  if (isObj(f) && isSet(f.set)) return { set: f.set };
+  if (isObj(f) && isNames(f.names)) return { names: f.names };
+  return null;
+}
+
+/** The set acks.d3 was decided for, or null. */
+export const d3BoundSet = (acks) => d3ForOf(acks)?.set ?? null;
 
 /** One line for a person, no ID or secret in it. */
 export function d3SetText(s) {
   if (!isSet(s)) return '（读不出来）';
   const name = (id) => (displayNameOf(id) ? `${displayNameOf(id)}（${id}）` : id);
   const chat = { openrouter: 'OpenRouter', anthropic: '直连 Anthropic' }[s.chat] ?? s.chat;
-  return `对话 ${chat}，主模型 ${name(s.primary)}，判定模型 ${name(s.decision)}，搜索 ${s.search === SEARCH_OFF ? '关' : s.search}`;
+  const search = s.search === SEARCH_OFF ? '关' : `${s.search}${s.searchModel !== NONE ? `（${s.searchModel}）` : ''}，发往 ${s.searchHost}`;
+  return `对话 ${chat}，主模型 ${name(s.primary)}，判定模型 ${name(s.decision)}，搜索 ${search}；对话发往 ${s.chatHost}`;
+}
+
+/** Problems of acks.d3For as [{ path, message }]; absent is fine. */
+export function d3ForProblems(f) {
+  if (f === undefined) return [];
+  if (isObj(f) && ((isSet(f.set) && f.names === undefined) || (isNames(f.names) && f.set === undefined))) return [];
+  return [{ path: 'acks.d3For', message: 'must be { set } or { names }; it is written by clo ack d3 and the model changes' }];
 }
 
 /** Problems of acks.d3Records as [{ path, message }]; absent is fine. */
@@ -44,7 +78,7 @@ export function d3RecordsProblems(records) {
   const out = [];
   if (records.length > D3_RECORDS_MAX) out.push({ path: 'acks.d3Records', message: `at most ${D3_RECORDS_MAX} records` });
   records.forEach((r, i) => {
-    if (!(isObj(r) && isSet(r.set) && hasText(r.text) && isStr(r.at))) out.push({ path: `acks.d3Records.${i}`, message: 'must be { set: { chat, primary, decision, search }, text, at }' });
+    if (!(isObj(r) && isSet(r.set) && hasText(r.text) && isStr(r.at))) out.push({ path: `acks.d3Records.${i}`, message: 'must be { set: { chat, chatHost, primary, decision, search, searchModel, searchHost }, text, at }' });
     else if (records.findIndex((o) => sameD3Set(o?.set, r.set)) !== i) out.push({ path: `acks.d3Records.${i}`, message: 'a second record for the same set' });
   });
   return out;
@@ -63,47 +97,70 @@ function upsert(records, set, text, at) {
   return next.slice(Math.max(0, next.length - D3_RECORDS_MAX));
 }
 
-/**
- * acks after D3 is recorded for set: acks.d3 is the text, and set's record holds it. A set that is not settled yet
- * (an OpenRouter selector before the first lock) gets no record; the next change of the set saves it.
- */
-export function recordD3In(acks, set, text, at) {
-  const next = { ...acks, d3: text.trim() };
-  if (set) next.d3Records = upsert(recordsOf(acks), set, text, at);
+// The records with { set, text } added only when set has no record yet: a text kept for a set is never replaced here.
+const addIfNone = (records, set, text, at) => (records.some((r) => sameD3Set(r.set, set)) ? records : upsert(records, set, text, at));
+
+const withD3 = (acks, d3, d3For, records) => {
+  const next = { ...acks, d3 };
+  if (d3 && d3For) next.d3For = d3For;
+  else delete next.d3For;
+  if (records.length || Array.isArray(acks?.d3Records)) next.d3Records = records;
   return next;
+};
+
+/**
+ * acks after D3 is recorded for set: acks.d3 is the text, bound to set, and set's record holds it. A set that is not
+ * settled yet (an OpenRouter selector before the first lock) gets no record: the text is bound to names, the model
+ * names config.json gave, and goes to the first settled set whose config gives the same names.
+ */
+export function recordD3In(acks, set, text, at, names = null) {
+  const t = text.trim();
+  if (set) return withD3(acks, t, { set: { ...set } }, upsert(recordsOf(acks), set, t, at));
+  return withD3(acks, t, isNames(names) ? { names: { ...names } } : null, recordsOf(acks));
 }
 
 /**
- * acks after the set in use moves from `from` to `to`. The text in use is saved under `from` (when there is one and
- * `from` is settled). Then `to`'s record applies; without one, a model change (keep: false) leaves no D3, as before,
- * and a change that never cleared D3 (keep: true: a first lock, turning search off) keeps the text and records it for
- * `to`. Returns { acks, restored, saved, dropped }: restored when `to`'s own record applies; dropped when a text in
- * use could not be saved because `from` was not settled.
+ * acks after the set in use moves from `from` to `to` (toNames: the model names of the config that renders `to`).
+ *
+ * The text in use goes only where it was decided: bound to a set, it is kept for that set (added only when that set
+ * has no record); bound to names, it is kept for `to` when the names are `to`'s; written before acks.d3For (unbound),
+ * it is kept for `from`, the set it applied to, when that set has no record yet. A record already kept for a set is
+ * never replaced. Then `to`'s record applies; without one, a model change (keep: false) leaves no D3, and a change that
+ * never cleared D3 (keep: true: a first lock, turning search off) keeps the text and records it for `to`.
+ * Returns { acks, restored, saved, dropped }: restored when `to`'s own record applies; saved when the text in use is
+ * kept for a set other than `to`; dropped when a text in use could not be kept for any set and is gone.
  */
-export function moveD3(acks, from, to, at, { keep = false } = {}) {
+export function moveD3(acks, from, to, at, { keep = false, toNames = null } = {}) {
   let records = recordsOf(acks);
   const inUse = hasText(acks?.d3) ? acks.d3.trim() : '';
-  let saved = false;
-  let dropped = false;
-  if (inUse && from) {
-    records = upsert(records, from, inUse, at);
-    saved = true;
-  } else if (inUse && !keep) dropped = true;
-  const own = to ? records.find((r) => sameD3Set(r.set, to)) : null;
-  let d3 = '';
-  if (own) d3 = own.text;
-  else if (keep && inUse) {
-    d3 = inUse;
-    if (to) records = upsert(records, to, inUse, at);
+  const bound = d3ForOf(acks);
+  let home = null;
+  if (inUse) {
+    if (bound?.set) home = bound.set;
+    else if (bound?.names) home = to && sameNames(bound.names, toNames) ? to : null;
+    else home = from;
   }
-  const next = { ...acks, d3 };
-  if (records.length || Array.isArray(acks?.d3Records)) next.d3Records = records;
-  return { acks: next, restored: Boolean(own), saved, dropped };
+  if (home) records = addIfNone(records, home, inUse, at);
+  const saved = Boolean(home) && !sameD3Set(home, to);
+  const own = to ? records.find((r) => sameD3Set(r.set, to)) : null;
+  if (own) return { acks: withD3(acks, own.text, { set: { ...to } }, records), restored: true, saved, dropped: false };
+  if (keep && inUse) {
+    if (to) return { acks: withD3(acks, inUse, { set: { ...to } }, upsert(records, to, inUse, at)), restored: false, saved, dropped: false };
+    return { acks: withD3(acks, inUse, acks.d3For ?? null, records), restored: false, saved, dropped: false };
+  }
+  return { acks: withD3(acks, '', null, records), restored: false, saved, dropped: Boolean(inUse) && !home };
 }
 
-/** acks without set's record; acks.d3 is emptied too when set is the one in use. */
+/** acks without set's record; acks.d3 is emptied too when set is the one acks.d3 was decided for (else current). */
 export function forgetD3In(acks, set, current) {
-  const next = { ...acks, d3Records: recordsOf(acks).filter((r) => !sameD3Set(r.set, set)) };
-  if (sameD3Set(set, current)) next.d3 = '';
-  return next;
+  const records = recordsOf(acks).filter((r) => !sameD3Set(r.set, set));
+  const bound = d3ForOf(acks);
+  const inUse = bound?.set ? sameD3Set(set, bound.set) : !bound?.names && sameD3Set(set, current);
+  return inUse ? withD3({ ...acks, d3Records: records }, '', null, records) : { ...acks, d3Records: records };
+}
+
+/** The model names config.json gives (a selector or an id each), the chat kind and the search provider. */
+export function d3NamesOf({ chat, primary, decision, search }) {
+  const n = { chat, primary, decision, search: search ?? SEARCH_OFF };
+  return isNames(n) ? n : null;
 }

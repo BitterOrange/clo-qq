@@ -12,7 +12,7 @@ import { backupFileOf, openStore } from '../clo-plugin/lib/core/store.js';
 import { noticeCovers, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
 import { effectivePrices, PRICE_FETCHED_KEY, readFetchedRow } from '../clo-plugin/lib/core/prices.js';
 import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
-import { d3SetOf } from '../clo-plugin/lib/core/d3Records.js';
+import { d3NamesOf, d3SetOf } from '../clo-plugin/lib/core/d3Records.js';
 import { layoutOf } from './layout.mjs';
 import { IS_WINDOWS } from './platform.mjs';
 import { terminalOf } from './terminal.mjs';
@@ -258,6 +258,15 @@ export function requiredHoldMicros(effective) {
   }
 }
 
+// The model names cfg gives (selectors or ids, as written), the chat kind and the search provider: what a D3 typed while
+// no set is settled was decided for (d3Records.js acks.d3For). Null when the active provider is not readable.
+export function d3NamesOfConfig(cfg) {
+  const p = providerOfConfig(cfg);
+  if (!p) return null;
+  const models = p.kind === 'openrouter' ? { primary: cfg.claudeModel?.id, decision: cfg.decisionModel?.id } : cfg.providers?.[p.name]?.models ?? {};
+  return d3NamesOf({ chat: p.kind, primary: models.primary, decision: models.decision, search: searchOnInConfig(cfg) ? searchProviderOf(cfg) : SEARCH_OFF });
+}
+
 // The whole output of a render, with nothing written.
 // The model lock the config runs on is the active kind's.
 export function renderAll(ctx, cfg, env = ctx.env) {
@@ -304,7 +313,7 @@ export function runningProviderRecord(ctx) {
 }
 
 // Decision D8: a change of provider is a model change under protocol §4.2 and a change of who receives the text, so it
-// goes through `clo provider use` alone, which asks for the attestation, clears each group's noticeGiven and acks.d3,
+// goes through `clo provider use` alone, which asks for the attestation, clears each group's noticeGiven and moves D3 to the new set's record,
 // and resets what the old kind left. activeProvider and acks.provider both sit in config.json, so a hand edit of the
 // two would otherwise pass validation, in dry-run and in live alike. providerSwitch is set only by that command, before
 // it records the new provider.
@@ -313,7 +322,7 @@ function assertProviderUnchanged(ctx, cfg) {
   const running = runningProviderRecord(ctx);
   if (next === running) return;
   const [kind, name] = running.split(':');
-  throw new CliError(`config.json 里在用的模型接口（${next}）不是现在运行的这个（${running}）。换接口只能用 clo provider use：它会要求 --qq-platform-notified（启用 QQ 时），并清除每个群的“已告知”和 D3 记录。先把 config.json 的 activeProvider 和 acks.provider 改回 ${name}（${kind}），再 clo provider use <名称> --confirm。`);
+  throw new CliError(`config.json 里在用的模型接口（${next}）不是现在运行的这个（${running}）。换接口只能用 clo provider use：它会要求 --qq-platform-notified（启用 QQ 时），清除每个群的“已告知”，D3 换成新的接收方组合的记录（没有就要重新记录）。先把 config.json 的 activeProvider 和 acks.provider 改回 ${name}（${kind}），再 clo provider use <名称> --confirm。`);
 }
 
 // The search provider the install runs with: the control `clo search enable` and `clo search disable` write; without
@@ -327,7 +336,7 @@ export function runningSearchRecord(ctx) {
 }
 
 // Decision D7: turning search on is a model change, and so is moving it to another search provider, so both go through
-// `clo search enable` alone, which asks for the attestation and clears each group's noticeGiven and acks.d3.
+// `clo search enable` alone, which asks for the attestation and clears each group's noticeGiven and moves D3 to the new set's record.
 // searchProvider and acks.search both sit in config.json, so a hand edit of the two would otherwise pass validation. Turning it off goes through `clo search disable`, which
 // keeps the record right, so a later hand edit back on cannot pass as the state already recorded. searchSwitch is set
 // only by those two commands, before they record the new state.
@@ -340,7 +349,7 @@ function assertSearchUnchanged(ctx, cfg) {
     throw new CliError(`config.json 的搜索接口（${next}）不是这套安装记录的这个（${running}）。换搜索接口算一次模型变更，只能用 clo search enable --provider <接口> --confirm。先把 searchProvider 改回 ${running}。`);
   }
   throw new CliError(turnOn
-    ? `config.json 打开了搜索（${next}），但这套安装没有用 clo search enable 打开过。打开搜索算一次模型变更，只能用 clo search enable --confirm：它会要求 --qq-platform-notified（启用 QQ 时），并清除每个群的“已告知”和 D3 记录。先把 config.json 的 searchProvider 改回 ${running}。`
+    ? `config.json 打开了搜索（${next}），但这套安装没有用 clo search enable 打开过。打开搜索算一次模型变更，只能用 clo search enable --confirm：它会要求 --qq-platform-notified（启用 QQ 时），清除每个群的“已告知”，D3 换成新的接收方组合的记录（没有就要重新记录）。先把 config.json 的 searchProvider 改回 ${running}。`
     : `config.json 关掉了搜索，但这套安装记录的是打开（${running}）。关搜索直接运行 clo search disable，它会同时更新记录。`);
 }
 

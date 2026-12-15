@@ -72,7 +72,7 @@ function fetchUrlOf(ctx, effective) {
 }
 
 const FAIL_TEXT = {
-  network: '连不上', timeout: '超时', redirect: '跳转到了别的地址', not_markdown: '返回的不是 Markdown（不解析网页）', too_large: '页面太大',
+  superseded: '读页面时你锁定了模型，这次读到的不用', network: '连不上', timeout: '超时', redirect: '跳转到了别的地址', not_markdown: '返回的不是 Markdown（不解析网页）', too_large: '页面太大',
 };
 const failText = (code) => {
   if (FAIL_TEXT[code]) return FAIL_TEXT[code];
@@ -105,7 +105,7 @@ async function cmdFetch(ctx, flags) {
     return r.ok ? 0 : 1;
   }
   if (!r.ok) {
-    ctx.out(`价格抓取失败：${failText(r.code)}${r.model ? `（${r.model}）` : ''}。${dryRun ? '这是试运行，什么都没写。' : '保留原来的价格，已记一条告警 price_fetch_failed。'}`);
+    ctx.out(`价格抓取失败：${failText(r.code)}${r.model ? `（${r.model}）` : ''}。${dryRun ? '这是试运行，什么都没写。' : (r.code === 'superseded' ? '保留锁定的价格，没有告警。' : '保留原来的价格，已记一条告警 price_fetch_failed。')}`);
     return 1;
   }
   ctx.out(`读到 ${Object.keys(r.cards).length} 个型号的价格（每百万 token）：`);

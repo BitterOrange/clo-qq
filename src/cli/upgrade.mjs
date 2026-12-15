@@ -607,7 +607,7 @@ async function preflightPeer(ctx, deps, flags, { id, direction, peerRoot, cfg, e
         `${direction === 'rollback' ? '回到上一版' : '升到这一版'}会改变回复所需消息的接收方或模型，这算一次模型变更：`,
         `  现在：${recipientsText(recipients)}`,
         `  之后：${recipientsText(result.recipients)}`,
-        '每个群的“已告知”和 D3 记录都会清除，之后是 dry-run，要重新告知、重新记录后再 bin/clo mode live。',
+        '每个群的“已告知”都会清除；D3 换成新的接收方组合的记录（以前给这个组合记录过才有，没有就要重新记录）。之后是 dry-run，要重新告知（需要时重新记录 D3）后再 bin/clo mode live。',
         cfg.qq?.enabled ? '启用 QQ 时还要先由你本人向平台报告模型信息的变更（QQ 协议 §4.2）。' : '',
         `确认后加 ${need.join(' ')} 再运行。什么都没有改，服务没有停。`,
       ].filter(Boolean).join('\n'));

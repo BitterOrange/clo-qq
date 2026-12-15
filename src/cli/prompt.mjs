@@ -6,7 +6,7 @@ import { activeKindOf } from '../clo-plugin/lib/core/config.js';
 import { displayNameOf, isSelector, SELECTORS } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { SEARCH_PERPLEXITY, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { d3SetText, recordD3In } from '../clo-plugin/lib/core/d3Records.js';
-import { d3SetOfConfig, readConfig, readModelsLock, writeConfig } from './common.mjs';
+import { d3NamesOfConfig, d3SetOfConfig, readConfig, readModelsLock, writeConfig } from './common.mjs';
 
 // io: { interactive, readLine } (a context, or a test's stand-in). Returns the answer trimmed, or null: no terminal,
 // end of input, or an empty line.
@@ -99,13 +99,13 @@ export function recordD3(ctx, text, source) {
   if (!decision) return false;
   const cfg = readConfig(ctx);
   const set = d3SetOfConfig(ctx, cfg);
-  cfg.acks = recordD3In(cfg.acks ?? { q0Recorded: false, identityConfirmedAppId: '' }, set, decision, new Date(ctx.now()).toISOString());
+  cfg.acks = recordD3In(cfg.acks ?? { q0Recorded: false, identityConfirmedAppId: '' }, set, decision, new Date(ctx.now()).toISOString(), d3NamesOfConfig(cfg));
   writeConfig(ctx, cfg);
   ctx.log('cli_ack_d3', { source });
   ctx.out('已记录 D3。这只是记录你的决定，不代表 QQ 协议 §4.2 的问题已经解决。');
   ctx.out(set
     ? `这条 D3 记在现在的接收方组合下（${d3SetText(set)}）。以后换了组合再换回来，它照样适用，不用重新记录。`
-    : '接收方组合还定不下来（比如模型还没锁定），这条 D3 先只算现在这份配置的；第一次锁定模型时，它记到锁定的组合下。');
+    : '接收方组合还定不下来（比如模型还没锁定或和锁定的不一致），这条 D3 先只算现在这份配置写的模型的；锁定这些模型时，它记到锁定的组合下。锁定之前又改了模型的话，它不算数。');
   return true;
 }
 

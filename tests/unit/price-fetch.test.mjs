@@ -13,7 +13,7 @@ import {
   checkFetched, createPriceScheduler, diffCards, fetchPricing, MAX_FACTOR, parsePricingMarkdown, PRICE_CHANGED_ALERT, PRICE_FETCH_FAILED_ALERT,
   PRICE_FETCH_USER_AGENT, PRICING_URL, runPriceFetch,
 } from '../../src/clo-plugin/lib/core/priceFetch.js';
-import { createPricedReader, effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow } from '../../src/clo-plugin/lib/core/prices.js';
+import { createPricedReader, dropFetchedForLock, effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow } from '../../src/clo-plugin/lib/core/prices.js';
 import { settleDearer, settleMicros } from '../../src/clo-plugin/lib/core/providers/cost.js';
 import { openStore } from '../../src/clo-plugin/lib/core/store.js';
 import { anthropicEffective, makeEffective } from '../fixtures/inbound.mjs';
@@ -91,6 +91,41 @@ test('check: shape, the cache-write multiples, at least four models, the models 
   const longFirst = structuredClone(cards);
   longFirst['claude-haiku-5-5'].long.aboveTokens = 10000;
   assert.equal(checkFetched(longFirst, { inUse, refs: [], contextTokens: 24000 }).code, 'long_below_bound', 'the decision input is above 10000 tokens');
+  // Review finding: the page dropping Haiku's long-prompt row parsed and passed, billing long prompts at short rates.
+  const noLong = structuredClone(cards);
+  assert.ok(noLong['claude-haiku-5-5'].long, 'control: the excerpt has the long card');
+  delete noLong['claude-haiku-5-5'].long;
+  assert.deepEqual(checkFetched(noLong, { inUse, refs: [HAND_BOOK], contextTokens: 24000 }), { ok: false, code: 'long_dropped', model: 'claude-haiku-5-5' });
+  assert.equal(checkFetched(noLong, { inUse, refs: [], contextTokens: 24000 }).ok, true, 'control: with no reference there is nothing to compare with');
+});
+
+// Review finding: a lock that lands while the page is read (it drops the fetched row) must not be followed by that
+// read's row: the price the owner just confirmed counts until the next fetch.
+test('run: a lock during the read keeps nothing from that read and raises no alert (control: without a lock the row is kept)', async () => {
+  const { store, clock } = newStore();
+  const eff = bookEffective();
+  try {
+    const kept = await runPriceFetch({ store, getEffective: () => eff, handBook: HAND_BOOK, fetch: async () => reply(CHANGED), now: () => clock.t });
+    assert.equal(kept.applied, true, 'control');
+    assert.notEqual(store.getControl(PRICE_FETCHED_KEY), null, 'control');
+    const raced = await runPriceFetch({
+      store, getEffective: () => eff, handBook: HAND_BOOK, now: () => clock.t,
+      fetch: async () => {
+        assert.equal(dropFetchedForLock(store), true, 'the lock drops the row there was');
+        return reply(CHANGED);
+      },
+    });
+    assert.deepEqual([raced.ok, raced.code, raced.applied], [false, 'superseded', false]);
+    assert.equal(store.getControl(PRICE_FETCHED_KEY), null, 'nothing read before the lock is kept');
+    assert.equal(alertsOf(store, PRICE_FETCH_FAILED_ALERT).length, 0);
+    assert.equal(JSON.parse(store.getControl(PRICE_LAST_KEY)).code, 'superseded');
+    // The next fetch, after the lock, is kept again.
+    const next = await runPriceFetch({ store, getEffective: () => eff, handBook: HAND_BOOK, fetch: async () => reply(CHANGED), now: () => clock.t });
+    assert.equal(next.applied, true);
+    assert.notEqual(store.getControl(PRICE_FETCHED_KEY), null);
+  } finally {
+    store.close();
+  }
 });
 
 test('fetch: GET with a generic User-Agent, the Markdown body; HTML, other content types, errors, size and redirects are refused', async () => {

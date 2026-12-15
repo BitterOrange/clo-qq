@@ -16,7 +16,7 @@ import {
 } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCapControlKey, KEY_ENV, liveStartCheck, providerRecord, providerRulesRecorded } from '../clo-plugin/lib/core/providers/registry.js';
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
+import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, d3NamesOfConfig, d3SetOfConfig, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
 import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, nodeGateMessage, nodeInEngines } from './layout.mjs';
@@ -33,8 +33,8 @@ import { promptD3IfMissing, recordD3 } from './prompt.mjs';
 import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { cmdSetup } from './setup.mjs';
 import { cmdPrices, priceStatusLines, priceStatusOf } from './prices.mjs';
-import { PRICE_FETCHED_KEY } from '../clo-plugin/lib/core/prices.js';
-import { d3RecordFor, d3SetOf, d3SetText, forgetD3In, moveD3, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
+import { dropFetchedForLock } from '../clo-plugin/lib/core/prices.js';
+import { d3BoundSet, d3ForOf, d3RecordFor, d3SetOf, d3SetText, forgetD3In, moveD3, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
 import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
 
 const USAGE = `用法：clo <命令>
@@ -940,12 +940,14 @@ function clearedForModelChange(cfg) {
 // D3 per recipient set (DECISIONS.md, 用户定的（2026-12-15，D3 按接收方组合记录）): after's acks once the set in use
 // moves from what before sends to (with the locks on disk) to what after sends to (lock: a lock of lockKind about to be
 // written). keep: a change that never cleared D3 (a first lock, search turned off) keeps the text without a record.
+// The text in use is filed only under the set (or the model names) it was recorded for (acks.d3For); `from` counts
+// only for a D3 written before acks.d3For existed.
 function d3AfterChange(ctx, before, after, { lock, lockKind, keep = false } = {}) {
   // What was in use: the file last applied (config.json may already name the new models, as clo model lock expects),
   // else what before renders with the locks on disk.
   const from = d3SetOf(recipientsOf(readEffective(ctx))) ?? d3SetOfConfig(ctx, before);
   const to = d3SetOfConfig(ctx, after, { lock, lockKind });
-  const r = moveD3(after.acks ?? {}, from, to, new Date(ctx.now()).toISOString(), { keep });
+  const r = moveD3(after.acks ?? {}, from, to, new Date(ctx.now()).toISOString(), { keep, toNames: d3NamesOfConfig(after) });
   return { cfg: { ...after, acks: r.acks }, ...r, from, to, changed: !sameD3Set(from, to) };
 }
 
@@ -953,7 +955,7 @@ function d3AfterChange(ctx, before, after, { lock, lockKind, keep = false } = {}
 function d3ChangeLines(r) {
   const lines = [];
   if (r.saved && r.changed) lines.push('原来那条 D3 记在原来的接收方组合下，换回去时照样适用。');
-  if (r.dropped) lines.push('原来那条 D3 记录时模型还没锁定，存不成按组合的记录，已清除。');
+  if (r.dropped) lines.push('原来那条 D3 记录时模型还没锁定（或和锁定的不一致），它说的不是现在锁定的组合，存不成按组合的记录，已清除。');
   if (r.restored) {
     const rec = d3RecordFor(r.acks, r.to);
     if (r.changed) lines.push(`D3：现在的接收方组合以前记录过（${String(rec?.at ?? '').slice(0, 10)}），那条记录现在适用，不用重新记录（clo d3 list 查看）。`);
@@ -1061,15 +1063,13 @@ function lockFromBook(ctx, cfg, flags) {
   assertApplicable(ctx, next, { lock, lockKind: kind });
   const d3 = active ? d3AfterChange(ctx, cfg, next, { lock, lockKind: kind, keep: !shownChanged }) : null;
   if (d3) next = d3.cfg;
+  // The fetched Anthropic prices are dropped with every lock, so a fetched card never stands in for a price the owner
+  // confirmed after it was read: the bot counts this lock until the next good fetch (prices.js). Dropped before the
+  // lock is written, so a failure here leaves the old lock with nothing fetched rather than the new lock beside old
+  // cards; the lock epoch bumped with it makes a fetch already reading the page keep nothing.
+  const droppedFetched = kind === 'anthropic' && existsSync(ctx.paths.db) && withStore(ctx, (store) => dropFetchedForLock(store));
   if (shownChanged || (d3 && JSON.stringify(d3.acks) !== JSON.stringify(cfg.acks ?? {}))) writeConfig(ctx, next);
   writeModelsLock(ctx, lock, { kind, qqPlatformNotified, changed });
-  // The fetched Anthropic prices are dropped with every lock, so a fetched card never stands in for a price the owner
-  // confirmed after it was read: the bot counts this lock until the next good fetch (prices.js).
-  const droppedFetched = kind === 'anthropic' && existsSync(ctx.paths.db) && withStore(ctx, (store) => {
-    if (store.getControl(PRICE_FETCHED_KEY) === null) return false;
-    store.delControl(PRICE_FETCHED_KEY);
-    return true;
-  });
   if (shownChanged) clearBotNotices(ctx);
   const { effective } = apply(ctx, next);
   if (active) budgetWarning(ctx, next, effective);
@@ -1450,7 +1450,8 @@ function cmdD3(ctx, { positional, flags }) {
   const sub = positional[0] ?? 'list';
   const cfg = readConfig(ctx);
   assertValid(ctx, cfg);
-  const current = d3SetOfConfig(ctx, cfg);
+  // The set acks.d3 was recorded for, else what config.json renders now.
+  const current = d3BoundSet(cfg.acks) ?? (d3ForOf(cfg.acks) ? null : d3SetOfConfig(ctx, cfg));
   const records = Array.isArray(cfg.acks?.d3Records) ? cfg.acks.d3Records : [];
   if (sub === 'list') {
     if (flags['--json']) {

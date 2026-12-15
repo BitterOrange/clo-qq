@@ -8,7 +8,7 @@ import { providerOfEffective } from './providers/registry.js';
 import { ANTHROPIC_PRICE_FIELDS } from './models.js';
 import { cronMatches, parseCron, resolveFetchCron } from './cron.js';
 import { lockFitProblems } from './config.js';
-import { aboveCeiling, cardsProblems, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow } from './prices.js';
+import { aboveCeiling, cardsProblems, PRICE_FETCHED_KEY, PRICE_LAST_KEY, PRICE_LOCK_EPOCH_KEY, readFetchedRow } from './prices.js';
 
 export const PRICING_URL = 'https://platform.claude.com/docs/en/about-claude/pricing.md';
 export const PRICE_FETCH_USER_AGENT = 'clo-price-fetch';
@@ -134,6 +134,8 @@ const flat = (card) => {
  *   refs: lists of { <id>: card } to compare with (the previous fetch, the lock, the hand book); every rate of every card
  *     must lie within MAX_FACTOR of the same rate in each reference that has it.
  *   contextTokens: claudeModel.contextTokens; a long-prompt card that begins below what one call may send is refused.
+ * A card without the long-prompt card a reference has for the same model is refused (long_dropped): a dropped row is a
+ * change of the page's shape, not of a price, and without it every prompt would be billed at the short rates.
  * A card above the $30/M output ceiling is not refused here (owner, 2026-12-15): runPriceFetch flags its alert.
  */
 export function checkFetched(cards, { inUse = {}, refs = [], contextTokens = null } = {}) {
@@ -158,6 +160,7 @@ export function checkFetched(cards, { inUse = {}, refs = [], contextTokens = nul
     if (!isObj(ref)) continue;
     for (const [id, c] of Object.entries(cards)) {
       if (!isObj(ref[id])) continue;
+      if (isObj(ref[id].long) && !isObj(c.long)) return { ok: false, code: 'long_dropped', model: id };
       const a = flat(c);
       const b = flat(ref[id]);
       for (const k of Object.keys(a)) {
@@ -284,6 +287,8 @@ export async function runPriceFetch({ store, fetch, getEffective, handBook = nul
   const eff = getEffective();
   const anthropic = isAnthropic(eff);
   const write = !dryRun && anthropic;
+  // Read before the page: a lock that lands while the page is read changes it, and then nothing read here is kept.
+  const epoch = store.getControl(PRICE_LOCK_EPOCH_KEY);
   const previous = readFetchedRow(store.getControl(PRICE_FETCHED_KEY));
   const locked = {};
   const inUse = {};
@@ -300,7 +305,8 @@ export async function runPriceFetch({ store, fetch, getEffective, handBook = nul
   const finish = (r) => {
     if (write) {
       store.setControl(PRICE_LAST_KEY, JSON.stringify({ at: now(), ok: r.ok, code: r.code ?? null, changed: (r.changed ?? []).map((c) => c.id) }), 'price-fetch');
-      if (!r.ok) store.addAlert(PRICE_FETCH_FAILED_ALERT, { code: r.code });
+      // superseded: a lock came while the page was read. Not a failure of the page: no alert.
+      if (!r.ok && r.code !== 'superseded') store.addAlert(PRICE_FETCH_FAILED_ALERT, { code: r.code });
     }
     log('price_fetch', { code: r.code ?? 'ok', count: r.changed?.length ?? 0, ...(r.model ? { model: r.model } : {}) });
     return { ...r, applied: write && r.ok, baseline };
@@ -321,13 +327,19 @@ export async function runPriceFetch({ store, fetch, getEffective, handBook = nul
   if (!check.ok) return finish({ ok: false, code: `check_${check.code}`, model: check.model, changed: [], cards: parsed.cards });
   const changed = diffCards(baseline, parsed.cards);
   if (write) {
-    store.setControl(PRICE_FETCHED_KEY, JSON.stringify({ fetchedAt: now(), url, cards: parsed.cards }), 'price-fetch');
-    for (const c of changed) {
-      const first = c.fields[0];
-      // Above the $30/M output ceiling the change applies all the same (owner, 2026-12-15); the alert says so.
-      const ceiling = aboveCeiling(parsed.cards[c.id]) ? { code: 'above_ceiling' } : {};
-      store.addAlert(PRICE_CHANGED_ALERT, { model: c.id, count: c.fields.length, field: first.field, oldRate: first.old, newRate: first.new, ...ceiling });
-    }
+    // The check against a lock that came during the read and the write are one transaction.
+    const kept = store.tx(() => {
+      if (store.getControl(PRICE_LOCK_EPOCH_KEY) !== epoch) return false;
+      store.setControl(PRICE_FETCHED_KEY, JSON.stringify({ fetchedAt: now(), url, cards: parsed.cards }), 'price-fetch');
+      for (const c of changed) {
+        const first = c.fields[0];
+        // Above the $30/M output ceiling the change applies all the same (owner, 2026-12-15); the alert says so.
+        const ceiling = aboveCeiling(parsed.cards[c.id]) ? { code: 'above_ceiling' } : {};
+        store.addAlert(PRICE_CHANGED_ALERT, { model: c.id, count: c.fields.length, field: first.field, oldRate: first.old, newRate: first.new, ...ceiling });
+      }
+      return true;
+    });
+    if (!kept) return finish({ ok: false, code: 'superseded', changed: [], cards: parsed.cards });
   }
   return finish({ ok: true, code: null, changed, cards: parsed.cards });
 }

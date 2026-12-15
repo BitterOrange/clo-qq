@@ -1,7 +1,8 @@
 // Who receives the text a reply needs, as one comparable record: the chat interface, its host and two models, and the
 // search provider with its model and host. clo upgrade compares the record of the version that ran with the one the
 // new version renders from the same config and locks. Equal: nothing a group was told has changed, so each group's
-// notice and D3 stay. Different: it is a model change, with the usual rule (notices and D3 cleared).
+// notice and D3 stay. Different: it is a model change, with the usual rule (notices cleared, D3 moved to the new set's
+// record, d3Records.js).
 // Read from an effective config only, so each version answers for what it would really send to.
 export const RECIPIENTS_V = 1;
 

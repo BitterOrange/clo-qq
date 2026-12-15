@@ -8,6 +8,23 @@ import { providerOfEffective } from './providers/registry.js';
 /** clo.db control rows. The fetched cards, and how the last fetch went. Both travel with clo.db. */
 export const PRICE_FETCHED_KEY = 'price_book_fetched:anthropic';
 export const PRICE_LAST_KEY = 'price_fetch_last';
+/**
+ * Bumped by every `clo model lock --provider anthropic`, in the same transaction that drops the fetched cards. A fetch
+ * reads it before it reads the page and keeps its cards only if it is unchanged then, so a page read before a lock
+ * never stands in for the price the owner confirmed with that lock (priceFetch.js runPriceFetch).
+ */
+export const PRICE_LOCK_EPOCH_KEY = 'price_lock_epoch:anthropic';
+
+/** In a store transaction: drop the fetched cards and bump the lock epoch. Returns whether cards were dropped. */
+export function dropFetchedForLock(store) {
+  return store.tx(() => {
+    const had = store.getControl(PRICE_FETCHED_KEY) !== null;
+    if (had) store.delControl(PRICE_FETCHED_KEY);
+    const n = Number.parseInt(store.getControl(PRICE_LOCK_EPOCH_KEY) ?? '0', 10);
+    store.setControl(PRICE_LOCK_EPOCH_KEY, String((Number.isSafeInteger(n) ? n : 0) + 1), 'cli');
+    return had;
+  });
+}
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 

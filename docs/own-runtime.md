@@ -49,7 +49,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 
 - 没有 `providers` 配置就是 OpenRouter。
 - **同一时间只用一个接口。** 不自动切换，没有优先级，也不在失败后换另一个接口。
-- **配置和切换：** `clo provider add anthropic` 加配置，`.env` 里填 `CLO_ANTHROPIC_API_KEY`，`clo model lock --provider anthropic --confirm-price` 从价格表锁定，`clo provider use anthropic --confirm` 切换（启用 QQ 时加 `--qq-platform-notified`），`clo ack hard-cap anthropic …` 声明工作区上限。换接口要在 dry-run、进程停着时做，它算一次模型变更，会清除每个群的“已告知”和 D3 记录。完整步骤见 README 的“模型接口”。
+- **配置和切换：** `clo provider add anthropic` 加配置，`.env` 里填 `CLO_ANTHROPIC_API_KEY`，`clo model lock --provider anthropic --confirm-price` 从价格表锁定，`clo provider use anthropic --confirm` 切换（启用 QQ 时加 `--qq-platform-notified`），`clo ack hard-cap anthropic …` 声明工作区上限。换接口要在 dry-run、进程停着时做，它算一次模型变更，会清除每个群的“已告知”，D3 换成新的接收方组合的记录（以前给这个组合记录过才有，没有就要重新 `clo ack d3`）。完整步骤见 README 的“模型接口”。
 - **钱：** Anthropic 读不到 Key 的花费和限额，所以不对账，`status` 显示“对账：不可用（本地估算）”。硬上限是部署者声明的专用工作区月度上限加关闭自动充值的预付费额度，程序核实不了，出错的一天最多可能花到它。声明绑定 Key 的指纹，可洛进程和 `clo start` 每次启动都核对。未结算记录按预留额计入，直到 `clo budget accept-unsettled`；付费暂停由 owner 用 `clo budget clear-pause` 解除。
 - **价格（只做了离线测试）：** 手抄进 `versions.lock.json` 的价格表是底子，锁定从它来。可洛进程按 `prices.fetchCron`（默认每天一次）读价格页的 Markdown（`platform.claude.com`，只用 GET，不带 Key 和用户数据），抓到的价格涨价、降价都自动生效，只告警（用户定的，2026-12-15）；读失败或结果不合理时保留原来的价格并告警。存在 `clo.db`，`clo prices show|fetch [--dry-run]` 查看和手动读。合同在 [provider-contract.md](provider-contract.md) 第 9.6 节。解析器在开发容器里对真实页面读过一次（用 curl 经开发环境的代理取下页面，再离线解析）；机器人自己的请求没有在真实网络上跑过。
 - **请求：** 用项目自己的 `fetch` 直连 Messages API，不用 SDK，不流式，不发 fallback、beta 请求头和工具。只有确认没发出去的连接错误在期限内重试一次，和 OpenRouter 一样。服务方的错误文字、请求编号和停止细节不出适配层，不进日志和 QQ。
@@ -62,7 +62,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 以前的 OpenClaw 运行时没有搜索。用户 2026-11-17 的决定见 [DECISIONS.md](../DECISIONS.md) 的“用户定的（2026-11-17，搜索）”，合同在 [search-contract.md](search-contract.md)（英文），命令和说明见 README 的“联网搜索”。
 
 - **只在一个测试群里试过。** 2026-12-03 测试群里 3 次搜索都成功，来源行正常（见 `DECISIONS.md`）；失败、无来源、拒绝这些情况和真实群都没有跑过。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本），工具是 `scripts\search-probe.ps1`、`scripts/search-probe.sh`。用户 2026-12-02 同意后，搜索打开时 `clo mode live` 不再一律拒绝，照常逐项检查（`search_rules` 现在通过）。
-- **打开和关闭：** `clo search lock --confirm-price`，`clo search enable --confirm`（启用 QQ 时加 `--qq-platform-notified`），每群 `clo group set <群> --search on`；关用 `clo search disable`。打开算一次模型变更，清除每个群的“已告知”和 D3 记录；打开一个群的开关清除这个群的“已告知”。手改 `searchProvider` 被 `clo apply`、`clo start` 和 `clo mode live` 拒绝。
+- **打开和关闭：** `clo search lock --confirm-price`，`clo search enable --confirm`（启用 QQ 时加 `--qq-platform-notified`），每群 `clo group set <群> --search on`；关用 `clo search disable`。打开算一次模型变更，清除每个群的“已告知”，D3 换成新的接收方组合的记录（没有就要重新 `clo ack d3`）；打开一个群的开关清除这个群的“已告知”。手改 `searchProvider` 被 `clo apply`、`clo start` 和 `clo mode live` 拒绝。
 - **进程拿到哪个 Key：** 搜索打开时，可洛进程多拿一个搜索 Key（`.env` 里是 `CLO_SEARCH_API_KEY`，进程里叫 `CLO_SEARCH_KEY`），不算模型 Key；别的进程拿不到。进程每次启动在 `clo.db` 记下它的加盐散列，`clo mode live` 拿来和 `.env` 比。
 - **钱：** 硬上限是搜索 Key 自己的每日限额，金额由部署者定，写进 `budget.searchKeyDailyLimitUsd`；本机账本另有搜索层级和次数。对话直连 Anthropic 时搜索照样经 OpenRouter。
 - **第二个搜索接口 `perplexity-search`（可以 live，可洛进程在测试群里用它跑过一次，2026-12-09，一次样本；真实群没有跑过）：** 用户 2026-12-03 定的（`DECISIONS.md` 的“用户定的（2026-12-03，直连 Anthropic 和 Perplexity）”），2026-12-05 定了可以 live（“用户定的（2026-12-05，perplexity-search 可以 live）”），合同在 search-contract.md 第 11 节。

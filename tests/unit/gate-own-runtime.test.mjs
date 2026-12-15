@@ -718,6 +718,34 @@ test('own on anthropic: a price that changes during the call (the price fetcher)
   assert.equal(fall.reservations(e2)[0].actual_micros, ANTHROPIC_MICROS, 'held at $20/M, the dearer one');
 });
 
+// Review finding: the late settlement of an abandoned turn priced its usage at the current price only.
+test('own on anthropic: an abandoned turn whose usage comes late settles at the dearer of the hold\'s price and the current one', async () => {
+  for (const [outputPerM, want, label] of [[10, ANTHROPIC_MICROS, 'a fall during the call does not lower it'], [40, ANTHROPIC_MICROS + 800, 'control: a rise counts']]) {
+    const h = stack({ kind: 'anthropic' });
+    const late = deferred();
+    h.run = async () => {
+      h.waiting = 1;
+      await late.promise;
+      return { started: true, hostError: false, aborted: false, usage: { ...ANTHROPIC_USAGE } };
+    };
+    h.later();
+    const a = await h.send(h.at({ text: '一个慢问题' }));
+    await until(() => h.waiting === 1);
+    const turn = h.runs[0].turn;
+    h.advance(turn.deadlineAt - h.now());
+    h.advance(5000);
+    await h.gate.idle();
+    assert.deepEqual(h.reservations(a).map((r) => r.status), ['unsettled'], label);
+    const next = structuredClone(h.eff.current);
+    next.models.primary.price.outputPerM = outputPerM;
+    h.eff.current = next;
+    late.resolve();
+    await tick();
+    await tick();
+    assert.deepEqual(h.reservations(a).map((r) => [r.status, r.actual_micros]), [['settled', want]], label);
+  }
+});
+
 test('own on anthropic: US-only inference settles at 1.1x within its hold and pauses nothing; an unknown geo or fast mode pauses paid work until the owner looks', async () => {
   const h = stack({ kind: 'anthropic' });
   h.usage = { ...ANTHROPIC_USAGE };
