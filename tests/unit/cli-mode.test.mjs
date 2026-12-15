@@ -316,7 +316,13 @@ test('ack records exactly what it says', async () => {
   assert.equal(configOf(r).acks.d3, '');
   assert.equal((await clo(r, ['ack', 'd3', '   '])).code, 1, 'D3 cannot be blank');
   assert.equal(configOf(r).acks.d3, '');
-  await clo(r, ['ack', 'd3', 'a：问过客服后继续']);
+  // No settled recipient set yet (nothing locked): nothing to file a D3 under (d3Records.js).
+  const unsettled = await clo(r, ['ack', 'd3', 'a：问过客服后继续']);
+  assert.equal(unsettled.code, 1);
+  assert.match(unsettled.err, /先锁定模型（clo model refresh/);
+  assert.equal(configOf(r).acks.d3, '');
+  assert.equal((await clo(r, ['model', 'refresh'], { fetch: fakeProvider().fetch })).code, 0);
+  assert.equal((await clo(r, ['ack', 'd3', 'a：问过客服后继续'])).code, 0, 'control: recorded once the set is settled');
   assert.equal(configOf(r).acks.d3, 'a：问过客服后继续');
   const id = await clo(r, ['ack', 'identity']);
   assert.equal(configOf(r).acks.identityConfirmedAppId, APP_ID);
@@ -1103,12 +1109,14 @@ async function anthropicRoot(label) {
   writePriceBook(r);
   const cfg = enabledConfig();
   cfg.qq.groups[GROUP_ID].noticeGiven = true;
-  cfg.acks = { q0Recorded: true, d3: 'test-only decision', identityConfirmedAppId: APP_ID };
+  cfg.acks = { q0Recorded: true, d3: '', identityConfirmedAppId: APP_ID };
   writeFileSync(join(r, 'config.json'), JSON.stringify(withProviders(cfg, { active: 'anthropic', anthropicBaseUrl: 'http://127.0.0.1:9' }), null, 2));
   recordProvider(r);
   const env = ownEntryEnv(r);
   const locked = await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price'], { env });
   assert.equal(locked.code, 0, `${locked.out}${locked.err}`);
+  // Recorded once the set is settled (d3Records.js).
+  assert.equal((await clo(r, ['ack', 'd3', 'test-only decision'], { env })).code, 0);
   withDb(r, (store) => {
     store.setControl('heartbeat_at', Date.now(), 'test');
     store.setControl('last_ready_at', Date.now(), 'test');
@@ -1134,7 +1142,8 @@ test('anthropic live: hard_cap and key_valid decide with the project rules recor
   const live = () => clo(r, ['mode', 'live'], { fetch: an.fetch, env });
 
   // D3 first: until it is recorded nothing is sent to the provider at all.
-  editConfig(r, (c) => { c.acks.d3 = ''; });
+  // No D3: no record for the set either (acks.d3 is that record).
+  editConfig(r, (c) => { c.acks.d3 = ''; delete c.acks.d3Records; });
   const noD3 = await live();
   assert.equal(noD3.code, 1);
   assert.ok(failedCodes(noD3.out).includes('d3'));

@@ -83,6 +83,7 @@ test('D3 already recorded: no question; ack d3 logs its source', async () => {
   const r = root('d3-has');
   const provider = fakeProvider();
   await readyForLive(r, provider);
+  const before = events(r).filter((e) => e.event === 'cli_ack_d3').length;
   const term = fakeTerminal(['should not be read', 'y']);
   const res = await clo(r, ['mode', 'live'], { fetch: provider.fetch, terminal: term });
   assert.equal(res.code, 0, `${res.out}${res.err}`);
@@ -90,7 +91,7 @@ test('D3 already recorded: no question; ack d3 logs its source', async () => {
   assert.equal(configOf(r).acks.d3, 'test-only decision');
   const ack = await clo(r, ['ack', 'd3', '另一个决定']);
   assert.equal(ack.code, 0);
-  assert.deepEqual(events(r).filter((e) => e.event === 'cli_ack_d3').map((e) => e.source), ['ack']);
+  assert.deepEqual(events(r).filter((e) => e.event === 'cli_ack_d3').slice(before).map((e) => e.source), ['ack']);
 });
 
 test('the points follow the chat provider and the search provider in use', () => {

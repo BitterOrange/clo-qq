@@ -211,10 +211,15 @@ export function fakeProvider({ catalog = CATALOG(), key = { usage: 0, limit: 1.6
 export async function readyForLive(root, provider, { d3 = 'test-only decision' } = {}) {
   const cfg = enabledConfig();
   cfg.qq.groups[GROUP_ID].noticeGiven = true;
-  cfg.acks = { q0Recorded: true, d3, identityConfirmedAppId: APP_ID };
+  cfg.acks = { q0Recorded: true, d3: '', identityConfirmedAppId: APP_ID };
   writeFileSync(join(root, 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`);
   const r = await clo(root, ['model', 'refresh'], { fetch: provider.fetch });
   if (r.code !== 0) throw new Error(`model refresh failed: ${r.err}${r.out}`);
+  // A D3 is recorded only for a settled set (d3Records.js), so after the first lock, the way clo ack d3 files it.
+  if (d3) {
+    const a = await clo(root, ['ack', 'd3', d3]);
+    if (a.code !== 0) throw new Error(`ack d3 failed: ${a.err}${a.out}`);
+  }
   markRunning(root);
 }
 

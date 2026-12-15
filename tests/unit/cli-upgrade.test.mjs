@@ -169,10 +169,13 @@ async function oldRoot(m, { version = 'v1.0.0', cfg = baseConfig(), live = false
   writeFileSync(join(root, INSTALLER_REL), INSTALLER);
   writeFileSync(join(root, 'MANIFEST.sha256'), `${sha(Buffer.from(INSTALLER))}  ${INSTALLER_REL}\n`);
   writeFileSync(join(root, 'clo-server.json'), `${JSON.stringify({ layout: 'server', version, repo: SLUG, commit: '1234567abcdef' })}\n`);
-  writeFileSync(join(root, 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
+  // A D3 is recorded only once the set is settled (d3Records.js): after the first lock, the way clo ack d3 files it.
+  const d3 = cfg.acks?.d3;
+  writeFileSync(join(root, 'config.json'), `${JSON.stringify(d3 ? { ...cfg, acks: { ...cfg.acks, d3: '' } } : cfg, null, 2)}\n`, { mode: 0o600 });
   writeFileSync(join(root, '.env'), `CLO_QQ_APP_ID=${APP_ID}\nCLO_QQ_APP_SECRET=${FAKE_SECRET}\nCLO_CHAT_API_KEY=${FAKE_KEY}\n`, { mode: 0o600 });
   const refresh = await m.cli(root, ['model', 'refresh']);
   assert.equal(refresh.code, 0, refresh.err);
+  if (d3) assert.equal((await m.cli(root, ['ack', 'd3', d3])).code, 0);
   m.db(root, (store) => {
     store.q("INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, actual_micros, status, source, event_key, model, run_gen, created_at, settled_at, provider) VALUES ('r-settled', '2026-12-01', '2026-12-01', 'addressed', 'reply', 1000, 900, 'settled', NULL, 'e1', 'm', 'g', 1, 2, NULL)").run();
     store.setControl('interject_paused', 'console', 'test');
@@ -453,8 +456,9 @@ test('a changed recipient is a model change: refused without the flags, and with
   // The D3 in use is kept for the set the old version sent to, so going back to it asks nothing.
   assert.deepEqual(cfg.acks.d3Records.map((x) => [x.set.primary, x.text]), [['anthropic/claude-something-older', 'test-only decision']]);
   assert.equal(cfg.acks.identityConfirmedAppId, APP_ID, 'identity is its own question and was kept');
-  assert.match(r.out, /已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（原来那条记在原来的组合下，换回去时照样适用）/);
-  assert.doesNotMatch(r.out, /存不成按组合的记录/, 'control for the next test: a text kept for a set is not called dropped');
+  assert.match(r.out, /以前的版本记的那条 D3（只有 acks\.d3，没有按组合记）已记到升级前在用的那个接收方组合下/);
+  assert.match(r.out, /已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（原来那条留在原来的组合下，换回那个组合时照样适用）/);
+  assert.doesNotMatch(r.out, /不算数，已清除/, 'control for the next test: a text kept for a set is not called dropped');
   const changes = readJson(join(next, 'versions.lock.json')).models.changes;
   assert.equal(changes.at(-1).kind, 'upgrade');
   assert.equal(changes.at(-1).qqPlatformNotified, true);
@@ -1122,9 +1126,10 @@ test('a rollback that fails halfway: --abort puts the previous directory back as
   assert.equal(m.db(old, (s) => s.getControl('interject_paused')), 'newer');
 });
 
-// Re-review finding: a D3 bound to model names cannot be filed on an upgrade (no names to compare there); it is dropped,
-// and the owner is told it was dropped, not that it was kept under the old set.
-test('upgrade with changed recipients: a D3 bound to model names is dropped and said so (control above: a set-bound one is kept)', { skip: LINUX_ONLY }, async () => {
+// A text a development version left in acks.d3 (bound to model names by acks.d3For, or carried from another set) is no
+// set's record: an upgrade files it nowhere, drops it and says so (control above: a single acks.d3 from before the
+// records is filed under the set that ran).
+test('upgrade with changed recipients: a D3 a development version bound to model names is dropped and said so (control above: a legacy one is filed)', { skip: LINUX_ONLY }, async () => {
   const m = machine('recip-names');
   const old = await oldRoot(m, { live: true });
   const eff = effOf(old);
@@ -1138,26 +1143,37 @@ test('upgrade with changed recipients: a D3 bound to model names is dropped and 
   assert.equal(r.code, UPGRADE_EXIT.dryRun, `${r.out}\n${r.err}`);
   const cfg = cfgOf(m.rootOf('v1.1.0'));
   assert.equal(cfg.acks.d3, '');
-  assert.equal(cfg.acks.d3For, undefined);
+  assert.equal(cfg.acks.d3For, undefined, 'accepted and dropped');
   assert.deepEqual(cfg.acks.d3Records ?? [], []);
-  assert.match(r.out, /新的接收方组合没有 D3 记录（原来那条说的不是哪个定下来的组合（记录时模型还没定下来），存不成按组合的记录，已清除）/);
-  assert.doesNotMatch(r.out, /原来那条记在原来的组合下/);
+  assert.match(r.out, /config\.json 里的 acks\.d3 不是升级前那个接收方组合的记录.*不算数，已清除/);
+  assert.match(r.out, /新的接收方组合没有 D3 记录（原来那个组合也没有）/);
+  assert.doesNotMatch(r.out, /原来那条留在原来的组合下/);
 });
 
-test('adoptConfig reports what became of the D3 text: dropped for names, saved for a set (control)', () => {
+test('adoptConfig: D3 follows the set; a legacy text is filed under `from`, a development version\'s is dropped; the new set\'s record applies (controls)', () => {
   const rec = (primary, host = 'openrouter.ai') => ({ v: RECIPIENTS_V, chat: { kind: 'openrouter', host, primary, decision: 'anthropic/claude-haiku-5.5' }, search: null });
   const from = rec('anthropic/claude-opus-5.5');
   const to = rec('anthropic/claude-opus-5.5', 'other.example');
+  const AT = '2026-12-15T00:00:00.000Z';
   const named = { mode: 'dry-run', qq: { groups: {} }, acks: { q0Recorded: true, d3: 'typed for names', d3For: { names: { chat: 'openrouter', primary: 'opus-latest', decision: 'anthropic/claude-haiku-5.5', search: 'none' } } } };
   const report = {};
-  const out = adoptConfig(named, { recipientsChanged: true, from, to, report });
-  assert.deepEqual([out.acks.d3, out.acks.d3Records ?? []], ['', []]);
-  assert.deepEqual(report.d3, { dropped: true, saved: false, restored: false });
-  const setBound = { ...named, acks: { q0Recorded: true, d3: 'for the set', d3For: { set: d3SetOf(from) } } };
+  const out = adoptConfig(named, { recipientsChanged: true, from, to, at: AT, report });
+  assert.deepEqual([out.acks.d3, out.acks.d3Records ?? [], out.acks.d3For], ['', [], undefined]);
+  assert.deepEqual([report.d3.strayDropped, report.d3.migrated, report.d3.kept, report.d3.empty], [true, false, false, true]);
+  const legacy = { ...named, acks: { q0Recorded: true, d3: 'from before' } };
   const report2 = {};
-  const out2 = adoptConfig(setBound, { recipientsChanged: true, from, to, report: report2 });
-  assert.deepEqual(report2.d3, { dropped: false, saved: true, restored: false });
-  assert.deepEqual(out2.acks.d3Records.map((x) => x.text), ['for the set']);
+  const out2 = adoptConfig(legacy, { recipientsChanged: true, from, to, at: AT, report: report2 });
+  assert.deepEqual(out2.acks.d3Records, [{ set: d3SetOf(from), text: 'from before', at: AT }]);
+  assert.equal(out2.acks.d3, '');
+  assert.deepEqual([report2.d3.migrated, report2.d3.kept, report2.d3.strayDropped], [true, true, false]);
+  // The new set's own record applies (restored); back to `from`, its record applies again.
+  const withTo = adoptConfig({ ...legacy, acks: { ...out2.acks, d3Records: [...out2.acks.d3Records, { set: d3SetOf(to), text: 'for to', at: AT }] } }, { recipientsChanged: true, from, to, at: AT });
+  assert.equal(withTo.acks.d3, 'for to');
+  const back = adoptConfig(withTo, { recipientsChanged: true, from: to, to: from, at: AT });
+  assert.equal(back.acks.d3, 'from before');
+  // Unchanged recipients: a legacy text is filed under the same set and stays in use.
+  const same = adoptConfig(legacy, { recipientsChanged: false, from, to: from, at: AT });
+  assert.deepEqual([same.acks.d3, same.acks.d3Records.length], ['from before', 1]);
 });
 
 test('the READY username of an identity ack: a string or absent, and it never rides a move or an adopt', () => {
@@ -1543,7 +1559,9 @@ test('a clo mode the owner runs after the switch is the later word: --continue d
 async function liveWithoutD3(m) {
   const old = await oldRoot(m, { live: true });
   const cfg = cfgOf(old);
+  // No D3: no record for the set either (acks.d3 is that record).
   cfg.acks.d3 = '';
+  delete cfg.acks.d3Records;
   writeFileSync(join(old, 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`);
   return old;
 }
@@ -1604,12 +1622,13 @@ test('D3 per recipient set: after a change of recipients to a set with its own e
   const renderedNow = d3SetOf(recipientsOf(eff));
   eff.models.primary.id = 'anthropic/claude-something-older';
   writeFileSync(join(old, '.runtime', 'clo', 'effective.json'), `${JSON.stringify(eff, null, 2)}\n`);
-  // The D3 in use belongs to the older set; the set this version renders has its own record from before.
+  // The D3 in use is the record of the older set, which ran; the set this version renders has its own record from before.
   const c = cfgOf(old);
-  // Written as a version from before acks.d3For: the text in use belongs to the set that ran.
   c.acks.d3 = 'for the older set';
-  delete c.acks.d3For;
-  c.acks.d3Records = [{ set: renderedNow, text: 'for the set rendered now', at: '2026-12-01T00:00:00.000Z' }];
+  c.acks.d3Records = [
+    { set: d3SetOf(recipientsOf(eff)), text: 'for the older set', at: '2026-12-01T00:00:00.000Z' },
+    { set: renderedNow, text: 'for the set rendered now', at: '2026-12-01T00:00:00.000Z' },
+  ];
   writeFileSync(join(old, 'config.json'), `${JSON.stringify(c, null, 2)}\n`);
   const term = fakeTerminal(['never read', 'y']);
   Object.assign(m.hooks, { isTTY: true, readLine: term.readLine });

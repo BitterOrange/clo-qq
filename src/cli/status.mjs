@@ -13,7 +13,7 @@ import { readJournal, upgradeStatusLines } from './upgrade.mjs';
 import { alertLine } from './alerts.mjs';
 import { priceStatusLines, priceStatusOf } from './prices.mjs';
 import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
-import { d3BoundSet, d3InForce, d3RecordFor, d3SetOf, d3SetText, d3Stale, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
+import { d3InForce, d3Legacy, d3RecordFor, d3SetOf, d3SetText, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
 
 const HEARTBEAT_FRESH_MS = 90000;
 // clo status lists the newest unread alerts only; --json and clo alerts list have all of them.
@@ -23,14 +23,18 @@ export const shownAlerts = (alerts) => alerts.slice(-STATUS_ALERTS_SHOWN);
 
 const clock = (ms) => (ms === null || ms === undefined ? '无' : new Date(ms + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 19));
 
+// D3 per recipient set (d3Records.js), read against the set the running file sends to: its own record, a single acks.d3
+// from before the records (legacy: filed at the next clo mode live or change of the set), or a text that is no set's
+// record (stray: it does not count).
 function d3StatusOf(cfg, effective) {
   const set = d3SetOf(recipientsOf(effective));
   const records = Array.isArray(cfg?.acks?.d3Records) ? cfg.acks.d3Records : [];
   const own = d3RecordFor(cfg?.acks, set);
-  // In use but decided for another set (a change that never cleared D3, e.g. clo search disable): not filed under this one.
-  const bound = d3BoundSet(cfg?.acks);
-  const carried = Boolean(d3InForce(cfg) && bound && set && !sameD3Set(bound, set));
-  return { set, setText: set ? d3SetText(set) : null, recordedAt: own ? String(own.at).slice(0, 10) : null, carried, others: records.filter((r) => !sameD3Set(r?.set, set)).length };
+  const inForce = d3InForce(cfg);
+  const legacy = d3Legacy(cfg?.acks);
+  const stray = Boolean(inForce) && !legacy && inForce !== own?.text;
+  const recorded = legacy || (Boolean(own) && inForce === own.text);
+  return { set, setText: set ? d3SetText(set) : null, recordedAt: own && recorded ? String(own.at).slice(0, 10) : null, recorded, legacy, stray, others: records.filter((r) => !sameD3Set(r?.set, set)).length };
 }
 
 export function collectStatus(ctx) {
@@ -62,9 +66,7 @@ export function collectStatus(ctx) {
     qqEnabled: cfg?.qq?.enabled ?? false,
     appIdMasked: cfg?.qq?.appId ? maskId(cfg.qq.appId) : null,
     identityConfirmed: Boolean(cfg?.qq?.appId) && cfg?.acks?.identityConfirmedAppId === cfg?.qq?.appId,
-    d3Recorded: Boolean(d3InForce(cfg)),
-    // A D3 typed for other model names (d3Records.js d3Stale): kept, but it does not count.
-    d3Stale: d3Stale(cfg),
+    d3Recorded: d3StatusOf(cfg, effective).recorded,
     // D3 per recipient set: the set the running file sends to, the date of its own record, and how many records are
     // kept for other sets (clo d3 list).
     d3: d3StatusOf(cfg, effective),
@@ -200,9 +202,9 @@ export function formatStatus(s) {
   const d3 = s.d3 ?? {};
   const d3Set = d3.setText ? `；接收方组合：${d3.setText}${s.d3Recorded && d3.recordedAt ? `，这条记于 ${d3.recordedAt}` : ''}` : '';
   const d3Others = d3.others ? `；另有 ${d3.others} 条别的组合的记录，换回那个组合时照样适用（clo d3 list）` : '';
-  const d3Carried = s.d3Recorded && d3.carried ? '；用的是记在原来那个组合下的那条（关搜索这类变化不清 D3），现在的组合自己没有记录' : '';
-  const d3State = s.d3Recorded ? '已记录' : s.d3Stale ? '记的那条是给 config.json 以前写的另一组模型说的，现在不算数，live 会被拒绝（换回那组模型它照样算；clo ack d3 <决定> 给现在的模型重新记录）' : '未记录，live 会被拒绝';
-  lines.push(`D3：${d3State}${d3Set}${d3Carried}${d3Others}`);
+  const d3Legacy = s.d3Recorded && d3.legacy ? '；是以前的版本记的（只有 acks.d3），下次 clo mode live 或换组合时记到它适用的组合下（定不下是哪个组合时清除）' : '';
+  const d3State = s.d3Recorded ? '已记录' : d3.stray ? 'config.json 里的 acks.d3 不是现在这个接收方组合的记录，不算数，live 会被拒绝（clo ack d3 <决定> 给现在的组合记录）' : `未记录，live 会被拒绝${d3.setText ? '' : '（还看不出接收方组合：模型没锁定，或还没生成运行配置；先锁定模型，再记录 D3）'}`;
+  lines.push(`D3：${d3State}${d3Set}${d3Legacy}${d3Others}`);
   const pidText = { none: '没有 PID 文件', gone: '记录的进程已不在', mismatch: 'PID 已被其他进程占用', unknown: '查不到进程状态，可能还在运行', running: `进程 ${s.pid} 在运行` }[s.pidState];
   const label = RUNTIME_LABEL[s.pidRuntime ?? s.runtime] ?? 'Gateway';
   const supervised = { systemd: '（由 systemd 管理，用 systemctl --user stop clo-qq 停止）', foreground: '（clo run 在前台运行）' }[s.supervisor] ?? '';

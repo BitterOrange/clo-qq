@@ -247,7 +247,7 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
   attempt('live_gate', () => {
     if (!cfg) return '没有配置';
     if (cfg.mode !== 'live') return { ok: true, detail: '当前是 dry-run' };
-    return Boolean(d3InForce(cfg)) || 'config.json 是 live，但 D3 没有记录（或记的是另一组模型的）';
+    return Boolean(d3InForce(cfg)) || 'config.json 是 live，但 D3 没有记录';
   });
 
   // clo move export locked this directory: nothing here may connect. Both copies are read, without creating clo.db.

@@ -189,7 +189,8 @@ test('search enable --provider perplexity-search: each refusal writes nothing; t
   assert.match('但可洛进程还没有用它发过真实请求，也没有在 QQ 上跑过', neverSent, 'positive control');
   assert.doesNotMatch(ok.out, neverSent, 'the note no longer says the bot never used it');
   assert.match(ok.out, /已清除每个群的“已告知”/);
-  assert.match(ok.out, /D3：现在的接收方组合还没有记录/);
+  // Nothing locked in this root: no settled set, so no D3 and none can be recorded yet (d3Records.js).
+  assert.match(ok.out, /D3：现在的接收方组合还定不下来.*先锁定模型/);
   // Enabled again: nothing more happens.
   const again = await clo(r, ENABLE_PX);
   assert.equal(again.code, 0);
@@ -399,11 +400,13 @@ test('ack search-cap: refusals record nothing; the declaration is bound to the K
 test('mode live on perplexity-search: search_hard_cap refuses without the declaration or with it bound to another Key; with it in place no search check refuses; the Key goes nowhere', async () => {
   const r = await enabledPx('pplx-live');
   // Told and decided again, so those do not stand in the way and the chat Key is read (the control for "no request").
+  // A D3 is recorded only for a settled set (d3Records.js): the models are locked first.
+  const p = fakeProvider();
+  assert.equal((await clo(r, ['model', 'refresh'], { fetch: p.fetch })).code, 0);
   const told = cfgOf(r);
-  told.acks.d3 = 'again';
   for (const g of Object.values(told.qq.groups)) g.noticeGiven = true;
   writeCfg(r, told);
-  const p = fakeProvider();
+  assert.equal((await clo(r, ['ack', 'd3', 'again'])).code, 0);
   const first = await clo(r, ['mode', 'live'], { fetch: p.fetch });
   assert.equal(first.code, 1);
   assert.doesNotMatch(first.out, /search_rules：/, 'its rules are recorded in this build');

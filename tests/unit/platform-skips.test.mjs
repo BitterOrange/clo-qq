@@ -170,7 +170,7 @@ const INVENTORY = [
   ['tests/unit/cli-upgrade.test.mjs', 'something still runs from the old directory after the stop: nothing is exported, undone, exit 24', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'a config changed while the upgrade was downloading or checking is not carried over as it was: undone, exit 24', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'upgrade adopt refuses, with nothing landed, anything but the bundle of the upgrade that is running', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'upgrade with changed recipients: a D3 bound to model names is dropped and said so (control above: a set-bound one is kept)', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'upgrade with changed recipients: a D3 a development version bound to model names is dropped and said so (control above: a legacy one is filed)', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'doctor fails in the new directory after it adopted: exit 26, the service is not started, and the old directory cannot take the state back', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'a rollback that stopped before its very last step (the lock file of the previous directory): --continue there finishes it', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'a clo mode the owner runs after the switch is the later word: --continue does not put live back', 'LINUX_ONLY'],

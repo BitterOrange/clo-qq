@@ -10,12 +10,12 @@ import { chmodSync, constants, copyFileSync, existsSync, readFileSync } from 'no
 import { delimiter, join } from 'node:path';
 import { movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { addGroupTo, addOwnerTo, CliError, isTestMode, maskId, readConfig, readEffective, withStore, writeConfig } from './common.mjs';
+import { addGroupTo, addOwnerTo, CliError, isTestMode, maskId, readConfig, readEffective, settleD3Config, withStore, writeConfig } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, runDoctor } from './doctor.mjs';
 import { isServerLayout } from './layout.mjs';
 import { assertNotMovedOut } from './move.mjs';
 import { IS_WINDOWS } from './platform.mjs';
-import { askLine, confirm, promptD3IfMissing } from './prompt.mjs';
+import { askLine, confirm, D3_UNSETTLED, promptD3IfMissing } from './prompt.mjs';
 import { d3InForce } from '../clo-plugin/lib/core/d3Records.js';
 import { BUSY_STATES, unitNamesRoot, unitState } from './service.mjs';
 
@@ -236,7 +236,11 @@ function stepGroups(ctx, deps) {
 function stepD3(ctx) {
   ctx.out('');
   ctx.out('第 6 步：D3（QQ 协议 §4.2 的决定）');
-  if (d3InForce(readConfig(ctx))) ctx.out('D3 已经记录过。');
+  // A D3 is filed under a settled recipient set only (d3Records.js): before the first lock there is none to file it under.
+  const settled = settleD3Config(ctx, readConfig(ctx));
+  for (const line of settled.lines) ctx.out(line);
+  if (!settled.set) ctx.out(`模型还没锁定，D3 留到以后：${D3_UNSETTLED}锁定之后 clo ack d3 <决定>，或在终端里运行 clo mode live 按提示填写。`);
+  else if (d3InForce(settled.cfg)) ctx.out('现在的接收方组合已经记录过 D3。');
   else if (!promptD3IfMissing(ctx)) {
     ctx.out('D3 还没有记录。之后 clo ack d3 <决定>，或在终端里运行 clo mode live 按提示填写。');
   }

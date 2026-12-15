@@ -28,7 +28,7 @@ import { ensurePrivateDirs, mkdirPrivate, writeFilePrivate } from '../clo-plugin
 import { providerRecord } from '../clo-plugin/lib/core/providers/registry.js';
 import { searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { recipientsOf, recipientsText, sameRecipients } from '../clo-plugin/lib/core/recipients.js';
-import { d3InForce, d3SetOf, moveD3 } from '../clo-plugin/lib/core/d3Records.js';
+import { d3InForce, d3SetOf, d3Settle } from '../clo-plugin/lib/core/d3Records.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
 import { assertApplicable, assertNoEnvProxy, assertValid, CliError, forceEffectiveDryRun, isTestMode, readConfig, readEffective, readVersionsLock, runningProviderRecord, runningSearchRecord, withStore, writeConfig } from './common.mjs';
@@ -478,11 +478,12 @@ const FRESH_BLOCKERS = (paths) => [
 const notFresh = (ctx) => FRESH_BLOCKERS(ctx.paths).filter(([, p]) => existsSync(p)).map(([n]) => n);
 
 // What the config written here will be: the carried one, dry-run, with the identity ack withheld until READY shows the
-// same pair again. With changed recipients it is a model change: every notice is cleared as any other, and D3 moves to
-// the new recipient set (d3Records.js): the text in use is saved under the set of `from`, and the set of `to` takes
-// its own record if the owner made one before, else none. The records travel with config.json. report, when given,
-// gets what became of the text in use: { d3: { dropped, saved, restored } } (a text bound to model names is dropped:
-// no names are known for the set here).
+// same pair again. With changed recipients it is a model change: every notice is cleared as any other. D3 follows the
+// recipient set (d3Records.js d3Settle): acks.d3 was the record of the set of `from`, which ran; the set of `to` takes
+// its own record if the owner made one before, else none; every record stays filed under its own set and travels with
+// config.json. A single acks.d3 from before the records is filed under the set of `from` (it ran, so it is settled and
+// unambiguous), else dropped. Without from and to (a staged render) D3 is left as it is. report, when given, gets what
+// became of D3: { d3: { changed, restored, kept, migrated, legacyDropped, strayDropped, empty } }.
 export function adoptConfig(cfg, { recipientsChanged, from = null, to = null, at = new Date().toISOString(), report = null }) {
   let next = structuredClone(cfg);
   delete next.movedOut;
@@ -493,9 +494,16 @@ export function adoptConfig(cfg, { recipientsChanged, from = null, to = null, at
     for (const g of Object.values(next.qq?.groups ?? {})) {
       if (g && typeof g === 'object') g.noticeGiven = false;
     }
-    const r = moveD3(next.acks, d3SetOf(from), d3SetOf(to), at);
+  }
+  if (from || to) {
+    const fromSet = d3SetOf(from);
+    const r = d3Settle(next.acks, { from: fromSet, to: d3SetOf(to), legacyHome: fromSet, at });
     next = { ...next, acks: r.acks };
-    if (report) report.d3 = { dropped: r.dropped, saved: r.saved, restored: r.restored };
+    if (report) report.d3 = { changed: r.changed, restored: r.restored, kept: r.kept, migrated: r.migrated, legacyDropped: r.legacyDropped, strayDropped: r.strayDropped, empty: r.empty };
+  } else if (recipientsChanged) {
+    // No sets to read: nothing can be said to apply to the new recipients.
+    next.acks = { ...next.acks, d3: '' };
+    delete next.acks.d3For;
   }
   return next;
 }
@@ -1182,7 +1190,13 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
       ? `机器人身份确认没有保留：平台这次返回的 READY 用户名是 ${seen.username}，和你确认过的不一样（或 AppID 变了）。看 bin/clo status 核对后 bin/clo ack identity。`
       : `机器人身份确认没有保留：之前那次确认没有记下 READY 用户名（它是在有这个功能之前做的，或确认时还没连上过），比不了。看 bin/clo status 核对用户名（现在是 ${seen.username}）后 bin/clo ack identity。`);
   }
-  if (!pending.recipientsChanged) ctx.out('每个群的“已告知”和 D3 记录保留：对话接口、模型和搜索接口都没有变。');
+  if (!pending.recipientsChanged) {
+    const kept = !pending.d3 || (!pending.d3.legacyDropped && !pending.d3.strayDropped);
+    ctx.out(kept ? '每个群的“已告知”和 D3 记录保留：对话接口、模型和搜索接口都没有变。' : '每个群的“已告知”保留：对话接口、模型和搜索接口都没有变。');
+  }
+  if (pending.d3?.migrated) ctx.out('以前的版本记的那条 D3（只有 acks.d3，没有按组合记）已记到升级前在用的那个接收方组合下。');
+  if (pending.d3?.legacyDropped) ctx.out('以前的版本记的那条 D3（只有 acks.d3）定不下是给哪个接收方组合记的（升级前模型没锁定），没有保留，已清除。');
+  if (pending.d3?.strayDropped) ctx.out('config.json 里的 acks.d3 不是升级前那个接收方组合的记录（手改过，或是开发中的版本留下的），不算数，已清除；按组合记下的记录没有动。');
   // D3 missing and the owner at a terminal: the §4.2 points, and the decision typed in (DECISIONS.md, 用户定的
   // （2026-12-14，告知、D3、安装向导和运维）). Before the live check, so a recorded D3 lets live come back; after a change
   // of recipients the mode stays dry-run anyway. Without a terminal nothing is asked, as before.
@@ -1198,7 +1212,7 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
       : null;
     notes.push(d3Text
       ? `接收方或模型变了，已按模型变更清除每个群的“已告知”（${d3Text}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>）。`
-      : `接收方或模型变了，已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（${pending.d3?.dropped ? '原来那条说的不是哪个定下来的组合（记录时模型还没定下来），存不成按组合的记录，已清除' : pending.d3?.saved ? '原来那条记在原来的组合下，换回去时照样适用' : '原来也没有'}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>），再 bin/clo ack d3 <决定>。`);
+      : `接收方或模型变了，已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（${pending.d3?.kept ? '原来那条留在原来的组合下，换回那个组合时照样适用' : '原来那个组合也没有'}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>），再 bin/clo ack d3 <决定>。`);
   }
   let live = false;
   // The row as it is now: a clo mode run in another terminal during the wait settles the question (settleUpgradeMode).

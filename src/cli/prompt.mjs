@@ -5,8 +5,8 @@
 import { activeKindOf } from '../clo-plugin/lib/core/config.js';
 import { displayNameOf, isSelector, SELECTORS } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { SEARCH_PERPLEXITY, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
-import { d3InForce, d3SetText, recordD3In } from '../clo-plugin/lib/core/d3Records.js';
-import { d3NamesOfConfig, d3SetOfConfig, readConfig, readModelsLock, writeConfig } from './common.mjs';
+import { D3_NEEDS_LOCK, d3InForce, d3RecordFor, d3SetText, recordD3In } from '../clo-plugin/lib/core/d3Records.js';
+import { readConfig, readModelsLock, settleD3Config, writeConfig } from './common.mjs';
 
 // io: { interactive, readLine } (a context, or a test's stand-in). Returns the answer trimmed, or null: no terminal,
 // end of input, or an empty line.
@@ -78,7 +78,7 @@ export function askD3(ctx, cfg, io = ctx) {
     lock = null;
   }
   ctx.out(d3Points(cfg, lock));
-  const text = askLine(ctx, '请输入你的决定（原样记入 config.json 的 acks.d3；直接回车不记录）：', io);
+  const text = askLine(ctx, '请输入你的决定（原样记在现在的接收方组合下，写进 config.json；直接回车不记录）：', io);
   if (!text) {
     ctx.out('没有记录 D3。');
     return null;
@@ -91,29 +91,43 @@ export function askD3(ctx, cfg, io = ctx) {
   return text;
 }
 
-// The one writer of acks.d3, for clo ack d3 and the prompt alike. The config is read again, so a question that waited
-// does not write back what it read before. The decision is kept for the recipient set in use (d3Records.js), so a
-// later switch back to this set needs no new one.
+// Why no D3 can be recorded while the recipient set is not settled (d3Records.js).
+export const D3_UNSETTLED = `接收方组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致），D3 没有可以记在下面的组合。${D3_NEEDS_LOCK}。`;
+
+// The one writer of a D3 decision, for clo ack d3 and the prompt alike. The config is read again, so a question that
+// waited does not write back what it read before. The decision is filed under the recipient set in use and nowhere
+// else (d3Records.js), so a later switch back to this set needs no new one. Nothing is written when the set is not
+// settled. Returns whether it was recorded.
 export function recordD3(ctx, text, source) {
   const decision = String(text ?? '').trim();
   if (!decision) return false;
-  const cfg = readConfig(ctx);
-  const set = d3SetOfConfig(ctx, cfg);
-  cfg.acks = recordD3In(cfg.acks ?? { q0Recorded: false, identityConfirmedAppId: '' }, set, decision, new Date(ctx.now()).toISOString(), d3NamesOfConfig(cfg));
+  const settled = settleD3Config(ctx, readConfig(ctx));
+  for (const line of settled.lines) ctx.out(line);
+  const { cfg, set } = settled;
+  if (!set) {
+    ctx.out(`没有记录 D3：${D3_UNSETTLED}`);
+    return false;
+  }
+  const older = d3RecordFor(cfg.acks, set);
+  cfg.acks = recordD3In(cfg.acks ?? { q0Recorded: false, identityConfirmedAppId: '' }, set, decision, new Date(ctx.now()).toISOString());
   writeConfig(ctx, cfg);
   ctx.log('cli_ack_d3', { source });
   ctx.out('已记录 D3。这只是记录你的决定，不代表 QQ 协议 §4.2 的问题已经解决。');
-  ctx.out(set
-    ? `这条 D3 记在现在的接收方组合下（${d3SetText(set)}）。以后换了组合再换回来，它照样适用，不用重新记录。`
-    : '接收方组合还定不下来（比如模型还没锁定或和锁定的不一致），这条 D3 先只算现在这份配置写的模型的；锁定这些模型时，它记到锁定的组合下。锁定之前又改了模型的话，它不算数。');
+  ctx.out(`这条 D3 记在现在的接收方组合下（${d3SetText(set)}）${older && older.text !== decision ? '，替换了这个组合以前的那条' : ''}。换到别的组合时它不适用；换回这个组合时它照样适用，不用重新记录。`);
   return true;
 }
 
-// Asked when D3 is missing and a terminal is there; recorded on a confirmed answer. Returns whether D3 is recorded now.
+// Asked when the set in use has no D3 and a terminal is there; recorded on a confirmed answer. Nothing is asked while
+// the set is not settled. Returns whether D3 is recorded now.
 export function promptD3IfMissing(ctx, io = ctx) {
-  const cfg = readConfig(ctx);
-  if (d3InForce(cfg)) return true;
+  const settled = settleD3Config(ctx, readConfig(ctx));
+  for (const line of settled.lines) ctx.out(line);
+  if (d3InForce(settled.cfg)) return true;
   if (!io.interactive) return false;
-  const text = askD3(ctx, cfg, io);
+  if (!settled.set) {
+    ctx.out(`没有问 D3：${D3_UNSETTLED}`);
+    return false;
+  }
+  const text = askD3(ctx, settled.cfg, io);
   return text ? recordD3(ctx, text, 'prompt') : false;
 }

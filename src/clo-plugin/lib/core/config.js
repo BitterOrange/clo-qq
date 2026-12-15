@@ -7,7 +7,7 @@ import { DECISION_INPUT_TOKENS, usdToMicros } from './ledger.js';
 import { searchLockUsable } from './models.js';
 import { DEFAULT_LOG_DAYS } from './logRotate.js';
 import { parseCron } from './cron.js';
-import { d3ForProblems, d3InForce, d3RecordsProblems } from './d3Records.js';
+import { d3InForce, d3RecordsProblems } from './d3Records.js';
 import { isSelector, MODEL_IDS, MODEL_TABLE, modelRow, refusalOf, SELECTORS } from './providers/modelLines.js';
 import {
   hardCapAckProblems, KEY_ENV, MODEL_ID_RULES, PROVIDER_ENTRY_FIELDS, PROVIDER_KINDS, PROVIDER_NAME_RE,
@@ -322,7 +322,7 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   if (cfg.acks?.identityConfirmedUsername !== undefined && typeof cfg.acks.identityConfirmedUsername !== 'string') err('acks.identityConfirmedUsername', 'must be a string; set it with clo ack identity');
   // The D3 decisions kept per recipient set (d3Records.js).
   for (const p of d3RecordsProblems(cfg.acks?.d3Records)) err(p.path, p.message);
-  for (const p of d3ForProblems(cfg.acks?.d3For)) err(p.path, p.message);
+  // acks.d3For, written by a development version of this range, is accepted and dropped at the next D3 write.
 
   return { ok: errors.length === 0, errors, warnings };
 }
@@ -789,7 +789,7 @@ export function liveConfigProblems(cfg) {
   if (!(allowed.length > 0 && allowed.every((id) => ownersOf(qq, id).length > 0))) failed.push('targets');
   if (!(hasText(qq.appId) && cfg?.acks?.identityConfirmedAppId === qq.appId)) failed.push('identity');
   if (cfg?.acks?.q0Recorded !== true) failed.push('q0');
-  // A D3 typed for other model names (d3Records.js d3Stale) does not count.
+  // acks.d3 is the record of the set in use (d3Records.js); the console keeps it so.
   if (!d3InForce(cfg)) failed.push('d3');
   // Search turned on by hand while live, or moved by hand to a provider whose rules are not recorded, would spend
   // before they are.

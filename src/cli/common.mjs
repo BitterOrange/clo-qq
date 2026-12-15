@@ -12,7 +12,7 @@ import { backupFileOf, openStore } from '../clo-plugin/lib/core/store.js';
 import { noticeCovers, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
 import { effectivePrices, PRICE_FETCHED_KEY, readFetchedRow } from '../clo-plugin/lib/core/prices.js';
 import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
-import { d3NamesOfConfig, d3SetOf } from '../clo-plugin/lib/core/d3Records.js';
+import { d3SetOf, d3Settle, d3SettleLines, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
 import { layoutOf } from './layout.mjs';
 import { IS_WINDOWS } from './platform.mjs';
 import { terminalOf } from './terminal.mjs';
@@ -258,8 +258,27 @@ export function requiredHoldMicros(effective) {
   }
 }
 
-// The model names cfg gives (d3Records.js d3NamesOfConfig), kept here for the CLI's imports.
-export { d3NamesOfConfig };
+// The sets D3 is read against (d3Records.js): applied, the set of the file last applied (null when none or not
+// settled); current, what cfg renders with the locks on disk; legacyHome, the set a single acks.d3 from before the
+// records applied to: the one of those two that is settled, and only when they do not disagree.
+export function d3SetsOf(ctx, cfg) {
+  const applied = d3SetOf(recipientsOf(readEffective(ctx)));
+  const current = d3SetOfConfig(ctx, cfg);
+  const legacyHome = applied && current ? (sameD3Set(applied, current) ? current : null) : (applied ?? current);
+  return { applied, current, legacyHome };
+}
+
+// cfg with acks.d3 made the record of the set in use (d3Records.js d3Settle, with no change of the set): a single
+// acks.d3 from before the records is filed (or dropped), a stray text is dropped. Written back when acks changed; the
+// lines say what happened. Returns { cfg, set, lines }.
+export function settleD3Config(ctx, cfg, { write = true } = {}) {
+  const { current, legacyHome } = d3SetsOf(ctx, cfg);
+  const r = d3Settle(cfg.acks ?? {}, { from: current, to: current, legacyHome, at: new Date(ctx.now()).toISOString() });
+  const touched = Boolean(cfg.acks) && JSON.stringify(r.acks) !== JSON.stringify(cfg.acks);
+  const next = touched ? { ...cfg, acks: r.acks } : cfg;
+  if (touched && write) writeConfig(ctx, next);
+  return { cfg: next, set: current, lines: touched ? d3SettleLines(r, { to: current }) : [] };
+}
 
 // The whole output of a render, with nothing written.
 // The model lock the config runs on is the active kind's.

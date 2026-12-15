@@ -513,7 +513,7 @@ checkAnthropicModels({ fetch, baseUrl, key, ids, signal }) -> { ok, rows: [{ id,
   - Before that reset, in the same transaction: when the old kind's `caps.keyReadable` is true and the target kind differs, a `paid_paused` of `key_read_failed`, `residual`, `openrouter_key_limit` or `provider_fail` (`SWITCH_LIFTS` in `src/cli/clo.mjs`) is deleted, because only a read of the old Key lifts those and that Key may be gone. If the reset then refuses, the pause is back. Any other `paid_paused` still refuses the switch. A lift prints one line and logs `paid_resumed` with `source: 'provider_switch'`. This departs from the review's "refuse while paid_paused is set" and is recorded in `DECISIONS.md` as a developer choice.
   - On success, it:
     1. writes `activeProvider` and `acks.provider`;
-    2. clears every group's `noticeGiven`; moves D3 to the new recipient set (`acks.d3` saved under the old set in `acks.d3Records`, then the new set's record or empty; `core/d3Records.js`, owner decision of 2026-12-15);
+    2. clears every group's `noticeGiven`; moves D3 to the new recipient set (every record stays under its own set in `acks.d3Records`; `acks.d3` becomes the new set's record or empty; `core/d3Records.js`, owner decision of 2026-12-15);
     3. prints the notice and D3 reminder;
     4. runs `clo apply`.
 - `clo ack hard-cap <name> --kind workspace_monthly --usd N --prepaid-no-reload [--confirm]`

@@ -315,20 +315,18 @@ test('a hand edit of searchProvider is refused by apply in both directions; enab
   assert.equal((await clo(r, ['apply'])).code, 1);
 });
 
-test('search disable takes nothing else away: notices, D3 and the group switches stay; it runs beside a running bot', async () => {
+test('search disable takes no notice and no group switch away (D3 follows the recipient set: d3-records tests); it runs beside a running bot', async () => {
   const r = root('search-disable', readyToEnable());
   await lockFirst(r);
   assert.equal((await clo(r, ['search', 'enable', '--confirm', '--qq-platform-notified'])).code, 0);
   assert.equal((await clo(r, ['group', 'set', '测试群', '--search', 'on'])).code, 0);
   const told = cfgOf(r);
-  told.acks.d3 = 'again';
   for (const g of Object.values(told.qq.groups)) g.noticeGiven = true;
   writeCfg(r, told);
   withDb(r, (store) => store.setControl(CONSUMER_LEASE_KEY, `${process.pid}:test`, 'bot'));
   const res = await clo(r, ['search', 'disable']);
   assert.equal(res.code, 0, `${res.out}${res.err}`);
   const cfg = cfgOf(r);
-  assert.equal(cfg.acks.d3, 'again');
   assert.ok(Object.values(cfg.qq.groups).every((g) => g.noticeGiven === true));
   assert.equal(cfg.qq.groups[GROUP_ID].search, true, 'the group switch stays, with no effect');
   assert.match(res.out, /报给平台的模型信息/);
