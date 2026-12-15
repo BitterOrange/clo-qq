@@ -12,7 +12,7 @@
 
 阶段编号、哪些在真实环境验证过、哪些只在模拟环境验证过，见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
-**分支：** 写这一段时（2026-12-14），这份代码在工作分支 `claude/elegant-ptolemy-hofhze` 上，还没有合并。远端的 [`master`](https://github.com/BitterOrange/clo-qq/tree/master) 和 `native-runtime` 停在 2026-11-07，都是更早的版本，`master` 只有 OpenClaw 路线。
+**分支：** 写这一段时（2026-12-15），这份代码在工作分支 `claude/elegant-ptolemy-hofhze` 上，还没有合并。远端的 [`master`](https://github.com/BitterOrange/clo-qq/tree/master) 和 `native-runtime` 停在 2026-11-07，都是更早的版本，`master` 只有 OpenClaw 路线。
 
 **OpenClaw 已经删除。** 以前的版本把可洛跑在 OpenClaw Gateway 里。用户 2026-12-12 定了删掉它，现在只有项目自己的运行时（以前的文档里叫 own 运行时）：`clo start` 启动 `src/bot/main.mjs` 一个进程，不监听端口。最后一个带 OpenClaw 的提交标为 `openclaw-last`，要看以前的代码就到那个标签。`config.json` 里的 `runtime` 可以不写，写 `"own"` 也行，写 `"openclaw"` 会被拒绝，按提示改掉再 `clo apply`。以前跑过 OpenClaw 的目录里还留着它的数据，见“数据和隐私”。这个运行时是怎么做的，见 [docs/own-runtime.md](docs/own-runtime.md)。
 
