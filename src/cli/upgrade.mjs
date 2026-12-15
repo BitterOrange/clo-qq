@@ -28,10 +28,10 @@ import { ensurePrivateDirs, mkdirPrivate, writeFilePrivate } from '../clo-plugin
 import { providerRecord } from '../clo-plugin/lib/core/providers/registry.js';
 import { searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { recipientsOf, recipientsText, sameRecipients } from '../clo-plugin/lib/core/recipients.js';
-import { d3InForce, d3RecordFor, d3SetOf, d3Settle } from '../clo-plugin/lib/core/d3Records.js';
+import { D3_NEEDS_LOCK, d3InForce, d3RecordFor, d3SetOf, d3Settle } from '../clo-plugin/lib/core/d3Records.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
-import { assertApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetOfEffective, forceEffectiveDryRun, isTestMode, readConfig, readEffective, readVersionsLock, runningProviderRecord, runningSearchRecord, withStore, writeConfig } from './common.mjs';
+import { assertApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetsOf, d3SetOfEffective, forceEffectiveDryRun, isTestMode, readConfig, readEffective, readVersionsLock, runningProviderRecord, runningSearchRecord, withStore, writeConfig } from './common.mjs';
 import { formatDoctor, FULL_LEVEL, MANIFEST_FILE, runDoctor } from './doctor.mjs';
 import { isServerLayout, SERVER_MARKER } from './layout.mjs';
 import { withLockFile, withStartLock } from './lifecycle.mjs';
@@ -1195,9 +1195,13 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
       ? `机器人身份确认没有保留：平台这次返回的 READY 用户名是 ${seen.username}，和你确认过的不一样（或 AppID 变了）。看 bin/clo status 核对后 bin/clo ack identity。`
       : `机器人身份确认没有保留：之前那次确认没有记下 READY 用户名（它是在有这个功能之前做的，或确认时还没连上过），比不了。看 bin/clo status 核对用户名（现在是 ${seen.username}）后 bin/clo ack identity。`);
   }
+  // Whether the models that landed are settled (a lock that matches config.json): if not, no D3 can count or be
+  // recorded until they are, whatever records are kept.
+  const settledNow = Boolean(d3SetOfConfig(ctx, readConfig(ctx)));
   if (!pending.recipientsChanged) {
     const kept = !pending.d3 || (!pending.d3.legacyDropped && !pending.d3.strayDropped);
     ctx.out(kept ? '每个群的“已告知”和 D3 记录保留：对话接口、模型和搜索接口都没有变。' : '每个群的“已告知”保留：对话接口、模型和搜索接口都没有变。');
+    if (!settledNow) ctx.out(`D3：但接收方组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致），现在没有 D3；按组合记下的记录都还在，组合定下来后它自己的那条照样适用。${D3_NEEDS_LOCK}。`);
   }
   if (pending.d3?.migrated) ctx.out('以前的版本记的那条 D3（只有 acks.d3，没有按组合记）已记到升级前在用的那个接收方组合下。');
   if (pending.d3?.legacyDropped) ctx.out('以前的版本记的那条 D3（只有 acks.d3）定不下是给哪个接收方组合记的（升级前模型没锁定），没有保留，已清除。');
@@ -1208,7 +1212,8 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
   const term = { interactive: deps.isTTY ?? ctx.interactive, readLine: deps.readLine ?? ctx.readLine };
   const d3Counts = () => {
     const c = readConfig(ctx);
-    return Boolean(d3InForce(c, d3SetOfConfig(ctx, c)));
+    const { current, legacyHome } = d3SetsOf(ctx, c);
+    return Boolean(d3InForce(c, current, legacyHome));
   };
   const d3Asked = !d3Counts() && term.interactive;
   const d3Now = d3Asked ? promptD3IfMissing(ctx, term) : d3Counts();
@@ -1221,7 +1226,7 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
       : null;
     notes.push(d3Text
       ? `接收方或模型变了，已按模型变更清除每个群的“已告知”（${d3Text}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>）。`
-      : `接收方或模型变了，已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（${(pending.d3?.fromHasRecord ?? pending.d3?.kept) ? '原来那个组合的记录留在原来的组合下，换回那个组合时照样适用' : '原来那个组合也没有'}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>），再 bin/clo ack d3 <决定>。`);
+      : `接收方或模型变了，已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（${(pending.d3?.fromHasRecord ?? pending.d3?.kept) ? '原来那个组合的记录留在原来的组合下，换回那个组合时照样适用' : '原来那个组合也没有'}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>），${settledNow ? '再 bin/clo ack d3 <决定>' : '新的组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致）：先锁定模型（bin/clo model refresh / bin/clo model lock …），再 bin/clo ack d3 <决定>'}。`);
   }
   let live = false;
   // The row as it is now: a clo mode run in another terminal during the wait settles the question (settleUpgradeMode).
@@ -1258,7 +1263,7 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
     ctx.out(`${pending.fromRoot} 是回滚前的那个版本，留着也不会运行。要再升到那个版本，先把它整个删掉（rm -rf），再 bin/clo upgrade。`);
   }
   ctx.out(INTEGRITY_NOTE);
-  if (!d3InForce(cfg, d3SetOfConfig(ctx, cfg)) && !pending.recipientsChanged && d3Asked) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：bin/clo ack d3 <决定>。');
+  if (!d3Counts() && !pending.recipientsChanged && d3Asked && settledNow) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：bin/clo ack d3 <决定>。');
   ctx.out('这条命令只做过离线测试，没有在真实服务器上跑过：请用 bin/clo status 和 systemctl --user status clo-qq 自己再核对一遍。');
   return notes.length ? PEER_EXIT.dryRun : PEER_EXIT.ok;
 }

@@ -321,8 +321,8 @@ test('model lock --provider anthropic: a change of the models in use clears ever
   book.models['claude-sonnet-5-5'] = { inputPerM: 2, outputPerM: 10, cacheReadPerM: 0.1, cacheWritePerM: 2.5, cacheWrite1hPerM: 4 };
   writePriceBook(r, book);
   assert.equal((await clo(r, ['model', 'lock', '--provider', 'anthropic', '--confirm-price'])).code, 0);
+  assert.equal((await clo(r, ['ack', 'd3', 'test-only decision'])).code, 0, 'recorded for the locked set, the way the console writes it');
   const cfg = configOf(r);
-  cfg.acks.d3 = 'test-only decision';
   cfg.qq.groups[GROUP_ID].noticeGiven = true;
   writeFileSync(join(r, 'config.json'), JSON.stringify(cfg, null, 2));
   withDb(r, (store) => store.markNotice(store.key(GROUP_ID), { chat: 'anthropic', search: 'none', models: { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' } }));

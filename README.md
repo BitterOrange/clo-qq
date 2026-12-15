@@ -242,7 +242,7 @@ bash scripts/setup.sh
 
    **这个校验说明什么。** `.sha256` 和压缩包来自同一个发布，`MANIFEST.sha256` 在压缩包里面：核对通过只说明下载完整、解开后没有缺文件或改动，**不说明是谁构建的**。没有签名，也没有构建来源证明；安装脚本自己没有校验值。信不信这个发布，就是信不信这个 GitHub 仓库和它的发布流程。
 
-   **也可以用安装向导（只做了离线测试）。** 进到发布目录后运行 `bin/clo setup`，它在终端里带你做下面第 3、5、6 步和第 7 步之后的加群：复制 `.env` 并用编辑器打开给你填、问 AppID 写进 `config.json`、`apply` 和 `doctor --config-only`、问过你之后 `bin/clo install --start`、等 READY、开 ID 采集让你按序号选群和 owner、问 D3，最后停在 dry-run，列出还要你自己做的事。linger 还是要你自己运行（向导只打印那一句，不运行 sudo）。详见下面的[“安装向导”](#安装向导clo-setup只做了离线测试)。
+   **也可以用安装向导（只做了离线测试）。** 进到发布目录后运行 `bin/clo setup`，它在终端里带你做下面第 3、5、6 步和第 7 步之后的加群：复制 `.env` 并用编辑器打开给你填、问 AppID 写进 `config.json`、`apply` 和 `doctor --config-only`、问过你之后 `bin/clo install --start`、等 READY、开 ID 采集让你按序号选群和 owner、模型已锁定时问 D3（第一次设置时通常还没锁定，就留到以后），最后停在 dry-run，列出还要你自己做的事。linger 还是要你自己运行（向导只打印那一句，不运行 sudo）。详见下面的[“安装向导”](#安装向导clo-setup只做了离线测试)。
 
 3. **填 `.env` 和 `config.json`。** 从这一步起都在发布目录里做（第 2 步最后的 `cd` 已经进来了；安装脚本最后也会打印这个目录）。复制 `.env` 模板，只有自己能读写：
 
@@ -462,15 +462,15 @@ bin/clo upgrade --abort
 
 ### 安装向导（`clo setup`，只做了离线测试）
 
-下面第 2 步到第 5 步，以及第 8 步里的 D3，可以交给向导：在终端里运行 `bash scripts/clo.sh setup`（服务器版 `bin/clo setup`）。它按顺序做，每一步先看现在的状态，做过的跳过；中途 Ctrl-C 停下，再运行一次接着做：
+下面第 2 步到第 5 步，以及第 8 步里的 D3（模型已经锁定时；没锁定就留到以后），可以交给向导：在终端里运行 `bash scripts/clo.sh setup`（服务器版 `bin/clo setup`）。它按顺序做，每一步先看现在的状态，做过的跳过；中途 Ctrl-C 停下，再运行一次接着做：
 
 1. `.env` 不存在时从 `.env.example` 复制（权限 600），问你要不要用编辑器打开（`$VISUAL`、`$EDITOR`，再找 `sensible-editor`、`nano`、`vi`）。**向导不读 `.env`，也不显示里面的值**，缺了哪些由 doctor 按名字说。
 2. `config.json` 不存在时从模板复制；AppID 空着时问你，写进 `qq.appId`，`qq.enabled` 改成 `true`。已经填过的不改。
 3. `apply`，再 `doctor --config-only`，不通过就停下。
 4. 问你 `y` 之后以 dry-run 启动（服务器版是 `clo install --start`，开发目录是 `clo start`），最多等 2 分钟 READY，显示遮住的 AppID 和 READY 用户名。**身份由你自己 `clo ack identity` 确认**，向导不替你确认。
 5. 开 15 分钟 ID 采集，请你在要接入的群里 @可洛 发一条消息，再从遮住的列表里按序号选群、起一个群名、选 owner（选你自己发消息的那一行）。写法和 `group add`、`owner add` 一样，插话、点名、显示名、搜索默认关。结束时清空采集。
-6. D3 没有记录时显示 QQ 协议 §4.2 要点，请你输入决定，输入 `y` 才记录。
-7. 停在 dry-run，列出还要你自己做的事：`ack identity`、`ack q0`、对话 Key 和 `model refresh`、Key 的每日限额（或 Anthropic 的 `ack hard-cap`）、`mode live`，然后在每个群里 @可洛 发 `/clo notice`（或你本人告知后 `group notice-done`）。
+6. D3：只有模型已经锁定（`config.json` 的模型和锁定的一致）、现在的接收方组合又没有记录时，才显示 QQ 协议 §4.2 要点，请你输入决定，输入 `y` 才记录。第一次设置时模型通常还没锁定（向导不锁定模型，默认的 `opus-latest` 要 `clo model refresh`，直连 Anthropic 要 `clo model lock --provider anthropic`），这时向导只说一句，把 D3 留到以后；锁定之后 `clo ack d3 <决定>`，或在终端里运行 `clo mode live` 按提示填写（见“模型”里的“D3 按接收方组合记录”）。
+7. 停在 dry-run，列出还要你自己做的事：`ack identity`、`ack q0`、对话 Key 和 `model refresh`、Key 的每日限额（或 Anthropic 的 `ack hard-cap`）、锁定之后的 D3、`mode live`，然后在每个群里 @可洛 发 `/clo notice`（或你本人告知后 `group notice-done`）。
 
 它只在终端里运行（没有终端就拒绝），live 下也拒绝。不运行 sudo，不记身份、Q0、告知和硬上限。**Windows 上：** `.\scripts\clo.ps1` 把控制台的输出经管道交给 PowerShell，控制台看不到终端，所以向导拒绝运行，D3 也不会在 `mode live` 时问，照下面的步骤逐条运行命令。
 

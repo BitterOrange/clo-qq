@@ -139,9 +139,9 @@ QQ 开放平台 ⇄ WebSocket（官方 SDK，只订阅意图 1 << 25）
 
 **取得稳定 ID：** dry-run 下 `clo targets arm`，用户发一条消息，再 `clo targets list`。采集只记 ID，不记正文和昵称，最多 15 分钟，进入 live 时清空。群名可能重复或改变，不能当作目标。
 
-**安装向导：** `clo setup` 在终端里按顺序带用户做第一次设置（填 `.env`、AppID、`apply` 和 doctor、以 dry-run 启动、采集 ID 选群和 owner、D3），停在 dry-run（用户定的，2026-12-14，见 `DECISIONS.md` 的“用户定的（2026-12-14，告知、D3、安装向导和运维）”）。它不读 `.env`，不替用户确认身份、Q0、告知和硬上限，不运行 sudo。只做了离线测试。
+**安装向导：** `clo setup` 在终端里按顺序带用户做第一次设置（填 `.env`、AppID、`apply` 和 doctor、以 dry-run 启动、采集 ID 选群和 owner、D3；D3 只在模型已锁定时问，第一次设置时通常还没锁定，就留到以后），停在 dry-run（用户定的，2026-12-14，见 `DECISIONS.md` 的“用户定的（2026-12-14，告知、D3、安装向导和运维）”）。它不读 `.env`，不替用户确认身份、Q0、告知和硬上限，不运行 sudo。只做了离线测试。
 
-`clo mode live` 逐条检查预算、目标、Key 限额、对账、心跳、身份、Q0、D3、内容策略、doctor，不满足就列出来并拒绝。群没告知不再拒绝（用户定的，2026-12-14）：live 下还没告知的群只回 owner 命令和 `/clo notice`，别的消息都跳过，不调模型；`clo mode live` 把这些群列出来。这一条只做了离线测试。在用的接口是 Anthropic 时，Key 限额和对账两项换成硬上限声明（`hard_cap`）、模型检查（`key_valid`）和项目规则（`provider_rules`）。用户选定目标并启用 live 后，不再为每条正常范围内的回复逐次申请批准。D3 没有记录、又是在终端里运行时，`clo mode live` 先显示 §4.2 要点，请用户本人输入决定，输入 `y` 才记录；`clo upgrade`（含 `--continue`、`--rollback`）和 `clo setup` 也这样问。没有终端时（systemd、`clo run`、管道）什么都不问，照旧拒绝。这一条只做了离线测试。
+`clo mode live` 逐条检查预算、目标、Key 限额、对账、心跳、身份、Q0、D3、内容策略、doctor，不满足就列出来并拒绝。群没告知不再拒绝（用户定的，2026-12-14）：live 下还没告知的群只回 owner 命令和 `/clo notice`，别的消息都跳过，不调模型；`clo mode live` 把这些群列出来。这一条只做了离线测试。在用的接口是 Anthropic 时，Key 限额和对账两项换成硬上限声明（`hard_cap`）、模型检查（`key_valid`）和项目规则（`provider_rules`）。用户选定目标并启用 live 后，不再为每条正常范围内的回复逐次申请批准。D3 没有记录、模型已锁定（D3 只记在定下来的接收方组合下，见第 6 节）、又是在终端里运行时，`clo mode live` 先显示 §4.2 要点，请用户本人输入决定，输入 `y` 才记录；`clo upgrade`（含 `--continue`、`--rollback`）和 `clo setup` 也这样问。没有终端时（systemd、`clo run`、管道）什么都不问，照旧拒绝。这一条只做了离线测试。
 
 ## 5. 群聊 @ 回复与自然插话
 

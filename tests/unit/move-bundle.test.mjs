@@ -157,11 +157,13 @@ test('config: the bundle is dry-run on own; import clears notices, D3 and identi
   const imported = importConfig(bundle);
   assert.deepEqual(Object.values(imported.qq.groups).map((g) => g.noticeGiven), [false, false]);
   assert.equal(imported.acks.d3, '');
+  assert.deepEqual(imported.acks.d3Records, [], 'every D3 record cleared; the list stays, empty');
   assert.equal(imported.acks.identityConfirmedAppId, '');
   for (const k of ['q0Recorded', 'hardCap', 'searchCap', 'provider', 'search']) assert.deepEqual(imported.acks[k], cfg.acks[k], k);
   const strip = (c) => {
     const x = structuredClone(c);
     delete x.acks.d3;
+    delete x.acks.d3Records;
     delete x.acks.identityConfirmedAppId;
     for (const g of Object.values(x.qq.groups)) delete g.noticeGiven;
     return x;

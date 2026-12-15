@@ -470,9 +470,12 @@ test('mode live on perplexity-search: search_hard_cap refuses without the declar
 
 test('gatherLiveFacts on perplexity-search makes no read with injected rules either, and tells the attested Key from another', async () => {
   const r = await enabledPx('pplx-facts');
-  const told = cfgOf(r);
-  told.acks.d3 = 'again';
-  writeCfg(r, told);
+  // A D3 counts only as the record of the settled set in use (models locked too): written the way the console writes
+  // it (a hand edit never counts).
+  const locked = await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: fakeProvider().fetch });
+  assert.equal(locked.code, 0, `${locked.out}${locked.err}`);
+  const acked = await clo(r, ['ack', 'd3', 'again']);
+  assert.equal(acked.code, 0, `${acked.out}${acked.err}`);
   assert.equal((await clo(r, ACK_PX)).code, 0);
   withDb(r, (store) => store.setControl('search_key', store.key(FAKE_PERPLEXITY_KEY), 'start'));
   const quiet = { write: () => {} };

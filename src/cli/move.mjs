@@ -86,8 +86,9 @@ export function importConfig(cfg) {
   }
   next.acks = { ...next.acks, d3: '', identityConfirmedAppId: '' };
   // D3 is kept per recipient set (d3Records.js), but every record was given for the host left behind: they all go
-  // (owner, 2026-12-15: "搬机器时 D3 记录照旧清除就行").
-  delete next.acks.d3Records;
+  // (owner, 2026-12-15: "搬机器时 D3 记录照旧清除就行"). The list stays, empty: without it a text typed into acks.d3
+  // later would read as one from before the records (d3Records.js d3Legacy) and count.
+  next.acks.d3Records = [];
   delete next.acks.d3For;
   // The READY username the ack was given for (clo ack identity) goes with the ack.
   delete next.acks.identityConfirmedUsername;

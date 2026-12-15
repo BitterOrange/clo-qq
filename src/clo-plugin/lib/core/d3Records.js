@@ -49,13 +49,20 @@ export const sameD3Set = (a, b) => isSet(a) && isSet(b) && SET_FIELDS.every((f) 
 /**
  * The D3 text that counts now for the set in use ('' when none). The writers here keep acks.d3 equal to that set's
  * record, but what counts is the record itself: a single acks.d3 from before the records (d3Legacy) counts as before
- * until it is filed; otherwise only the record filed under `set` counts, whatever acks.d3 holds (a hand edit there
- * never counts). set: the settled set in use, or null when it is not settled (nothing counts). A caller that has no set
+ * until it is filed, and only when `set` is settled and is the set it applied to (legacyHome, by default `set`);
+ * otherwise only the record filed under `set` counts, whatever acks.d3 holds (a hand edit there never counts; every
+ * config made from config.example.json, by clo move import or by the console has acks.d3Records, so a text there is
+ * never legacy). set: the settled set in use, or null when it is not settled (nothing counts). A caller that has no set
  * to pass (undefined) gets acks.d3 only when it is the text of a record kept here: the writers keep it so.
  */
-export function d3InForce(cfg, set) {
+export function d3InForce(cfg, set, legacyHome = set) {
   const acks = cfg?.acks;
-  if (d3Legacy(acks)) return acks.d3.trim();
+  if (d3Legacy(acks)) {
+    // A legacy text counts only for the settled set it applied to (legacyHome; the set in use when the caller has no
+    // other to say): with the set not settled, or another set than its own, nothing counts.
+    if (set === undefined) return acks.d3.trim();
+    return isSet(set) && sameD3Set(legacyHome, set) ? acks.d3.trim() : '';
+  }
   if (set === undefined) {
     const t = hasText(acks?.d3) ? acks.d3.trim() : '';
     return t && recordsOf(acks).some((r) => r.text === t) ? t : '';
@@ -181,7 +188,7 @@ export function forgetD3In(acks, set, current) {
  */
 export function d3View(cfg, current, legacyHome = current) {
   const acks = cfg?.acks;
-  const inForce = d3InForce(cfg, current ?? null);
+  const inForce = d3InForce(cfg, current ?? null, legacyHome);
   const legacy = d3Legacy(acks);
   const own = legacy ? null : d3RecordFor(acks, current);
   return { inForce, recorded: Boolean(inForce), own, legacy, legacyHomed: legacy && isSet(legacyHome), stray: d3Stray(acks) };

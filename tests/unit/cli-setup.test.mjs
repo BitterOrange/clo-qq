@@ -95,7 +95,7 @@ test('from nothing: .env copied and filled in the editor, never read; AppID writ
   assert.equal(effectiveOf(r).mode, 'dry-run');
   // Nothing is locked yet: no recipient set to file a D3 under (d3Records.js), so nothing is asked.
   assert.equal(cfg.acks.d3, '');
-  assert.match(res.out, /模型还没锁定，D3 留到以后：.*先锁定模型/);
+  assert.match(res.out, /D3 留到以后：.*先锁定模型/);
   assert.doesNotMatch(res.out, /请输入你的决定/);
   assert.equal(cfg.acks.identityConfirmedAppId, '', 'identity is never acked by setup');
   assert.equal(cfg.acks.q0Recorded, false, 'nor Q0');
@@ -161,7 +161,7 @@ test('no READY within the wait: stops before the groups, still offers D3 and the
   assert.equal(slept, 60);
   assert.match(res.out, /2 分钟内没有等到 READY/);
   assert.doesNotMatch(res.out, /第 5 步/);
-  assert.match(res.out, /模型还没锁定，D3 留到以后/);
+  assert.match(res.out, /D3 留到以后/);
   assert.deepEqual(configOf(r).qq.allowedGroupIds, []);
 });
 

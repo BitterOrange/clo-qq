@@ -424,9 +424,12 @@ test('gatherLiveFacts with the search rules recorded reads the search Key at the
   writeFileSync(join(r, '.env'), `CLO_CHAT_API_KEY=sk-or-v1-FAKE-CHAT\nCLO_SEARCH_API_KEY=${SEARCH_KEY}\n`, { mode: 0o600 });
   await lockFirst(r);
   assert.equal((await clo(r, ['search', 'enable', '--confirm', '--qq-platform-notified'])).code, 0);
-  const told = cfgOf(r);
-  told.acks.d3 = 'again';
-  writeCfg(r, told);
+  // A D3 counts only as the record of the settled set in use (models locked too): written the way the console writes
+  // it (a hand edit never counts).
+  const locked = await clo(r, ['model', 'refresh', '--qq-platform-notified'], { fetch: withSonar().fetch });
+  assert.equal(locked.code, 0, `${locked.out}${locked.err}`);
+  const acked = await clo(r, ['ack', 'd3', 'again']);
+  assert.equal(acked.code, 0, `${acked.out}${acked.err}`);
   withDb(r, (store) => store.setControl('search_key', store.key(SEARCH_KEY), 'start'));
   const p = fakeProvider({ catalog: [...CATALOG(), sonarRow()], key: { usage: 0, usage_daily: 0.01, limit: 0.5, limit_remaining: 0.49, limit_reset: 'daily' } });
   const ctx = makeContext({ env: testEnv(r), fetch: p.fetch, stdout: { write: () => {} }, stderr: { write: () => {} } });

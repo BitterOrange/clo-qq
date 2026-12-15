@@ -424,7 +424,7 @@ test('identity: a different READY username, or an ack made without a username, i
   }
 });
 
-test('a changed recipient is a model change: refused without the flags, and with them notices and D3 are cleared and the mode is dry-run', { skip: LINUX_ONLY }, async () => {
+test('a changed recipient is a model change: refused without the flags, and with them notices are cleared, the new set has no D3 and the mode is dry-run', { skip: LINUX_ONLY }, async () => {
   const m = machine('recip');
   const old = await oldRoot(m, { live: true });
   m.db(old, (s) => s.markNotice(s.key(GROUP_ID), { chat: 'openrouter', search: 'none' }));

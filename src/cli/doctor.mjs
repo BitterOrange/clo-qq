@@ -13,7 +13,7 @@ import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_SONAR, searchOfEffective, sear
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
 import { effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, readLastRun } from '../clo-plugin/lib/core/prices.js';
 import { d3InForce } from '../clo-plugin/lib/core/d3Records.js';
-import { d3SetOfConfig, isTestMode, launcherOf, lockMatches, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
+import { d3SetsOf, isTestMode, launcherOf, lockMatches, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
 import { layoutOf, NODE_ENGINES, nodeInEngines } from './layout.mjs';
 import { IS_WINDOWS, sameBinary } from './platform.mjs';
@@ -248,7 +248,9 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
     if (!cfg) return '没有配置';
     if (cfg.mode !== 'live') return { ok: true, detail: '当前是 dry-run' };
     // The rule the live checks use: only the record of the set config.json sends to counts (d3Records.js).
-    return Boolean(d3InForce(cfg, d3SetOfConfig(ctx, cfg))) || 'config.json 是 live，但现在的接收方组合没有 D3 记录（clo d3 list 查看）';
+    const { current, legacyHome } = d3SetsOf(ctx, cfg);
+    if (!current) return 'config.json 是 live，但现在的接收方组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致，或配置生成不了），没有 D3';
+    return Boolean(d3InForce(cfg, current, legacyHome)) || 'config.json 是 live，但现在的接收方组合没有 D3 记录（clo d3 list 查看）';
   });
 
   // clo move export locked this directory: nothing here may connect. Both copies are read, without creating clo.db.

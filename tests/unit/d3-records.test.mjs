@@ -10,7 +10,7 @@ import { d3InForce, d3Legacy, d3RecordsProblems, d3SetOf, d3Settle, d3SettleLine
 import { RECIPIENTS_V, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
 import { importConfig } from '../../src/cli/move.mjs';
 import { adoptConfig } from '../../src/cli/upgrade.mjs';
-import { APP_ID, clo, configOf, effectiveOf, enabledConfig, FAKE_KEY, FAKE_SECRET, fakeProvider, fakeTerminal, GROUP_ID, makeRoot, markRunning, readyForLive, recordProvider, TEST_ANTHROPIC_BOOK, TEST_PERPLEXITY_BOOK, withDb, withProviders, writePriceBook } from './_cli-helper.mjs';
+import { APP_ID, baseConfig, clo, configOf, effectiveOf, enabledConfig, FAKE_KEY, FAKE_SECRET, fakeProvider, fakeTerminal, GROUP_ID, makeRoot, markRunning, readyForLive, recordProvider, TEST_ANTHROPIC_BOOK, TEST_PERPLEXITY_BOOK, withDb, withProviders, writePriceBook } from './_cli-helper.mjs';
 import { FAKE_PERPLEXITY_KEY, FAKE_SEARCH_KEY } from '../harness/fake-keys.mjs';
 
 const D3_ENV = { CLO_QQ_APP_ID: APP_ID, CLO_QQ_APP_SECRET: FAKE_SECRET, CLO_CHAT_API_KEY: FAKE_KEY, CLO_SEARCH_API_KEY: FAKE_SEARCH_KEY, CLO_SEARCH_PERPLEXITY_API_KEY: FAKE_PERPLEXITY_KEY };
@@ -205,7 +205,7 @@ test('console: no settled set, no D3: clo ack d3 is refused, nothing is asked at
   assert.equal(ack.code, 1);
   assert.match(ack.err, /先锁定模型（clo model refresh \/ clo model lock …），再记录 D3/);
   assert.equal(configOf(r).acks.d3, '');
-  assert.equal(configOf(r).acks.d3Records, undefined);
+  assert.deepEqual(configOf(r).acks.d3Records ?? [], []);
   const list = await clo(r, ['d3', 'list']);
   assert.match(list.out, /现在的接收方组合还定不下来/);
   const term = fakeTerminal(['too early', 'y']);
@@ -241,7 +241,7 @@ test('console, Anthropic: the ids in config.json are not a settled set without a
   assert.equal(early.code, 1, `${early.out}${early.err}`);
   assert.match(early.err, /先锁定模型/);
   assert.equal(configOf(r).acks.d3, '');
-  assert.equal(configOf(r).acks.d3Records, undefined, 'nothing filed under the unlocked ids');
+  assert.deepEqual(configOf(r).acks.d3Records ?? [], [], 'nothing filed under the unlocked ids');
   assert.match((await clo(r, ['d3', 'list'])).out, /现在的接收方组合还定不下来/);
   assert.match((await clo(r, ['status'])).out, /D3：未记录，live 会被拒绝（接收方组合还定不下来/);
   // Control: the first lock settles the set, and the same ack is filed under it.
@@ -355,7 +355,13 @@ test('d3InForce: only the record of the set in use counts; a legacy text counts 
   assert.equal(d3InForce({ acks: { ...a, d3: 'typed' } }), '');
   assert.equal(d3InForce({ acks: a }), 'for A');
   assert.equal(d3InForce({ acks: { d3: 'typed', d3Records: [] } }, A), '');
-  assert.equal(d3InForce({ acks: { d3: 'from before' } }, null), 'from before', 'legacy');
+  // A legacy text counts only for the settled set it applied to (legacyHome, by default the set in use).
+  assert.equal(d3InForce({ acks: { d3: 'from before' } }, A), 'from before', 'legacy: control');
+  assert.equal(d3InForce({ acks: { d3: 'from before' } }, A, A), 'from before', 'legacy: its own set');
+  assert.equal(d3InForce({ acks: { d3: 'from before' } }, null), '', 'legacy: not settled, nothing counts');
+  assert.equal(d3InForce({ acks: { d3: 'from before' } }, A, B), '', 'legacy: applied to another set');
+  assert.equal(d3InForce({ acks: { d3: 'from before' } }, A, null), '', 'legacy: no set it can have applied to');
+  assert.equal(d3InForce({ acks: { d3: 'from before' } }), 'from before', 'legacy: no set passed (config rules only)');
   assert.equal(d3InForce({ acks: { d3: 'dev', d3For: {} } }, A), '', 'a development version\'s');
 });
 
@@ -375,6 +381,7 @@ test('console migration: a single acks.d3 from before the records is filed under
   const r2 = root('d3-legacy-unsettled', null);
   const cfg = enabledConfig();
   cfg.acks = { ...cfg.acks, q0Recorded: true, d3: 'from an older version' };
+  delete cfg.acks.d3Records;
   writeFileSync(join(r2, 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`);
   const locked = await clo(r2, ['model', 'refresh'], { fetch: p.fetch });
   assert.equal(locked.code, 0, `${locked.out}${locked.err}`);
@@ -404,9 +411,78 @@ test('clo move import clears every D3 record with acks.d3: another host, maybe a
   const cfg = { mode: 'dry-run', qq: { groups: {} }, acks: { q0Recorded: true, d3: 'a', d3Records: [{ set: A, text: 'a', at: AT }], d3For: { set: A }, identityConfirmedAppId: 'x' } };
   const next = importConfig(cfg);
   assert.equal(next.acks.d3, '');
-  assert.equal(next.acks.d3Records, undefined);
+  assert.deepEqual(next.acks.d3Records, [], 'the list stays, empty: a text typed into acks.d3 later is no legacy text');
   assert.equal(next.acks.d3For, undefined);
   assert.equal(next.acks.q0Recorded, true);
+  const typed = { ...next, acks: { ...next.acks, d3: 'typed by hand' } };
+  assert.equal(d3Legacy(typed.acks), false);
+  assert.equal(d3InForce(typed, A), '', 'a hand-typed acks.d3 on an imported config never counts');
+  const kept = { ...next, acks: recordD3In(next.acks, A, 'recorded here', AT) };
+  assert.equal(d3InForce(kept, A), 'recorded here', 'control: one recorded on the new host counts');
+});
+
+test('a fresh config from config.example.json: acks.d3 typed by hand is no legacy text, never counts and is never filed; the same with the key deleted is (control)', () => {
+  const fresh = baseConfig();
+  assert.deepEqual(fresh.acks.d3Records, [], 'the template has the list');
+  const typed = { ...fresh, acks: { ...fresh.acks, d3: 'typed by hand' } };
+  assert.equal(d3Legacy(typed.acks), false);
+  assert.equal(d3InForce(typed, A), '');
+  const r = d3Settle(typed.acks, { from: A, to: A, legacyHome: A, at: AT });
+  assert.equal(r.migrated, false);
+  assert.equal(r.strayDropped, true);
+  assert.deepEqual(r.acks.d3Records, []);
+  assert.equal(r.acks.d3, '');
+  assert.doesNotMatch(d3SettleLines(r, { to: A }).join('\n'), /以前的版本记的/);
+  // Control: a config from before the records (no key at all) is legacy, counts for its set and is filed there.
+  const old = { ...typed, acks: { ...typed.acks } };
+  delete old.acks.d3Records;
+  assert.equal(d3Legacy(old.acks), true);
+  assert.equal(d3InForce(old, A), 'typed by hand');
+  const m = d3Settle(old.acks, { from: A, to: A, legacyHome: A, at: AT });
+  assert.equal(m.migrated, true);
+  assert.deepEqual(texts(m.acks), [[A.primary, 'typed by hand']]);
+});
+
+test('console: a fresh install (template acks) with acks.d3 typed by hand: status and d3 list say it does not count, mode live is refused and files nothing (control: clo ack d3 goes live)', async () => {
+  const p = fakeProvider();
+  const r = root('d3-fresh-typed');
+  await readyForLive(r, p, { d3: '' });
+  editConfig(r, (c) => { c.acks = { ...baseConfig().acks, ...c.acks, d3Records: [], d3: 'typed by hand' }; });
+  const status = await clo(r, ['status']);
+  assert.match(status.out, /D3：未记录，live 会被拒绝/);
+  assert.match(status.out, /不是任何接收方组合的记录.*不算数/);
+  assert.doesNotMatch(status.out, /以前的版本记的/);
+  const list = await clo(r, ['d3', 'list']);
+  assert.match(list.out, /D3：现在的组合没有记录/);
+  assert.doesNotMatch(list.out, /以前的版本记的/);
+  const refused = await liveOk(r, p);
+  assert.equal(refused.code, 1, `${refused.out}${refused.err}`);
+  assert.match(refused.out, /d3：D3 没有记录/);
+  assert.doesNotMatch(refused.out, /以前的版本记的/);
+  assert.deepEqual(configOf(r).acks.d3Records, [], 'nothing filed');
+  assert.equal(configOf(r).acks.d3, '');
+  assert.equal((await clo(r, ['ack', 'd3', 'recorded by the owner'])).code, 0);
+  const live = await liveOk(r, p);
+  assert.equal(live.code, 0, `control: ${live.out}${live.err}`);
+});
+
+test('console: a legacy acks.d3 does not count while the set is not settled (status, d3 list, doctor); once the lock matches again it does (control)', async () => {
+  const p = fakeProvider();
+  const r = root('d3-legacy-unsettled-live');
+  await readyForLive(r, p);
+  assert.equal((await liveOk(r, p)).code, 0);
+  const original = configOf(r).claudeModel.id;
+  editConfig(r, (c) => { c.acks = { ...c.acks, d3: 'from an older version' }; delete c.acks.d3Records; c.claudeModel.id = 'anthropic/claude-sonnet-5.5'; });
+  const status = await clo(r, ['status']);
+  assert.match(status.out, /D3：未记录，live 会被拒绝/);
+  assert.match(status.out, /以前的版本记的一条.*不算数/);
+  const list = await clo(r, ['d3', 'list']);
+  assert.match(list.out, /以前的版本记的一条.*现在不算数/);
+  const doc = await clo(r, ['doctor']);
+  assert.match(doc.out, /live_gate.*接收方组合还定不下来/);
+  editConfig(r, (c) => { c.claudeModel.id = original; });
+  assert.match((await clo(r, ['status'])).out, /D3：已记录.*是以前的版本记的/, 'control');
+  assert.doesNotMatch((await clo(r, ['doctor'])).out, /live_gate.*(定不下来|没有 D3 记录)/, 'control');
 });
 
 // clo upgrade counts a new search model or host as a change of recipients; the set changes too.

@@ -22,5 +22,5 @@
     "outputFilter": { "rulesFile": "policy/rules.json", "categories": ["sexual", "crime", "privacy"] },
     "crisis": { "routeTermsFile": "policy/crisis-route.json", "localNumbers": "", "numbersVerifiedOn": "" }
   },
-  "acks": { "q0Recorded": false, "d3": "", "identityConfirmedAppId": "" }
+  "acks": { "q0Recorded": false, "d3": "", "d3Records": [], "identityConfirmedAppId": "" }
 }

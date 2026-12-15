@@ -197,7 +197,9 @@ export function formatStatus(s) {
   const d3 = s.d3 ?? {};
   const d3Set = d3.setText ? `；接收方组合：${d3.setText}${s.d3Recorded && d3.recordedAt ? `，这条记于 ${d3.recordedAt}` : ''}` : '';
   const d3Others = d3.others ? `；另有 ${d3.others} 条别的组合的记录，换回那个组合时照样适用（clo d3 list）` : '';
-  const d3Legacy = s.d3Recorded && d3.legacy ? '；是以前的版本记的（只有 acks.d3），下次 clo mode live 或换组合时记到它适用的组合下（定不下是哪个组合时清除）' : '';
+  const d3Legacy = !d3.legacy ? '' : s.d3Recorded
+    ? '；是以前的版本记的（只有 acks.d3），下次 clo mode live 或换组合时记到它适用的组合下（定不下是哪个组合时清除）'
+    : '；config.json 里有以前的版本记的一条（只有 acks.d3），它不是给现在的组合记的（或现在的组合还定不下来），不算数';
   const d3State = s.d3Recorded ? '已记录' : `未记录，live 会被拒绝${d3.setText ? '' : '（接收方组合还定不下来：模型没锁定，或 config.json 的模型和锁定的不一致；先锁定模型，再记录 D3）'}`;
   const d3Stray = d3.stray ? '；config.json 里的 acks.d3 不是任何接收方组合的记录（手改过，或是开发中的版本留下的），不算数' : '';
   lines.push(`D3：${d3State}${d3Set}${d3Legacy}${d3Stray}${d3Others}`);

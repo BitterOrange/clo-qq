@@ -153,7 +153,7 @@ const INVENTORY = [
   ['tests/unit/cli-upgrade.test.mjs', 'live stays live when every clo mode live check passes in the new directory', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'live is not kept when a live check fails in the new directory: dry-run, the failing item named, exit 27', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'identity: a different READY username, or an ack made without a username, is not kept and live is not restored', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'a changed recipient is a model change: refused without the flags, and with them notices and D3 are cleared and the mode is dry-run', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a changed recipient is a model change: refused without the flags, and with them notices are cleared, the new set has no D3 and the mode is dry-run', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'a failed download, verification or npm ci leaves the old version running and no new directory', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'preflight in the new version fails: nothing is stopped, the new directory is removed, exit 23', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'the service does not stop, or the new version takes nothing: undone, the old directory unlocked and running again, exit 24', 'LINUX_ONLY'],

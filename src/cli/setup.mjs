@@ -239,7 +239,7 @@ function stepD3(ctx) {
   // A D3 is filed under a settled recipient set only (d3Records.js): before the first lock there is none to file it under.
   const settled = settleD3Config(ctx, readConfig(ctx));
   for (const line of settled.lines) ctx.out(line);
-  if (!settled.set) ctx.out(`模型还没锁定，D3 留到以后：${settled.lines.length ? '接收方组合还定不下来（见上一行）。' : D3_UNSETTLED}锁定之后 clo ack d3 <决定>，或在终端里运行 clo mode live 按提示填写。`);
+  if (!settled.set) ctx.out(`D3 留到以后：${settled.lines.length ? '接收方组合还定不下来（见上一行）。' : D3_UNSETTLED}锁定之后 clo ack d3 <决定>，或在终端里运行 clo mode live 按提示填写（下面清单的第 5 项）。`);
   else if (d3InForce(settled.cfg, settled.set)) ctx.out('现在的接收方组合已经记录过 D3。');
   else if (!promptD3IfMissing(ctx)) {
     ctx.out('D3 还没有记录。之后 clo ack d3 <决定>，或在终端里运行 clo mode live 按提示填写。');
@@ -254,6 +254,7 @@ function checklist(ctx) {
     '看过自己的群能收到什么之后 clo ack q0（docs/q0a-guide.zh.md）',
     '在 .env 填好对话 Key，重启可洛；clo model refresh 锁定型号（直连 Anthropic 见 README 的“模型接口”）',
     'OpenRouter：给 Key 设每日限额，写进 config.json 的 budget.keyDailyLimitUsd；直连 Anthropic：clo ack hard-cap',
+    '型号锁定之后，现在的接收方组合没有 D3 时：clo ack d3 <决定>（或在终端里运行 clo mode live，按提示填写）；clo d3 list 查看',
     'live 之后在每个群里 @可洛 发 /clo notice（没告知的群只回 owner 命令和 /clo notice）；或你本人按告知草稿（persona/group-notice.zh.md）告知后 clo group notice-done <群>',
     'clo mode live（会逐条检查，没满足的会列出来）',
   ];

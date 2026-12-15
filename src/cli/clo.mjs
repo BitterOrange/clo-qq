@@ -1448,7 +1448,7 @@ function cmdAck(ctx, { positional, flags }) {
     return 0;
   }
   const cfg = readConfig(ctx);
-  cfg.acks ??= { q0Recorded: false, d3: '', identityConfirmedAppId: '' };
+  cfg.acks ??= { q0Recorded: false, d3: '', d3Records: [], identityConfirmedAppId: '' };
   if (sub === 'identity') {
     if (!cfg.qq?.appId) throw new CliError('config.json 的 qq.appId 还没填。');
     cfg.acks.identityConfirmedAppId = cfg.qq.appId;
@@ -1497,8 +1497,9 @@ function cmdD3(ctx, { positional, flags }) {
       return 0;
     }
     ctx.out(current ? `现在的接收方组合：${d3SetText(current)}。` : `现在的接收方组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致），记录不了 D3。${D3_NEEDS_LOCK}。`);
-    if (legacy && view.legacyHomed) ctx.out('D3：已记录，是以前的版本记的（只有 acks.d3，还没有按组合记）。下次 clo mode live 或换组合时，它记到它适用的那个组合下。');
-    else if (legacy) ctx.out('D3：config.json 里有以前的版本记的一条（只有 acks.d3），现在照以前的规则还算数；但定不下它是给哪个接收方组合记的，下次 clo mode live 或换组合时清除，那以后 live 会被拒绝，要重新记录。');
+    if (legacy && recorded) ctx.out('D3：已记录，是以前的版本记的（只有 acks.d3，还没有按组合记）。下次 clo mode live 或换组合时，它记到它适用的那个组合下。');
+    else if (legacy && view.legacyHomed) ctx.out('D3：config.json 里有以前的版本记的一条（只有 acks.d3），它适用的接收方组合不是现在的组合（或现在的组合还定不下来），现在不算数，live 会被拒绝；下次 clo mode live 或换组合时，它记到它适用的那个组合下。');
+    else if (legacy) ctx.out('D3：config.json 里有以前的版本记的一条（只有 acks.d3），定不下它是给哪个接收方组合记的，现在不算数，live 会被拒绝；下次 clo mode live 或换组合时清除，要重新记录。');
     else if (recorded) ctx.out(`D3：现在的组合已记录（${String(own.at).slice(0, 10)}）。`);
     else ctx.out(current ? 'D3：现在的组合没有记录，live 会被拒绝（clo ack d3 <决定>）。' : 'D3：现在没有，live 会被拒绝。');
     if (stray) ctx.out('config.json 里的 acks.d3 不是任何接收方组合的记录（手改过，或是开发中的版本留下的），不算数；下次 clo mode live 或换组合时清除。');
