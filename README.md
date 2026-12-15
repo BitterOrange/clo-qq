@@ -329,7 +329,7 @@ bash scripts/setup.sh
 
 **`clo upgrade` 没有在真实服务器上跑过，也还没有任何发布可以升到。** 它只在离线测试里验证过（假的 `systemctl`、假的安装脚本；另有一个测试用两个真实打出来的发布包和它们各自的 `bin/clo`，不下载，`npm` 是假的）。用户定的规则见 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”，细节在 [docs/server-layout.md](docs/server-layout.md) 第 9b 节（英文）。
 
-**升级只在你运行这条命令时发生。** 程序不会自己检查新版本，也不会自己升级。只在服务器版的发布目录里用，而且要已经用 `bin/clo install` 装了服务；开发目录用 git 更新代码。用运行可洛的那个普通用户，在正在用的发布目录里运行。
+**升级只在你运行这条命令时发生。** 程序不会自己检查新版本，也不会自己升级。只在服务器版的发布目录里用，而且要已经用 `bin/clo install` 装了服务；开发目录用 git 更新代码。**开发目录里的 `versions.lock.json` 带着这台机器自己的锁定记录**（`clo model refresh`、`clo model lock`、`clo search lock` 和每次模型变更写进 `models` 里的 `primarySelector`、`primaryResolved`、`decision`、`lock`、`locks`、`changes`），所以 git 会说它有本地改动、拒绝合并。先把它复制到项目外面备份，`git checkout -- versions.lock.json`，合并，再把这几项从备份放回去；格式对不上时（`clo doctor` 说还没锁定），在 dry-run 下重新锁定。服务器版没有这个问题，锁定记录由 `clo upgrade`、`clo move` 带过去。用运行可洛的那个普通用户，在正在用的发布目录里运行。
 
 先看有没有新版本（只查看，什么都不改）：
 
