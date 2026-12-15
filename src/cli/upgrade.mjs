@@ -899,7 +899,16 @@ async function cmdRollback(ctx, deps, flags) {
   const wait = parseWait(flags);
   assertServer(ctx);
   const chain = upgradeChainOf(ctx);
-  if (!chain.length) throw new CliError('这个目录的状态不是 clo upgrade 带过来的（没有上一个版本的记录），没有可以回滚到的目录。');
+  if (!chain.length) {
+    // The directory an upgrade left behind has no chain of its own: the chain went with the state. Run there, the
+    // owner is told where the state is now (seen on a real server, 2026-12-15: the bare refusal read as a failure).
+    const moved = movedOutOf(ctx);
+    const journal = moved.latched ? readJournal(ctx) : null;
+    if (journal && !journal.unreadable && journal.id === moved.bundleId && journal.peerRoot) {
+      throw new CliError(`这个目录已经由 clo upgrade 交给 ${journal.peerRoot}（${journal.id}），现在的状态在那边。回滚要在那个目录里运行：先 cd 到那里，再 bin/clo upgrade --rollback。这里什么都没有改。`);
+    }
+    throw new CliError('这个目录的状态不是 clo upgrade 带过来的（没有上一个版本的记录），没有可以回滚到的目录。');
+  }
   const entry = chain.at(-1);
   const unit = assertUpgradeHost(ctx, 'upgrade --rollback', { unitRoots: [ctx.paths.root, entry.root] });
   assertNotLocked(ctx, deps);
@@ -1265,7 +1274,7 @@ async function finishAdopt(ctx, deps, { wait, first = false }) {
   }
   ctx.out(INTEGRITY_NOTE);
   if (!d3Counts() && !pending.recipientsChanged && d3Asked && settledNow) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：bin/clo ack d3 <决定>。');
-  ctx.out('这条命令只做过离线测试，没有在真实服务器上跑过：请用 bin/clo status 和 systemctl --user status clo-qq 自己再核对一遍。');
+  ctx.out('这条命令主要靠离线测试，在真实服务器上只跑过很少几次：请用 bin/clo status 和 systemctl --user status clo-qq 自己再核对一遍。');
   return notes.length ? PEER_EXIT.dryRun : PEER_EXIT.ok;
 }
 

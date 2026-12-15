@@ -16,7 +16,7 @@
 
 **OpenClaw 已经删除。** 以前的版本把可洛跑在 OpenClaw Gateway 里。用户 2026-12-12 定了删掉它，现在只有项目自己的运行时（以前的文档里叫 own 运行时）：`clo start` 启动 `src/bot/main.mjs` 一个进程，不监听端口。最后一个带 OpenClaw 的提交标为 `openclaw-last`，要看以前的代码就到那个标签。`config.json` 里的 `runtime` 可以不写，写 `"own"` 也行，写 `"openclaw"` 会被拒绝，按提示改掉再 `clo apply`。以前跑过 OpenClaw 的目录里还留着它的数据，见“数据和隐私”。这个运行时是怎么做的，见 [docs/own-runtime.md](docs/own-runtime.md)。
 
-**服务器版（测试群里跑过一次）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24）上长期运行。2026-12-15 它在用户的一台 Debian 12 服务器上跑过一次（一次样本）：从发布安装、从开发目录 `clo move` 过去、装成用户服务、在测试群里 live，**真实群没有跑过**，`clo upgrade` 也没有在真实服务器上跑过。用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本；仓库所有者 2026-12-15 推了 `v1.0.0-rc1`，同一天又推了 `v1.0.0-rc2`（程序代码和 rc1 相同，没有在任何机器上装过），**现在有这两个预发布，还没有正式发布**，发布流程在 GitHub 上跑通过两次。经过和没做的见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”和下面“在 Linux 服务器上运行”。
+**服务器版（测试群里跑过一次）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24）上长期运行。2026-12-15 它在用户的一台 Debian 12 服务器上跑过一次（一次样本）：从发布安装、从开发目录 `clo move` 过去、装成用户服务、在测试群里 live，**真实群没有跑过**，`clo upgrade` 也没有在真实服务器上跑过。用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本；仓库所有者 2026-12-15 推了 `v1.0.0-rc1`，同一天又推了 `v1.0.0-rc2`（程序代码和 rc1 相同；服务器上用 `bin/clo upgrade` 升到过它一次，又回滚到 rc1），**现在有这两个预发布，还没有正式发布**，发布流程在 GitHub 上跑通过两次。经过和没做的见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”和下面“在 Linux 服务器上运行”。
 
 **模型接口：** 模型调用可以走 OpenRouter（默认），也可以用 `clo provider use` 换成直连 Anthropic API。直连 Anthropic 这条路先在离线测试（mock QQ、mock Anthropic）里跑过，**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过**；Anthropic 的付费探测跑通过一次（2026-12-03，一次样本，见 `DEPLOYMENT.md`）。怎么配、怎么换、钱怎么管，见下面“模型接口”。
 
@@ -86,7 +86,7 @@ bash scripts/setup.sh
 
 #### 在 Linux 服务器上运行（服务器版，测试群里跑过一次）
 
-**服务器版只在一台真实服务器上跑过一次（2026-12-15，一次样本，只在测试群里）。** 那一次用户从 `v1.0.0-rc1` 安装、`clo move` 导入、`bin/clo install --start` 装成用户服务、开了 linger、`bin/clo mode live`，在测试群里发了 `/clo notice`、试了新成员那一行、一次真实 @、暂停和恢复、重启和价格抓取的试运行，用户说“没太大问题”：`/clo notice` 两段都发出、型号名对、新成员那一行出现、那次 @ 带了“来源”行、暂停和恢复都生效、重启后没有重复回复；小问题是什么没有说（见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”）。其余的只在离线测试里验证过（临时 HOME，假的 `systemctl`、`loginctl`、`timedatectl` 和 `node`）：`clo uninstall`、开机自启、`clo upgrade` 都没有在真实服务器上跑过。用户定的是 Debian 12、systemd 的用户级服务（`systemctl --user`）、系统自己的 Node 24、服务由你自己装，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
+**服务器版只在一台真实服务器上跑过一次（2026-12-15，一次样本，只在测试群里）。** 那一次用户从 `v1.0.0-rc1` 安装、`clo move` 导入、`bin/clo install --start` 装成用户服务、开了 linger、`bin/clo mode live`，在测试群里发了 `/clo notice`、试了新成员那一行、一次真实 @、暂停和恢复、重启和价格抓取的试运行，用户说“没太大问题”：`/clo notice` 两段都发出、型号名对、新成员那一行出现、那次 @ 带了“来源”行、暂停和恢复都生效、重启后没有重复回复；小问题是什么没有说（见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”）。其余的只在离线测试里验证过（临时 HOME，假的 `systemctl`、`loginctl`、`timedatectl` 和 `node`）：`clo uninstall`、开机自启都没有在真实服务器上跑过；`clo upgrade` 同一天在那台服务器上跑过一次升级和一次回滚（rc1 到 rc2 再回来，一次样本，见 `DECISIONS.md` 的“`clo upgrade` 第一次在真实服务器上运行（2026-12-15，rc1 到 rc2）”）。用户定的是 Debian 12、systemd 的用户级服务（`systemctl --user`）、系统自己的 Node 24、服务由你自己装，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
 
 服务器版和上面的开发目录不同：用系统的 Node，不下载私有 Node；命令是发布目录里的 `bin/clo`。
 
@@ -304,9 +304,9 @@ bash scripts/setup.sh
 
 **CI 通过只是离线的。** 它说明离线测试通过、容器里的安装检查通过；容器里没有 systemd 用户服务，没有 linger，没有连接 QQ 和模型，用的 Node 是项目安装脚本下载的那一份，不是你在服务器上装的。它不是真实 QQ 验收，也不说明服务器版在真实服务器上跑过。每个发布的说明里都写着这一条。
 
-**升级不是自动的。** 没有任何东西会自己更新：安装脚本从不改已有的目录，可洛也不检查新版本。要升级，在正在用的发布目录里运行 `bin/clo upgrade`（见下面“升级”一节，只做了离线测试）：它把新版本装到旁边的新目录，再把状态和服务换过去，旧目录锁住留着，可以用 `bin/clo upgrade --rollback` 换回来。
+**升级不是自动的。** 没有任何东西会自己更新：安装脚本从不改已有的目录，可洛也不检查新版本。要升级，在正在用的发布目录里运行 `bin/clo upgrade`（见下面“升级”一节；在真实服务器上只跑过一次升级和一次回滚）：它把新版本装到旁边的新目录，再把状态和服务换过去，旧目录锁住留着，可以用 `bin/clo upgrade --rollback` 换回来。
 
-**验证到哪一步。** 离线测试里：带版本号的打包、三个文件的名字和内容、安装脚本对真实压缩包的各种情况（正常、校验值不对、清单被改、恶意的压缩包、目标已存在、root、Node 版本不对），下载用的是假的 `curl`。开发用的容器里（2026-12-11，一次）：安装脚本的 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过；同样的检查步骤在一个 Debian 12 容器里通过过一次，但那次的 `docker run` 是手写的（镜像来自镜像站，加了那个环境的代理和证书），检查脚本自己的 `docker run` 在那个环境里停在 `npm ci`（代理的 TLS 拦截）。**2026-12-15 做过一次的（一次样本）：** 仓库所有者推了 `v1.0.0-rc1`，`release.yml` 在 GitHub Actions 上跑通（离线测试、打包、Debian 12 容器检查、发布），发成预发布，带三个文件；开发代理下载过一次，`.sha256` 和压缩包对得上，安装脚本默认装的是 `v1.0.0-rc1`，`latest` 的地址返回 404（已观察）。用户在一台 Debian 12 服务器上用这个预发布的安装脚本装过一次，成功，`npm ci` 也在那里跑过（用户说的）。经过见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”。**没有做过的：** 正式发布；`--latest`；有一片测试失败时发布被挡住的情况（2026-12-15 之后测试改成单独的 4 片任务，2026-12-15 推 `v1.0.0-rc2` 时这个分片后的流程在 GitHub 上跑通一次（一次样本），从推标签到发布完 8 分 19 秒，4 片都通过；失败的一片挡住发布是 GitHub 对 `needs` 的规定，没有见过）；工作流的标签过滤只见过这两个合格的标签，不合格的标签没有试过；在服务器上用安装脚本装过的只有 `v1.0.0-rc1`，一次，`v1.0.0-rc2` 只由开发代理下载核对过，没有装过。
+**验证到哪一步。** 离线测试里：带版本号的打包、三个文件的名字和内容、安装脚本对真实压缩包的各种情况（正常、校验值不对、清单被改、恶意的压缩包、目标已存在、root、Node 版本不对），下载用的是假的 `curl`。开发用的容器里（2026-12-11，一次）：安装脚本的 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过；同样的检查步骤在一个 Debian 12 容器里通过过一次，但那次的 `docker run` 是手写的（镜像来自镜像站，加了那个环境的代理和证书），检查脚本自己的 `docker run` 在那个环境里停在 `npm ci`（代理的 TLS 拦截）。**2026-12-15 做过一次的（一次样本）：** 仓库所有者推了 `v1.0.0-rc1`，`release.yml` 在 GitHub Actions 上跑通（离线测试、打包、Debian 12 容器检查、发布），发成预发布，带三个文件；开发代理下载过一次，`.sha256` 和压缩包对得上，安装脚本默认装的是 `v1.0.0-rc1`，`latest` 的地址返回 404（已观察）。用户在一台 Debian 12 服务器上用这个预发布的安装脚本装过一次，成功，`npm ci` 也在那里跑过（用户说的）。经过见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”。**没有做过的：** 正式发布；`--latest`；有一片测试失败时发布被挡住的情况（2026-12-15 之后测试改成单独的 4 片任务，2026-12-15 推 `v1.0.0-rc2` 时这个分片后的流程在 GitHub 上跑通一次（一次样本），从推标签到发布完 8 分 19 秒，4 片都通过；失败的一片挡住发布是 GitHub 对 `needs` 的规定，没有见过）；工作流的标签过滤只见过这两个合格的标签，不合格的标签没有试过；在服务器上用安装脚本装过的只有 `v1.0.0-rc1`，一次，`v1.0.0-rc2` 由开发代理下载核对过一次，在服务器上只经 `bin/clo upgrade` 装过一次（之后回滚了），没有用安装脚本直接装过。
 
 ##### 详细步骤（也是自己打包的办法）
 
@@ -322,12 +322,12 @@ bash scripts/setup.sh
 10. **4914、4915 之后。** 服务不会自己重启。处理完平台那边的事，`bin/clo ack terminal`，再 `systemctl --user start clo-qq`。
 10a. **故障 webhook（可选，只做了离线测试）。** 有自己的接收端时，在 `.env` 填 `CLO_ALERT_WEBHOOK_URL`，再 `bin/clo install --alert-webhook`，见“告警和故障 webhook”。
 11. **服务停在失败状态。** 10 分钟内重启 5 次后，或者 Node 升级到 24.x 之外后（每次启动都退出码 78），服务一直停着。查清原因后 `systemctl --user reset-failed clo-qq`，再 `systemctl --user start clo-qq`。单元文件里记着运行 `clo install` 的那个 Node 的实际路径：Node 换了位置（比如换了安装方式或 nvm 版本）后，每次启动也都退出码 78，只 reset-failed 没有用，要先重新运行 `bin/clo install`，再 `systemctl --user reset-failed clo-qq` 和 `systemctl --user start clo-qq`。
-12. **升级。** 用 `bin/clo upgrade`，见下面“升级”一节（只做了离线测试）；手动的办法（`clo move`）也写在那里。不锁旧目录的老做法仍然可以：`systemctl --user stop clo-qq`；解开新版本；从旧目录用 `cp -a` 复制 `.runtime/`、`.env`、`config.json`；在新目录 `bin/clo apply`、`bin/clo doctor`，再 `bin/clo install --move`（要同时启动加 `--start`），这样旧目录不会被锁住。**`.runtime/` 一定要复制**：账本、去重、当天的预算和 4914/4915 的锁住状态都在各自目录的 `.runtime/` 里，新目录从空的开始会把它们清掉，4914/4915 之后会被重新连上。装着的服务用另一个目录时，新目录的 `clo start`、`clo run`、`clo install` 都拒绝；`--move` 在新目录还没有这三样时拒绝，旧目录里还有可洛进程在跑（比如服务停着时在旧目录 `clo start` 过）或正在启动时也拒绝，先到旧目录 `bin/clo stop`。服务在运行（包括启动前等时钟、失败后等重启）时，同一个目录里手动的 `clo start` 和 `clo run` 也拒绝。
+12. **升级。** 用 `bin/clo upgrade`，见下面“升级”一节（在真实服务器上只跑过一次升级和一次回滚）；手动的办法（`clo move`）也写在那里。不锁旧目录的老做法仍然可以：`systemctl --user stop clo-qq`；解开新版本；从旧目录用 `cp -a` 复制 `.runtime/`、`.env`、`config.json`；在新目录 `bin/clo apply`、`bin/clo doctor`，再 `bin/clo install --move`（要同时启动加 `--start`），这样旧目录不会被锁住。**`.runtime/` 一定要复制**：账本、去重、当天的预算和 4914/4915 的锁住状态都在各自目录的 `.runtime/` 里，新目录从空的开始会把它们清掉，4914/4915 之后会被重新连上。装着的服务用另一个目录时，新目录的 `clo start`、`clo run`、`clo install` 都拒绝；`--move` 在新目录还没有这三样时拒绝，旧目录里还有可洛进程在跑（比如服务停着时在旧目录 `clo start` 过）或正在启动时也拒绝，先到旧目录 `bin/clo stop`。服务在运行（包括启动前等时钟、失败后等重启）时，同一个目录里手动的 `clo start` 和 `clo run` 也拒绝。
 13. **卸载。** `bin/clo uninstall`：经 `systemctl --user stop` 停止，确认停下后 `disable`、删除单元文件、`daemon-reload`。没停下来就保留单元文件，退出码非 0。不动 `.runtime/` 和别的单元。
 
-##### 升级（`clo upgrade`，只做了离线测试）
+##### 升级（`clo upgrade`，真实服务器上只跑过一次）
 
-**`clo upgrade` 没有在真实服务器上跑过，现在有两个预发布（`v1.0.0-rc1`、`v1.0.0-rc2`）可以试，还没有试过。** 它只在离线测试里验证过（假的 `systemctl`、假的安装脚本；另有一个测试用两个真实打出来的发布包和它们各自的 `bin/clo`，不下载，`npm` 是假的）。用户定的规则见 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”，细节在 [docs/server-layout.md](docs/server-layout.md) 第 9b 节（英文）。
+**`clo upgrade` 在真实服务器上只跑过一次升级和一次回滚（2026-12-15，从 `v1.0.0-rc1` 到 `v1.0.0-rc2` 再回来，一次样本，两个版本的程序代码相同）。** 经过见 `DECISIONS.md` 的“`clo upgrade` 第一次在真实服务器上运行（2026-12-15，rc1 到 rc2）”。现在只有预发布，升级要写 `bin/clo upgrade --version <标签>`；不带版本号的 `bin/clo upgrade` 只找最新的正式发布，会说查不到，什么都不改。别的情况只在离线测试里验证过（假的 `systemctl`、假的安装脚本；另有一个测试用两个真实打出来的发布包和它们各自的 `bin/clo`，不下载，`npm` 是假的）。用户定的规则见 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”，细节在 [docs/server-layout.md](docs/server-layout.md) 第 9b 节（英文）。
 
 **升级只在你运行这条命令时发生。** 程序不会自己检查新版本，也不会自己升级。只在服务器版的发布目录里用，而且要已经用 `bin/clo install` 装了服务；开发目录用 git 更新代码。**开发目录里的 `versions.lock.json` 带着这台机器自己的锁定记录**（`clo model refresh`、`clo model lock`、`clo search lock` 和每次模型变更写进 `models` 里的 `primarySelector`、`primaryResolved`、`decision`、`lock`、`locks`、`changes`），所以 git 会说它有本地改动、拒绝合并。先把它复制到项目外面备份，`git checkout -- versions.lock.json`，合并，再把这几项从备份放回去；格式对不上时（`clo doctor` 说还没锁定），在 dry-run 下重新锁定。服务器版没有这个问题，锁定记录由 `clo upgrade`、`clo move` 带过去。用运行可洛的那个普通用户，在正在用的发布目录里运行。
 
@@ -413,7 +413,7 @@ bin/clo upgrade --abort
 - **正在路上的发送和没结算的预留**，在新版本第一次启动时按重启恢复处理：发送记成不确定、不重发，预留记成未结算、不当作没花。
 - **服务器版从来没有 OpenClaw 会话库**，这里没有要带的。日志留在旧目录，不带。
 - **linger 不动。** `clo upgrade` 不运行 sudo，不改任何系统设置。
-- **没有验证的：** 没有在真实服务器、真实 systemd 用户服务上跑过；没有从真实的发布下载过升级（2026-12-15 起有 `v1.0.0-rc1` 和 `v1.0.0-rc2` 两个预发布（程序代码相同），从前一个升到后一个还没有试过）；没有在两个代码不同的版本之间跑过（测试里两个版本的代码相同）；数据库格式变了的升级和它之后被拒绝的回滚，没有用真的换了格式的数据库测过，测的只是两边的程序对预检材料里一个改过的版本号怎么回答（升级要 `--accept-no-rollback`，回滚被拒绝）；两份“接手已完成”的记录都写不下时的处理没有测试；升级后回到 live 只在进程内的测试里走过（真实模式离线时读不到 Key）。
+- **没有验证的：** 真实服务器、真实 systemd 用户服务上只有一次升级和一次回滚（见这一节开头），都是一次做完，从真实的发布下载也只有那一次；`--check`、`--continue`、`--abort`、`--status` 没有在真实服务器上跑过，中途断掉的情况没有遇到；没有在两个代码不同的版本之间跑过（测试里两个版本的代码相同，真实的那一次也相同）；数据库格式变了的升级和它之后被拒绝的回滚，没有用真的换了格式的数据库测过，测的只是两边的程序对预检材料里一个改过的版本号怎么回答（升级要 `--accept-no-rollback`，回滚被拒绝）；两份“接手已完成”的记录都写不下时的处理没有测试；升级后回到 live 在离线里只在进程内的测试里走过（真实模式离线时读不到 Key）；真实服务器上升级后和回滚后各回到过一次 live，输出写着全部检查通过，之后群里的回复没有记录。
 
 **手动的办法仍然可以**（跨机器只能用它，见下面“从开发机搬到服务器”；同一台机器上 `clo upgrade` 不能用时也用它）：`systemctl --user stop clo-qq`；旧目录里 `bin/clo mode dry-run`、`bin/clo move export --out <包目录>`；解开新版本；新目录里 `bin/clo move import <包目录>`，填 `.env`，`bin/clo doctor`，`bin/clo install --move --start`，之后重新确认身份、D3 和告知再 live。`clo upgrade` 留下的锁不要用 `clo move cancel` 解，程序会拒绝；要回去用 `bin/clo upgrade --rollback` 或 `--abort`。
 

@@ -317,7 +317,7 @@ test('upgrade, dry-run stays dry-run: order of the steps, state carried, the old
   assert.match(r.out, /只说明下载完整，不说明是谁构建的/);
   assert.match(r.out, /模式：dry-run（和之前一样）/);
   assert.match(r.out, /bin\/clo upgrade --rollback/);
-  assert.match(r.out, /没有在真实服务器上跑过/);
+  assert.match(r.out, /在真实服务器上只跑过很少几次/);
   for (const bad of [FAKE_KEY, FAKE_SECRET, APP_ID, GROUP_ID, OWNER_ID]) assert.ok(!`${r.out}${r.err}`.includes(bad), bad);
   assert.ok(TRANSIENT_CONTROL_KEYS.includes(PENDING_CONTROL) && TRANSIENT_CONTROL_KEYS.includes(CHAIN_CONTROL));
   // status in both directories names the upgrade.
@@ -810,6 +810,14 @@ test('--rollback: the state as it is now goes back, the previous directory unloc
     store.setControl('heartbeat_at', Date.now() - 10 * 60000, 'test');
   });
   assert.equal(m.db(old, (s) => s.q("SELECT COUNT(*) AS n FROM reservations WHERE id='r-after'").get().n), 0, 'control: the old copy does not have it');
+  // --rollback typed in the directory the upgrade left behind: it says where the state went and changes nothing.
+  const oldBefore = treeHash(old);
+  const wrongPlace = await m.cli(old, ['upgrade', '--rollback']);
+  assert.equal(wrongPlace.code, 1);
+  assert.ok(wrongPlace.err.includes(`这个目录已经由 clo upgrade 交给 ${next}（${upId}），现在的状态在那边。回滚要在那个目录里运行`), wrongPlace.err);
+  assert.doesNotMatch(wrongPlace.err, /没有可以回滚到的目录/);
+  assert.equal(treeHash(old), oldBefore, 'nothing in the old directory changed');
+  assert.equal(movedOutAtRoot(old).bundleId, upId, 'it stays locked');
   m.clearLogs();
   m.peerLog.length = 0;
   const r = await m.cli(next, ['upgrade', '--rollback']);

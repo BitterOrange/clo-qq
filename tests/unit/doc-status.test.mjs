@@ -1554,7 +1554,7 @@ test('the 2026-12-09 test-group run on Anthropic and perplexity-search is record
   assertGone(row + q7, deployed, 'the run row and Q7');
 });
 
-test('clo upgrade is documented as offline-tested only, with the user\'s five decisions, the live exception and the exit codes of the code', async () => {
+test('clo upgrade is documented as run once on a real server and otherwise offline-tested, with the user\'s five decisions, the live exception and the exit codes of the code', async () => {
   const { UPGRADE_EXIT, PEER_EXIT, INTEGRITY_NOTE, WAIT_DEFAULT_S, WAIT_RANGE_S } = await import('../../src/cli/upgrade.mjs');
   const DECISIONS = DECISIONS_TEXT();
   const CLAUDE = read('CLAUDE.md');
@@ -1567,11 +1567,11 @@ test('clo upgrade is documented as offline-tested only, with the user\'s five de
   const user = sectionOf(DECISIONS, '## 用户定的（2026-12-11，`clo upgrade`）', '## 开发时定的，用户还没有确认（2026-12-11，`clo upgrade`）');
   const dev = sectionOf(DECISIONS, '## 开发时定的，用户还没有确认（2026-12-11，`clo upgrade`）', '## 待定（决策点 D）');
   assert.ok(user.length > 200 && dev.length > 2000, 'positive control: both sections exist');
-  for (const item of ['| U1 |', '| U2 |', '| U3 |', '| U4 |', '| U5 |', '不是用户的原话', '后台不检查、不更新', '`--check` 只报告', '**这是“只有 `clo mode` 能写 `live`”的一个例外**', '`bin/clo upgrade --rollback`', '只做了离线测试，没有在真实服务器上跑过']) {
+  for (const item of ['| U1 |', '| U2 |', '| U3 |', '| U4 |', '| U5 |', '不是用户的原话', '后台不检查、不更新', '`--check` 只报告', '**这是“只有 `clo mode` 能写 `live`”的一个例外**', '`bin/clo upgrade --rollback`', '在真实服务器上只跑过一次升级和一次回滚', '其余只做了离线测试']) {
     assert.ok(user.includes(item), `the user's section has ${item}`);
   }
   for (const item of ['**用户还没有逐条确认**', 'live 只在全部检查通过后才放回去', '新旧目录并排', '`bin/clo-server-install.sh`', '只说明下载完整，不说明是谁构建的', '旧版本导出，新版本接手', '**不拿现在的用户名补上**', '`--confirm-model-change`', '`--accept-no-rollback`',
-    '回滚带回的是现在的状态', '`--abort` 会删掉没做完的新目录', '**只做了离线测试，没有在真实服务器上跑过；2026-12-15 起有 `v1.0.0-rc1` 和 `v1.0.0-rc2` 两个预发布（程序代码相同），从前一个升到后一个还没有试过，所以也没有从真实的发布下载过升级。**', '**没有验证的：**']) {
+    '回滚带回的是现在的状态', '`--abort` 会删掉没做完的新目录', '**在真实服务器上只跑过一次升级和一次回滚（2026-12-15，从 `v1.0.0-rc1` 到 `v1.0.0-rc2` 再回来，一次样本，两个版本的程序代码相同）；从真实的发布下载升级也只有那一次。其余只做了离线测试。**', '**没有验证的：**']) {
     assert.ok(dev.includes(item), `the development section has ${item}`);
   }
   // The full re-check before live is a development choice: it must not be filed as the user's.
@@ -1583,14 +1583,14 @@ test('clo upgrade is documented as offline-tested only, with the user\'s five de
   // CLAUDE.md: the mode row names the one exception and who decided what.
   const modeRow = CLAUDE.split('\n').find((l) => l.startsWith('| 模式 | `mode` |')) ?? '';
   for (const item of ['只有 `clo mode` 能写 `live`', '记录在案的例外只有一个', '`clo upgrade`', '用户定的，2026-12-11', '全部检查重新通过之后', '开发时加的，用户还没有确认', '留在 dry-run']) assert.ok(modeRow.includes(item), `the mode row has ${item}`);
-  assert.match(CLAUDE, /服务器版的升级用 `bin\/clo upgrade`[^\n]*\*\*它只做了离线测试，没有在真实服务器上跑过，现在有两个预发布（`v1.0.0-rc1`、`v1.0.0-rc2`）可以试，还没有试过。\*\*/);
+  assert.match(CLAUDE, /服务器版的升级用 `bin\/clo upgrade`[^\n]*\*\*它在真实服务器上只跑过一次升级和一次回滚（2026-12-15，从 `v1.0.0-rc1` 到 `v1.0.0-rc2` 再回来，一次样本，两个版本的程序代码相同），见 [^\n]*其余只做了离线测试。\*\*/);
   assert.match(read('src/cli/common.mjs'), /The one recorded\n\/\/ exception is clo upgrade/);
 
   // README: the section, one command per block, the limits.
-  const section = sectionOf(README, '##### 升级（`clo upgrade`，只做了离线测试）', '##### 从开发机搬到服务器');
+  const section = sectionOf(README, '##### 升级（`clo upgrade`，真实服务器上只跑过一次）', '##### 从开发机搬到服务器');
   const blocks = [...section.matchAll(/```bash\n([\s\S]*?)\n```/g)].map((m) => m[1]);
   assert.deepEqual(blocks, ['bin/clo upgrade --check', 'bin/clo upgrade', 'bin/clo upgrade --version v1.0.1', 'bin/clo upgrade --file clo-server.tar.gz', 'bin/clo upgrade --rollback', 'bin/clo upgrade --status', 'bin/clo upgrade --continue', 'bin/clo upgrade --abort']);
-  for (const item of ['**`clo upgrade` 没有在真实服务器上跑过，现在有两个预发布（`v1.0.0-rc1`、`v1.0.0-rc2`）可以试，还没有试过。**', '**升级只在你运行这条命令时发生。**', '**旧目录旁边**', '**同一个 AppID 任何时刻只有一个消费者：**', '**模式和升级前一样。**', '用户还没有确认', '**每个群的“已告知”和 D3 记录保留**', '**机器人身份确认自动保留**',
+  for (const item of ['**`clo upgrade` 在真实服务器上只跑过一次升级和一次回滚（2026-12-15，从 `v1.0.0-rc1` 到 `v1.0.0-rc2` 再回来，一次样本，两个版本的程序代码相同）。**', '**升级只在你运行这条命令时发生。**', '**旧目录旁边**', '**同一个 AppID 任何时刻只有一个消费者：**', '**模式和升级前一样。**', '用户还没有确认', '**每个群的“已告知”和 D3 记录保留**', '**机器人身份确认自动保留**',
     '**确定不再回去之前，不要删旧目录**', '核对通过只说明下载完整，不说明是谁构建的', '**没有验证的：**', '**手动的办法仍然可以**', '`clo move cancel`']) {
     assert.ok(section.includes(item), `the README section has ${item}`);
   }
@@ -1629,16 +1629,16 @@ test('clo upgrade is documented as offline-tested only, with the user\'s five de
   }
   assert.ok(contract.includes('`preflight` 0 or 30; `adopt` 0, 26, 27, 31 (nothing landed) or 32'));
   assert.ok(contract.includes(`(default ${WAIT_DEFAULT_S}, ${WAIT_RANGE_S[0]}–${WAIT_RANGE_S[1]})`), 'the wait default and range are the code\'s');
-  for (const item of ['**Offline-tested only**', 'It has not run on a real server', '**The version that runs exports; the version that takes over adopts.**', '**A passing checksum shows the download is intact, not who built it**', 'Linger is read, never changed', '**Recovery.**', '| Adopt half-done |', '| Stale upgrade lock |',
+  for (const item of ['**Run once on a real server, otherwise offline-tested only**', 'Nothing else has run on a real server', '**The version that runs exports; the version that takes over adopts.**', '**A passing checksum shows the download is intact, not who built it**', 'Linger is read, never changed', '**Recovery.**', '| Adopt half-done |', '| Stale upgrade lock |',
     '**What returns is N\'s state as it is now**', 'There is no down-migration', 'is **not** backfilled', 'a development safeguard the user has not confirmed']) {
     assert.ok(contract.includes(item), `the contract has ${item}`);
   }
-  assert.match(LAYOUT.slice(LAYOUT.indexOf('## 10. Not verified')), /`clo upgrade` and `clo upgrade --rollback` \(§9b\) have never run on a server, although a later release now exists to upgrade to \(`v1\.0\.0-rc2`, 2026-12-15; same program code as `v1\.0\.0-rc1`\)/);
+  assert.match(LAYOUT.slice(LAYOUT.indexOf('## 10. Not verified')), /`clo upgrade` and `clo upgrade --rollback` \(§9b\) ran once each on the owner's server \(2026-12-15, `v1\.0\.0-rc1` to `v1\.0\.0-rc2` and back, same program code in both/);
   // DEPLOYMENT: the step and the status row.
   const dep = sectionOf(DEPLOYMENT, '## 服务器版（测试群里跑过一次）', '## 测试结果');
-  assert.match(dep, /^10\. 升级：在正在用的发布目录里 `bin\/clo upgrade`（\*\*只做了离线测试，没有在真实服务器上跑过，现在有两个预发布（`v1.0.0-rc1`、`v1.0.0-rc2`）可以试，还没有试过\*\*/m);
+  assert.match(dep, /^10\. 升级：在正在用的发布目录里 `bin\/clo upgrade`（\*\*在真实服务器上只跑过一次升级和一次回滚（2026-12-15，从 `v1.0.0-rc1` 到 `v1.0.0-rc2` 再回来，一次样本，两个版本的程序代码相同），其余只做了离线测试\*\*/m);
   const depRow = dep.split('\n').find((l) => l.startsWith('| `clo upgrade`（')) ?? '';
-  for (const item of ['**只做了离线测试，没有在真实服务器上跑过；2026-12-15 起有 `v1.0.0-rc1` 和 `v1.0.0-rc2` 两个预发布（程序代码相同），从前一个升到后一个还没有试过，所以没有从真实的发布下载过升级。**', '**没有验证的：**', '两个版本的代码相同', '用户还没有确认', '测的只是两边的程序对预检材料里一个改过的版本号怎么回答', '不是真的杀进程']) assert.ok(depRow.includes(item), `the DEPLOYMENT row has ${item}`);
+  for (const item of ['**在真实服务器上只跑过一次升级和一次回滚（2026-12-15，从 `v1.0.0-rc1` 到 `v1.0.0-rc2` 再回来，一次样本，两个版本的程序代码相同）；从真实的发布下载升级也只有那一次。其余只做了离线测试。**', '**没有验证的：**', '两个版本的代码相同', '用户还没有确认', '测的只是两边的程序对预检材料里一个改过的版本号怎么回答', '不是真的杀进程']) assert.ok(depRow.includes(item), `the DEPLOYMENT row has ${item}`);
   // Nothing in the upgrade texts claims a server run or a deployment.
   const ran = ['已在服务器上升级', '在真实服务器上升级过', '已完成部署', 'was run on a server', 'verified on a server'];
   assert.throws(() => assertGone(`${section}已在服务器上升级过一次`, ran, 'planted'), /still says/, 'positive control');
