@@ -33,7 +33,7 @@
 | 在 Windows 上连真实 QQ | 做过（上面各行） | **从来没有做过**（R8 不要求 rc1 之前做） |
 | Q8 真实群 | **未做** | **未做，要先完成告知** |
 | Q9 验收，Q10 一周观察 | **未做** | **未做** |
-| 服务器版（Linux 服务器，systemd 用户服务，系统的 Node 24） | 不适用 | **未做**。只做了离线测试（临时 HOME，假的 `systemctl`、`loginctl`、`timedatectl`、`node`），没有在真实服务器上跑过，也没有在 Debian 12 上装过服务。见下面“服务器版” |
+| 服务器版（Linux 服务器，systemd 用户服务，系统的 Node 24） | 不适用 | **测试群里跑过一次**（2026-12-15，一次样本，用户的 Debian 12 服务器，直连 Anthropic 加 `perplexity-search`）：从 `v1.0.0-rc1` 安装、`clo move` 导入、装成用户服务、live、`/clo notice` 等六项，用户说“没太大问题”（两段告知都发出、型号名对、新成员那一行出现、@ 的回复带“来源”行、暂停和恢复生效、重启后没有重复回复、价格抓取的试运行和计费价一致），小问题是什么没有说。真实群、开机自启、`clo upgrade` 没有做。见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”，见下面“服务器版” |
 
 两个运行时上，分群暂停、拒答、内容过滤命中、有回合在跑时重启都没有验证。
 
@@ -158,8 +158,10 @@
 
 **第一次部署（服务器版，按顺序）：**
 
+进度（2026-12-15）：第 2–6 步各做过一次（一次样本，见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”）；第 1 步没有做（标签直接推在这个分支上，`master` 还停在以前的版本）；第 7 步要等下一个版本。
+
 1. 把这个分支合进 `master`，或者直接在这个分支上推标签。只能由仓库所有者做，开发代理不推标签。
-2. 仓库所有者推 `v1.0.0-rc1`。GitHub Actions 构建发布包、跑容器检查，发成 pre-release。发布流程还没有在 GitHub 上跑过，第一次可能要修。
+2. 仓库所有者推 `v1.0.0-rc1`。GitHub Actions 构建发布包、跑容器检查，发成 pre-release。2026-12-15 做过：推在 `2bff755` 上，发布流程第一次就跑通，发出了预发布。
 3. 在 Debian 12 服务器上用带标签的地址装（rc 不算“最新发布”，`releases/latest/download/…` 会 404），见 README 的“在 Linux 服务器上运行”。服务由用户自己装，linger 由用户自己开。
 4. 从 Ubuntu 上的测试目录 `clo move` 搬到服务器（D3 和告知照旧清除）。搬之前先停掉那边的可洛，同一个 AppID 只能有一个消费者。
 5. 在服务器上 dry-run 启动，`clo ack identity`，锁定模型（建议第一次用 Opus 5.5 加 Haiku 5.5），然后 `clo ack d3`、`clo mode live`。
@@ -402,14 +404,14 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 | 第二个搜索接口 | `perplexity-search`：直连 Perplexity 的 Search API，用 `clo search enable --provider perplexity-search` 换（算一次模型变更）。**可以 live（用户 2026-12-05 定的），可洛进程在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；付费探测跑过一次（2026-12-03，一次样本）。** 硬上限靠 `clo ack search-cap` 声明的预付余额，搜索花费只是本地计数，没法对账。`openrouter-sonar` 留着作回退 |
 | `/stop` 同一秒的消息 | 跳过，不调模型，不发失败句，不预留（带危险词的除外）。见“还没解决，要部署者决定”里 `/stop` 那一条 |
 
-## 服务器版（只做了离线测试）
+## 服务器版（测试群里跑过一次）
 
-**没有在真实服务器上跑过。** 用户定的：Debian 12，systemd 的用户级服务（`systemctl --user`），系统自己的 Node（`>=24.22.1 <25`），服务由用户自己装（`DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”）。开发时选的做法在 `DECISIONS.md` 的“开发时定的，用户还没有确认（2026-12-03，服务器版）”，合同在 [docs/server-layout.md](docs/server-layout.md)（英文）。
+**只在一台真实服务器上跑过一次（2026-12-15，一次样本，只在测试群里）。** 用户的 Debian 12 服务器（12.15），一个不带 sudo 的普通用户：从 `v1.0.0-rc1` 安装、从 Ubuntu 上的开发目录 `clo move` 导入、`bin/clo install --start`、linger、`bin/clo mode live`，在测试群里试了 `/clo notice`、新成员那一行、一次真实 @、暂停和恢复、重启和价格抓取的试运行；用户说“没太大问题”：两段告知都发出、型号名对、新成员那一行出现、@ 的回复带“来源”行、暂停和恢复都生效、重启后没有重复回复（有没有不确定的发送，用户说“应该是没有”，没细看），价格抓取的试运行读到 8 个型号、和计费价一致；小问题是什么没有说。真实群、开机自启、`clo upgrade`、`clo uninstall` 都没有在真实服务器上跑过。见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”。用户定的：Debian 12，systemd 的用户级服务（`systemctl --user`），系统自己的 Node（`>=24.22.1 <25`），服务由用户自己装（`DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”）。开发时选的做法在 `DECISIONS.md` 的“开发时定的，用户还没有确认（2026-12-03，服务器版）”，合同在 [docs/server-layout.md](docs/server-layout.md)（英文）。
 
 步骤（详细说明见 README 的“在 Linux 服务器上运行”）：
 
 1. 你自己装 Node 24。下面都用一个普通用户做，不是 root（`clo install`、`clo uninstall` 以 root 运行会拒绝）；只有 root 时先建一个普通用户，解开、`npm ci`、写 `.env` 和 `config.json` 都用它。
-2. 取得发布包，两种办法。**从 GitHub Release**（还没有发布过任何一版，第一个标签推送之前地址返回 404；第一个标签会是预发布 `v1.0.0-rc1`，预发布不算“最新发布”，所以在第一个正式发布之前 `releases/latest/download/…` 仍然是 404，要用 `releases/download/v1.0.0-rc1/…` 这样带标签的地址）：下载 `clo-server-install.sh`，读过后 `bash clo-server-install.sh`，它下载它自己那一版的 `clo-server.tar.gz` 和 `.sha256`（`--version <标签>` 或 `--latest` 可以换）、核对、解开并运行第 3 步；或者手动下载这两个文件，`sha256sum -c clo-server.tar.gz.sha256` 后 `tar -xzf`。校验只说明下载完整，不说明是谁构建的。**自己打包：** 开发机上 `bash scripts/release-server.sh`（只在 Linux 上，要 GNU tar），把 `dist/` 里的压缩包和 `.sha256` 拷到服务器，`sha256sum -c` 核对后解开。
+2. 取得发布包，两种办法。**从 GitHub Release**（现在只有预发布 `v1.0.0-rc1`，2026-12-15 发布；预发布不算“最新发布”，所以在第一个正式发布之前 `releases/latest/download/…` 是 404（2026-12-15 看过），要用 `releases/download/v1.0.0-rc1/…` 这样带标签的地址）：下载 `clo-server-install.sh`，读过后 `bash clo-server-install.sh`，它下载它自己那一版的 `clo-server.tar.gz` 和 `.sha256`（`--version <标签>` 或 `--latest` 可以换）、核对、解开并运行第 3 步；或者手动下载这两个文件，`sha256sum -c clo-server.tar.gz.sha256` 后 `tar -xzf`。校验只说明下载完整，不说明是谁构建的。**自己打包：** 开发机上 `bash scripts/release-server.sh`（只在 Linux 上，要 GNU tar），把 `dist/` 里的压缩包和 `.sha256` 拷到服务器，`sha256sum -c` 核对后解开。
 3. 发布目录里 `npm ci --omit=dev --ignore-scripts`（用安装脚本的，它已经做过）。
 4. `cp -n .env.example .env && chmod 600 .env` 后填写；`config.json` 同样复制后改。
 5. `bin/clo apply`，`bin/clo doctor`。
@@ -425,15 +427,15 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 |---|---|
 | 打包（`scripts/release-server.sh`） | 只在离线测试里验证过：只带运行要的文件和 `MANIFEST.sha256`，不带 `tests/`、`docs/`、`.env`、`.runtime/`、`captures/`、`node_modules/`；两次打包结果相同。Windows 上不支持打包 |
 | 带版本号的打包和发布用的文件（`--version`、`--assets`） | 只在离线测试里验证过：目录名和 `clo-server.json` 里的版本、工作区有改动时拒绝、三个固定名字的文件和 `.sha256` 的内容；标签只接受 `v1.0.0` 和 `v1.0.0-rc1` 两种写法（用户定的，2026-12-11），安装脚本里写进仓库名和版本号，正式发布和预发布的发布说明各用各的下载地址。开发用的容器里在一份临时克隆上真的打包过一次（2026-12-11） |
-| 安装脚本（`server/install.sh`，发布里叫 `clo-server-install.sh`） | 离线测试：对真实打出来的压缩包跑正常、校验值不对、清单被改、恶意压缩包（绝对路径、`..`、两个顶层目录）、带所有者不能写的目录的压缩包、多出空目录、校验文件里的文件名不对、目标已存在、root、Node 版本不对（包括 25 以上）、相对路径的 `CLO_NODE`、用 `sh` 运行、`--version` 写错（包括 `v1.0.0-rc.1`、`v1.0.0-beta`、`v1.0`）、不带参数时下载脚本自己那一版、`--latest`、预发布的脚本用带标签的地址；下载用假的 `curl`。“不能写的目录”那一项以 root 跑测试时碰不到权限，以普通用户手动对比过一次改动前后（2026-12-11）。开发用的容器里 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过一次（2026-12-11）。**没有从真实的发布下载过。** 只有校验值，没有签名：核对通过只说明下载完整 |
-| 发布流程（`.github/workflows/release.yml`） | **没有在 GitHub Actions 上跑过，没有推送过标签，没有发布过任何一版。** 离线只有一个测试文件（`tests/unit/release-workflow.test.mjs`）：读工作流文字的静态检查（用到的 Action 和固定的提交、权限、不用仓库密钥、事件文字不直接进脚本、标签按正则检查、带 `-rcN` 的标签用 `--prerelease` 发布、脚本用带 pipefail 的 bash 和 `set -u`），再把其中三段脚本（标签检查、发布前的版本检查、建发布的命令）用本机的 bash 跑一遍，`gh` 是只记参数的假程序，不连 GitHub。预发布的标记、标签过滤的两条模式、“只有预发布时 `latest` 地址返回 404”都没有在 GitHub 上看过。容器检查（`tests/smoke/server-release-smoke.sh`）的步骤在开发用的容器里通过过一次，在一个 Debian 12 容器里用手写的 `docker run` 通过过一次；脚本自己的 `docker run` 在那里停在 `npm ci`（那个环境的代理）。容器检查不包括 systemd 用户服务、linger、QQ、模型。标签的格式和预发布是用户定的（`DECISIONS.md` 的“用户定的（2026-12-11，版本标签和预发布）”），其余做法是开发时定的，用户还没有确认（`DECISIONS.md` 的“开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）”） |
+| 安装脚本（`server/install.sh`，发布里叫 `clo-server-install.sh`） | 离线测试：对真实打出来的压缩包跑正常、校验值不对、清单被改、恶意压缩包（绝对路径、`..`、两个顶层目录）、带所有者不能写的目录的压缩包、多出空目录、校验文件里的文件名不对、目标已存在、root、Node 版本不对（包括 25 以上）、相对路径的 `CLO_NODE`、用 `sh` 运行、`--version` 写错（包括 `v1.0.0-rc.1`、`v1.0.0-beta`、`v1.0`）、不带参数时下载脚本自己那一版、`--latest`、预发布的脚本用带标签的地址；下载用假的 `curl`。“不能写的目录”那一项以 root 跑测试时碰不到权限，以普通用户手动对比过一次改动前后（2026-12-11）。开发用的容器里 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过一次（2026-12-11）。**从真实的发布下载过一次**（2026-12-15，`v1.0.0-rc1`，用户在 Debian 12 服务器上运行，成功，用户说的）；`--latest` 和 `--version` 没有对着真实的发布试过。只有校验值，没有签名：核对通过只说明下载完整 |
+| 发布流程（`.github/workflows/release.yml`） | **在 GitHub Actions 上跑通过一次（2026-12-15，一次样本，已观察）：** 仓库所有者在 `2bff755` 上推了 `v1.0.0-rc1`，离线测试、打包、Debian 12 容器检查、发布都通过，发成预发布，带 `clo-server-install.sh`、`clo-server.tar.gz`、`clo-server.tar.gz.sha256` 三个文件；`.sha256` 和压缩包对得上，`releases/latest/download/…` 返回 404。没有发布过正式版，不合格的标签也没有推过。在那之前，离线只有一个测试文件（`tests/unit/release-workflow.test.mjs`）：读工作流文字的静态检查（用到的 Action 和固定的提交、权限、不用仓库密钥、事件文字不直接进脚本、标签按正则检查、带 `-rcN` 的标签用 `--prerelease` 发布、脚本用带 pipefail 的 bash 和 `set -u`），再把其中三段脚本（标签检查、发布前的版本检查、建发布的命令）用本机的 bash 跑一遍，`gh` 是只记参数的假程序，不连 GitHub。预发布的标记和“只有预发布时 `latest` 地址返回 404”2026-12-15 在 GitHub 上看过；标签过滤只见过一个合格的标签。容器检查（`tests/smoke/server-release-smoke.sh`）的步骤在开发用的容器里通过过一次，在一个 Debian 12 容器里用手写的 `docker run` 通过过一次；脚本自己的 `docker run` 在那里停在 `npm ci`（那个环境的代理）。容器检查不包括 systemd 用户服务、linger、QQ、模型。标签的格式和预发布是用户定的（`DECISIONS.md` 的“用户定的（2026-12-11，版本标签和预发布）”），其余做法是开发时定的，用户还没有确认（`DECISIONS.md` 的“开发时定的，用户还没有确认（2026-12-11，发布流程和安装脚本）”） |
 | `bin/clo` 和 Node 版本 | 离线测试里用假的 `node`：范围外、找不到、读不出版本都退出码 78 |
 | `clo run`、退出码 | 离线测试里用假的可洛进程。退出码表和 `RestartPreventExitStatus` 见 `docs/server-layout.md` |
 | `clo install`、`clo uninstall` | 离线测试里用临时 HOME 和假的 `systemctl`、`loginctl`，从不运行 sudo |
 | systemd 本身的行为 | **没有试过**，来自文档和源码：用户单元不能排在系统的时钟同步和网络之后，所以 `clo run` 启动前自己最多等 120 秒时钟同步；`clo run` 自己死掉时可洛进程会被立刻强杀 |
-| `npm ci --omit=dev --ignore-scripts` | 没有在真实服务器上跑过。2026-12-09 在一个 Debian 12 容器里（Node 24.24.0）跑过一次，成功 |
-| `clo move`（从开发目录或旧目录搬到新的发布目录） | 离线测试，加一次容器试验（2026-12-09）：Debian 12 容器里导出、导入、`apply`、`doctor`、`status`、手动 `clo run` 能用；带 systemd 的 Debian 容器里 `clo install` 成功，宿主机是 cgroup v1 混合模式。**没有**在真实开发机和真实服务器之间搬过，真实 Debian 12（cgroup v2 统一模式）上的用户服务和 linger 没有试过。保留和清除哪些确认是开发时定的，用户还没有确认（`DECISIONS.md`） |
-| `clo upgrade`（升级、`--check`、`--rollback`、`--continue`、`--abort`、`--status`） | **只做了离线测试，没有在真实服务器上跑过；还没有任何发布，所以没有从真实的发布下载过。** `tests/unit/cli-upgrade.test.mjs`：假的 `systemctl`、`loginctl` 和假的安装脚本，对方版本的 `bin/clo` 在同一个进程里运行；覆盖各种拒绝（包括 root、不认识的参数、Node 的环境代理）、下载或核对或 `npm ci` 失败、预检不过、停不下服务、停了以后旧目录还有进程或新鲜心跳、升级途中配置被改、接手到一半、接手时的各项拒绝、接手后 doctor 不过、连不上后 `--continue`、收尾前用过 `clo mode`、模式保留和不保留、身份和接收方的规则、回滚和回滚被拒绝、回滚断在最后一步、`--abort`。断在各一步的状态多数是在测试里摆出来的，不是真的杀进程（开发时另外用真的 SIGKILL 逐步试过一遍，没有留成测试）。`tests/unit/upgrade-release-e2e.test.mjs`：两个真的打出来的发布包，各自真的 `bin/clo` 和真的安装脚本（`--file`，不下载），`npm` 和 `systemctl` 是假的，升级再回滚；两个版本的代码相同，模式是 dry-run。**没有验证的：** 真实 systemd 下的停止、换单元和等 READY；真实的下载和 `npm ci`；可洛真的连上；代码不同的两个版本；数据库格式真的变了的升级（测的只是两边的程序对预检材料里一个改过的版本号怎么回答：升级要 `--accept-no-rollback`，回滚被拒绝）；两份“接手已完成”的记录都写不下时的处理；升级后回到 live 只在进程内的测试里走过。用户定的五条在 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”，其余做法是开发时定的，用户还没有确认 |
+| `npm ci --omit=dev --ignore-scripts` | 在真实服务器上跑过一次（2026-12-15，用户的 Debian 12 服务器，由安装脚本运行，成功，用户说的）。2026-12-09 在一个 Debian 12 容器里（Node 24.24.0）也跑过一次，成功 |
+| `clo move`（从开发目录或旧目录搬到新的发布目录） | 离线测试，加一次容器试验（2026-12-09）：Debian 12 容器里导出、导入、`apply`、`doctor`、`status`、手动 `clo run` 能用；带 systemd 的 Debian 容器里 `clo install` 成功，宿主机是 cgroup v1 混合模式。真实开发机和真实服务器之间搬过一次（2026-12-15，一次样本）：Ubuntu 上的开发目录先用 git 更新到 `2bff755`（`versions.lock.json` 里有那台机器自己的锁定记录，git 拒绝合并，用户备份后合并、再放回；之后 doctor 说模型和搜索的价格还没锁定，旧的锁定格式没被认出来，不影响导出），导出、scp、`move verify`、`move import` 成功（导入的输出已观察：0 条发送记成不确定，0 笔预留记成未结算），服务器上重新锁定价格后装成用户服务、开 linger、live（用户说的）。开机自启没有试过。保留和清除哪些确认是开发时定的，用户还没有确认（`DECISIONS.md`） |
+| `clo upgrade`（升级、`--check`、`--rollback`、`--continue`、`--abort`、`--status`） | **只做了离线测试，没有在真实服务器上跑过；现在只有 `v1.0.0-rc1` 一个发布，没有可以升到的版本，所以没有从真实的发布下载过升级。** `tests/unit/cli-upgrade.test.mjs`：假的 `systemctl`、`loginctl` 和假的安装脚本，对方版本的 `bin/clo` 在同一个进程里运行；覆盖各种拒绝（包括 root、不认识的参数、Node 的环境代理）、下载或核对或 `npm ci` 失败、预检不过、停不下服务、停了以后旧目录还有进程或新鲜心跳、升级途中配置被改、接手到一半、接手时的各项拒绝、接手后 doctor 不过、连不上后 `--continue`、收尾前用过 `clo mode`、模式保留和不保留、身份和接收方的规则、回滚和回滚被拒绝、回滚断在最后一步、`--abort`。断在各一步的状态多数是在测试里摆出来的，不是真的杀进程（开发时另外用真的 SIGKILL 逐步试过一遍，没有留成测试）。`tests/unit/upgrade-release-e2e.test.mjs`：两个真的打出来的发布包，各自真的 `bin/clo` 和真的安装脚本（`--file`，不下载），`npm` 和 `systemctl` 是假的，升级再回滚；两个版本的代码相同，模式是 dry-run。**没有验证的：** 真实 systemd 下的停止、换单元和等 READY；真实的下载和 `npm ci`；可洛真的连上；代码不同的两个版本；数据库格式真的变了的升级（测的只是两边的程序对预检材料里一个改过的版本号怎么回答：升级要 `--accept-no-rollback`，回滚被拒绝）；两份“接手已完成”的记录都写不下时的处理；升级后回到 live 只在进程内的测试里走过。用户定的五条在 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”，其余做法是开发时定的，用户还没有确认 |
 | 手动 `clo run` 时用 `bin/clo stop` | 会强杀可洛进程，`clo run` 以 72 退出（容器试验里看到）。手动 `clo run` 在它的终端里按 Ctrl-C 停：转成一次 SIGTERM，优雅停止，退出码 0。见 `docs/server-layout.md` 第 10 节 |
 
 ## 测试结果

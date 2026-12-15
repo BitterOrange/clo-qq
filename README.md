@@ -16,7 +16,7 @@
 
 **OpenClaw 已经删除。** 以前的版本把可洛跑在 OpenClaw Gateway 里。用户 2026-12-12 定了删掉它，现在只有项目自己的运行时（以前的文档里叫 own 运行时）：`clo start` 启动 `src/bot/main.mjs` 一个进程，不监听端口。最后一个带 OpenClaw 的提交标为 `openclaw-last`，要看以前的代码就到那个标签。`config.json` 里的 `runtime` 可以不写，写 `"own"` 也行，写 `"openclaw"` 会被拒绝，按提示改掉再 `clo apply`。以前跑过 OpenClaw 的目录里还留着它的数据，见“数据和隐私”。这个运行时是怎么做的，见 [docs/own-runtime.md](docs/own-runtime.md)。
 
-**服务器版（只做了离线测试）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24）上长期运行。打包、启动入口和装服务的命令已经写好，**没有在真实服务器上跑过**。用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本，推不推第一个版本标签仍由用户决定：两样都已经写好，只做了离线测试，**还没有发布过任何一版**，流程也没有在 GitHub 上跑过。见下面“在 Linux 服务器上运行”。
+**服务器版（测试群里跑过一次）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24）上长期运行。2026-12-15 它在用户的一台 Debian 12 服务器上跑过一次（一次样本）：从发布安装、从开发目录 `clo move` 过去、装成用户服务、在测试群里 live，**真实群没有跑过**，`clo upgrade` 也没有在真实服务器上跑过。用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本；仓库所有者 2026-12-15 推了 `v1.0.0-rc1`，**现在只有这一个预发布，还没有正式发布**，发布流程在 GitHub 上跑通过一次。经过和没做的见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”和下面“在 Linux 服务器上运行”。
 
 **模型接口：** 模型调用可以走 OpenRouter（默认），也可以用 `clo provider use` 换成直连 Anthropic API。直连 Anthropic 这条路先在离线测试（mock QQ、mock Anthropic）里跑过，**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过**；Anthropic 的付费探测跑通过一次（2026-12-03，一次样本，见 `DEPLOYMENT.md`）。怎么配、怎么换、钱怎么管，见下面“模型接口”。
 
@@ -84,19 +84,19 @@ bash scripts/setup.sh
 
 **Linux 上验证到哪一步：** 安装脚本和包装脚本先只用离线测试验证过（假的 Node 压缩包、假的 node、mock QQ、mock 模型）。2026-11-17 在用户的 Ubuntu 26.04 上以普通用户真的跑过一次安装脚本（那时还带 `--runtime`，也装了 OpenClaw），并在测试群里用这一版的运行时走过 Q3、Q4、Q6、Q7（OpenClaw 那时也走过 Q3、Q4，见 `DECISIONS.md`）；删除 OpenClaw 之后的安装脚本没有在真实机器上跑过。真实群验收没有做，Linux 部署也还不算支持。
 
-#### 在 Linux 服务器上运行（服务器版，只做了离线测试）
+#### 在 Linux 服务器上运行（服务器版，测试群里跑过一次）
 
-**服务器版没有在真实服务器上跑过。** 打包、`bin/clo`、`clo run`、`clo install`、`clo uninstall` 都只在离线测试里验证过（临时 HOME，假的 `systemctl`、`loginctl`、`timedatectl` 和 `node`）。用户定的是 Debian 12、systemd 的用户级服务（`systemctl --user`）、系统自己的 Node 24、服务由你自己装，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
+**服务器版只在一台真实服务器上跑过一次（2026-12-15，一次样本，只在测试群里）。** 那一次用户从 `v1.0.0-rc1` 安装、`clo move` 导入、`bin/clo install --start` 装成用户服务、开了 linger、`bin/clo mode live`，在测试群里发了 `/clo notice`、试了新成员那一行、一次真实 @、暂停和恢复、重启和价格抓取的试运行，用户说“没太大问题”：`/clo notice` 两段都发出、型号名对、新成员那一行出现、那次 @ 带了“来源”行、暂停和恢复都生效、重启后没有重复回复；小问题是什么没有说（见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”）。其余的只在离线测试里验证过（临时 HOME，假的 `systemctl`、`loginctl`、`timedatectl` 和 `node`）：`clo uninstall`、开机自启、`clo upgrade` 都没有在真实服务器上跑过。用户定的是 Debian 12、systemd 的用户级服务（`systemctl --user`）、系统自己的 Node 24、服务由你自己装，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
 
 服务器版和上面的开发目录不同：用系统的 Node，不下载私有 Node；命令是发布目录里的 `bin/clo`。
 
 **用一个普通用户。** 服务器版用一个普通用户运行，不是 root（`clo install`、`clo uninstall` 以 root 运行会拒绝）。新服务器上只有 root 时，先建一个普通用户。下面的解开、`npm ci`、写 `.env` 和 `config.json` 都用这个用户做；用 root 做过的话，这些文件属于 root，这个用户读不了。
 
-##### 从 GitHub Release 安装（发布流程写好了，还没有发布过任何一版）
+##### 从 GitHub Release 安装（现在只有预发布 v1.0.0-rc1）
 
-**现在还没有任何发布。** 下面的下载地址在仓库所有者推送第一个版本标签之前返回 404；在那之前，用“详细步骤”第 2 步的办法自己打包。
+**现在只有一个预发布 `v1.0.0-rc1`（2026-12-15），还没有正式发布。** 所以下面 `releases/latest/download/…` 的地址现在返回 404（2026-12-15 看过），装 `v1.0.0-rc1` 要用带标签的地址；也可以用“详细步骤”第 2 步的办法自己打包。
 
-**两种发布，地址不一样**（用户定的，2026-12-11）。标签 `v1.0.0` 这样的是正式发布；`v1.0.0-rc1` 这样带 `-rcN` 的是预发布（GitHub 上标成 pre-release）。第一个标签会是 `v1.0.0-rc1`，由仓库所有者推送。按 GitHub 的规则，预发布不算“最新发布”，所以 `releases/latest/download/…` 这个地址只给出最新的**正式**发布：**在第一个正式发布出来之前，它一直返回 404，有了 `v1.0.0-rc1` 也一样。** 那时要装预发布，用第 2 步里带版本号的地址（`releases/download/v1.0.0-rc1/…`）。这是按 GitHub 的文档写的，没有对着真实的发布看过。发布流程（`.github/workflows/release.yml`）没有在 GitHub 上跑过，安装脚本的下载方式也没有对着真实的发布试过，见本节最后的“验证到哪一步”。
+**两种发布，地址不一样**（用户定的，2026-12-11）。标签 `v1.0.0` 这样的是正式发布；`v1.0.0-rc1` 这样带 `-rcN` 的是预发布（GitHub 上标成 pre-release）。第一个标签是 `v1.0.0-rc1`，由仓库所有者推送（2026-12-15）。按 GitHub 的规则，预发布不算“最新发布”，所以 `releases/latest/download/…` 这个地址只给出最新的**正式**发布：**在第一个正式发布出来之前，它一直返回 404，有了 `v1.0.0-rc1` 也一样。** 那时要装预发布，用第 2 步里带版本号的地址（`releases/download/v1.0.0-rc1/…`）。这是按 GitHub 的文档写的，2026-12-15 对着 `v1.0.0-rc1` 看过一次：它标成了预发布，`latest` 的地址返回 404。发布流程（`.github/workflows/release.yml`）在 GitHub 上跑通过一次，安装脚本从这个预发布下载安装过一次，见本节最后的“验证到哪一步”。
 
 下面每一步都用那个普通用户做。
 
@@ -160,7 +160,7 @@ bash scripts/setup.sh
    curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/latest/download/clo-server-install.sh
    ```
 
-   只有预发布时，下载那一版的安装脚本，地址里带标签。第一个预发布 `v1.0.0-rc1`（推送之后才有）：
+   只有预发布时，下载那一版的安装脚本，地址里带标签。第一个预发布 `v1.0.0-rc1`（2026-12-15 发布）：
 
    ```bash
    curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/download/v1.0.0-rc1/clo-server-install.sh
@@ -306,7 +306,7 @@ bash scripts/setup.sh
 
 **升级不是自动的。** 没有任何东西会自己更新：安装脚本从不改已有的目录，可洛也不检查新版本。要升级，在正在用的发布目录里运行 `bin/clo upgrade`（见下面“升级”一节，只做了离线测试）：它把新版本装到旁边的新目录，再把状态和服务换过去，旧目录锁住留着，可以用 `bin/clo upgrade --rollback` 换回来。
 
-**验证到哪一步。** 离线测试里：带版本号的打包、三个文件的名字和内容、安装脚本对真实压缩包的各种情况（正常、校验值不对、清单被改、恶意的压缩包、目标已存在、root、Node 版本不对），下载用的是假的 `curl`。开发用的容器里（2026-12-11，一次）：安装脚本的 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过；同样的检查步骤在一个 Debian 12 容器里通过过一次，但那次的 `docker run` 是手写的（镜像来自镜像站，加了那个环境的代理和证书），检查脚本自己的 `docker run` 在那个环境里停在 `npm ci`（代理的 TLS 拦截）。**没有做过的：** `release.yml` 没有在 GitHub Actions 上跑过，没有推送过标签，没有产生过任何发布；安装脚本没有从真实的发布下载过；预发布的标记、“只有预发布时 `latest` 地址返回 404”和工作流的标签过滤都没有在 GitHub 上看过；真实服务器、systemd 用户服务、真实 QQ 都没有。
+**验证到哪一步。** 离线测试里：带版本号的打包、三个文件的名字和内容、安装脚本对真实压缩包的各种情况（正常、校验值不对、清单被改、恶意的压缩包、目标已存在、root、Node 版本不对），下载用的是假的 `curl`。开发用的容器里（2026-12-11，一次）：安装脚本的 `--file` 方式以普通用户用真实的 Node 24.22.2 和真实的 `npm ci` 跑过；同样的检查步骤在一个 Debian 12 容器里通过过一次，但那次的 `docker run` 是手写的（镜像来自镜像站，加了那个环境的代理和证书），检查脚本自己的 `docker run` 在那个环境里停在 `npm ci`（代理的 TLS 拦截）。**2026-12-15 做过一次的（一次样本）：** 仓库所有者推了 `v1.0.0-rc1`，`release.yml` 在 GitHub Actions 上跑通（离线测试、打包、Debian 12 容器检查、发布），发成预发布，带三个文件；开发代理下载过一次，`.sha256` 和压缩包对得上，安装脚本默认装的是 `v1.0.0-rc1`，`latest` 的地址返回 404（已观察）。用户在一台 Debian 12 服务器上用这个预发布的安装脚本装过一次，成功，`npm ci` 也在那里跑过（用户说的）。经过见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”。**没有做过的：** 正式发布；`--latest`；工作流的标签过滤只见过这一个合格的标签，不合格的标签没有试过；安装脚本只从这一个发布下载过一次。
 
 ##### 详细步骤（也是自己打包的办法）
 
@@ -413,7 +413,7 @@ bin/clo upgrade --abort
 - **正在路上的发送和没结算的预留**，在新版本第一次启动时按重启恢复处理：发送记成不确定、不重发，预留记成未结算、不当作没花。
 - **服务器版从来没有 OpenClaw 会话库**，这里没有要带的。日志留在旧目录，不带。
 - **linger 不动。** `clo upgrade` 不运行 sudo，不改任何系统设置。
-- **没有验证的：** 没有在真实服务器、真实 systemd 用户服务上跑过；没有从真实的发布下载过（还没有任何发布）；没有在两个代码不同的版本之间跑过（测试里两个版本的代码相同）；数据库格式变了的升级和它之后被拒绝的回滚，没有用真的换了格式的数据库测过，测的只是两边的程序对预检材料里一个改过的版本号怎么回答（升级要 `--accept-no-rollback`，回滚被拒绝）；两份“接手已完成”的记录都写不下时的处理没有测试；升级后回到 live 只在进程内的测试里走过（真实模式离线时读不到 Key）。
+- **没有验证的：** 没有在真实服务器、真实 systemd 用户服务上跑过；没有从真实的发布下载过升级（现在只有 `v1.0.0-rc1` 一个发布，没有可以升到的版本）；没有在两个代码不同的版本之间跑过（测试里两个版本的代码相同）；数据库格式变了的升级和它之后被拒绝的回滚，没有用真的换了格式的数据库测过，测的只是两边的程序对预检材料里一个改过的版本号怎么回答（升级要 `--accept-no-rollback`，回滚被拒绝）；两份“接手已完成”的记录都写不下时的处理没有测试；升级后回到 live 只在进程内的测试里走过（真实模式离线时读不到 Key）。
 
 **手动的办法仍然可以**（跨机器只能用它，见下面“从开发机搬到服务器”；同一台机器上 `clo upgrade` 不能用时也用它）：`systemctl --user stop clo-qq`；旧目录里 `bin/clo mode dry-run`、`bin/clo move export --out <包目录>`；解开新版本；新目录里 `bin/clo move import <包目录>`，填 `.env`，`bin/clo doctor`，`bin/clo install --move --start`，之后重新确认身份、D3 和告知再 live。`clo upgrade` 留下的锁不要用 `clo move cancel` 解，程序会拒绝；要回去用 `bin/clo upgrade --rollback` 或 `--abort`。
 
@@ -453,7 +453,7 @@ bin/clo upgrade --abort
 
 **限制，照实说：**
 
-- **没有在真实服务器上跑过。** 上面的 systemd 行为来自 systemd 的文档和源码，没有在 Debian 12（systemd 252）上试过；`npm ci --omit=dev --ignore-scripts` 也没有在真实服务器上跑过（2026-12-09 在一个 Debian 12 容器里跑过一次）。
+- **只在一台真实服务器上跑过一次（2026-12-15，一次样本）。** `npm ci --omit=dev --ignore-scripts`、`bin/clo install --start`（真实的 systemd 用户服务）、linger、`clo move import` 和 live 在用户的 Debian 12 服务器上做过一次，用户说都成功了（见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”）。上面其余的 systemd 行为来自 systemd 的文档和源码，没有试过：重启服务器后的开机自启、`RestartPreventExitStatus`、出错后的自动重启、`clo uninstall` 都没有在真实服务器上跑过。
 - **不排在时钟同步和网络之后。** 用户级的单元不能排在系统的 `time-sync.target`、`network-online.target` 之后（文档的说法）。所以 `clo run` 启动前自己查 `timedatectl` 的时钟同步状态，最多等 120 秒，到时仍没同步就告警（`clock_unsynced`）照常启动，读不到就不等。服务器上没装 systemd-timesyncd 也没装 chrony 时，每次启动都要等满 120 秒。网络不等，可洛进程自己重试。
 - **`clo run` 自己死掉时，** 可洛进程会被 systemd 立刻强杀，没有优雅停止，可能正在回合中间；下次启动按恢复逻辑处理（未结算的预留、付费暂停、结果不确定的发送不重发）。这是读源码得出的，没有试过。
 - **重启的规则：** 崩溃时 30 秒后重启，10 分钟内最多 5 次。配置错误、拒绝启动、4914/4915、启动前确定的拒绝、当天启动次数用完（和可洛进程的连接重建共用每天 100 次）都不重启。退出码表在 `docs/server-layout.md`。
@@ -898,7 +898,7 @@ QQ 通道        src/clo-plugin/lib/channels/qq
 
 **CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。Linux 上跑单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；Windows 是单独的任务。OpenClaw 的 `tests/e2e/` 和它的 CI 任务已经删除，剩下的都以普通用户跑。安装步骤带 `--tests`（Windows 上 `-Tests`），多装单一出口测试用的 `acorn`。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。这个工作流不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
 
-**发布：** 另一个工作流 `.github/workflows/release.yml` 只在推送 `v1.0.0`（正式发布）或 `v1.0.0-rc1`（预发布）这样的标签时把服务器版发布到 GitHub Release（先跑离线测试，再打包，再在 Debian 12 容器里做安装检查）；推送到工作分支、改到发布相关文件的 PR 和手动触发时只打包和做容器检查，不发布。它只用运行时自带的令牌，只有发布那一个任务有写权限。**它还没有在 GitHub 上跑过，也没有发布过任何一版。** 见上面“从 GitHub Release 安装”和 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”。
+**发布：** 另一个工作流 `.github/workflows/release.yml` 只在推送 `v1.0.0`（正式发布）或 `v1.0.0-rc1`（预发布）这样的标签时把服务器版发布到 GitHub Release（先跑离线测试，再打包，再在 Debian 12 容器里做安装检查）；推送到工作分支、改到发布相关文件的 PR 和手动触发时只打包和做容器检查，不发布。它只用运行时自带的令牌，只有发布那一个任务有写权限。**它在 GitHub 上跑通过一次：2026-12-15 仓库所有者推了 `v1.0.0-rc1`，发出了第一个预发布；还没有正式发布。** 见上面“从 GitHub Release 安装”和 [DECISIONS.md](DECISIONS.md) 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”。
 
 ## 排错
 
