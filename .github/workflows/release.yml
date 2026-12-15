@@ -71,14 +71,19 @@ jobs:
   # The gate for a tag: the same files, in the same shards, as the own-linux job of tests.yml, on this commit
   # (tests/unit/release-workflow.test.mjs holds the two lists to the same lines). Other runs skip it; tests.yml runs
   # them for branches and pull requests. The matrix values reach the script through env, like everything else.
+  # The name holds no expression: GitHub does not evaluate the matrix of a skipped job, and showed the expression
+  # itself on every branch push. Without one a skipped run is listed as "Release · tests", and GitHub appends the
+  # matrix values to the name of each shard that runs. The label list is there for that suffix; each include row
+  # below matches one label and adds its other values to it.
   tests:
-    name: Release · tests · ${{ matrix.label }}
+    name: Release · tests
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
+        label: ['mock OpenRouter (1/2)', 'mock OpenRouter (2/2)', 'mock Anthropic, e2e only (1/2)', 'mock Anthropic, e2e only (2/2)']
         include:
           - { label: mock OpenRouter (1/2), provider: openrouter, shard: 1, of: 2, paths: tests/e2e-own tests/seam tests/unit }
           - { label: mock OpenRouter (2/2), provider: openrouter, shard: 2, of: 2, paths: tests/e2e-own tests/seam tests/unit }

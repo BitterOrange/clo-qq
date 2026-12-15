@@ -140,7 +140,7 @@ test('nothing from the event is written into a script: expressions sit in env, i
   const allowed = new Set(['github.ref', 'github.repository', 'github.token', 'steps.tag.outputs.version', 'steps.build.outputs.tarball_sha256', 'steps.build.outputs.installer_sha256',
     'needs.build.outputs.version', 'needs.build.outputs.tarball_sha256', 'needs.build.outputs.installer_sha256',
     // Constants written in this file's own matrix, not event text.
-    'matrix.label', 'matrix.provider', 'matrix.shard', 'matrix.of', 'matrix.paths']);
+    'matrix.provider', 'matrix.shard', 'matrix.of', 'matrix.paths']);
   const found = expressions(WORKFLOW);
   assert.ok(found.length >= 10);
   for (const e of found) assert.ok(allowed.has(e), e);
@@ -207,7 +207,17 @@ test('the tests job: the shards of the own-linux job of tests.yml, row for row, 
   assert.deepEqual([...groups.keys()], ['openrouter|tests/e2e-own tests/seam tests/unit|2', 'anthropic|tests/e2e-own|2'], 'what the unsharded gate ran: everything on mock OpenRouter, e2e-own again on mock Anthropic');
   for (const [key, ks] of groups) assert.deepEqual(ks.sort(), Array.from({ length: Number(key.split('|')[2]) }, (_, i) => i + 1), key);
   // No shard may fail quietly, and one failing does not cancel the report of the others.
-  assert.match(job, /^ {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}include:\n/m);
+  assert.match(job, /^ {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}label: \[.*\]\n {8}include:\n/m);
+  // The name holds no expression (a skipped job would show it as written), so GitHub names each shard after its
+  // matrix values. The label list is one label per row, the same strings in the same order: an include row whose
+  // label is not in the list would be an extra job, and a label without a row a job with nothing to run.
+  assert.match(job, /^ {4}name: Release · tests$/m);
+  for (const name of [...WORKFLOW.matchAll(/^ {4}name: (.*)$/gm)].map((m) => m[1])) assert.ok(!name.includes('${{'), name);
+  assert.match('    name: Release · tests · ${{ matrix.label }}', /^ {4}name: .*\$\{\{/, 'positive control');
+  const labels = [.../^ {8}label: \[(.*)\]$/m.exec(job)[1].matchAll(/'([^']*)'(?:, |$)/g)].map((m) => m[1]);
+  assert.deepEqual(labels, fields.map((f) => f.label));
+  assert.equal(new Set(labels).size, 4);
+  assert.equal(`[${labels.map((l) => `'${l}'`).join(', ')}]`, /^ {8}label: (.*)$/m.exec(job)[1], 'the whole list was read');
   assert.doesNotMatch(job, /continue-on-error|\|\| true|max-parallel/);
   // The command is the one of tests.yml, with the matrix values taken from env.
   assert.ok(own.includes('run: .runtime/node/bin/node tests/run-files.mjs --provider ${{ matrix.provider }} --shard ${{ matrix.shard }}/${{ matrix.of }} ${{ matrix.paths }}'));

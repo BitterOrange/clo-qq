@@ -994,6 +994,7 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 分几片 | `release.yml` 新加任务 `tests`，4 片：`tests/e2e-own`、`tests/seam`、`tests/unit` 用 mock OpenRouter 分 2 片，`tests/e2e-own` 用 mock Anthropic 再分 2 片 | 和 `tests.yml` 的 own-linux 任务的 4 行一字不差，`tests/unit/release-workflow.test.mjs` 核对两边相同。跑的文件和原来不分片时一样 |
 | 和打包的先后 | `tests` 和 `build`（打包、容器检查）同时开始，互不等待；`publish` 要等两边都通过（`needs: [build, tests]`） | 任何一片失败或被取消，`publish` 不运行，什么都不发布。原来测试不通过就不打包，现在照样打包和做容器检查，只是不发布 |
 | 什么时候跑 | 只在标签上跑（`startsWith(github.ref, 'refs/tags/')`）。推到工作分支、PR、手动触发照旧不跑这些测试，`tests.yml` 会跑 | 这个任务不检查标签格式：过了过滤、但被 `build` 的检查拒绝的标签（如 `v01.2.3`）也会跑完 4 片，不发布 |
+| 任务的名字 | `Release · tests`，名字里不写表达式；矩阵多了一个 `label` 列表，和 4 行的 `label` 相同 | 原来名字是 `Release · tests · ${{ matrix.label }}`，任务被跳过时 GitHub 不展开矩阵，每次分支推送都把这串表达式原样显示出来，用户要求改掉（2026-12-15）。现在跳过时显示 `Release · tests`；真跑时 GitHub 在名字后面加上矩阵的值，**具体显示成什么样没有见过** |
 | `build` 任务 | 不再装测试工具（`setup.sh` 不带 `--tests`），超时从 90 分钟改成 30 分钟；`tests` 每片 45 分钟，和 `tests.yml` 一样 | |
 | 预计多快 | 按 `tests/shard-times.json` 估，每片测试约 6 到 7 分钟，加上安装和之后的 `publish`。**这是估计，没有量过** | |
 | 状态 | **新的 `tests` 任务还没有在 GitHub 上跑过**：它只在标签上跑，改完之后没有推过标签。离线只有 `tests/unit/release-workflow.test.mjs`（读工作流文字，再把那段脚本用本机的 bash 和一个只记参数的假 `node` 跑一遍） | 下一次推标签是它第一次真的运行 |
