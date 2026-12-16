@@ -1,58 +1,54 @@
-// clo upgrade: replaces the server release this directory holds with another one, side by side. Server layout only.
+// clo upgrade: switches the release an install of server layout 2 runs (docs/xdg-layout-design.md, sections 4 to 6).
 //   upgrade [--version vX.Y.Z[-rcN]] [--file <tarball> [--sha256-file <f>]] [--repo <owner/name>] [--wait <s>]
 //           [--confirm-model-change] [--qq-platform-notified] [--accept-no-rollback]
-//   upgrade --check [--repo] | --rollback [--wait] [--confirm-model-change] [--qq-platform-notified]
-//   upgrade --continue [--wait] | --abort | --status
+//   upgrade --check [--repo] | --rollback [--wait] [--confirm-model-change] [--qq-platform-notified] [--accept-no-rollback]
+//   upgrade --continue [--wait] | --abort [--wait] | --status | --prune [--confirm]
 // A flag that does not belong to the chosen form is a usage error (exit 2) before anything runs.
-//   between versions only:  upgrade preflight --packet <dir>
-//                           upgrade adopt --bundle <dir> --lock-token <hex> [--wait <s>]
-// The version that runs exports and the version that takes over adopts: this code downloads and verifies the new
-// release (through the installer shipped in this release), asks the new release's own bin/clo whether it can take this
-// state (preflight), stops the service, locks this directory and writes a bundle (the machinery of clo move), and then
-// the new release's bin/clo adopts the bundle, re-points the systemd unit and starts it. A rollback is the same in
-// reverse: the newer code exports, the older directory's own bin/clo adopts, so only the older code decides whether it
-// can read the newer database. One consumer per AppID holds throughout: the exporter is locked (all three copies)
-// before anything lands in the other directory.
-// Nothing here checks for updates on its own, reads a value from .env (the file is copied whole, never parsed) or
-// prints a raw ID. The checksum the installer compares shows a download is intact, not who built it.
-// On a real server this has run two upgrades and one rollback, uninterrupted, between two releases with the same
-// program code (2026-12-15, DECISIONS.md). Everything else is tested offline only, against stub systemctl and a local
-// release.
+//   between releases only:  upgrade preflight --id <id>                       (run by the target release's bin/clo)
+//                           upgrade finish --id <id> --lock-token <hex> [--wait <s>]   (run by the release that is
+//                                                                              current after the flip)
+// The configuration and the state are outside every release, one copy each, so a switch is: stop, flip the `current`
+// link, start. The release that runs (N) checks, has the target (T) answer for itself with its own code (preflight),
+// stops the service, sets the mode to dry-run and withholds the identity ack, rewrites versions.lock.json, and flips
+// `previous` and `current`. From there T's own code finishes: apply, doctor, start, the wait for READY, the identity,
+// D3 and, only after every clo mode live check passed again, live. A rollback is the same switch to the release
+// `previous` points to. Nothing here writes into a release directory, rewrites the unit, checks for updates on its
+// own, reads a value from .env or prints a raw ID. The checksum the installer compares shows a download is intact,
+// not who built it.
+// One consumer per AppID holds throughout: there is one state directory with one PID record, start lock and lease,
+// the service is stopped and "nothing runs" is checked under the start lock before the links change, and a release
+// that `current` does not point to refuses every command but the preflight (clo.mjs main).
+// Tested offline only, against stub systemctl and local releases. Nothing of this layout has run on a real server;
+// the upgrade round of 2026-12-15 (DECISIONS.md) was the earlier mechanism of layout 1, which this file replaced.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { chmodSync, copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { LEASE_STALE_MS } from '../clo-plugin/lib/channels/qq/lease.js';
-import { providerOfConfig } from '../clo-plugin/lib/core/config.js';
-import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutAtRoot, movedOutRecord, movedOutText } from '../clo-plugin/lib/core/moved.js';
-import { ensurePrivateDirs, mkdirPrivate, writeFilePrivate } from '../clo-plugin/lib/core/private-fs.js';
-import { providerRecord } from '../clo-plugin/lib/core/providers/registry.js';
-import { searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { LEASE_STALE_MS, liveBotLease } from '../clo-plugin/lib/channels/qq/lease.js';
+import { CURRENT_LINK, PREVIOUS_LINK, providerOfConfig, providerOfEffective, RELEASES_DIR } from '../clo-plugin/lib/core/config.js';
+import { mkdirPrivate, tryNarrowMode, writeFilePrivate } from '../clo-plugin/lib/core/private-fs.js';
+import { ACTIVE_PROVIDER_CONTROL, providerRecord } from '../clo-plugin/lib/core/providers/registry.js';
+import { SEARCH_ENABLED_CONTROL, SEARCH_OFF, searchOfEffective, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { recipientsOf, recipientsText, sameRecipients } from '../clo-plugin/lib/core/recipients.js';
 import { D3_NEEDS_LOCK, d3InForce, d3RecordFor, d3SetOf, d3Settle } from '../clo-plugin/lib/core/d3Records.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
-import { assertApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetsOf, d3SetOfEffective, forceEffectiveDryRun, isTestMode, readConfig, readEffective, readVersionsLock, runningProviderRecord, runningSearchRecord, withStore, writeConfig } from './common.mjs';
-import { formatDoctor, FULL_LEVEL, MANIFEST_FILE, runDoctor } from './doctor.mjs';
-import { isServerLayout, SERVER_MARKER } from './layout.mjs';
+import { assertApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetOfEffective, d3SetsOf, ensureInstallLock, forceEffectiveDryRun, isTestMode, readConfig, readEffective, readVersionsLock, withStore, writeConfig } from './common.mjs';
+import { formatDoctor, FULL_LEVEL, MANIFEST_FILE, releaseManifestProblems, runDoctor } from './doctor.mjs';
+import { isServerLayout, isXdgLayout, SERVER_MARKER } from './layout.mjs';
 import { withLockFile, withStartLock } from './lifecycle.mjs';
 import { promptD3IfMissing } from './prompt.mjs';
-import {
-  ExportFailed, exportBundle, ImportFailed, importBundle, liftMovedOutLock, mergeModels, movedOutOf, priorImport, registryFile,
-  rewriteBundleConfig, setConfigLock, verifyBundle, VOIDED_MARK,
-} from './move.mjs';
-import { assertNotRoot, assertServiceHost, installService, serviceToolEnv, systemctlUser, UNIT_NAME, UNIT_SHORT, unitNamesRoot, unitState } from './service.mjs';
+import { assertNotMovedOut, mergeModels } from './move.mjs';
+import { assertNotRoot, assertServiceHost, serviceToolEnv, systemctlUser, UNIT_NAME, UNIT_SHORT, unitNamesRoot, unitState } from './service.mjs';
 
-// Every state clo upgrade can end in has its own code (docs/server-layout.md section 9b).
+// Every state clo upgrade can end in has its own code (docs/xdg-layout-design.md section 4). 24: the run was put
+// back, or an --abort went through, but the service could not be started again.
 export const UPGRADE_EXIT = Object.freeze({
-  ok: 0, refused: 1, usage: 2, download: 20, verify: 21, npm: 22, preflight: 23, undone: 24, halfway: 25, pending: 26, dryRun: 27,
+  ok: 0, refused: 1, usage: 2, download: 20, verify: 21, npm: 22, preflight: 23, notRestarted: 24, pending: 26, dryRun: 27,
 });
-// What the two internal subcommands answer with.
-export const PEER_EXIT = Object.freeze({ ok: 0, pending: 26, dryRun: 27, preflightFailed: 30, nothingLanded: 31, afterConsumed: 32 });
-export const UPGRADE_CONTRACT = 1;
-export const PENDING_CONTROL = 'upgrade_pending';
-export const CHAIN_CONTROL = 'upgrade_chain';
+// The number both sides of a switch must share: in the journal and in the preflight's answer.
+export const UPGRADE_CONTRACT = 2;
 export const INSTALLER_REL = 'bin/clo-server-install.sh';
 export const WAIT_DEFAULT_S = 300;
 export const WAIT_RANGE_S = Object.freeze([30, 900]);
@@ -62,27 +58,47 @@ const INSTALL_TIMEOUT_MS = 20 * 60000;
 const PEER_TIMEOUT_MS = 30 * 60000;
 // The release tool's and the installer's pattern.
 export const VERSION_RE = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$/;
+// A release directory's name under releases/: the tarball's top-level directory. No separator can be in it.
+const DIR_RE = /^clo-server-[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/;
 const ID_RE = /^[0-9a-f]{16}$/;
-const OPEN_PHASES = ['staged', 'stopping', 'exported', 'handed'];
+// staged: nothing stopped yet. stopping: the service was asked to stop, the links are not both flipped yet.
+// switched: the links point at the target (or, with undo, back at the release left) and its finish is not done.
+export const OPEN_PHASES = Object.freeze(['staged', 'stopping', 'switched']);
 // The flags each form takes. Anything else is refused before anything runs: a mistyped --check must not upgrade.
 export const UPGRADE_FLAGS = Object.freeze({
   forward: ['--version', '--file', '--sha256-file', '--repo', '--wait', '--confirm-model-change', '--qq-platform-notified', '--accept-no-rollback'],
   '--check': ['--check', '--repo'],
-  '--rollback': ['--rollback', '--wait', '--confirm-model-change', '--qq-platform-notified'],
+  '--rollback': ['--rollback', '--wait', '--confirm-model-change', '--qq-platform-notified', '--accept-no-rollback'],
   '--continue': ['--continue', '--wait'],
-  '--abort': ['--abort'],
+  '--abort': ['--abort', '--wait'],
   '--status': ['--status'],
-  preflight: ['--packet'],
-  adopt: ['--bundle', '--lock-token', '--wait'],
+  '--prune': ['--prune', '--confirm'],
+  preflight: ['--id'],
+  finish: ['--id', '--lock-token', '--wait'],
 });
-const MODE_FLAGS = ['--check', '--rollback', '--continue', '--abort', '--status'];
-const CONFIG_CHANGED = '配置在升级过程中被改过（config.json、运行配置或模型锁和开始时不一样）。没有带着旧的那份过去：重新运行这条命令';
+const MODE_FLAGS = ['--check', '--rollback', '--continue', '--abort', '--status', '--prune'];
 export const INTEGRITY_NOTE = '校验值和压缩包来自同一个发布：核对通过只说明下载完整，不说明是谁构建的。信任这个发布，就是信任它所在的 GitHub 仓库。';
+const OFFLINE_ONLY = '这个布局下的 clo upgrade 只有离线测试，还没有在任何真实服务器上运行过：请用 clo status 和 systemctl --user status clo-qq 自己再核对一遍。';
+const CONFIG_CHANGED = '配置在这次切换的检查过程中被改过（config.json、运行配置或 versions.lock.json 和开始时不一样）。没有按旧的那份切换：重新运行这条命令';
+const SHOWN_BASE = '~/.local/share/clo-qq';
+const SHOWN_STATE = '~/.local/state/clo-qq';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 const usage = (message) => new CliError(message, { code: UPGRADE_EXIT.usage });
 const realSleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const directionWord = (j) => (j.direction === 'rollback' ? '回滚' : '升级');
+
+// A test stops a run at a named step with a hook that throws. Such a stop is a crash: no handler here cleans up
+// after it, so what is left on disk is what a killed process would leave. The hook exists only in test mode.
+function step(deps, name) {
+  try {
+    deps.at?.(name);
+  } catch (e) {
+    e.cloCrash = true;
+    throw e;
+  }
+}
 
 // ---- versions ----
 
@@ -104,13 +120,13 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-// clo-server.json of a release root: { version, commit, repo }, each null when absent or malformed.
+// clo-server.json of a release directory: { version, commit, repo }, each null when absent or malformed.
 export function markerOf(root) {
   let m = null;
   try {
     m = JSON.parse(readFileSync(join(root, SERVER_MARKER), 'utf8'));
   } catch {
-    // No marker: nothing is known about this root.
+    // No marker: nothing is known about this directory.
   }
   return {
     version: VERSION_RE.test(m?.version ?? '') ? m.version : null,
@@ -119,56 +135,96 @@ export function markerOf(root) {
   };
 }
 
-// ---- where the records live ----
+// ---- where the records and the releases are (xdg layout only) ----
 
-const stateDir = (env) => (env.HOME ? join(env.HOME, '.local', 'state', 'clo-qq') : null);
-export const upgradeLockFile = (env) => join(stateDir(env), 'upgrade.lock');
-export const workDirOf = (env, id) => join(stateDir(env), 'upgrade', id);
+const releasesDir = (paths) => join(paths.base, RELEASES_DIR);
+const releaseDir = (paths, name) => join(releasesDir(paths), name);
+export const upgradeLockFile = (paths) => join(paths.stateDir, 'upgrade.lock');
+export const workDirOf = (paths, id) => join(paths.stateDir, 'upgrade', id);
+export const backupsDirOf = (paths) => join(paths.stateDir, 'backups');
 export const journalFile = (paths) => join(paths.cloDir, 'upgrade.json');
+export const lockBeforeFile = (paths, id) => `${paths.versionsLock}.before-${id}`;
+const shownRelease = (name) => `${SHOWN_BASE}/${RELEASES_DIR}/${name}`;
+const versionWord = (side) => side.version ?? side.dir;
 
-// The paths of another release root, as resolvePaths lays them out. Only what the checks here read.
-function pathsAt(root) {
-  const runtime = join(root, '.runtime');
-  const cloDir = join(runtime, 'clo');
-  return { root, repoRoot: root, runtime, cloDir, db: join(cloDir, 'clo.db'), pidFile: join(runtime, 'pids', 'gateway.json'), configJson: join(root, 'config.json'), envFile: join(root, '.env') };
+// What a link in the base points to: { present, dir }. dir is the release directory's name when the link resolves to
+// a directory directly under releases/, else null (a link that points nowhere, or somewhere else).
+function linkOf(paths, name) {
+  const file = join(paths.base, name);
+  try {
+    lstatSync(file);
+  } catch {
+    return { present: false, dir: null };
+  }
+  try {
+    const real = realpathSync(file);
+    const dir = basename(real);
+    return { present: true, dir: dirname(real) === realpathSync(releasesDir(paths)) && DIR_RE.test(dir) ? dir : null };
+  } catch {
+    return { present: true, dir: null };
+  }
 }
-const ctxAt = (ctx, root) => ({ ...ctx, paths: { ...ctx.paths, ...pathsAt(root) } });
+
+// A link is replaced by one rename: a temporary link is made beside it and renamed over it, so there is no moment
+// without the link. The target is relative to the base, as the installer writes it.
+function setLink(paths, name, dir) {
+  const tmp = join(paths.base, `.${name}.${process.pid}.tmp`);
+  rmSync(tmp, { force: true });
+  symlinkSync(join(RELEASES_DIR, dir), tmp);
+  try {
+    renameSync(tmp, join(paths.base, name));
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
 
 export function readJournal(ctx) {
   try {
     const j = JSON.parse(readFileSync(journalFile(ctx.paths), 'utf8'));
-    return j && j.format === 1 && ID_RE.test(j.id ?? '') && typeof j.phase === 'string' ? j : { unreadable: true };
+    const ok = j && j.format === UPGRADE_CONTRACT && ID_RE.test(j.id ?? '') && typeof j.phase === 'string' && ['upgrade', 'rollback'].includes(j.direction)
+      && DIR_RE.test(j.from?.dir ?? '') && DIR_RE.test(j.to?.dir ?? '');
+    return ok ? j : { unreadable: true };
   } catch (e) {
     return e.code === 'ENOENT' ? null : { unreadable: true };
   }
 }
 
-function writeJournal(ctx, journal, phase) {
-  const next = { ...journal, phase, at: new Date(ctx.now()).toISOString() };
+function writeJournal(ctx, journal) {
+  const next = { ...journal, at: new Date(ctx.now()).toISOString() };
   writeAtomic(journalFile(ctx.paths), `${JSON.stringify(next, null, 2)}\n`);
   return next;
 }
 
-// What the preflight answered for and what the export carries must be the same files: config.json, the effective
-// config and the model locks, hashed when they are first read and again under the start lock, after the stop.
-function inputsHash(ctx) {
-  const h = createHash('sha256');
-  for (const f of [ctx.paths.configJson, ctx.paths.effectiveJson, ctx.paths.versionsLock]) {
-    try {
-      h.update(readFileSync(f));
-    } catch {
-      h.update('\u0000missing');
-    }
-    h.update('\u0000');
-  }
-  return h.digest('hex');
+// The journal with a patch, read again first: a clo mode run in another terminal may have stored its decision
+// meanwhile (settleUpgradeMode), and that decision is never written over.
+function updateJournal(ctx, journal, patch) {
+  const stored = readJournal(ctx);
+  const base = stored && !stored.unreadable && stored.id === journal.id ? stored : journal;
+  const next = { ...base, ...patch };
+  if (base.modeDecided === true) Object.assign(next, { modeDecided: true, priorMode: 'dry-run' });
+  return writeJournal(ctx, next);
 }
 
-// Work folders of runs that are over (a kill before the journal existed, a removal that failed). Called under the
-// upgrade lock by a root that the unit names, is not locked and has no open journal or pending adopt: every bundle
-// still needed belongs to a root that is locked with an open journal, and such a root is refused before this.
+// A switch whose finish has not completed in this install, or null. For the hint clo mode live gives.
+export function upgradeUnfinished(ctx) {
+  if (!isXdgLayout(ctx)) return null;
+  const j = readJournal(ctx);
+  return j && !j.unreadable && j.phase === 'switched' ? j : null;
+}
+
+// An explicit clo mode after a switch settles the mode question: a later --continue does not put live back. Called
+// by clo mode dry-run and by a clo mode live that went through.
+export function settleUpgradeMode(ctx) {
+  const j = upgradeUnfinished(ctx);
+  if (!j || j.modeDecided === true) return false;
+  writeJournal(ctx, { ...j, priorMode: 'dry-run', modeDecided: true });
+  return true;
+}
+
+// Work folders of runs that are over. Called under the upgrade lock with no switch open, so nothing needs them.
 function sweepWork(ctx, keepId) {
-  const dir = join(stateDir(ctx.env), 'upgrade');
+  const dir = join(ctx.paths.stateDir, 'upgrade');
   let names = [];
   try {
     names = readdirSync(dir);
@@ -188,8 +244,9 @@ function sweepWork(ctx, keepId) {
   return n;
 }
 
-// One control row of a clo.db that may not exist, read without creating or migrating it. Unreadable reads as null
-// here; every caller that must fail closed checks the database itself first.
+const removeWork = (ctx, id) => rmSync(workDirOf(ctx.paths, id), { recursive: true, force: true });
+
+// One control row of clo.db, read without creating, opening for writing or migrating it. Unreadable reads as null.
 function controlRaw(dbPath, key) {
   if (!existsSync(dbPath)) return null;
   let db;
@@ -204,57 +261,7 @@ function controlRaw(dbPath, key) {
   }
 }
 
-function jsonOr(text, fallback) {
-  try {
-    return text === null ? fallback : JSON.parse(text);
-  } catch {
-    return fallback;
-  }
-}
-
-// The adopt this directory has not finished, or null.
-export function upgradePendingOf(ctx) {
-  const v = jsonOr(controlRaw(ctx.paths.db, PENDING_CONTROL), null);
-  return v && ID_RE.test(v.id ?? '') ? v : null;
-}
-
-// The directories this state came from by upgrade, newest last: [{ root, version, commit, id, at }].
-export function upgradeChainOf(ctx) {
-  const v = jsonOr(controlRaw(ctx.paths.db, CHAIN_CONTROL), []);
-  return Array.isArray(v) ? v.filter((e) => e && typeof e.root === 'string' && ID_RE.test(e.id ?? '')) : [];
-}
-
-// Whether the adopt recorded in this root's pending row reached its commit point: the registry (or the bundle's own
-// mark) says done, for this root. Before that mark the exporter's --abort is the one way on; after it, --continue here.
-function adoptCommitted(ctx, pending) {
-  const bundle = join(workDirOf(ctx.env, pending.id), 'bundle');
-  const prior = priorImport(ctx.env, existsSync(bundle) ? bundle : null, pending.id);
-  if (prior.seen && prior.done && (prior.root === null || resolve(prior.root) === resolve(ctx.paths.root))) return true;
-  // A registry that was lost: the exporter writes "done" in its journal only after it read that mark.
-  if (prior.seen || typeof pending.fromRoot !== 'string') return false;
-  const theirs = readJournal(ctxAt(ctx, pending.fromRoot));
-  return Boolean(theirs) && !theirs.unreadable && theirs.id === pending.id && theirs.phase === 'done';
-}
-
-const NOT_COMMITTED = (pending) => `这个目录接手 ${pending.fromRoot} 的状态没有做完（${pending.direction === 'rollback' ? '回滚' : '升级'} ${pending.id}，没有“接手已完成”的记录），这里不接着做，也不从这里回滚。到 ${pending.fromRoot} 运行 bin/clo upgrade --abort（撤掉这里没做完的部分，那边解锁），然后可以再试。`;
-
-// A rollback whose very last step did not happen: the state landed here and is recorded as done, but this root's own
-// lock file (the lock the earlier upgrade left) is still there. Only the file, and only with that id.
-function rollbackLockLeft(ctx, pending) {
-  if (pending?.direction !== 'rollback' || !ID_RE.test(pending.expectLockId ?? '') || !adoptCommitted(ctx, pending)) return false;
-  const lock = movedOutOf(ctx);
-  return lock.latched && lock.sources.length === 1 && lock.sources[0] === 'file' && lock.bundleId === pending.expectLockId;
-}
-
-// An explicit clo mode after an upgrade settles the mode question: a later --continue does not put live back. Called by
-// clo mode dry-run and by a clo mode live that went through.
-export function settleUpgradeMode(ctx) {
-  const pending = upgradePendingOf(ctx);
-  if (!pending || pending.modeDecided === true) return false;
-  withStore(ctx, (store) => store.setControl(PENDING_CONTROL, JSON.stringify({ ...pending, priorMode: 'dry-run', modeDecided: true }), 'cli'));
-  return true;
-}
-
+// PRAGMA user_version, read-only: the database is never migrated by asking.
 function userVersionOf(dbPath) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
@@ -264,14 +271,15 @@ function userVersionOf(dbPath) {
   }
 }
 
-// ---- the other programs: the shipped installer, the other version's bin/clo, systemctl ----
+// ---- the other programs: the shipped installer, another release's bin/clo, systemctl ----
 
 // The installer of this release, only when it is the file the release manifest lists.
 function installerOf(ctx) {
-  const file = join(ctx.paths.root, ...INSTALLER_REL.split('/'));
+  const root = ctx.paths.repoRoot;
+  const file = join(root, ...INSTALLER_REL.split('/'));
   let want = null;
   try {
-    for (const line of readFileSync(join(ctx.paths.root, MANIFEST_FILE), 'utf8').split('\n')) {
+    for (const line of readFileSync(join(root, MANIFEST_FILE), 'utf8').split('\n')) {
       const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
       if (m && m[2] === INSTALLER_REL) want = m[1];
     }
@@ -284,8 +292,8 @@ function installerOf(ctx) {
   } catch {
     // Reported below.
   }
-  if (!want || !got) throw new CliError(`这个发布目录里没有 ${INSTALLER_REL}，或 ${MANIFEST_FILE} 里没有列它。clo upgrade 用它下载和核对新版本，没有它不升级。手动的办法见 README 的“升级”：用发布页的安装脚本解到新目录，再 clo move export / import。`);
-  if (want !== got) throw new CliError(`${INSTALLER_REL} 和 ${MANIFEST_FILE} 记的校验值不一致（文件被改过），不用它下载和核对新版本。`);
+  if (!want || !got) throw new CliError(`在用的版本里没有 ${INSTALLER_REL}，或 ${MANIFEST_FILE} 里没有列它。clo upgrade 用它下载和核对新版本，没有它不升级。什么都没有改。`);
+  if (want !== got) throw new CliError(`${INSTALLER_REL} 和 ${MANIFEST_FILE} 记的校验值不一致（文件被改过），不用它下载和核对新版本。什么都没有改。`);
   return file;
 }
 
@@ -298,7 +306,6 @@ function runInstaller(ctx, deps, args) {
   }
   env.CLO_NODE = ctx.env.CLO_NODE || process.execPath;
   if (isTestMode(ctx.env)) {
-    env.CLO_TEST_ROOT = ctx.env.CLO_TEST_ROOT;
     for (const [k, v] of Object.entries(ctx.env)) {
       if (k.startsWith('STUB_')) env[k] = v;
     }
@@ -310,24 +317,28 @@ function runInstaller(ctx, deps, args) {
 const INSTALLER_EXITS = { 3: UPGRADE_EXIT.download, 4: UPGRADE_EXIT.verify, 5: UPGRADE_EXIT.npm };
 const INSTALLER_WHY = { [UPGRADE_EXIT.download]: '下载失败', [UPGRADE_EXIT.verify]: '核对没有通过', [UPGRADE_EXIT.npm]: 'npm ci 失败', [UPGRADE_EXIT.refused]: '安装脚本拒绝了' };
 
-function printLines(write, text) {
+// The installer's own lines, indented. It names the directory it unpacked into in full; the home directory in front of
+// it is shown as ~, as everywhere else in this command's output.
+function printLines(ctx, write, text) {
+  const home = ctx.env.HOME && ctx.env.HOME !== '/' ? ctx.env.HOME.replace(/\/+$/, '') : null;
   for (const line of text.split('\n')) {
-    if (line.trim()) write(`  ${line}`);
+    if (line.trim()) write(`  ${home ? line.replaceAll(home, '~') : line}`);
   }
 }
 
-// The other version's console: its own bin/clo, by argv. inherit: its output goes straight to the terminal (adopt can
-// wait minutes for READY). deps.runPeer: a test runs the peer in-process.
-async function runPeer(ctx, deps, peerRoot, argv, { inherit = false } = {}) {
+// A release's own console: its bin/clo, by argv, with the environment systemctl gets. inherit: its output goes
+// straight to the terminal (finish can wait minutes for READY, and asks the D3 question there). deps.runPeer: a test
+// runs the other release in-process.
+async function runRelease(ctx, deps, dir, argv, { inherit = false } = {}) {
   if (deps.runPeer) {
-    const r = await deps.runPeer(peerRoot, ['upgrade', ...argv]);
+    const r = await deps.runPeer(dir, ['upgrade', ...argv]);
     if (r.out) ctx.out(r.out.replace(/\n$/, ''));
     if (r.err) ctx.err(r.err.replace(/\n$/, ''));
     return { status: r.code };
   }
   const env = { ...serviceToolEnv(ctx.env), CLO_NODE: ctx.env.CLO_NODE || process.execPath };
   if (ctx.env.TMPDIR) env.TMPDIR = ctx.env.TMPDIR;
-  const r = spawnSync('bash', [join(peerRoot, 'bin', 'clo'), 'upgrade', ...argv], { cwd: peerRoot, env, encoding: 'utf8', timeout: PEER_TIMEOUT_MS, stdio: inherit ? 'inherit' : 'pipe', maxBuffer: 1 << 26, windowsHide: true });
+  const r = spawnSync('bash', [join(dir, 'bin', 'clo'), 'upgrade', ...argv], { cwd: ctx.paths.base, env, encoding: 'utf8', timeout: PEER_TIMEOUT_MS, stdio: inherit ? 'inherit' : 'pipe', maxBuffer: 1 << 26, windowsHide: true });
   if (!inherit) {
     if (r.stdout) ctx.out(String(r.stdout).replace(/\n$/, ''));
     if (r.stderr) ctx.err(String(r.stderr).replace(/\n$/, ''));
@@ -344,6 +355,7 @@ function stopUnit(ctx) {
 }
 
 const startUnit = (ctx) => systemctlUser(ctx.env, ['start', UNIT_NAME]).status === 0;
+const RUNNING_STATES = ['active', 'activating', 'reloading'];
 
 // ---- shared checks ----
 
@@ -354,39 +366,54 @@ function parseWait(flags) {
   return n;
 }
 
-function assertServer(ctx) {
-  if (!isServerLayout(ctx)) throw new CliError(`clo upgrade 只在服务器版的发布目录里用（有 ${SERVER_MARKER} 的目录）。开发目录用 git 更新代码。`);
+// clo upgrade works on the one layout where a release holds program files only.
+function assertXdg(ctx) {
+  if (!isServerLayout(ctx)) throw new CliError('clo upgrade 只在服务器版里用（用安装脚本装在 ~/.local/share/clo-qq 的那种）。开发目录用 git 更新代码。');
+  if (!isXdgLayout(ctx)) {
+    throw new CliError('这个发布目录不是用安装脚本装的：程序不在 ~/.local/share/clo-qq 里，配置和状态都在这个目录里。clo upgrade 不在这里用，什么都没有做。要换版本：用新版本的安装脚本装一份，再把状态搬过去（这里 bin/clo move export --out <目录>，新装的那一份里 clo move import <包目录>，自己把 .env 抄过去，最后 clo install --move）。');
+  }
 }
 
-// What upgrade and rollback both need before anything else. unitRoots: the directories the installed unit may name.
-function assertUpgradeHost(ctx, what, { unitRoots = [ctx.paths.root] } = {}) {
-  assertServer(ctx);
+// What a switch needs before anything else: this layout, a reachable user manager, the unit of this install, a state.
+function assertUpgradeHost(ctx, what) {
+  assertXdg(ctx);
   assertServiceHost(ctx, what);
   const state = unitState(ctx);
-  if (!state.installed) throw new CliError(`这台机器还没有装 clo-qq 服务。clo ${what} 换的是服务单元指向的目录：先 bin/clo install，或者没有服务时按 README 手动安装新版本。`);
-  if (!state.marked) throw new CliError('~/.config/systemd/user/clo-qq.service 不是 clo install 写的，没有动它，也不升级。');
-  if (!unitRoots.some((r) => unitNamesRoot(state, r))) throw new CliError(`装着的 clo-qq 服务用的是另一个目录（${state.root ?? '读不出来'}），不在这里做。到那个目录运行 bin/clo ${what}。`);
-  if (!existsSync(ctx.paths.db)) throw new CliError('这里还没有 clo.db（可洛没有运行过），没有要带走的状态。');
+  if (!state.installed) throw new CliError(`这台机器还没有装 clo-qq 服务。clo ${what} 切换的是服务运行的版本：先 clo install。`);
+  if (!state.marked) throw new CliError('~/.config/systemd/user/clo-qq.service 不是 clo install 写的，没有动它，也不切换版本。');
+  if (!unitNamesRoot(state, ctx.paths.unitRoot)) throw new CliError(`装着的 clo-qq 服务用的不是这一份安装（它应该指向 ${SHOWN_BASE}/${CURRENT_LINK}），不在这里做。要让服务用这一份：clo install --move。`);
+  if (!existsSync(ctx.paths.db)) throw new CliError('这里还没有 clo.db（可洛没有运行过）。先 clo apply、clo install，让它运行过一次再升级。');
   return state;
-}
-
-function assertNotLocked(ctx, deps) {
-  const moved = movedOutOf(ctx);
-  if (!moved.latched) return;
-  const journal = readJournal(ctx);
-  if (journal && !journal.unreadable && journal.id === moved.bundleId) {
-    throw new CliError(`这个目录已经由 clo upgrade 交给 ${journal.peerRoot}（${journal.id}），这里不再运行。看现在在哪一步：bin/clo upgrade --status。`);
-  }
-  throw new CliError(deps.movedMessage(moved, { refused: '这里不升级' }));
 }
 
 function assertNoUnfinished(ctx) {
   const journal = readJournal(ctx);
-  if (journal?.unreadable) throw new CliError(`${journalFile(ctx.paths)} 读不出来。它是上次升级的记录：先看 bin/clo upgrade --status，查清后再试。`);
-  if (journal && OPEN_PHASES.includes(journal.phase)) throw new CliError(`上次的${journal.direction === 'rollback' ? '回滚' : '升级'}（${journal.id}）停在“${journal.phase}”这一步，没有做完。先 bin/clo upgrade --status 看该怎么办（通常是 bin/clo upgrade --abort）。`);
+  if (journal?.unreadable) throw new CliError(`升级记录读不出来（${SHOWN_STATE}/runtime/clo/upgrade.json）。它是上次切换版本的记录：先看 clo upgrade --status，查清后再试。`);
+  if (journal && OPEN_PHASES.includes(journal.phase)) {
+    throw new CliError(`上次的${directionWord(journal)}（${journal.id}）停在“${journal.phase}”这一步，没有做完。先 clo upgrade --status 看该怎么办（${journal.phase === 'switched' ? 'clo upgrade --continue 接着做，或 clo upgrade --abort 撤回' : 'clo upgrade --abort'}）。什么都没有改。`);
+  }
 }
 
-// Nothing may run from this directory when it is exported: no recorded process, no live lease, no fresh heartbeat. A
+// The lease and the heartbeat as clo start reads them (liveBotLease), on a read-only handle. openStore would migrate
+// the database, and neither the release that runs before the flip nor a target that runs --abort may do that: the
+// release that is to run next must find the format it knows. Anything that cannot be read counts as a sign of life.
+function liveSigns(ctx) {
+  if (!existsSync(ctx.paths.db)) return { lease: null, fresh: false };
+  let db;
+  try {
+    db = new DatabaseSync(ctx.paths.db, { readOnly: true });
+    const row = (k) => db.prepare('SELECT value, updated_at FROM control WHERE key=?').get(k);
+    const lease = liveBotLease({ store: { getControl: (k) => row(k)?.value ?? null, controlUpdatedAt: (k) => row(k)?.updated_at ?? null }, now: ctx.now });
+    const beat = Number(row('heartbeat_at')?.value ?? 0);
+    return { lease, fresh: Number.isFinite(beat) && beat > 0 && ctx.now() - beat < LEASE_STALE_MS };
+  } catch {
+    return { lease: { pid: null }, fresh: true };
+  } finally {
+    db?.close();
+  }
+}
+
+// Nothing may run on this state when the links change: no recorded process, no live lease, no fresh heartbeat. A
 // heartbeat left by a bot systemd had to kill goes stale on its own; it is waited for, never deleted.
 async function assertNothingRuns(ctx, deps) {
   const seen = deps.inspectGateway(ctx.paths, ctx.env);
@@ -394,107 +421,73 @@ async function assertNothingRuns(ctx, deps) {
   const sleep = deps.sleep ?? realSleep;
   const end = ctx.now() + LEASE_STALE_MS + 5000;
   for (;;) {
-    const beat = withStore(ctx, (store) => Number(store.getControl('heartbeat_at')));
-    const fresh = Number.isFinite(beat) && beat > 0 && ctx.now() - beat < LEASE_STALE_MS;
-    if (!deps.untrackedBot(ctx) && !fresh) return;
+    const signs = liveSigns(ctx);
+    if (!signs.lease && !signs.fresh) return;
     if (ctx.now() >= end) throw new CliError('clo.db 里还有活着的连接租约或新鲜的心跳，可能有进程连着这个 AppID。');
     await sleep(1000);
   }
 }
 
-// The .env of one directory into another of the same user on the same machine: copied whole to a 0600 temp file and
-// renamed. Never parsed, never printed. Returns false when the source has none.
-function copyEnvFile(from, to) {
-  if (!existsSync(from)) return false;
-  const tmp = `${to}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+// A release directory under releases/ that this run made, removed again. Never the one current points to.
+function removeRelease(paths, name) {
+  const dir = releaseDir(paths, name);
+  if (!DIR_RE.test(name) || linkOf(paths, CURRENT_LINK).dir === name) return false;
   try {
-    writeFilePrivate(tmp, '');
-    copyFileSync(from, tmp);
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, to);
-  } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
-  }
-  return true;
-}
-
-const sameBytes = (a, b) => {
-  try {
-    return readFileSync(a).equals(readFileSync(b));
-  } catch {
-    return false;
-  }
-};
-
-function removeRoot(root) {
-  try {
-    // config.json first: without it the directory cannot start, whatever else is left.
-    rmSync(join(root, 'config.json'), { force: true });
-    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
   } catch {
     // Reported by the caller.
   }
-  return !existsSync(root);
+  return !existsSync(dir);
 }
 
-const removeWork = (ctx, id) => rmSync(workDirOf(ctx.env, id), { recursive: true, force: true });
+// true, or why a directory under releases/ is not a complete release: every file its manifest lists is there with
+// that hash (versions.lock.json too: nothing writes into a release in this layout), and npm ci has run.
+function releaseProblem(paths, name) {
+  const dir = releaseDir(paths, name);
+  let st;
+  try {
+    st = lstatSync(dir);
+  } catch {
+    return '目录不在了';
+  }
+  if (!st.isDirectory()) return '不是一个目录';
+  const m = releaseManifestProblems(dir, { skip: new Set() });
+  if (m !== true) return m;
+  if (!existsSync(join(dir, 'bin', 'clo'))) return '没有 bin/clo';
+  if (!existsSync(join(dir, 'node_modules'))) return '没有 node_modules（npm ci 没有做完）';
+  return true;
+}
 
-const withUpgradeLock = (ctx, id, fn) => withLockFile(upgradeLockFile(ctx.env), ctx, fn, {
+const withUpgradeLock = (ctx, id, fn) => withLockFile(upgradeLockFile(ctx.paths), ctx, fn, {
   what: '升级锁',
-  extra: { id, root: ctx.paths.root },
+  extra: { id },
   busy: (file, seen) => new CliError(seen.cause === 'unreadable'
-    ? `升级锁读不出内容，可能有另一个 clo upgrade 正在运行。如果确认没有，删除 ${file} 后再试。`
-    : `另一个 clo upgrade 正在进行（进程 ${seen.record.pid}${seen.record.root ? `，目录 ${seen.record.root}` : ''}），等它结束再试。`),
+    ? `升级锁读不出内容，可能有另一个 clo upgrade 正在运行。如果确认没有，删除 ${SHOWN_STATE}/upgrade.lock 后再试。`
+    : `另一个 clo upgrade 正在进行（进程 ${seen.record.pid}），等它结束再试。`),
 });
 
-// ---- preflight (run by the version that will adopt) ----
+// ---- the configuration at a switch ----
 
-// The render this version would run on from a carried config and model locks, written into a folder under .runtime/
-// and checked there by the full doctor. The root itself gets no config.json, so it cannot start from this.
-function stagedRender(ctx, cfg, models, { doctor = true, label }) {
-  const dir = join(ctx.paths.cloDir, `preflight-${label}.tmp`);
-  ensurePrivateDirs(ctx.paths.runtime, [ctx.paths.cloDir]);
-  rmSync(dir, { recursive: true, force: true });
-  ensurePrivateDirs(ctx.paths.runtime, [dir]);
-  try {
-    const paths = { ...ctx.paths, configJson: join(dir, 'config.json'), versionsLock: join(dir, 'versions.lock.json'), effectiveJson: join(dir, 'effective.json'), systemPromptFile: join(dir, 'system-prompt.md'), db: join(dir, 'clo.db') };
-    const sctx = { ...ctx, paths };
-    writeFilePrivate(paths.versionsLock, `${JSON.stringify(mergeModels(readVersionsLock(ctx.paths), models), null, 2)}\n`);
-    writeFilePrivate(paths.configJson, `${JSON.stringify(cfg, null, 2)}\n`);
-    // The two switches are checked by the caller against the exporter's records: there is no database here to ask.
-    const rendered = assertApplicable(sctx, cfg, { providerSwitch: true, searchSwitch: true });
-    writeFilePrivate(paths.systemPromptFile, rendered.workspace.systemPrompt);
-    writeFilePrivate(paths.effectiveJson, `${JSON.stringify(rendered.effective, null, 2)}\n`);
-    const report = doctor ? runDoctor(sctx, { level: FULL_LEVEL }) : null;
-    return { effective: rendered.effective, report };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-const FRESH_BLOCKERS = (paths) => [
-  ['.runtime/clo/clo.db', paths.db], ['clo.db-wal', `${paths.db}-wal`], ['clo.db-shm', `${paths.db}-shm`], ['clo.db-journal', `${paths.db}-journal`],
-  ['config.json', paths.configJson], [MOVED_OUT_FILE, join(paths.root, MOVED_OUT_FILE)],
-];
-const notFresh = (ctx) => FRESH_BLOCKERS(ctx.paths).filter(([, p]) => existsSync(p)).map(([n]) => n);
-
-// What the config written here will be: the carried one, dry-run, with the identity ack withheld until READY shows the
-// same pair again. With changed recipients it is a model change: every notice is cleared as any other. D3 follows the
-// recipient set (d3Records.js d3Settle): acks.d3 was the record of the set of `from`, which ran; the set of `to` takes
-// its own record if the owner made one before, else none; every record stays filed under its own set and travels with
-// config.json. A single acks.d3 from before the records is filed under the set of `from` only when the recipients are
-// unchanged and the models that land are settled (then `from` is that same settled set); else it is dropped: the packet
-// does not say whether the old version's set was settled, and a D3 is filed only under a settled set. Without from and to (a staged render) D3 is left as it is. report, when given, gets what
-// became of D3: { d3: { changed, restored, kept, migrated, legacyDropped, strayDropped, empty, fromHasRecord } }
-// (fromHasRecord: the set of `from` has its own record, which stays filed there). toSettled false: the models that land
-// are not settled (no matching lock), so `to` has no set and no D3 counts there until they are.
-export function adoptConfig(cfg, { recipientsChanged, from = null, to = null, toSettled = true, at = new Date().toISOString(), report = null }) {
-  let next = structuredClone(cfg);
-  delete next.movedOut;
+// What the switch writes before the links change: dry-run, and the identity ack withheld until READY shows the same
+// pair again. The mode it had is in the journal.
+export function withheldConfig(cfg) {
+  const next = structuredClone(cfg);
   next.mode = 'dry-run';
   next.acks = { ...next.acks, identityConfirmedAppId: '' };
   delete next.acks.identityConfirmedUsername;
+  return next;
+}
+
+// What the release that takes over writes once it knows its own recipients. With changed recipients it is a model
+// change: every notice is cleared as for any other. D3 follows the recipient set (d3Records.js d3Settle): acks.d3 was
+// the record of the set of `from`, which ran; the set of `to` takes its own record if the owner made one before, else
+// none; every record stays filed under its own set. A single acks.d3 from before the records is filed under the set of
+// `from` only when the recipients are unchanged and the models are settled; else it is dropped. Without from and to D3
+// is left as it is. report, when given, gets what became of D3:
+// { d3: { changed, restored, kept, migrated, legacyDropped, strayDropped, empty, fromHasRecord } }. toSettled false:
+// the models are not settled (no matching lock), so `to` has no set and no D3 counts there until they are.
+export function recipientsConfig(cfg, { recipientsChanged, from = null, to = null, toSettled = true, at = new Date().toISOString(), report = null }) {
+  let next = structuredClone(cfg);
   if (recipientsChanged) {
     for (const g of Object.values(next.qq?.groups ?? {})) {
       if (g && typeof g === 'object') g.noticeGiven = false;
@@ -513,236 +506,326 @@ export function adoptConfig(cfg, { recipientsChanged, from = null, to = null, to
   return next;
 }
 
-function readPacket(dir) {
-  const read = (name) => JSON.parse(readFileSync(join(dir, name), 'utf8'));
-  const head = read('preflight.json');
-  if (head?.format !== 1 || !ID_RE.test(head.id ?? '') || !['upgrade', 'rollback'].includes(head.direction)) throw new Error('packet');
-  return { head, cfg: read('config.json'), models: read('models.json').models ?? {} };
-}
-
-// Answers the exporter: can this version take that state? Writes preflight.result.json into the packet and returns 0
-// or 30. Nothing in this root changes but a folder under .runtime/ that is removed again.
-function cmdPreflight(ctx, flags) {
-  assertServer(ctx);
-  const dir = typeof flags['--packet'] === 'string' ? resolve(flags['--packet']) : null;
-  if (!dir) throw new CliError('upgrade preflight 是 clo upgrade 在两个版本之间用的，不用手动运行。', { code: PEER_EXIT.preflightFailed });
-  const problems = [];
-  let result = { ok: false, problems, recipients: null, recipientsChanged: true, schemaTo: SCHEMA_VERSION, schemaChange: false, doctorOk: false, version: markerOf(ctx.paths.root).version };
-  let packet = null;
-  try {
-    packet = readPacket(dir);
-  } catch {
-    problems.push('升级包里的预检材料读不出来');
-  }
-  if (packet) {
-    const { head } = packet;
-    if (head.direction === 'upgrade') {
-      const present = notFresh(ctx);
-      if (present.length) problems.push(`这个目录不是刚解开的发布目录（已经有 ${present.join('、')}）`);
-    } else {
-      const lock = movedOutOf(ctx);
-      if (!lock.latched || lock.bundleId !== head.expectLockId) problems.push('这个目录不是那次升级交出状态的目录（迁出锁的编号对不上），不能回滚到这里');
-    }
-    if (!Number.isInteger(head.dbUserVersion) || head.dbUserVersion < 1) problems.push('读不出数据库版本');
-    else if (head.dbUserVersion > SCHEMA_VERSION) problems.push(`数据库版本 ${head.dbUserVersion}，这一版只认到 ${SCHEMA_VERSION}：${head.direction === 'rollback' ? '回滚会丢数据，不做' : '这一版比正在用的旧，不能接手'}`);
-    result.schemaChange = head.direction === 'upgrade' && Number.isInteger(head.dbUserVersion) && head.dbUserVersion < SCHEMA_VERSION;
-    const cfg = adoptConfig(packet.cfg, { recipientsChanged: false });
-    let valid = false;
-    try {
-      assertValid(ctx, cfg);
-      valid = true;
-    } catch (e) {
-      problems.push(e instanceof CliError ? `这一版不接受这份 config.json：${e.message.split('\n').slice(0, 6).join(' ')}` : '这一版读不了这份 config.json');
-    }
-    if (valid) {
-      // The provider and the search provider must be the ones the install recorded: a hand edit of config.json does
-      // not become a switch by travelling through an upgrade.
-      if (providerRecord(providerOfConfig(cfg)) !== head.controls?.provider) problems.push('config.json 里在用的模型接口和这套安装记录的不一样。先在正在用的目录里改回去，或用 clo provider use 换好再升级');
-      if (searchProviderOf(cfg) !== head.controls?.search) problems.push('config.json 的搜索接口和这套安装记录的不一样。先在正在用的目录里改回去，或用 clo search enable / disable 换好再升级');
-      try {
-        const staged = stagedRender(ctx, cfg, packet.models, { label: head.id });
-        result.recipients = recipientsOf(staged.effective);
-        result.recipientsChanged = !sameRecipients(head.recipients, result.recipients);
-        // A rollback target is locked until it adopts: that one check is expected to fail here.
-        const failed = staged.report.checks.filter((c) => !c.ok && c.severity === 'error' && !(head.direction === 'rollback' && c.id === 'moved_out'));
-        result.doctorOk = failed.length === 0;
-        for (const c of failed) problems.push(`doctor ${c.id}：${c.detail}`);
-      } catch (e) {
-        problems.push(e instanceof CliError ? e.message.split('\n')[0] : `生成运行配置失败（${e?.code ?? e?.constructor?.name ?? '未知错误'}）`);
-      }
-    }
-  }
-  result = { ...result, ok: problems.length === 0 };
-  try {
-    writeFilePrivate(join(dir, 'preflight.result.json'), `${JSON.stringify(result, null, 2)}\n`);
-  } catch {
-    ctx.err('写不进预检结果。');
-    return PEER_EXIT.preflightFailed;
-  }
-  return result.ok ? PEER_EXIT.ok : PEER_EXIT.preflightFailed;
-}
-
-// ---- the exporter: upgrade and rollback ----
+// Both steps at once: the configuration a switch ends with before READY.
+export const switchConfig = (cfg, opts) => recipientsConfig(withheldConfig(cfg), opts);
 
 function identityPairOf(cfg) {
   const acked = Boolean(cfg.qq?.appId) && cfg.acks?.identityConfirmedAppId === cfg.qq.appId;
   return { appId: acked ? cfg.qq.appId : '', username: acked && typeof cfg.acks.identityConfirmedUsername === 'string' && cfg.acks.identityConfirmedUsername ? cfg.acks.identityConfirmedUsername : null };
 }
 
-// Packet, preflight in the peer, and the flags its answer asks for. Returns the peer's result.
-async function preflightPeer(ctx, deps, flags, { id, direction, peerRoot, cfg, expectLockId, recipients }) {
-  const work = workDirOf(ctx.env, id);
-  const packet = join(work, 'packet');
-  mkdirPrivate(packet);
-  writeFilePrivate(join(packet, 'config.json'), `${JSON.stringify(rewriteBundleConfig(cfg), null, 2)}\n`);
-  writeFilePrivate(join(packet, 'models.json'), `${JSON.stringify({ models: readVersionsLock(ctx.paths)?.models ?? {} }, null, 2)}\n`);
-  writeFilePrivate(join(packet, 'preflight.json'), `${JSON.stringify({
-    format: 1, id, direction, fromRoot: ctx.paths.root, fromVersion: markerOf(ctx.paths.root).version, dbUserVersion: userVersionOf(ctx.paths.db), recipients,
-    controls: { provider: runningProviderRecord(ctx), search: runningSearchRecord(ctx) }, expectLockId,
-  }, null, 2)}\n`);
-  const r = await runPeer(ctx, deps, peerRoot, ['preflight', '--packet', packet]);
+const readJsonFile = (file) => JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, ''));
+
+// versions.lock.json as a release ships it, with this install's own lock keys merged in (design section 6).
+function lockTextFor(releaseRoot, installLock) {
+  return `${JSON.stringify(mergeModels(readJsonFile(join(releaseRoot, 'versions.lock.json')), installLock?.models ?? {}), null, 2)}\n`;
+}
+
+// ---- preflight (run by the target release, which is not current) ----
+
+// The render the target would run on, written into a folder of the run's work directory and checked there by the
+// target's full doctor. The live effective.json, system prompt and clo.db are not touched.
+function stagedRender(ctx, cfg, dir) {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirPrivate(dir);
+  try {
+    const paths = { ...ctx.paths, configJson: join(dir, 'config.json'), versionsLock: join(dir, 'versions.lock.json'), effectiveJson: join(dir, 'effective.json'), systemPromptFile: join(dir, 'system-prompt.md'), db: join(dir, 'clo.db') };
+    const sctx = { ...ctx, paths };
+    writeFilePrivate(paths.versionsLock, lockTextFor(ctx.paths.repoRoot, existsSync(ctx.paths.versionsLock) ? readVersionsLock(ctx.paths) : null));
+    writeFilePrivate(paths.configJson, `${JSON.stringify(cfg, null, 2)}\n`);
+    // The two switches are checked by the caller against the install's records: the staged folder has no database.
+    const rendered = assertApplicable(sctx, cfg, { providerSwitch: true, searchSwitch: true });
+    writeFilePrivate(paths.systemPromptFile, rendered.workspace.systemPrompt);
+    writeFilePrivate(paths.effectiveJson, `${JSON.stringify(rendered.effective, null, 2)}\n`);
+    return { effective: rendered.effective, report: runDoctor(sctx, { level: FULL_LEVEL }) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The provider and the search provider the install recorded, read without opening the database for writing.
+function recordedSwitches(ctx) {
+  const eff = readEffective(ctx);
+  return {
+    provider: controlRaw(ctx.paths.db, ACTIVE_PROVIDER_CONTROL) ?? providerRecord((eff && providerOfEffective(eff)) || providerOfConfig({})),
+    search: controlRaw(ctx.paths.db, SEARCH_ENABLED_CONTROL) ?? (searchOfEffective(eff)?.provider ?? SEARCH_OFF),
+  };
+}
+
+// Answers the release that runs: can this release take the configuration and the state as they are? Reads them
+// read-only and writes preflight.result.json into the run's work directory, which the caller made. Returns 0 or 23.
+function cmdPreflight(ctx, flags) {
+  assertXdg(ctx);
+  const id = typeof flags['--id'] === 'string' && ID_RE.test(flags['--id']) ? flags['--id'] : null;
+  const work = id ? workDirOf(ctx.paths, id) : null;
+  if (!work || !existsSync(work)) throw new CliError('upgrade preflight 是 clo upgrade 在两个版本之间用的，不用手动运行。', { code: UPGRADE_EXIT.preflight });
+  // Nothing of the shared state is written from here, the event log included.
+  const quiet = { ...ctx, log: () => {} };
+  const problems = [];
+  let result = { contract: UPGRADE_CONTRACT, id, ok: false, problems, recipients: null, schemaFrom: null, schemaTo: SCHEMA_VERSION, schemaChange: false, doctorOk: false, version: markerOf(ctx.paths.repoRoot).version };
+  try {
+    result.schemaFrom = userVersionOf(ctx.paths.db);
+  } catch {
+    // Reported below.
+  }
+  if (!Number.isInteger(result.schemaFrom) || result.schemaFrom < 1) problems.push('读不出数据库版本');
+  else if (result.schemaFrom > SCHEMA_VERSION) problems.push(`数据库版本 ${result.schemaFrom}，这一版只认到 ${SCHEMA_VERSION}：这一版比写这个数据库的版本旧，读不了它，没有往回转换`);
+  else result.schemaChange = result.schemaFrom < SCHEMA_VERSION;
+  let cfg = null;
+  try {
+    cfg = withheldConfig(readConfig(quiet));
+    assertValid(quiet, cfg);
+  } catch (e) {
+    cfg = null;
+    problems.push(e instanceof CliError ? `这一版不接受这份 config.json：${e.message.split('\n').slice(0, 6).join(' ')}` : '这一版读不了这份 config.json');
+  }
+  if (cfg) {
+    // The provider and the search provider must be the ones the install recorded: a hand edit of config.json does
+    // not become a switch by going through an upgrade.
+    const recorded = recordedSwitches(quiet);
+    if (providerRecord(providerOfConfig(cfg)) !== recorded.provider) problems.push('config.json 里在用的模型接口和这套安装记录的不一样。先改回去，或用 clo provider use 换好再升级');
+    if (searchProviderOf(cfg) !== recorded.search) problems.push('config.json 的搜索接口和这套安装记录的不一样。先改回去，或用 clo search enable / disable 换好再升级');
+    try {
+      const staged = stagedRender(quiet, cfg, join(work, 'render'));
+      result.recipients = recipientsOf(staged.effective);
+      const failed = staged.report.checks.filter((c) => !c.ok && c.severity === 'error');
+      result.doctorOk = failed.length === 0;
+      for (const c of failed) problems.push(`doctor ${c.id}：${c.detail}`);
+    } catch (e) {
+      problems.push(e instanceof CliError ? e.message.split('\n')[0] : `生成运行配置失败（${e?.code ?? e?.constructor?.name ?? '未知错误'}）`);
+    }
+  }
+  result = { ...result, ok: problems.length === 0 };
+  try {
+    writeFilePrivate(join(work, 'preflight.result.json'), `${JSON.stringify(result, null, 2)}\n`);
+  } catch {
+    ctx.err('写不进预检结果。');
+    return UPGRADE_EXIT.preflight;
+  }
+  return result.ok ? UPGRADE_EXIT.ok : UPGRADE_EXIT.preflight;
+}
+
+// ---- the release that runs: upgrade and rollback up to the flip ----
+
+// The target's own answer, and the flags its answer asks for. Returns { result, recipientsChanged }.
+async function preflightTarget(ctx, deps, flags, { id, direction, dir, cfg, recipients }) {
+  const work = workDirOf(ctx.paths, id);
+  mkdirPrivate(work);
+  rmSync(join(work, 'preflight.result.json'), { force: true });
+  const r = await runRelease(ctx, deps, releaseDir(ctx.paths, dir), ['preflight', '--id', id]);
   let result = null;
   try {
-    result = JSON.parse(readFileSync(join(packet, 'preflight.result.json'), 'utf8'));
+    result = JSON.parse(readFileSync(join(work, 'preflight.result.json'), 'utf8'));
   } catch {
     // No answer: handled below.
   }
-  if (r.status === UPGRADE_EXIT.usage && !result) {
-    throw new CliError(direction === 'rollback'
-      ? '上一版的程序不认识 clo upgrade（它比这个功能早），不支持用 --rollback 回去。要回去只能手动：在这里 clo move export，再在那个版本的新解包目录 clo move import。'
-      : '目标版本的程序不认识 clo upgrade 的预检，不能这样升级到它。', { code: UPGRADE_EXIT.preflight });
+  const who = direction === 'rollback' ? '上一个版本' : '目标版本';
+  // A release that does not know this preflight (an older mechanism, another contract) cannot be switched to.
+  if (!result || result.contract !== UPGRADE_CONTRACT || result.id !== id) {
+    throw new CliError(`${who}的程序没有按这一版的约定回答预检（它不认识这种切换，或者没有运行起来；退出码 ${r.status ?? '没有运行'}），不能这样切换到它。什么都没有改，服务没有停。`, { code: UPGRADE_EXIT.preflight });
   }
-  if (r.status !== PEER_EXIT.ok || !result?.ok) {
-    const lines = [`${direction === 'rollback' ? '上一版' : '新版本'}的预检没有通过，什么都没有改，服务没有停：`];
-    for (const p of result?.problems ?? [`预检没有给出结果（退出码 ${r.status ?? '没有运行'}）`]) lines.push(`  ${p}`);
+  if (r.status !== UPGRADE_EXIT.ok || result.ok !== true) {
+    const lines = [`${who}的预检没有通过，什么都没有改，服务没有停：`];
+    for (const p of Array.isArray(result.problems) && result.problems.length ? result.problems : [`预检没有给出原因（退出码 ${r.status ?? '没有运行'}）`]) lines.push(`  ${p}`);
     throw new CliError(lines.join('\n'), { code: UPGRADE_EXIT.preflight });
   }
-  if (result.recipientsChanged) {
+  const recipientsChanged = !sameRecipients(recipients, result.recipients);
+  if (recipientsChanged) {
     const need = ['--confirm-model-change', ...(cfg.qq?.enabled ? ['--qq-platform-notified'] : [])].filter((f) => !flags[f]);
     if (need.length) {
       throw new CliError([
-        `${direction === 'rollback' ? '回到上一版' : '升到这一版'}会改变回复所需消息的接收方或模型，这算一次模型变更：`,
+        `${direction === 'rollback' ? '回到上一个版本' : '升到这一版'}会改变回复所需消息的接收方或模型，这算一次模型变更：`,
         `  现在：${recipientsText(recipients)}`,
         `  之后：${recipientsText(result.recipients)}`,
-        '每个群的“已告知”都会清除；D3 换成新的接收方组合的记录（以前给这个组合记录过才有，没有就要重新记录）。之后是 dry-run，要重新告知（需要时重新记录 D3）后再 bin/clo mode live。',
+        '每个群的“已告知”都会清除；D3 换成新的接收方组合的记录（以前给这个组合记录过才有，没有就要重新记录）。之后是 dry-run，要重新告知（需要时重新记录 D3）后再 clo mode live。',
         cfg.qq?.enabled ? '启用 QQ 时还要先由你本人向平台报告模型信息的变更（QQ 协议 §4.2）。' : '',
         `确认后加 ${need.join(' ')} 再运行。什么都没有改，服务没有停。`,
       ].filter(Boolean).join('\n'));
     }
   }
   if (result.schemaChange && !flags['--accept-no-rollback']) {
-    throw new CliError(`新版本会把数据库从版本 ${userVersionOf(ctx.paths.db)} 升到 ${result.schemaTo}，旧版本读不了升级后的数据库：这次升级之后 bin/clo upgrade --rollback 会被拒绝，没有往回转换。接受这一点，加 --accept-no-rollback 再运行。什么都没有改，服务没有停。`);
+    throw new CliError(`${who}会把数据库从版本 ${result.schemaFrom} 升到 ${result.schemaTo}，更旧的版本读不了升级后的数据库：这次切换之后换回现在这个版本会被拒绝，没有往回转换。切换前会在 ${SHOWN_STATE}/backups/ 留一份数据库备份，只供手动救急。接受这一点，加 --accept-no-rollback 再运行。什么都没有改，服务没有停。`);
   }
-  return result;
+  return { result, recipientsChanged };
 }
 
-// What the switch carries about the install as it is now: whether the unit ran, the mode, the acked identity. A root
-// whose own adopt is not finished (a rollback from exit 26) passes on what it was given.
-function carriedOf(ctx, cfg, unit) {
-  const pending = upgradePendingOf(ctx);
-  const unitHere = unitNamesRoot(unit, ctx.paths.root);
-  return {
-    wasActive: pending?.wasActive ?? (unitHere && ['active', 'activating', 'reloading'].includes(unit.active)),
-    // A mode the owner set by hand after the last switch is the mode now, not what that switch was given.
-    priorMode: (pending && pending.modeDecided !== true ? pending.priorMode : null) ?? (cfg.mode === 'live' && readEffective(ctx)?.mode === 'live' ? 'live' : 'dry-run'),
-    identity: pending?.identity ?? identityPairOf(cfg),
-  };
+// previous and current as they were before this run, and versions.lock.json as it was. Safe to run again.
+function restoreLinksAndLock(ctx, journal) {
+  const { paths } = ctx;
+  if (linkOf(paths, CURRENT_LINK).dir !== journal.from.dir) setLink(paths, CURRENT_LINK, journal.from.dir);
+  const prev = linkOf(paths, PREVIOUS_LINK);
+  if (journal.previousWas === null) {
+    if (prev.present) rmSync(join(paths.base, PREVIOUS_LINK), { force: true });
+  } else if (prev.dir !== journal.previousWas) setLink(paths, PREVIOUS_LINK, journal.previousWas);
+  const saved = lockBeforeFile(paths, journal.id);
+  if (existsSync(saved)) renameSync(saved, paths.versionsLock);
 }
 
-// The journal exists from before the first file is made for this run (the unpacked directory, the packet), so a run
-// that dies anywhere shows in --status and is cleaned by --abort.
-function openJournal(ctx, { id, direction, peerRoot, peerVersion, carried, createdPeer, peerLock = null }) {
-  return writeJournal(ctx, {
-    format: 1, id, direction, peerRoot, peerVersion, fromVersion: markerOf(ctx.paths.root).version, wasActive: carried.wasActive, priorMode: carried.priorMode, createdPeer, peerLock,
-  }, 'staged');
+// The finish of the release current points to, with this run's lock token: only a running clo upgrade can ask.
+async function runCurrentFinish(ctx, deps, { id, token, wait }) {
+  const current = linkOf(ctx.paths, CURRENT_LINK).dir;
+  const r = await runRelease(ctx, deps, releaseDir(ctx.paths, current ?? ''), ['finish', '--id', id, '--lock-token', token, '--wait', String(wait)], { inherit: true });
+  if ([UPGRADE_EXIT.ok, UPGRADE_EXIT.pending, UPGRADE_EXIT.dryRun].includes(r.status)) return r.status;
+  ctx.err(`已经切换，但收尾没有正常结束（退出码 ${r.status ?? '没有运行'}）。模式是 dry-run。看 clo upgrade --status，再 clo upgrade --continue。`);
+  return UPGRADE_EXIT.pending;
 }
 
-// Stop, lock, export, hand over, and read the outcome from the records rather than from the exit code alone.
-async function switchOver(ctx, deps, flags, plan) {
-  const { id, direction, peerRoot, cfg, unit, wait, manifestUpgrade, createdPeer } = plan;
+// Steps 2 to 10 of the design, for an upgrade (install: the installer's source arguments, or null when the target is
+// already under releases/) and for a rollback. Called under the upgrade lock, after the refusals.
+async function switchTo(ctx, deps, flags, { id, direction, dir, version, install, unit, wait, lock }) {
+  const { paths } = ctx;
   const label = direction === 'rollback' ? '回滚' : '升级';
-  const unitHere = unitNamesRoot(unit, ctx.paths.root);
-  const { wasActive, priorMode, identity } = plan.carried;
-  let journal = plan.journal;
-  const bundle = join(workDirOf(ctx.env, id), 'bundle');
-
-  // Back to how it was: the lock lifted under the start lock, the service started only after that lock is released
-  // (a start that finds it held would exit as busy).
-  const undo = async (why, { locked, stopped = true }) => {
-    const notes = [];
-    if (locked) {
-      try {
-        await withStartLock(ctx, async () => liftMovedOutLock(ctx));
-      } catch {
-        notes.push('这个目录的迁出锁没能解除');
-      }
+  const cfg = readConfig(ctx);
+  assertValid(ctx, cfg);
+  const effective = readEffective(ctx);
+  if (!effective) throw new CliError('这里还没有生成运行配置。先 clo apply。');
+  const here = { dir: basename(paths.repoRoot), version: markerOf(paths.repoRoot).version };
+  const recipients = recipientsOf(effective);
+  const wasActive = RUNNING_STATES.includes(unit.active);
+  // What the checks below are made on. Another terminal can change it while a download or the preflight runs (a
+  // clo mode, a clo model …): the switch then stops instead of acting on what it read at the start. Looked at again
+  // before the stop, and once more under the start lock.
+  const settings = () => sha256(Buffer.concat([paths.configJson, paths.effectiveJson, paths.versionsLock].map((file) => {
+    try {
+      return Buffer.concat([readFileSync(file), Buffer.from([0])]);
+    } catch {
+      return Buffer.from([1]);
     }
+  })));
+  const settingsAtStart = settings();
+  // 2. The journal, before the first file of this run exists: a run that dies anywhere shows in --status.
+  let journal = writeJournal(ctx, {
+    format: UPGRADE_CONTRACT, id, direction, from: here, to: { dir, version }, createdTo: false, wasActive,
+    priorMode: cfg.mode === 'live' && effective.mode === 'live' ? 'live' : 'dry-run', identity: identityPairOf(cfg), recipients,
+    schemaChange: false, schemaFrom: userVersionOf(paths.db), backup: null, previousWas: linkOf(paths, PREVIOUS_LINK).dir,
+    confirmed: { modelChange: Boolean(flags['--confirm-model-change']), qqPlatformNotified: Boolean(flags['--qq-platform-notified']) },
+    withheld: false, phase: 'staged',
+  });
+  step(deps, 'staged');
+  let pre;
+  try {
+    // 3. The target's directory: unpacked now, or one that is already there and still matches its manifest.
+    if (install) {
+      journal = updateJournal(ctx, journal, { createdTo: true });
+      const inst = runInstaller(ctx, deps, [...install, '--unpack-only', '--dir', releasesDir(paths), '--no-next-steps']);
+      printLines(ctx, ctx.out, inst.stdout);
+      printLines(ctx, ctx.err, inst.stderr);
+      if (inst.status !== 0) {
+        const code = INSTALLER_EXITS[inst.status] ?? UPGRADE_EXIT.refused;
+        throw new CliError(`新版本没有装成（${INSTALLER_WHY[code]}）。`, { code });
+      }
+      ctx.out(INTEGRITY_NOTE);
+      if (markerOf(releaseDir(paths, dir)).version !== version) throw new CliError(`解开的目录不是 ${version} 的发布（${SERVER_MARKER} 不对）。`, { code: UPGRADE_EXIT.verify });
+    }
+    const problem = releaseProblem(paths, dir);
+    if (problem !== true) {
+      throw new CliError(install
+        ? `解开的 ${shownRelease(dir)} 不是完整的发布（${problem}）。`
+        : `${shownRelease(dir)} 不是完整的发布（${problem}），不切换到它。它要是坏了：${direction === 'rollback' ? '换不回去，只能升级到一个完整的版本' : `你本人删掉这个目录，再运行一次，会重新下载`}。`, { code: UPGRADE_EXIT.verify });
+    }
+    if (!install) ctx.out(`${shownRelease(dir)} 已经装着，和它的发布清单一致：不用下载，直接用它。`);
+    step(deps, 'installed');
+    // 4, 5. The target's own answer, before anything is stopped.
+    pre = await preflightTarget(ctx, deps, flags, { id, direction, dir, cfg, recipients });
+    if (settings() !== settingsAtStart) throw new CliError(`${CONFIG_CHANGED}。`);
+  } catch (e) {
+    if (e?.cloCrash) throw e;
+    // Nothing was stopped: the directory this run made, the work folder and the journal go. A directory that cannot
+    // be removed keeps the journal, so --status names it and --abort tries again.
     removeWork(ctx, id);
-    if (createdPeer && !removeRoot(peerRoot)) notes.push(`没能删掉 ${peerRoot}，请你本人 rm -rf 它`);
-    let restarted = null;
-    if (stopped && wasActive && unitHere && !notes.includes('这个目录的迁出锁没能解除')) restarted = startUnit(ctx);
-    journal = writeJournal(ctx, journal, 'aborted');
+    const gone = journal.createdTo && existsSync(releaseDir(paths, dir)) ? removeRelease(paths, dir) : true;
+    if (gone) rmSync(journalFile(paths), { force: true });
+    if (e instanceof CliError) throw new CliError(`${e.message}\n在用的版本照常运行，服务没有停。${gone ? '' : `没能删掉 ${shownRelease(dir)}：处理后 clo upgrade --abort，或者你本人删掉它。`}`, { code: e.exitCode ?? UPGRADE_EXIT.refused });
+    throw e;
+  }
+  const { result, recipientsChanged } = pre;
+  journal = updateJournal(ctx, journal, { schemaChange: result.schemaChange === true });
+  ctx.out(`${direction === 'rollback' ? '上一个版本' : '目标版本'}的预检通过（配置有效，doctor 通过${recipientsChanged ? '；接收方或模型有变化，按模型变更处理' : '；接收方和模型没有变化'}）。现在停服务并切换。`);
+  step(deps, 'preflighted');
+
+  // Back to how it was, for a failure between the stop and the flip. The configuration is not yet touched when this
+  // runs, so the service is started as it was; once it is touched the way back is the guarded one (abortSwitch).
+  const putBack = (why) => {
+    const notes = [];
+    try {
+      restoreLinksAndLock(ctx, journal);
+    } catch {
+      notes.push(`没能把 ${SHOWN_BASE} 里的链接或 versions.lock.json 放回去`);
+    }
+    if (journal.createdTo && !removeRelease(paths, dir)) notes.push(`没能删掉 ${shownRelease(dir)}，可以用 clo upgrade --prune --confirm 清掉`);
+    removeWork(ctx, id);
+    const restarted = wasActive && !notes.length ? startUnit(ctx) : null;
+    journal = updateJournal(ctx, journal, { phase: 'aborted' });
     ctx.log('cli_upgrade_undone', { kind: direction });
-    const lines = [`${label}没有做成（${why}），已经撤回：这个目录还是原来的样子${locked ? '，迁出锁已解除' : ''}。`];
-    if (!stopped) lines.push('服务没有停过。');
-    else if (restarted === true) lines.push(`已重新启动 ${UNIT_SHORT}（systemctl --user status ${UNIT_SHORT} 和 bin/clo status 确认）。`);
+    const lines = [`${label}没有做成（${why}），已经放回去：在用的还是 ${versionWord(here)}，配置和状态没有改。`];
+    if (restarted === true) lines.push(`已重新启动 ${UNIT_SHORT}（systemctl --user status ${UNIT_SHORT} 和 clo status 确认）。`);
     else if (restarted === false) lines.push(`注意：${UNIT_SHORT} 没能重新启动。现在服务是停着的：查 journalctl --user -u ${UNIT_SHORT}，再 systemctl --user start ${UNIT_SHORT}。`);
-    else if (wasActive) lines.push(`注意：服务没有重新启动。查清上面的问题后 systemctl --user start ${UNIT_SHORT}。`);
+    else if (wasActive) lines.push(`注意：服务没有重新启动。查清下面的问题后 systemctl --user start ${UNIT_SHORT}。`);
+    else lines.push('切换前服务没有在运行，所以没有启动。');
     for (const n of notes) lines.push(`注意：${n}。`);
-    return new CliError(lines.join('\n'), { code: UPGRADE_EXIT.undone });
+    return new CliError(lines.join('\n'), { code: wasActive && restarted !== true ? UPGRADE_EXIT.notRestarted : UPGRADE_EXIT.refused });
   };
 
-  // Minutes may have passed since the config was read (download, npm ci, preflight), with every other clo command
-  // allowed. A change made meanwhile must not be reverted in the other directory: checked here, before the stop, and
-  // again under the start lock, right before the export.
-  if (inputsHash(ctx) !== plan.inputs) throw await undo(CONFIG_CHANGED, { locked: false, stopped: false });
-  // The switch. From here the service is touched.
-  journal = writeJournal(ctx, journal, 'stopping');
-  if (unitHere && !stopUnit(ctx)) throw await undo(`${UNIT_SHORT} 服务没有停下来`, { locked: false });
-  let locked = false;
+  // 6. The switch. From here the service is touched.
+  journal = updateJournal(ctx, journal, { phase: 'stopping' });
+  if (!stopUnit(ctx)) throw putBack(`${UNIT_SHORT} 服务没有停下来`);
+  step(deps, 'stopped');
+  let touched = false;
   try {
     await withStartLock(ctx, async () => {
       await assertNothingRuns(ctx, deps);
-      if (inputsHash(ctx) !== plan.inputs) throw new CliError(CONFIG_CHANGED);
-      locked = true;
-      exportBundle(ctx, {
-        out: bundle, cfg: rewriteBundleConfig(cfg), bundleId: id, sourceRuntime: 'own',
-        extraManifest: { upgrade: { ...manifestUpgrade, priorMode, wasActive, identity } },
-      });
+      if (settings() !== settingsAtStart) throw new CliError(CONFIG_CHANGED);
+      // 7. A copy of the database before a release that will migrate it starts. For the owner's manual recovery only.
+      if (journal.schemaChange) {
+        mkdirPrivate(backupsDirOf(paths));
+        const name = `clo.db.before-${version ?? dir}-${id}`;
+        const file = join(backupsDirOf(paths), name);
+        const db = new DatabaseSync(paths.db);
+        try {
+          db.exec('PRAGMA busy_timeout=5000');
+          db.exec(`VACUUM INTO '${file.replaceAll("'", "''")}'`);
+        } finally {
+          db.close();
+        }
+        chmodSync(file, 0o600);
+        journal = updateJournal(ctx, journal, { backup: name });
+        step(deps, 'backed-up');
+      }
+      // 8. versions.lock.json: the target's file with this install's locks, the old content kept until the switch is
+      // done. Then dry-run and the identity ack withheld, in the file the bot reads first and then in config.json:
+      // a service that systemd restarts between the flip and the finish answers nobody.
+      ensureInstallLock(ctx);
+      const next = lockTextFor(releaseDir(paths, dir), readVersionsLock(paths));
+      copyFileSync(paths.versionsLock, lockBeforeFile(paths, id));
+      tryNarrowMode(lockBeforeFile(paths, id));
+      writeAtomic(paths.versionsLock, next);
+      step(deps, 'lock-rewritten');
+      const now = readConfig(ctx);
+      touched = true;
+      journal = updateJournal(ctx, journal, { withheld: true });
+      forceEffectiveDryRun(ctx);
+      writeConfig(ctx, withheldConfig(now));
+      step(deps, 'withheld');
+      // 9. The flip: two renames. A READY counts for the finish only when it comes after this moment.
+      setLink(paths, PREVIOUS_LINK, here.dir);
+      step(deps, 'flip-half');
+      setLink(paths, CURRENT_LINK, dir);
+      journal = updateJournal(ctx, journal, { phase: 'switched', since: ctx.now() });
     });
   } catch (e) {
-    const moved = movedOutOf(ctx);
-    throw await undo(e instanceof ExportFailed ? `导出没做完：${e.kind}` : (e instanceof CliError ? e.message : `内部错误 ${e?.code ?? e?.constructor?.name}`), { locked: locked && moved.latched && moved.bundleId === id });
+    if (e?.cloCrash) throw e;
+    const why = e instanceof CliError ? e.message : `内部错误 ${e?.code ?? e?.constructor?.name}`;
+    if (!touched) throw putBack(why);
+    // The mode and the identity ack were already written down: the way back starts the old release dry-run and
+    // puts live back only through the checks, as --abort does.
+    ctx.err(`${label}没有做成（${why}）。配置已经改成 dry-run，现在按 clo upgrade --abort 的办法撤回。`);
+    return abortSwitch(ctx, deps, journal, { wait, token: lock.token });
   }
-  journal = writeJournal(ctx, journal, 'exported');
-  ctx.out(`已停止 ${UNIT_SHORT}，这个目录已锁住，状态已导出（${id}）。交给 ${peerRoot} 接手。`);
-
-  journal = writeJournal(ctx, journal, 'handed');
-  const lockToken = plan.lockToken;
-  const r = await runPeer(ctx, deps, peerRoot, ['adopt', '--bundle', bundle, '--lock-token', lockToken, '--wait', String(wait)], { inherit: true });
-  const prior = priorImport(ctx.env, bundle, id);
-  if (!prior.seen) {
-    // Nothing landed over there: the bundle is unused, so this directory may run again.
-    try {
-      writeFilePrivate(join(bundle, VOIDED_MARK), `${JSON.stringify({ bundleId: id, at: new Date(ctx.now()).toISOString() })}\n`);
-    } catch {
-      // The bundle is deleted next anyway.
-    }
-    throw await undo(`${peerRoot} 没有接手（退出码 ${r.status ?? '没有运行'}）`, { locked: true });
-  }
-  if (!prior.done) {
-    ctx.log('cli_upgrade_halfway', { kind: direction });
-    throw new CliError([
-      `${label}停在半路：${peerRoot} 开始接手状态但没有做完（退出码 ${r.status ?? '没有运行'}）。现在两个目录都不运行。`,
-      `在这里 bin/clo upgrade --abort：撤掉那边没做完的部分，解除这里的锁${wasActive ? '并重新启动服务' : ''}。之后可以再试。`,
-      '现在在哪一步：bin/clo upgrade --status。',
-    ].join('\n'), { code: UPGRADE_EXIT.halfway });
-  }
-  journal = writeJournal(ctx, journal, 'done');
-  ctx.log('cli_upgrade_handed', { kind: direction });
-  if (r.status === PEER_EXIT.ok || r.status === PEER_EXIT.pending || r.status === PEER_EXIT.dryRun) return r.status;
-  ctx.err(`${peerRoot} 已经接手，但它的收尾没有正常结束（退出码 ${r.status ?? '没有运行'}）。到那个目录运行 bin/clo upgrade --status，再 bin/clo upgrade --continue。`);
-  return UPGRADE_EXIT.pending;
+  ctx.log('cli_upgrade_switched', { kind: direction });
+  ctx.out(`已停止 ${UNIT_SHORT}，${SHOWN_BASE}/${CURRENT_LINK} 现在指向 ${dir}（${PREVIOUS_LINK} 指向 ${here.dir}）。模式先是 dry-run，由 ${versionWord({ dir, version })} 自己的程序收尾。`);
+  step(deps, 'switched');
+  // 10. The target's own code takes over, with the terminal.
+  return runCurrentFinish(ctx, deps, { id, token: lock.token, wait });
 }
 
 function repoOf(ctx, flags) {
@@ -750,10 +833,10 @@ function repoOf(ctx, flags) {
     if (typeof flags['--repo'] !== 'string' || !REPO_RE.test(flags['--repo'])) throw usage('--repo 要写成 owner/name。');
     return flags['--repo'];
   }
-  return markerOf(ctx.paths.root).repo;
+  return markerOf(ctx.paths.repoRoot).repo;
 }
 
-const NO_REPO = `这个发布目录的 ${SERVER_MARKER} 里没有写仓库（它不是从发布页的压缩包装的）。用 --repo <owner/name> 指明从哪个 GitHub 仓库下载，或者用 --file <压缩包> 升级已经下载好的压缩包。`;
+const NO_REPO = `在用的版本的 ${SERVER_MARKER} 里没有写仓库（它不是从发布页的压缩包装的）。用 --repo <owner/name> 指明从哪个 GitHub 仓库下载，或者用 --file <压缩包> 升级已经下载好的压缩包。`;
 
 // The latest final release's version, learned by the installer itself: it downloads the latest release's tarball into a
 // temporary folder, runs every check and prints the top-level name. No other request is made.
@@ -762,7 +845,7 @@ function latestVersion(ctx, deps, repo) {
   const top = /^TOP=clo-server-(\S+)$/m.exec(r.stdout)?.[1] ?? null;
   if (r.status !== 0 || !VERSION_RE.test(top ?? '')) {
     const code = INSTALLER_EXITS[r.status] ?? UPGRADE_EXIT.refused;
-    printLines(ctx.err, r.stderr);
+    printLines(ctx, ctx.err, r.stderr);
     const why = r.status === 0 ? '发布的目录名不是版本号' : INSTALLER_WHY[code];
     // A download that fails is what "no final release yet" looks like; a refusal by the installer is something else.
     throw new CliError(code === UPGRADE_EXIT.download
@@ -773,66 +856,69 @@ function latestVersion(ctx, deps, repo) {
 }
 
 async function cmdCheck(ctx, deps, flags) {
-  assertServer(ctx);
+  assertXdg(ctx);
   // The installer refuses root too; said here, in this command's words.
   assertNotRoot(ctx, 'upgrade --check');
   assertNoEnvProxy(ctx);
   const repo = repoOf(ctx, flags);
   if (!repo) throw new CliError(NO_REPO);
-  const current = markerOf(ctx.paths.root).version;
+  const current = markerOf(ctx.paths.repoRoot).version;
   const latest = latestVersion(ctx, deps, repo);
-  ctx.out(`这里的版本：${current ?? '（这个发布没有版本号）'}`);
+  ctx.out(`在用的版本：${current ?? '（这个发布没有版本号）'}`);
   ctx.out(`最新的正式发布：${latest}`);
   const cmp = current ? compareVersions(latest, current) : null;
-  if (cmp === null) ctx.out('这里的发布没有版本号，比不了新旧。要升级，写明版本：bin/clo upgrade --version <标签>。');
-  else if (cmp > 0) ctx.out(`有更新的正式发布。要升级：bin/clo upgrade（或 bin/clo upgrade --version ${latest}）。`);
+  if (cmp === null) ctx.out('在用的发布没有版本号，比不了新旧。要升级，写明版本：clo upgrade --version <标签>。');
+  else if (cmp > 0) ctx.out(`有更新的正式发布。要升级：clo upgrade（或 clo upgrade --version ${latest}）。`);
   else ctx.out('已经是最新的正式发布（预发布不算“最新”）。');
   ctx.out('只是查看，什么都没有改。程序不会自己检查或升级，只在你运行这条命令时才做。');
   ctx.out(INTEGRITY_NOTE);
   return UPGRADE_EXIT.ok;
 }
 
+// What upgrade and rollback refuse on before the lock is taken. Nothing is changed by any of them.
+function assertMaySwitch(ctx, deps, what) {
+  const unit = assertUpgradeHost(ctx, what);
+  // An install that clo move export locked has given its state away: it does not switch versions either.
+  assertNotMovedOut(ctx, (state) => deps.movedMessage(state, { refused: '这里不切换版本' }));
+  assertNoUnfinished(ctx);
+  assertNoEnvProxy(ctx);
+  return unit;
+}
+
 async function cmdForward(ctx, deps, flags) {
   const wait = parseWait(flags);
-  const unit = assertUpgradeHost(ctx, 'upgrade');
-  assertNotLocked(ctx, deps);
-  assertNoUnfinished(ctx);
-  if (upgradePendingOf(ctx)) throw new CliError('上一次升级在这个目录还没有收尾（身份和模式还没核对）。先 bin/clo upgrade --continue，或 bin/clo upgrade --status 查看。');
-  assertNoEnvProxy(ctx);
-  // Hashed before they are read: a change at any later moment is then seen at the switch.
-  const inputs = inputsHash(ctx);
-  const cfg = readConfig(ctx);
-  assertValid(ctx, cfg);
-  const effective = readEffective(ctx);
-  if (!effective) throw new CliError('这里还没有生成运行配置。先 bin/clo apply。');
-  const here = markerOf(ctx.paths.root);
+  const unit = assertMaySwitch(ctx, deps, 'upgrade');
+  const here = markerOf(ctx.paths.repoRoot);
   const file = typeof flags['--file'] === 'string' ? resolve(flags['--file']) : null;
   if (flags['--file'] !== undefined && !file) throw usage('--file 后面要写压缩包的路径。');
   if (file && flags['--version'] !== undefined) throw usage('--file 和 --version 不能一起用：--file 不下载，版本就是压缩包里的那个。');
   if (flags['--sha256-file'] !== undefined && (!file || typeof flags['--sha256-file'] !== 'string')) throw usage('--sha256-file 只和 --file 一起用，后面写校验文件的路径。');
   if (flags['--version'] !== undefined && (typeof flags['--version'] !== 'string' || !VERSION_RE.test(flags['--version']))) throw usage('--version 要写成 v1.0.0（正式发布）或 v1.0.0-rc1（预发布）这样。');
-  const repo = file ? null : repoOf(ctx, flags);
-  if (!file && !repo) throw new CliError(NO_REPO);
   const source = file ? ['--file', file, ...(flags['--sha256-file'] ? ['--sha256-file', resolve(flags['--sha256-file'])] : [])] : null;
-  const parent = dirname(ctx.paths.root);
   const id = randomBytes(8).toString('hex');
 
   return withUpgradeLock(ctx, id, async (lock) => {
-    if (sweepWork(ctx, id)) ctx.out('清掉了以前中断的升级留在 ~/.local/state/clo-qq/upgrade/ 下的临时文件夹。');
-    // 1. Which version.
+    if (sweepWork(ctx, id)) ctx.out(`清掉了以前中断的切换留在 ${SHOWN_STATE}/upgrade/ 下的临时文件夹。`);
+    // 1. Which version. A version that is already under releases/ needs no repository and no download.
     let version = flags['--version'] ?? null;
+    let repo = null;
+    const needRepo = () => {
+      repo = repoOf(ctx, flags);
+      if (!repo) throw new CliError(NO_REPO);
+    };
     if (file) {
       const r = runInstaller(ctx, deps, [...source, '--verify-only', '--print-top']);
       const top = /^TOP=clo-server-(\S+)$/m.exec(r.stdout)?.[1] ?? null;
       if (r.status !== 0) {
-        printLines(ctx.err, r.stderr);
+        printLines(ctx, ctx.err, r.stderr);
         const code = INSTALLER_EXITS[r.status] ?? UPGRADE_EXIT.refused;
         throw new CliError(`压缩包没有通过核对（${INSTALLER_WHY[code]}）。什么都没有改，服务没有停。`, { code });
       }
       if (!VERSION_RE.test(top ?? '')) throw new CliError('这个压缩包不是带版本号的发布（顶层目录不是 clo-server-v…）。clo upgrade 只升到带版本号的发布。什么都没有改。');
       version = top;
     } else if (!version) {
-      if (!here.version) throw new CliError('这里的发布没有版本号，比不了新旧。写明要升到哪一版：bin/clo upgrade --version <标签>。');
+      if (!here.version) throw new CliError('在用的发布没有版本号，比不了新旧。写明要升到哪一版：clo upgrade --version <标签>。');
+      needRepo();
       version = latestVersion(ctx, deps, repo);
       const cmp = compareVersions(version, here.version);
       if (cmp === 0) {
@@ -840,128 +926,41 @@ async function cmdForward(ctx, deps, flags) {
         return UPGRADE_EXIT.ok;
       }
       if (cmp < 0) {
-        ctx.out(`这里的版本（${here.version}）比最新的正式发布（${version}）还新，什么都没有改。`);
+        ctx.out(`在用的版本（${here.version}）比最新的正式发布（${version}）还新，什么都没有改。`);
         return UPGRADE_EXIT.ok;
       }
     }
     if (here.version) {
       const cmp = compareVersions(version, here.version);
-      if (cmp === 0) throw new CliError(`这里已经是 ${version}，不重装同一个版本。`);
-      if (cmp < 0) throw new CliError(`${version} 比这里的 ${here.version} 旧。clo upgrade 不往回装：要回到升级前的那个目录，用 bin/clo upgrade --rollback；那个目录已经删掉的话，只能手动 clo move export，再在旧版本的新解包目录 clo move import（旧版本读不了更新的数据库时会拒绝）。`);
+      if (cmp === 0) throw new CliError(`在用的已经是 ${version}，不重装同一个版本。什么都没有改。`);
+      if (cmp < 0) throw new CliError(`${version} 比在用的 ${here.version} 旧。clo upgrade 不往回装：要回到上一个版本，用 clo upgrade --rollback（旧版本读不了更新的数据库时会拒绝）。什么都没有改。`);
     }
-    const target = join(parent, `clo-server-${version}`);
-    if (existsSync(target)) throw new CliError(`${target} 已经存在，不覆盖。它要是上次升级或回滚留下的、已经不用的目录，先确认里面没有要留的东西，再 rm -rf 它，然后重新运行。`);
-
-    // 2. Download, verify, unpack beside this directory, npm ci (the installer's --unpack-only form: one release
-    // directory and nothing else; without the flag the installer of this build would make a first install). The service is untouched. The journal first: from
-    // here this run makes files (the directory, a copy of .env in it, the packet), and a run that dies must show.
-    ctx.out(`升级：${here.version ?? '（没有版本号）'} → ${version}。新版本解到 ${target}，这个目录不动。`);
-    const carried = carriedOf(ctx, cfg, unit);
-    const journal = openJournal(ctx, { id, direction: 'upgrade', peerRoot: target, peerVersion: version, carried, createdPeer: true });
-    let pre;
-    try {
-      const inst = runInstaller(ctx, deps, [...(source ?? ['--version', version, '--repo', repo]), '--unpack-only', '--dir', parent, '--no-next-steps']);
-      printLines(ctx.out, inst.stdout);
-      printLines(ctx.err, inst.stderr);
-      if (inst.status !== 0) {
-        const code = INSTALLER_EXITS[inst.status] ?? UPGRADE_EXIT.refused;
-        throw new CliError(`新版本没有装成（${INSTALLER_WHY[code]}）。`, { code });
-      }
-      ctx.out(INTEGRITY_NOTE);
-      const there = markerOf(target);
-      if (there.version !== version || !existsSync(join(target, 'bin', 'clo'))) throw new CliError(`解开的目录不是 ${version} 的发布（${SERVER_MARKER} 或 bin/clo 不对）。`, { code: UPGRADE_EXIT.verify });
-      // 3. .env, so the new version's doctor reads the same names. Same user, same machine, 0600.
-      if (!copyEnvFile(ctx.paths.envFile, join(target, '.env'))) throw new CliError('这里没有 .env，新版本的检查过不了。');
-      // 4, 5. The new version's own answer, before anything is stopped.
-      pre = await preflightPeer(ctx, deps, flags, { id, direction: 'upgrade', peerRoot: target, cfg, expectLockId: null, recipients: recipientsOf(effective) });
-    } catch (e) {
-      // Nothing was switched: the directory this run made, the packet and the journal go. A directory that cannot be
-      // removed keeps the journal, so --status names it and --abort tries again.
-      removeWork(ctx, id);
-      const gone = existsSync(target) ? removeRoot(target) : true;
-      if (gone) rmSync(journalFile(ctx.paths), { force: true });
-      if (e instanceof CliError) throw new CliError(`${e.message}\n旧版本照常运行，服务没有停。${gone ? '' : `没能删掉 ${target}（里面有一份 .env 的副本）：处理后在这里 bin/clo upgrade --abort，或者你本人 rm -rf 它。`}`, { code: e.exitCode ?? UPGRADE_EXIT.refused });
-      throw e;
-    }
-    ctx.out(`新版本的预检通过（配置有效，doctor 通过${pre.recipientsChanged ? '；接收方或模型有变化，按模型变更处理' : '；接收方和模型没有变化'}）。现在停服务并切换。`);
-
-    // 6-8. The switch.
-    const chain = [...upgradeChainOf(ctx), { root: ctx.paths.root, version: here.version, commit: here.commit, id, at: new Date(ctx.now()).toISOString() }];
-    return switchOver(ctx, deps, flags, {
-      id, direction: 'upgrade', peerRoot: target, peerVersion: version, cfg, unit, wait, createdPeer: true, lockToken: lock.token, inputs, carried, journal,
-      manifestUpgrade: {
-        v: UPGRADE_CONTRACT, id, direction: 'upgrade', fromRoot: ctx.paths.root, fromVersion: here.version, fromCommit: here.commit, toVersion: version,
-        recipients: recipientsOf(effective), chain, expectLockId: null,
-        confirmedModelChange: Boolean(flags['--confirm-model-change']), qqPlatformNotified: Boolean(flags['--qq-platform-notified']),
-      },
-    });
+    const dir = `clo-server-${version}`;
+    const installed = existsSync(releaseDir(ctx.paths, dir));
+    if (!installed && !file) needRepo();
+    ctx.out(`升级：${here.version ?? basename(ctx.paths.repoRoot)} → ${version}。${installed ? `${shownRelease(dir)} 已经在了，不重新下载。` : `新版本解到 ${shownRelease(dir)}。`}配置和状态不动，在用的版本目录也不动。`);
+    return switchTo(ctx, deps, flags, { id, direction: 'upgrade', dir, version, install: installed ? null : (source ?? ['--version', version, '--repo', repo]), unit, wait, lock });
   });
 }
 
 async function cmdRollback(ctx, deps, flags) {
   const wait = parseWait(flags);
-  assertServer(ctx);
-  const chain = upgradeChainOf(ctx);
-  if (!chain.length) {
-    // The directory an upgrade left behind has no chain of its own: the chain went with the state. Run there, the
-    // owner is told which directory took over (seen on a real server, 2026-12-15: the bare refusal read as a
-    // failure). Only for a finished upgrade whose lock is still this one's: a run that stopped halfway, or a rollback
-    // that landed here and left its last step, needs --abort or --continue here, and --status says which. The journal
-    // knows the directory this one handed to, not where the state went after that, so the text says no more.
-    const moved = movedOutOf(ctx);
-    const journal = readJournal(ctx);
-    if (journal && !journal.unreadable && journal.direction === 'upgrade' && journal.phase === 'done' && journal.peerRoot
-      && moved.latched && journal.id === moved.bundleId && !rollbackLockLeft(ctx, upgradePendingOf(ctx))) {
-      throw new CliError(`这个目录当时由 clo upgrade 交给了 ${journal.peerRoot}（${journal.id}），这里已经锁住。回滚要在现在运行的那个目录里运行（没有再升级过的话就是上面那个）：先 cd 到那里，再 bin/clo upgrade --rollback。这里什么都没有改。`);
-    }
-    if (journal || moved.latched) throw new CliError('这个目录的状态不是 clo upgrade 带过来的（没有上一个版本的记录），没有可以回滚到的目录。这个目录有升级或迁出的记录：先看 bin/clo upgrade --status，它会说现在该在哪里运行什么。这里什么都没有改。');
-    throw new CliError('这个目录的状态不是 clo upgrade 带过来的（没有上一个版本的记录），没有可以回滚到的目录。');
-  }
-  const entry = chain.at(-1);
-  const unit = assertUpgradeHost(ctx, 'upgrade --rollback', { unitRoots: [ctx.paths.root, entry.root] });
-  assertNotLocked(ctx, deps);
-  assertNoUnfinished(ctx);
-  const unfinished = upgradePendingOf(ctx);
-  if (unfinished && !adoptCommitted(ctx, unfinished)) throw new CliError(NOT_COMMITTED(unfinished));
-  if (!existsSync(join(entry.root, 'bin', 'clo'))) throw new CliError(`上一个版本的目录 ${entry.root} 已经不在了（或不完整），回滚不了。要回到那个版本只能手动：在这里 clo move export，再在那个版本的新解包目录 clo move import。`);
-  const peerLock = movedOutAtRoot(entry.root);
-  if (!peerLock.latched || peerLock.bundleId !== entry.id) throw new CliError(`上一个版本的目录 ${entry.root} 现在的迁出锁不是那次升级留下的（${entry.id}）：它被解过锁或者又迁出过，里面的状态说不清了。不回滚到那里。`);
-  const inputs = inputsHash(ctx);
-  const cfg = readConfig(ctx);
-  assertValid(ctx, cfg);
-  const effective = readEffective(ctx);
-  if (!effective) throw new CliError('这里还没有生成运行配置。先 bin/clo apply。');
-  const here = markerOf(ctx.paths.root);
+  const unit = assertMaySwitch(ctx, deps, 'upgrade --rollback');
+  const prev = linkOf(ctx.paths, PREVIOUS_LINK);
+  if (!prev.present) throw new CliError(`没有上一个版本（${SHOWN_BASE}/${PREVIOUS_LINK} 不存在：这份安装还没有升级过），没有可以回滚到的版本。什么都没有改。`);
+  if (!prev.dir) throw new CliError(`${SHOWN_BASE}/${PREVIOUS_LINK} 指向的目录不在了（或者不在 ${RELEASES_DIR}/ 下），回滚不了。要用那个版本：clo upgrade --version <那个版本>（旧于在用的版本时不行）。什么都没有改。`);
+  if (prev.dir === basename(ctx.paths.repoRoot)) throw new CliError(`${PREVIOUS_LINK} 和 ${CURRENT_LINK} 指的是同一个版本，没有可以回滚到的版本。什么都没有改。`);
+  const here = markerOf(ctx.paths.repoRoot);
+  const there = markerOf(releaseDir(ctx.paths, prev.dir));
   const id = randomBytes(8).toString('hex');
-
   return withUpgradeLock(ctx, id, async (lock) => {
-    if (sweepWork(ctx, id)) ctx.out('清掉了以前中断的升级留在 ~/.local/state/clo-qq/upgrade/ 下的临时文件夹。');
-    ctx.out(`回滚：${here.version ?? '（没有版本号）'} → ${entry.version ?? '（没有版本号）'}，回到 ${entry.root}。带回去的是这里现在的状态（账本、去重、计数、未结算、锁存），不是那个目录里升级前的旧副本。`);
-    const carried = carriedOf(ctx, cfg, unit);
-    const journal = openJournal(ctx, { id, direction: 'rollback', peerRoot: entry.root, peerVersion: entry.version, carried, createdPeer: false, peerLock: { bundleId: peerLock.bundleId, at: peerLock.at } });
-    try {
-      await preflightPeer(ctx, deps, flags, { id, direction: 'rollback', peerRoot: entry.root, cfg, expectLockId: entry.id, recipients: recipientsOf(effective) });
-    } catch (e) {
-      // Nothing was switched and nothing was made but the packet: it and the journal go.
-      removeWork(ctx, id);
-      rmSync(journalFile(ctx.paths), { force: true });
-      throw e;
-    }
-    ctx.out('上一版的预检通过。现在停服务并切换。');
-    return switchOver(ctx, deps, flags, {
-      id, direction: 'rollback', peerRoot: entry.root, peerVersion: entry.version, cfg, unit, wait, createdPeer: false, lockToken: lock.token, inputs, carried, journal,
-      manifestUpgrade: {
-        v: UPGRADE_CONTRACT, id, direction: 'rollback', fromRoot: ctx.paths.root, fromVersion: here.version, fromCommit: here.commit, toVersion: entry.version,
-        recipients: recipientsOf(effective), chain: chain.slice(0, -1), expectLockId: entry.id,
-        confirmedModelChange: Boolean(flags['--confirm-model-change']), qqPlatformNotified: Boolean(flags['--qq-platform-notified']),
-      },
-    });
+    if (sweepWork(ctx, id)) ctx.out(`清掉了以前中断的切换留在 ${SHOWN_STATE}/upgrade/ 下的临时文件夹。`);
+    ctx.out(`回滚：${here.version ?? basename(ctx.paths.repoRoot)} → ${there.version ?? prev.dir}（${SHOWN_BASE}/${PREVIOUS_LINK} 指的那个版本）。配置和状态只有一份，用的还是现在的（账本、去重、计数、未结算、锁存都不动）；不下载任何东西。`);
+    return switchTo(ctx, deps, flags, { id, direction: 'rollback', dir: prev.dir, version: there.version, install: null, unit, wait, lock });
   });
 }
 
-// ---- the adopter ----
-
-const adoptRefusal = (message) => new CliError(message, { code: PEER_EXIT.nothingLanded });
+// ---- the release that is current after the flip ----
 
 function recordModelChange(ctx, { from, to, qqPlatformNotified }) {
   const file = readVersionsLock(ctx.paths) ?? {};
@@ -969,152 +968,6 @@ function recordModelChange(ctx, { from, to, qqPlatformNotified }) {
   history.push({ at: new Date(ctx.now()).toISOString(), kind: 'upgrade', from, to, qqPlatformNotified });
   file.models = { ...file.models, changes: history };
   writeAtomic(ctx.paths.versionsLock, `${JSON.stringify(file, null, 2)}\n`);
-}
-
-// The last step of adopting a rollback: this root's record of the upgrade that left it, then its lock file.
-function dropOwnLock(ctx, lockId) {
-  const journal = readJournal(ctx);
-  if (journal && (journal.unreadable || journal.id === lockId)) rmSync(journalFile(ctx.paths), { force: true });
-  rmSync(join(ctx.paths.root, MOVED_OUT_FILE), { force: true });
-}
-
-// Takes the exporter's bundle into this root. 31: nothing landed and the bundle is unused. 32: it failed after the
-// bundle was marked used. Otherwise what finishAdopt returns (0, 26, 27).
-async function cmdAdopt(ctx, deps, flags) {
-  let landed = false;
-  try {
-    assertServer(ctx);
-    assertServiceHost(ctx, 'upgrade');
-    const wait = parseWait(flags);
-    const dir = typeof flags['--bundle'] === 'string' ? resolve(flags['--bundle']) : null;
-    const token = typeof flags['--lock-token'] === 'string' ? flags['--lock-token'] : null;
-    if (!dir || !token) throw adoptRefusal('upgrade adopt 是 clo upgrade 在两个版本之间用的，不用手动运行。升级停在半路时用 bin/clo upgrade --status。');
-    // Only as a step of a running clo upgrade, which holds the per-user lock.
-    const held = jsonOr((() => {
-      try {
-        return readFileSync(upgradeLockFile(ctx.env), 'utf8');
-      } catch {
-        return null;
-      }
-    })(), null);
-    if (!held || held.token !== token) throw adoptRefusal('没有对得上的升级锁：upgrade adopt 只能由正在运行的 clo upgrade 调用。');
-    const v = verifyBundle(dir);
-    if (!v.ok) throw adoptRefusal(v.message);
-    const { manifest } = v;
-    const u = manifest.upgrade;
-    if (!u || u.v !== UPGRADE_CONTRACT || u.id !== manifest.bundleId || !['upgrade', 'rollback'].includes(u.direction)) throw adoptRefusal('这个包不是这一版认识的 clo upgrade 内部包（格式版本对不上），没有接手。');
-    if (existsSync(join(dir, VOIDED_MARK))) throw adoptRefusal('这个包已经作废，没有接手。');
-    const id = manifest.bundleId;
-    if (priorImport(ctx.env, dir, id).seen) throw adoptRefusal(`这个包（${id}）已经被接手过一次，不能再用。`);
-    const replace = u.direction === 'rollback';
-    if (replace) {
-      const lock = movedOutOf(ctx);
-      if (!lock.latched || lock.bundleId !== u.expectLockId) throw adoptRefusal('这个目录不是那次升级交出状态的目录（迁出锁的编号对不上），没有接手。');
-    } else {
-      const present = notFresh(ctx);
-      if (present.length) throw adoptRefusal(`这里已经有 ${present.join('、')}。只往刚解开的发布目录里放，没有接手。`);
-    }
-    // The exporter is locked before anything lands here: two directories can never both be startable.
-    const from = movedOutAtRoot(u.fromRoot);
-    if (!from.latched || from.bundleId !== id) throw adoptRefusal(`交出状态的目录 ${u.fromRoot} 没有锁住（或锁的编号不是 ${id}），没有接手。`);
-    const unit = unitState(ctx);
-    if (unit.installed && !['inactive', 'failed'].includes(unit.active)) throw adoptRefusal(`${UNIT_SHORT} 服务没有停着（${unit.active}），没有接手。`);
-    if (!registryFile(ctx.env, id)) throw adoptRefusal('没有 HOME，记不下这台机器的接手记录，没有接手。');
-
-    let models;
-    let carried;
-    try {
-      carried = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
-      models = JSON.parse(readFileSync(join(dir, 'models.json'), 'utf8')).models ?? {};
-    } catch {
-      throw adoptRefusal('包里的 config.json 或 models.json 读不出来，没有接手。');
-    }
-    // This version's own answer on who receives the text, now, from the files that will land.
-    const mineEffective = stagedRender(ctx, adoptConfig(carried, { recipientsChanged: false }), models, { doctor: false, label: id }).effective;
-    const mine = recipientsOf(mineEffective);
-    // The set D3 is read for here: null when the models that land are not settled (d3SetOfEffective), on Anthropic too.
-    const mineSettled = Boolean(d3SetOfEffective(mineEffective));
-    const recipientsChanged = !sameRecipients(u.recipients, mine);
-    if (recipientsChanged && (u.confirmedModelChange !== true || (carried.qq?.enabled && u.qqPlatformNotified !== true))) {
-      throw adoptRefusal('接收方或模型和交出状态的版本不一样，而这次升级没有带模型变更的确认，没有接手。');
-    }
-    const since = ctx.now();
-    const pending = {
-      id, direction: u.direction, fromRoot: u.fromRoot, fromVersion: u.fromVersion ?? null, priorMode: u.priorMode === 'live' ? 'live' : 'dry-run', wasActive: u.wasActive === true,
-      identity: { appId: typeof u.identity?.appId === 'string' ? u.identity.appId : '', username: typeof u.identity?.username === 'string' && u.identity.username ? u.identity.username : null },
-      recipientsChanged, step: 'adopted', since, expectLockId: replace ? u.expectLockId : null,
-    };
-    const chain = Array.isArray(u.chain) ? u.chain : [];
-
-    const adoptReport = {};
-    let result;
-    await withStartLock(ctx, async () => {
-      const seen = deps.inspectGateway(ctx.paths, ctx.env);
-      if (seen.state === 'running' || seen.state === 'unknown') throw adoptRefusal(`这个目录里可洛进程 ${seen.record.pid} ${seen.state === 'running' ? '正在运行' : '查不到状态'}，没有接手。`);
-      // A rollback target may still hold a live effective file from before it handed over: dry-run before anything.
-      if (replace) forceEffectiveDryRun(ctx);
-      result = importBundle(ctx, dir, manifest, {
-        apply: deps.apply,
-        replace,
-        transformConfig: (cfg) => adoptConfig(cfg, { recipientsChanged, from: u.recipients ?? null, to: mine, toSettled: mineSettled, at: new Date(since).toISOString(), report: adoptReport }),
-        // With the recipients the same, the notices stay, as config.json's do.
-        clearNotices: recipientsChanged,
-        afterLand: (store) => {
-          landed = true;
-          // What became of the D3 text in use, for the notes after READY.
-          if (adoptReport.d3) pending.d3 = adoptReport.d3;
-          store.setControl(CHAIN_CONTROL, JSON.stringify(chain), 'cli');
-          store.setControl(PENDING_CONTROL, JSON.stringify(pending), 'cli');
-        },
-      });
-      // The "done" mark is the commit point: the exporter's --abort stops there and --continue takes over here. An
-      // adopt that could write it nowhere has not finished, whatever else landed.
-      if (!priorImport(ctx.env, dir, id).done) throw new ImportFailed('记不下“接手已完成”');
-      landed = true;
-      try {
-        if (recipientsChanged) recordModelChange(ctx, { from: u.recipients ?? null, to: mine, qqPlatformNotified: u.qqPlatformNotified === true });
-      } finally {
-        // This root is the consumer again: its own record of handing over, and last of all its lock file, go. (The
-        // database and config.json copies of the lock went with the files the bundle replaced.) Whatever fails above
-        // or here, --continue finishes this step (rollbackLockLeft).
-        if (replace) dropOwnLock(ctx, u.expectLockId);
-      }
-    });
-    ctx.log('cli_upgrade_adopt', { kind: u.direction });
-    // The keys the state was running with, when they are not here yet or differ. Never parsed.
-    const fromEnv = join(u.fromRoot, '.env');
-    if (existsSync(fromEnv) && !sameBytes(fromEnv, ctx.paths.envFile)) copyEnvFile(fromEnv, ctx.paths.envFile);
-    // The bundle is consumed (the registry says so): its copy of the database is not kept.
-    removeWork(ctx, id);
-    ctx.out(`${ctx.paths.root} 已接手状态（${id}）：账本和未结算额、去重、每日计数、4914/4915 锁存、暂停、告警、回复引用都带过来了。模式先是 dry-run。`);
-    if (result.unmarked.length) ctx.out(`注意：没能在 ${result.unmarked.join('、')} 记下“接手已完成”。`);
-    if (result.counts) {
-      ctx.out(`重启恢复（可洛启动时做，这里只是预计）：${result.counts.sends_uncertain} 条发送会记成不确定，${result.counts.holds_unsettled} 笔预留会记成未结算（不重发，不当作没花）。`);
-      if (result.counts.paid_paused) ctx.out('有未结算的付费，启动时会暂停付费（crash_unsettled）；付费暂停期间不会恢复 live，见 bin/clo status 和 bin/clo budget。');
-    }
-    return await finishAdopt(ctx, deps, { wait, first: true });
-  } catch (e) {
-    if (e instanceof ImportFailed) {
-      ctx.err(`接手没做完（${e.detail}）。两个目录现在都不运行。到交出状态的那个目录运行 bin/clo upgrade --abort。`);
-      return PEER_EXIT.afterConsumed;
-    }
-    if (landed) {
-      ctx.err(`状态已经接手，但收尾出错（${e instanceof CliError ? e.message : (e?.code ?? e?.constructor?.name ?? '未知错误')}）。在这个目录运行 bin/clo upgrade --continue。`);
-      return PEER_EXIT.pending;
-    }
-    ctx.err(e instanceof CliError ? e.message : `内部错误：${e?.message ?? e}`);
-    return PEER_EXIT.nothingLanded;
-  }
-}
-
-// Writes the row, keeping a mode decision another command stored meanwhile (settleUpgradeMode).
-function setPending(ctx, pending) {
-  return withStore(ctx, (store) => {
-    const stored = jsonOr(store.getControl(PENDING_CONTROL), null);
-    const next = stored?.id === pending.id && stored.modeDecided === true ? { ...pending, priorMode: 'dry-run', modeDecided: true } : pending;
-    store.setControl(PENDING_CONTROL, JSON.stringify(next), 'cli');
-    return next;
-  });
 }
 
 function readyState(ctx, since) {
@@ -1134,289 +987,6 @@ function readyState(ctx, since) {
   });
 }
 
-// Steps 11 to 14 of an adopt, each safe to run again: doctor, the unit, the wait for READY, identity, the mode.
-// Returns 0, 26 (not connected yet; the record stays and bin/clo upgrade --continue comes back here) or 27.
-async function finishAdopt(ctx, deps, { wait, first = false }) {
-  let pending = upgradePendingOf(ctx);
-  if (!pending) throw new CliError('这个目录没有等着收尾的升级。');
-  const sleep = deps.sleep ?? realSleep;
-  const again = `处理好以后，在 ${ctx.paths.root} 运行 bin/clo upgrade --continue；现在在哪一步：bin/clo upgrade --status。`;
-
-  const report = runDoctor(ctx, { level: FULL_LEVEL });
-  if (!report.ok) {
-    ctx.out(formatDoctor(report));
-    ctx.err(`doctor 没有通过，服务没有启动。${again}`);
-    return PEER_EXIT.pending;
-  }
-
-  const latch = readyState(ctx, pending.since).latch;
-  if (latch !== null) ctx.out(`clo.db 里锁存着关闭码 ${latch}，它跟着状态过来了：可洛在这里也不会连接。`);
-  const state = unitState(ctx);
-  const running = state.installed && unitNamesRoot(state, ctx.paths.root) && ['active', 'activating', 'reloading'].includes(state.active);
-  const start = latch === null && (first ? pending.wasActive : true);
-  if (!running) {
-    // The mark for "READY after this": set before the start is asked for.
-    pending = setPending(ctx, { ...pending, since: ctx.now() });
-    let code;
-    try {
-      code = installService(ctx, { flags: { '--move': true, ...(start ? { '--start': true } : {}) } }, { inspectGateway: deps.inspectGateway, inspectStartLock: deps.inspectStartLock, untrackedBot: deps.untrackedBot, noRestart: deps.noRestart });
-    } catch (e) {
-      if (!(e instanceof CliError)) throw e;
-      ctx.err(e.message);
-      code = 1;
-    }
-    if (code !== 0) {
-      ctx.err(`服务单元没有换好或没有启动。${again}`);
-      return PEER_EXIT.pending;
-    }
-    pending = setPending(ctx, { ...pending, step: start ? 'started' : 'unit' });
-    if (!start) {
-      ctx.out(latch !== null
-        ? `服务单元已经指向这里，没有启动。先处理完平台那边的事，bin/clo ack terminal，再 systemctl --user start ${UNIT_SHORT}，然后 bin/clo upgrade --continue。`
-        : `服务单元已经指向这里。升级前服务没有在运行，所以没有启动。要核对身份和模式：bin/clo upgrade --continue（它会启动服务）。`);
-      return PEER_EXIT.pending;
-    }
-  } else if (pending.step !== 'started') {
-    pending = setPending(ctx, { ...pending, step: 'started' });
-  }
-
-  // 13. READY: connected, a READY after the start, a fresh heartbeat, the username and the Key record.
-  ctx.out(`等可洛连上并收到 READY（最多 ${wait} 秒）。`);
-  const end = ctx.now() + wait * 1000;
-  let seen = readyState(ctx, pending.since);
-  while (!seen.ready && ctx.now() < end) {
-    if (seen.latch !== null || unitActiveWord(ctx) === 'failed') break;
-    await sleep(POLL_MS);
-    seen = readyState(ctx, pending.since);
-  }
-  if (!seen.ready) {
-    ctx.err(seen.latch !== null
-      ? `平台关闭了连接（关闭码 ${seen.latch}），可洛不会重连。处理完平台那边的事，bin/clo ack terminal，systemctl --user start ${UNIT_SHORT}。${again}`
-      : `还没有连上（或服务启动失败）。看 journalctl --user -u ${UNIT_SHORT} 和 bin/clo status。${whereNow(ctx)}。${again}`);
-    return PEER_EXIT.pending;
-  }
-
-  // 14. Identity, then the mode.
-  const notes = [];
-  let cfg = readConfig(ctx);
-  const appId = cfg.qq?.appId ?? '';
-  const wasAcked = Boolean(pending.identity?.appId);
-  let identityOk = Boolean(appId) && cfg.acks?.identityConfirmedAppId === appId;
-  if (!identityOk && wasAcked && pending.identity.appId === appId && pending.identity.username && pending.identity.username === seen.username) {
-    cfg.acks = { ...cfg.acks, identityConfirmedAppId: appId, identityConfirmedUsername: seen.username };
-    writeConfig(ctx, cfg);
-    deps.apply(ctx, cfg);
-    identityOk = true;
-    ctx.out(`机器人身份确认已保留：AppID 和平台返回的 READY 用户名（${seen.username}）都和你确认过的一样。`);
-  } else if (!identityOk && wasAcked) {
-    notes.push(pending.identity.username
-      ? `机器人身份确认没有保留：平台这次返回的 READY 用户名是 ${seen.username}，和你确认过的不一样（或 AppID 变了）。看 bin/clo status 核对后 bin/clo ack identity。`
-      : `机器人身份确认没有保留：之前那次确认没有记下 READY 用户名（它是在有这个功能之前做的，或确认时还没连上过），比不了。看 bin/clo status 核对用户名（现在是 ${seen.username}）后 bin/clo ack identity。`);
-  }
-  // Whether the models that landed are settled (a lock that matches config.json): if not, no D3 can count or be
-  // recorded until they are, whatever records are kept.
-  const settledNow = Boolean(d3SetOfConfig(ctx, readConfig(ctx)));
-  if (!pending.recipientsChanged) {
-    const kept = !pending.d3 || (!pending.d3.legacyDropped && !pending.d3.strayDropped);
-    ctx.out(kept ? '每个群的“已告知”和 D3 记录保留：对话接口、模型和搜索接口都没有变。' : '每个群的“已告知”保留：对话接口、模型和搜索接口都没有变。');
-    if (!settledNow) ctx.out(`D3：但接收方组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致），现在没有 D3；按组合记下的记录都还在，组合定下来后它自己的那条照样适用。${D3_NEEDS_LOCK}。`);
-  }
-  if (pending.d3?.migrated) ctx.out('以前的版本记的那条 D3（只有 acks.d3，没有按组合记）已记到升级前在用的那个接收方组合下。');
-  if (pending.d3?.legacyDropped) ctx.out('以前的版本记的那条 D3（只有 acks.d3）定不下是给哪个接收方组合记的（接收方变了，或升级后的模型还没锁定），没有保留，已清除；live 之前要重新 clo ack d3 <决定>。');
-  if (pending.d3?.strayDropped) ctx.out('config.json 里的 acks.d3 不是任何接收方组合的记录（手改过，或是开发中的版本留下的），不算数，已清除；按组合记下的记录没有动。');
-  // D3 missing and the owner at a terminal: the §4.2 points, and the decision typed in (DECISIONS.md, 用户定的
-  // （2026-12-14，告知、D3、安装向导和运维）). Before the live check, so a recorded D3 lets live come back; after a change
-  // of recipients the mode stays dry-run anyway. Without a terminal nothing is asked, as before.
-  const term = { interactive: deps.isTTY ?? ctx.interactive, readLine: deps.readLine ?? ctx.readLine };
-  const d3Counts = () => {
-    const c = readConfig(ctx);
-    const { current, legacyHome } = d3SetsOf(ctx, c);
-    return Boolean(d3InForce(c, current, legacyHome));
-  };
-  const d3Asked = !d3Counts() && term.interactive;
-  const d3Now = d3Asked ? promptD3IfMissing(ctx, term) : d3Counts();
-  if (d3Now && d3Asked) deps.apply(ctx, readConfig(ctx));
-  if (pending.recipientsChanged) {
-    // D3 is kept per recipient set (DECISIONS.md, 用户定的（2026-12-15，D3 按接收方组合记录）): present without a
-    // question means the new set's own earlier record applies.
-    const d3Text = d3Now
-      ? (d3Asked ? 'D3 已按你刚才输入的重新记录' : 'D3 用的是新组合以前的记录，不用重新记录，bin/clo d3 list 可以查看')
-      : null;
-    notes.push(d3Text
-      ? `接收方或模型变了，已按模型变更清除每个群的“已告知”（${d3Text}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>）。`
-      : `接收方或模型变了，已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（${(pending.d3?.fromHasRecord ?? pending.d3?.kept) ? '原来那个组合的记录留在原来的组合下，换回那个组合时照样适用' : '原来那个组合也没有'}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 bin/clo group notice-done <群>），${settledNow ? '再 bin/clo ack d3 <决定>' : '新的组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致）：先锁定模型（bin/clo model refresh / bin/clo model lock …），再 bin/clo ack d3 <决定>'}。`);
-  }
-  let live = false;
-  // The row as it is now: a clo mode run in another terminal during the wait settles the question (settleUpgradeMode).
-  const stored = upgradePendingOf(ctx);
-  if (stored?.id === pending.id && stored.modeDecided === true) pending = { ...pending, priorMode: 'dry-run', modeDecided: true };
-  const decided = pending.modeDecided === true;
-  if (pending.priorMode === 'live' && !decided) {
-    if (identityOk && !pending.recipientsChanged) {
-      const r = await deps.tryEnterLive(ctx, { source: 'upgrade' });
-      live = r.ok;
-      if (!r.ok) notes.push(['升级前是 live，但现在 live 的前置条件有没满足的，所以留在 dry-run：', ...r.lines, '处理好以后 bin/clo mode live。'].join('\n'));
-    } else {
-      notes.push('升级前是 live。上面的事做完之前留在 dry-run；做完后 bin/clo mode live。');
-    }
-  }
-  cfg = readConfig(ctx);
-  withStore(ctx, (store) => store.delControl(PENDING_CONTROL));
-  removeWork(ctx, pending.id);
-  ctx.log('cli_upgrade_done', { kind: pending.direction, state: live ? 'live' : 'dry-run' });
-
-  const here = markerOf(ctx.paths.root).version;
-  ctx.out(`${pending.direction === 'rollback' ? '回滚' : '升级'}完成：现在运行的是 ${here ?? ctx.paths.root}，服务单元指向 ${ctx.paths.root}。`);
-  if (decided) ctx.out(`模式：${cfg.mode === 'live' && readEffective(ctx)?.mode === 'live' ? 'live' : 'dry-run'}（切换之后你自己用 clo mode 定过，这里没有改）。`);
-  else {
-    ctx.out(pending.priorMode === 'live'
-      ? (live ? '模式：live（和之前一样；重新检查了 clo mode live 的全部前置条件，都通过）。可洛会回复准入群里的 @，这会产生费用。' : '模式：dry-run（之前是 live，见下面）。')
-      : '模式：dry-run（和之前一样）。');
-  }
-  for (const n of notes) ctx.out(n);
-  ctx.out(`${pending.fromRoot} 已经锁住，不会再连接。那里还留着 .env（里面的 Key 还能用）、日志和一份过时的 clo.db，程序没有删。`);
-  if (pending.direction === 'upgrade') {
-    ctx.out(`要换回去：在这里 bin/clo upgrade --rollback（带回去的是这里之后的状态）。确定不再回去以后，把 ${pending.fromRoot} 整个删掉（rm -rf），不要只删其中几个文件。`);
-  } else {
-    // A bare `clo upgrade` only finds the latest final release (seen on a real server, 2026-12-15: with pre-releases
-    // only it downloads nothing), so the way back up names the version.
-    ctx.out(`${pending.fromRoot} 是回滚前的那个版本，留着也不会运行。要再升到那个版本，先把它整个删掉（rm -rf），再在这里 bin/clo upgrade --version ${pending.fromVersion ?? '<那个版本的标签>'}。不带 --version 时升到的是最新的正式发布；预发布（-rcN）只能用 --version 指明。`);
-  }
-  ctx.out(INTEGRITY_NOTE);
-  if (!d3Counts() && !pending.recipientsChanged && d3Asked && settledNow) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：bin/clo ack d3 <决定>。');
-  ctx.out('这条命令主要靠离线测试，在真实服务器上只跑过很少几次：请用 bin/clo status 和 systemctl --user status clo-qq 自己再核对一遍。');
-  return notes.length ? PEER_EXIT.dryRun : PEER_EXIT.ok;
-}
-
-async function cmdContinue(ctx, deps, flags) {
-  const wait = parseWait(flags);
-  assertServer(ctx);
-  assertServiceHost(ctx, 'upgrade');
-  const pending = upgradePendingOf(ctx);
-  // Before the lock check: the one locked state this command resolves.
-  const lockLeft = rollbackLockLeft(ctx, pending);
-  if (!lockLeft) assertNotLocked(ctx, deps);
-  if (!pending) throw new CliError('这个目录没有等着收尾的升级。升级要是停在更早的一步，在交出状态的那个目录看 bin/clo upgrade --status。');
-  // Before the "done" mark the exporter's --abort is the one way on: two commands for one state would let the owner
-  // run both, and the abort would then delete the directory that runs.
-  if (!adoptCommitted(ctx, pending)) throw new CliError(NOT_COMMITTED(pending));
-  return withUpgradeLock(ctx, pending.id, async () => {
-    if (lockLeft) {
-      await withStartLock(ctx, async () => {
-        if (rollbackLockLeft(ctx, pending)) dropOwnLock(ctx, pending.expectLockId);
-      });
-      assertNotLocked(ctx, deps);
-      ctx.out(`上次回滚在最后一步中断了：状态已经在这里，这个目录自己的迁出锁文件（${pending.expectLockId}）还没删。现在删掉了，接着收尾。`);
-    }
-    return finishAdopt(ctx, deps, { wait });
-  });
-}
-
-// ---- abort, status ----
-
-// Undoes a switch that did not complete, from the directory that exported. Only while the other directory has not
-// finished adopting: after that its state is the newer one, and the way back is --rollback from there.
-async function cmdAbort(ctx, deps) {
-  assertServer(ctx);
-  assertServiceHost(ctx, 'upgrade');
-  const journal = readJournal(ctx);
-  if (!journal || journal.unreadable || !OPEN_PHASES.includes(journal.phase)) throw new CliError('这个目录没有停在半路的升级或回滚，没有要撤销的。');
-  const { id, direction, peerRoot } = journal;
-  const bundle = join(workDirOf(ctx.env, id), 'bundle');
-  const prior = priorImport(ctx.env, existsSync(bundle) ? bundle : null, id);
-  if (prior.seen && prior.done) throw new CliError(`${peerRoot} 已经接手完了，之后的账本、去重和锁存都在那边，这里的是旧的，不撤销。${backHere(journal)}`);
-  // The same answer from the other directory's own rows, for a registry that was lost: an adopt that went past its
-  // first step, or finished, has run or may run there.
-  if (existsSync(peerRoot)) {
-    const peer = pathsAt(peerRoot);
-    const peerPending = jsonOr(controlRaw(peer.db, PENDING_CONTROL), null);
-    const peerIn = jsonOr(controlRaw(peer.db, MOVED_IN_CONTROL), null);
-    const past = peerPending?.id === id && peerPending.step !== 'adopted';
-    const finished = !peerPending && peerIn?.bundleId === id && existsSync(peer.configJson) && !existsSync(`${peer.db}.superseded`);
-    if (past || finished) throw new CliError(`${peerRoot} 已经接手并且往下做了（它自己的记录是这么写的），之后的状态在那边，这里不撤销。到那个目录运行 bin/clo upgrade --status。`);
-  }
-  const unit = unitState(ctx);
-  if (unit.installed && !unitNamesRoot(unit, ctx.paths.root)) throw new CliError(`服务单元已经指向 ${unit.root ?? '另一个目录'}，不在这里撤销。到那个目录运行 bin/clo upgrade --status。`);
-  // A run that died before this directory was locked never handed anything over: the service may still be running
-  // here, and it is left as it is. Once the lock is written the unit must be stopped before anything is undone.
-  const lockedHere = (() => {
-    const m = movedOutOf(ctx);
-    return m.latched && m.bundleId === id;
-  })();
-  const unitBusy = unit.installed && ['active', 'activating', 'reloading', 'deactivating', 'unknown'].includes(unit.active);
-  if (unitBusy && (lockedHere || prior.seen)) throw new CliError(`${UNIT_SHORT} 服务现在是 ${unit.active}，不撤销。先 systemctl --user stop ${UNIT_SHORT}。`);
-
-  return withUpgradeLock(ctx, id, async () => {
-    const notes = [];
-    // The other side first: whatever of this state landed there must be gone before this directory unlocks.
-    if (existsSync(peerRoot)) {
-      const pctx = ctxAt(ctx, peerRoot);
-      await withStartLock(pctx, async () => {
-        const seen = deps.inspectGateway(pctx.paths, ctx.env);
-        if (seen.state === 'running' || seen.state === 'unknown') throw new CliError(`${peerRoot} 里有可洛进程 ${seen.record.pid}${seen.state === 'running' ? '在运行' : '查不到状态'}，不撤销。`);
-        if (direction === 'upgrade') {
-          if (journal.createdPeer && !removeRoot(peerRoot)) notes.push(`没能删掉 ${peerRoot}，请你本人 rm -rf 它（先删里面的 config.json）`);
-        } else {
-          // A rollback target: back to what it was, a locked directory holding its old snapshot.
-          const old = `${pctx.paths.db}.superseded`;
-          if (existsSync(old)) {
-            for (const suffix of ['', '-wal', '-shm', '-journal']) rmSync(`${pctx.paths.db}${suffix}`, { force: true });
-            renameSync(old, pctx.paths.db);
-          }
-          if (journal.peerLock?.bundleId) {
-            const at = journal.peerLock.at ?? new Date(ctx.now()).toISOString();
-            writeAtomic(join(peerRoot, MOVED_OUT_FILE), movedOutText(journal.peerLock.bundleId, at));
-            // The config.json copy of its lock too: the config written there by the half-done adopt carries none.
-            try {
-              setConfigLock(pctx, movedOutRecord(journal.peerLock.bundleId, at));
-            } catch {
-              // A config.json that cannot be read or written: the file and the database row still lock it.
-            }
-          }
-          rmSync(join(pctx.paths.cloDir, `import-${id}.tmp`), { recursive: true, force: true });
-          if (!movedOutAtRoot(peerRoot).latched) throw new CliError(`没能把 ${peerRoot} 重新锁住，不撤销。`);
-        }
-      });
-    }
-    if (notes.length) throw new CliError(`${notes.join('；')}。这里的锁没有解除，处理后再运行 bin/clo upgrade --abort。`);
-    const moved = movedOutOf(ctx);
-    await withStartLock(ctx, async () => {
-      if (moved.latched && moved.bundleId === id) liftMovedOutLock(ctx);
-    });
-    const reg = registryFile(ctx.env, id);
-    if (reg) rmSync(reg, { force: true });
-    removeWork(ctx, id);
-    writeJournal(ctx, journal, 'aborted');
-    ctx.log('cli_upgrade_abort', { kind: direction });
-    ctx.out(`已撤销没做完的${direction === 'rollback' ? '回滚' : '升级'}（${id}）：${lockedHere ? '这个目录的锁已解除，' : '这个目录'}还是原来的版本和状态。`);
-    const stillLocked = movedOutOf(ctx);
-    if (stillLocked.latched) {
-      ctx.out(`这个目录还有另一把迁出锁（${stillLocked.bundleId ?? '读不出编号'}），不是这次留下的，没有动。服务没有启动。`);
-      return UPGRADE_EXIT.ok;
-    }
-    if (unitBusy) {
-      ctx.out(`${UNIT_SHORT} 服务一直在这个目录运行（那次${direction === 'rollback' ? '回滚' : '升级'}在停服务之前就中断了），没有动它。`);
-    } else if (journal.wasActive) {
-      if (startUnit(ctx)) ctx.out(`已重新启动 ${UNIT_SHORT}。用 bin/clo status 确认。`);
-      else {
-        // Undone, but the service is down: the code of an undo, not of a refusal that changed nothing.
-        ctx.err(`撤销做完了，但 ${UNIT_SHORT} 没能启动，现在服务是停着的：查 journalctl --user -u ${UNIT_SHORT}，再 systemctl --user start ${UNIT_SHORT}。`);
-        return UPGRADE_EXIT.undone;
-      }
-    } else {
-      ctx.out(`升级前服务没有在运行，所以没有启动。要启动：systemctl --user start ${UNIT_SHORT}。`);
-    }
-    return UPGRADE_EXIT.ok;
-  });
-}
-
-// How to use the version of a directory that handed its state over, by the direction of that hand-over.
-function backHere(journal) {
-  return journal.direction === 'rollback'
-    ? `这个目录是回滚前的那个版本，不会再运行，也不能从 ${journal.peerRoot} 再“回滚”到这里。要再用这个版本：把这个目录整个删掉（rm -rf），再到 ${journal.peerRoot} 运行 bin/clo upgrade${journal.fromVersion ? ` --version ${journal.fromVersion}` : ''}。`
-    : `要回到这里，到 ${journal.peerRoot} 运行 bin/clo upgrade --rollback。`;
-}
-
 // The mode and the identity ack as they are now, in words. Reads only; a config that cannot be read says so.
 function whereNow(ctx) {
   try {
@@ -1429,70 +999,439 @@ function whereNow(ctx) {
   }
 }
 
-const STEP_TEXT = { adopted: '状态已接手，服务单元还没换', unit: '服务单元已指向这里，还没启动', started: '已启动，还没等到 READY 或还没核对身份和模式' };
+// Step 10 of a switch, each part safe to run again: the recipients this release sends to and what they mean for the
+// notices and D3, apply, doctor, the service, the wait for READY, the identity, the D3 question, the mode. The journal
+// ends 'done', or 'aborted' when this is the way back of an --abort (undo). Returns 0, 26 (not finished; clo upgrade
+// --continue comes back here) or 27 (finished, but the mode stays dry-run for a reason the output names).
+async function finishSwitch(ctx, deps, { wait, first = false }) {
+  let journal = readJournal(ctx);
+  if (!journal || journal.unreadable || journal.phase !== 'switched') throw new CliError('没有等着收尾的切换。');
+  const undo = journal.undo === true;
+  const side = undo ? journal.from : journal.to;
+  const left = undo ? journal.to : journal.from;
+  if (basename(ctx.paths.repoRoot) !== side.dir) throw new CliError(`升级记录说现在该由 ${side.dir} 收尾，但 ${SHOWN_BASE}/${CURRENT_LINK} 指的不是它（链接被手动改过）。没有接着做：先 clo upgrade --status。`);
+  const sleep = deps.sleep ?? realSleep;
+  const again = '处理好以后运行 clo upgrade --continue；现在在哪一步：clo upgrade --status。';
 
-// Where an upgrade stands in this directory, for clo upgrade --status and clo status. Reads only.
-export function upgradeStatusLines(ctx) {
-  const lines = [];
-  if (!isServerLayout(ctx)) return lines;
-  const journal = readJournal(ctx);
-  const pending = upgradePendingOf(ctx);
-  const chain = upgradeChainOf(ctx);
-  const moved = movedOutOf(ctx);
-  if (journal?.unreadable) lines.push(`升级：${journalFile(ctx.paths)} 读不出来。`);
-  else if (journal) {
-    const what = journal.direction === 'rollback' ? '回滚' : '升级';
-    const reg = priorImport(ctx.env, null, journal.id);
-    // A root that took the state back and has only its own lock file left is described by the pending line below.
-    if (rollbackLockLeft(ctx, pending)) lines.length = 0;
-    else if (journal.phase === 'done' && moved.latched && moved.bundleId === journal.id) {
-      lines.push(`升级：这个目录已经由 clo upgrade 交给 ${journal.peerRoot}（${what} ${journal.id}，${journal.at}），这里锁住不再运行。${backHere(journal)}不要用 clo move cancel。${journal.direction === 'rollback' ? '' : '确定不再回来以后，整个删掉这个目录。'}`);
-    } else if (journal.phase === 'staged') {
-      lines.push(`升级：上次的${what}（${journal.id}）在停服务之前就中断了（下载、安装或预检的时候），这里的版本没有受影响。在这里 bin/clo upgrade --abort 清理（${journal.createdPeer ? `会删掉 ${journal.peerRoot}，里面可能有一份 .env 的副本` : '不删任何目录'}；临时文件夹也会删），再重新运行。`);
-    } else if (journal.phase === 'stopping') {
-      // The journal moves on only after the export returned: the lock may already be written.
-      const lockedHere = moved.latched && moved.bundleId === journal.id;
-      lines.push(`升级：上次的${what}（${journal.id}）停在“${lockedHere ? '已停服务，这里已锁住，导出没做完' : '已停服务、还没锁住'}”。在这里 bin/clo upgrade --abort（${lockedHere ? '解除锁，' : ''}${journal.wasActive ? '会重新启动服务' : '服务原来就停着'}）。`);
-    } else if (['exported', 'handed'].includes(journal.phase)) {
-      if (reg.seen && reg.done) lines.push(`升级：${journal.peerRoot} 已经接手完了（${what} ${journal.id}），这里锁住不再运行。到那个目录运行 bin/clo upgrade --status / --continue。`);
-      else if (reg.seen) lines.push(`升级：${what}（${journal.id}）停在半路，${journal.peerRoot} 接手到一半，现在两个目录都不运行。在这里 bin/clo upgrade --abort，然后可以再试。`);
-      else lines.push(`升级：${what}（${journal.id}）停在“这里已锁住、${journal.peerRoot} 还没接手”。在这里 bin/clo upgrade --abort（解除锁${journal.wasActive ? '并重新启动服务' : ''}）。`);
+  // a. Who receives the text with this release's own render, against what the journal says the configuration was
+  // last settled for. A change is a model change: notices cleared, D3 moved to the new set's record.
+  try {
+    const cfg = readConfig(ctx);
+    const mineEffective = assertApplicable(ctx, cfg).effective;
+    const mine = recipientsOf(mineEffective);
+    const settledFor = journal.settledFor ?? journal.recipients;
+    const changedNow = !sameRecipients(settledFor, mine);
+    if (journal.settled !== true || changedNow) {
+      const report = {};
+      const next = recipientsConfig(cfg, { recipientsChanged: changedNow, from: settledFor, to: mine, toSettled: Boolean(d3SetOfEffective(mineEffective)), at: new Date(ctx.now()).toISOString(), report });
+      if (JSON.stringify(next) !== JSON.stringify(cfg)) writeConfig(ctx, next);
+      if (changedNow) {
+        withStore(ctx, (store) => store.clearNotices(null));
+        recordModelChange(ctx, { from: settledFor, to: mine, qqPlatformNotified: journal.confirmed?.qqPlatformNotified === true });
+      }
+      journal = updateJournal(ctx, journal, { settled: true, settledFor: mine, noticesCleared: journal.noticesCleared === true || changedNow, d3: report.d3 ?? journal.d3 ?? null });
+    }
+    journal = updateJournal(ctx, journal, { recipientsChanged: !sameRecipients(journal.recipients, mine) });
+    step(deps, 'finish-settled');
+    // b. The render this release runs on. Every start applies too; this one is for the doctor below.
+    deps.apply(ctx, readConfig(ctx));
+  } catch (e) {
+    if (e?.cloCrash || !(e instanceof CliError)) throw e;
+    ctx.err(`${e.message}\n这一版生成不了运行配置，服务没有启动。${again}`);
+    return UPGRADE_EXIT.pending;
+  }
+  const recipientsChanged = journal.recipientsChanged === true;
+
+  // c. This release's own doctor on the live files.
+  const report = runDoctor(ctx, { level: FULL_LEVEL });
+  if (!report.ok) {
+    ctx.out(formatDoctor(report));
+    ctx.err(`doctor 没有通过，服务没有启动。${again}`);
+    return UPGRADE_EXIT.pending;
+  }
+
+  // d. The service. The unit file is not touched: it names current, which now is this release.
+  const latch = readyState(ctx, journal.since ?? 0).latch;
+  if (latch !== null) ctx.out(`clo.db 里锁存着关闭码 ${latch}：可洛不会连接。`);
+  const running = RUNNING_STATES.includes(unitState(ctx).active);
+  const start = latch === null && (first ? journal.wasActive === true : true);
+  if (!running) {
+    if (!start) {
+      ctx.out(latch !== null
+        ? `服务没有启动。先处理完平台那边的事，clo ack terminal，再 systemctl --user start ${UNIT_SHORT}，然后 clo upgrade --continue。`
+        : '切换前服务没有在运行，所以没有启动。要核对身份和模式：clo upgrade --continue（它会启动服务）。');
+      return UPGRADE_EXIT.pending;
+    }
+    // The mark for "READY after this": set before the start is asked for.
+    journal = updateJournal(ctx, journal, { since: ctx.now() });
+    if (!startUnit(ctx)) {
+      ctx.err(`${UNIT_SHORT} 服务没有启动起来。查 journalctl --user -u ${UNIT_SHORT}。${again}`);
+      return UPGRADE_EXIT.pending;
     }
   }
-  if (pending && !adoptCommitted(ctx, pending)) {
-    lines.push(`升级：${NOT_COMMITTED(pending)}`);
-  } else if (pending && rollbackLockLeft(ctx, pending)) {
-    lines.push(`升级：这个目录接回了 ${pending.fromRoot} 的状态（回滚 ${pending.id}），只差最后一步：它自己的迁出锁文件还没删，所以现在还锁着。在这里 bin/clo upgrade --continue（删掉那个文件并接着收尾）；不要用 clo move cancel。`);
-  } else if (pending) {
-    lines.push(`升级：这个目录接手了 ${pending.fromRoot} 的状态（${pending.direction === 'rollback' ? '回滚' : '升级'} ${pending.id}），还没收尾：${STEP_TEXT[pending.step] ?? pending.step}。${whereNow(ctx)}${pending.modeDecided === true ? '（模式是你之后自己用 clo mode 定的，收尾时不会改）' : ''}。接着做：bin/clo upgrade --continue；要换回去：bin/clo upgrade --rollback。`);
+  step(deps, 'finish-started');
+
+  // e. READY: connected, a READY after the switch, a fresh heartbeat, the username and the Key record.
+  ctx.out(`等可洛连上并收到 READY（最多 ${wait} 秒）。`);
+  const since = journal.since ?? 0;
+  const end = ctx.now() + wait * 1000;
+  let seen = readyState(ctx, since);
+  while (!seen.ready && ctx.now() < end) {
+    if (seen.latch !== null || unitActiveWord(ctx) === 'failed') break;
+    await sleep(POLL_MS);
+    seen = readyState(ctx, since);
   }
-  if (chain.length && !moved.latched && !(pending && !adoptCommitted(ctx, pending))) {
-    const top = chain.at(-1);
-    lines.push(`升级：上一个版本的目录是 ${top.root}（${top.version ?? '没有版本号'}），可以用 bin/clo upgrade --rollback 换回去；它不在了就换不回去。`);
+  if (!seen.ready) {
+    ctx.err(seen.latch !== null
+      ? `平台关闭了连接（关闭码 ${seen.latch}），可洛不会重连。处理完平台那边的事，clo ack terminal，systemctl --user start ${UNIT_SHORT}。${again}`
+      : `还没有连上（或服务启动失败）。看 journalctl --user -u ${UNIT_SHORT} 和 clo status。${whereNow(ctx)}。${again}`);
+    return UPGRADE_EXIT.pending;
   }
+
+  // f. Identity, then D3, then the mode.
+  const notes = [];
+  let cfg = readConfig(ctx);
+  const appId = cfg.qq?.appId ?? '';
+  const wasAcked = Boolean(journal.identity?.appId);
+  let identityOk = Boolean(appId) && cfg.acks?.identityConfirmedAppId === appId;
+  if (!identityOk && wasAcked && journal.identity.appId === appId && journal.identity.username && journal.identity.username === seen.username) {
+    cfg.acks = { ...cfg.acks, identityConfirmedAppId: appId, identityConfirmedUsername: seen.username };
+    writeConfig(ctx, cfg);
+    deps.apply(ctx, cfg);
+    identityOk = true;
+    ctx.out(`机器人身份确认已保留：AppID 和平台返回的 READY 用户名（${seen.username}）都和你确认过的一样。`);
+  } else if (!identityOk && wasAcked) {
+    notes.push(journal.identity.username
+      ? `机器人身份确认没有保留：平台这次返回的 READY 用户名是 ${seen.username}，和你确认过的不一样（或 AppID 变了）。看 clo status 核对后 clo ack identity。`
+      : `机器人身份确认没有保留：之前那次确认没有记下 READY 用户名（确认时还没连上过），比不了。看 clo status 核对用户名（现在是 ${seen.username}）后 clo ack identity。`);
+  }
+  // Whether the models are settled (a lock that matches config.json): if not, no D3 can count or be recorded until
+  // they are, whatever records are kept.
+  const settledNow = Boolean(d3SetOfConfig(ctx, readConfig(ctx)));
+  const d3 = journal.d3 ?? null;
+  if (!recipientsChanged) {
+    const kept = !d3 || (!d3.legacyDropped && !d3.strayDropped);
+    if (journal.noticesCleared === true) ctx.out('接收方和模型现在和切换前一样，但中途变过一次，每个群的“已告知”已经清除，要重新告知。');
+    else ctx.out(kept ? '每个群的“已告知”和 D3 记录保留：对话接口、模型和搜索接口都没有变。' : '每个群的“已告知”保留：对话接口、模型和搜索接口都没有变。');
+    if (!settledNow) ctx.out(`D3：但接收方组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致），现在没有 D3；按组合记下的记录都还在，组合定下来后它自己的那条照样适用。${D3_NEEDS_LOCK}。`);
+  }
+  if (d3?.migrated) ctx.out('以前的版本记的那条 D3（只有 acks.d3，没有按组合记）已记到切换前在用的那个接收方组合下。');
+  if (d3?.legacyDropped) ctx.out('以前的版本记的那条 D3（只有 acks.d3）定不下是给哪个接收方组合记的（接收方变了，或模型还没锁定），没有保留，已清除；live 之前要重新 clo ack d3 <决定>。');
+  if (d3?.strayDropped) ctx.out('config.json 里的 acks.d3 不是任何接收方组合的记录（手改过，或是开发中的版本留下的），不算数，已清除；按组合记下的记录没有动。');
+  // D3 missing and the owner at a terminal: the §4.2 points, and the decision typed in (DECISIONS.md, 用户定的
+  // （2026-12-14，告知、D3、安装向导和运维）). Before the live check, so a recorded D3 lets live come back; after a change
+  // of recipients the mode stays dry-run anyway. Without a terminal nothing is asked.
+  const term = { interactive: deps.isTTY ?? ctx.interactive, readLine: deps.readLine ?? ctx.readLine };
+  const d3Counts = () => {
+    const c = readConfig(ctx);
+    const { current, legacyHome } = d3SetsOf(ctx, c);
+    return Boolean(d3InForce(c, current, legacyHome));
+  };
+  const d3Asked = !d3Counts() && term.interactive;
+  const d3Now = d3Asked ? promptD3IfMissing(ctx, term) : d3Counts();
+  if (d3Now && d3Asked) deps.apply(ctx, readConfig(ctx));
+  if (recipientsChanged) {
+    // D3 is kept per recipient set (DECISIONS.md, 用户定的（2026-12-15，D3 按接收方组合记录）): present without a
+    // question means the new set's own earlier record applies.
+    const d3Text = d3Now
+      ? (d3Asked ? 'D3 已按你刚才输入的重新记录' : 'D3 用的是新组合以前的记录，不用重新记录，clo d3 list 可以查看')
+      : null;
+    notes.push(d3Text
+      ? `接收方或模型变了，已按模型变更清除每个群的“已告知”（${d3Text}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>）。`
+      : `接收方或模型变了，已按模型变更清除每个群的“已告知”；新的接收方组合没有 D3 记录（${(d3?.fromHasRecord ?? d3?.kept) ? '原来那个组合的记录留在原来的组合下，换回那个组合时照样适用' : '原来那个组合也没有'}）：按新的接收方重新告知各群（live 后在群里 @可洛 发 /clo notice，或你本人告知后 clo group notice-done <群>），${settledNow ? '再 clo ack d3 <决定>' : '新的组合还定不下来（模型没锁定，或 config.json 的模型和锁定的不一致）：先锁定模型（clo model refresh / clo model lock …），再 clo ack d3 <决定>'}。`);
+  }
+  let live = false;
+  // The journal as it is now: a clo mode run in another terminal during the wait settles the question.
+  const stored = readJournal(ctx);
+  const decided = stored?.id === journal.id && stored.modeDecided === true;
+  const priorMode = decided ? 'dry-run' : journal.priorMode;
+  if (priorMode === 'live') {
+    if (identityOk && !recipientsChanged) {
+      const r = await deps.tryEnterLive(ctx, { source: 'upgrade' });
+      live = r.ok;
+      if (!r.ok) notes.push(['切换前是 live，但现在 live 的前置条件有没满足的，所以留在 dry-run：', ...r.lines, '处理好以后 clo mode live。'].join('\n'));
+    } else {
+      notes.push('切换前是 live。上面的事做完之前留在 dry-run；做完后 clo mode live。');
+    }
+  }
+  cfg = readConfig(ctx);
+  // g. Done: the saved versions.lock.json and the work folder go, the journal closes.
+  rmSync(lockBeforeFile(ctx.paths, journal.id), { force: true });
+  removeWork(ctx, journal.id);
+  journal = updateJournal(ctx, journal, { phase: undo ? 'aborted' : 'done' });
+  ctx.log('cli_upgrade_done', { kind: undo ? 'abort' : journal.direction, state: live ? 'live' : 'dry-run' });
+
+  const word = directionWord(journal);
+  ctx.out(undo
+    ? `已撤回没做完的${word}（${journal.id}）：现在运行的还是 ${versionWord(side)}。服务单元没有改过。`
+    : `${word}完成：现在运行的是 ${versionWord(side)}（${SHOWN_BASE}/${CURRENT_LINK} 指向 ${RELEASES_DIR}/${side.dir}）。服务单元没有改，配置和状态还是原来那一份。`);
+  if (decided) ctx.out(`模式：${cfg.mode === 'live' && readEffective(ctx)?.mode === 'live' ? 'live' : 'dry-run'}（切换之后你自己用 clo mode 定过，这里没有改）。`);
+  else {
+    ctx.out(journal.priorMode === 'live'
+      ? (live ? '模式：live（和之前一样；重新检查了 clo mode live 的全部前置条件，都通过）。可洛会回复准入群里的 @，这会产生费用。' : '模式：dry-run（之前是 live，见下面）。')
+      : '模式：dry-run（和之前一样）。');
+  }
+  for (const n of notes) ctx.out(n);
+  if (undo) {
+    ctx.out(`${versionWord(left)} 的目录${journal.createdTo && !existsSync(releaseDir(ctx.paths, left.dir)) ? '已经删掉' : `还在 ${RELEASES_DIR}/ 下，不会运行；可以再 clo upgrade --version ${left.version ?? '<那个版本>'} 试一次（不用重新下载），不要了就 clo upgrade --prune`}。`);
+  } else {
+    if (journal.backup) ctx.out(`这次切换改了数据库格式。切换前的数据库备份在 ${SHOWN_STATE}/backups/${journal.backup}，只供手动救急：没有命令会用它；手动换回它会丢掉之后写的账本、去重记录和计数。回到 ${versionWord(left)} 会被它自己的预检拒绝。不需要以后可以手动删掉这个备份。`);
+    ctx.out(journal.direction === 'rollback'
+      ? `刚离开的 ${versionWord(left)} 还在 ${RELEASES_DIR}/ 下，不会运行。要再用它：clo upgrade --version ${left.version ?? '<那个版本>'}（不用重新下载，也不用删任何东西），或者再 clo upgrade --rollback 一次。不带 --version 时升到的是最新的正式发布；预发布（-rcN）只能用 --version 指明。`
+      : `上一个版本 ${versionWord(left)} 还在 ${RELEASES_DIR}/ 下，不会运行。要换回去：clo upgrade --rollback。`);
+    ctx.out('不再需要的旧版本：clo upgrade --prune 列出，clo upgrade --prune --confirm 删除（在用的和上一个版本不会删）。');
+  }
+  if (!d3Counts() && !recipientsChanged && d3Asked && settledNow) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：clo ack d3 <决定>。');
+  ctx.out(OFFLINE_ONLY);
+  return notes.length ? UPGRADE_EXIT.dryRun : UPGRADE_EXIT.ok;
+}
+
+// upgrade finish: run by the release that ran the switch, through <base>/current/bin/clo, so that the code that
+// finishes is the code that now runs. Only as a step of a running clo upgrade, which holds the per-user lock.
+async function cmdFinish(ctx, deps, flags) {
+  assertXdg(ctx);
+  assertServiceHost(ctx, 'upgrade');
+  const wait = parseWait(flags);
+  const id = typeof flags['--id'] === 'string' && ID_RE.test(flags['--id']) ? flags['--id'] : null;
+  const token = typeof flags['--lock-token'] === 'string' ? flags['--lock-token'] : null;
+  const BY_HAND = 'upgrade finish 是 clo upgrade 在两个版本之间用的，不用手动运行。切换没收尾时用 clo upgrade --continue。';
+  if (!id || !token) throw new CliError(BY_HAND);
+  let held = null;
+  try {
+    held = JSON.parse(readFileSync(upgradeLockFile(ctx.paths), 'utf8'));
+  } catch {
+    // No lock, or one that cannot be read: refused below.
+  }
+  if (!held || held.token !== token || held.id !== id) throw new CliError(`没有对得上的升级锁：${BY_HAND}`);
+  const journal = readJournal(ctx);
+  if (!journal || journal.unreadable || journal.id !== id || journal.phase !== 'switched') throw new CliError(`升级记录里没有等着收尾的这次切换（${id}）。${BY_HAND}`);
+  return finishSwitch(ctx, deps, { wait, first: true });
+}
+
+async function cmdContinue(ctx, deps, flags) {
+  const wait = parseWait(flags);
+  assertXdg(ctx);
+  assertServiceHost(ctx, 'upgrade --continue');
+  const journal = readJournal(ctx);
+  if (journal?.unreadable) throw new CliError(`升级记录读不出来（${SHOWN_STATE}/runtime/clo/upgrade.json），不接着做。先 clo upgrade --status。`);
+  if (!journal || journal.phase !== 'switched') {
+    throw new CliError(journal && OPEN_PHASES.includes(journal.phase)
+      ? `上次的${directionWord(journal)}（${journal.id}）还没有切换过去（停在“${journal.phase}”），没有可以接着做的：用 clo upgrade --abort 撤回，再重新运行。`
+      : '没有等着收尾的切换。');
+  }
+  return withUpgradeLock(ctx, journal.id, () => finishSwitch(ctx, deps, { wait }));
+}
+
+// ---- abort, prune, status ----
+
+// The way back of a switch that did not complete. Called under the upgrade lock (token: this run's). The links and
+// versions.lock.json go back first. When the mode and the identity ack were not yet written down, the service is
+// started as it was. When they were, the release that is current again finishes the guarded way: dry-run, READY, the
+// identity, and live only through the check list.
+async function abortSwitch(ctx, deps, journal, { wait, token }) {
+  const { paths } = ctx;
+  const word = directionWord(journal);
+  const wasSwitched = journal.phase === 'switched';
+  await withStartLock(ctx, async () => {
+    await assertNothingRuns(ctx, deps);
+    restoreLinksAndLock(ctx, journal);
+  });
+  step(deps, 'abort-restored');
+  const notes = [];
+  // A directory this run unpacked and never ran goes; one that was switched to stays for --prune (it may have run).
+  if (journal.createdTo && !wasSwitched && existsSync(releaseDir(paths, journal.to.dir)) && !removeRelease(paths, journal.to.dir)) {
+    notes.push(`没能删掉 ${shownRelease(journal.to.dir)}，可以用 clo upgrade --prune --confirm 清掉`);
+  }
+  if (journal.withheld !== true) {
+    removeWork(ctx, journal.id);
+    updateJournal(ctx, journal, { phase: 'aborted' });
+    ctx.log('cli_upgrade_abort', { kind: journal.direction });
+    ctx.out(`已撤回没做完的${word}（${journal.id}）：在用的还是 ${versionWord(journal.from)}，配置和状态没有改。`);
+    for (const n of notes) ctx.out(`注意：${n}。`);
+    if (!journal.wasActive) {
+      ctx.out(`切换前服务没有在运行，所以没有启动。要启动：systemctl --user start ${UNIT_SHORT}。`);
+      return UPGRADE_EXIT.ok;
+    }
+    if (RUNNING_STATES.includes(unitState(ctx).active) || startUnit(ctx)) {
+      ctx.out(`${UNIT_SHORT} 在运行。用 clo status 确认。`);
+      return UPGRADE_EXIT.ok;
+    }
+    ctx.err(`撤回做完了，但 ${UNIT_SHORT} 没能启动，现在服务是停着的：查 journalctl --user -u ${UNIT_SHORT}，再 systemctl --user start ${UNIT_SHORT}。`);
+    return UPGRADE_EXIT.notRestarted;
+  }
+  for (const n of notes) ctx.out(`注意：${n}。`);
+  updateJournal(ctx, journal, { phase: 'switched', undo: true, since: ctx.now() });
+  ctx.log('cli_upgrade_abort', { kind: journal.direction });
+  ctx.out(`${SHOWN_BASE}/${CURRENT_LINK} 已经指回 ${journal.from.dir}，versions.lock.json 已经放回去。模式是 dry-run；由 ${versionWord(journal.from)} 自己的程序收尾（启动、等 READY、核对身份，全部检查通过才回到 live）。`);
+  return runCurrentFinish(ctx, deps, { id: journal.id, token, wait });
+}
+
+async function cmdAbort(ctx, deps, flags) {
+  const wait = parseWait(flags);
+  assertXdg(ctx);
+  assertServiceHost(ctx, 'upgrade --abort');
+  const journal = readJournal(ctx);
+  if (!journal || journal.unreadable || !OPEN_PHASES.includes(journal.phase)) throw new CliError('没有停在半路的升级或回滚，没有要撤回的。');
+  const { id } = journal;
+  const word = directionWord(journal);
+  if (journal.phase === 'switched' && journal.undo === true) throw new CliError(`这次${word}（${id}）已经撤回到 ${versionWord(journal.from)}，只差收尾：clo upgrade --continue。`);
+  if (journal.phase === 'staged') {
+    // The service was never touched and nothing but a directory and a work folder was made.
+    return withUpgradeLock(ctx, id, async () => {
+      if (journal.createdTo && existsSync(releaseDir(ctx.paths, journal.to.dir)) && !removeRelease(ctx.paths, journal.to.dir)) {
+        throw new CliError(`没能删掉 ${shownRelease(journal.to.dir)}。处理后再运行 clo upgrade --abort。`);
+      }
+      removeWork(ctx, id);
+      updateJournal(ctx, journal, { phase: 'aborted' });
+      ctx.log('cli_upgrade_abort', { kind: journal.direction });
+      ctx.out(`已撤回没做完的${word}（${id}）：它在停服务之前就中断了，在用的版本、配置和状态都没有受影响，服务没有动。${journal.createdTo ? `这次解开的 ${shownRelease(journal.to.dir)} 已删掉。` : ''}`);
+      return UPGRADE_EXIT.ok;
+    });
+  }
+  // Once the target has migrated the database the release left cannot read it: there is no way back but forward.
+  let dbVersion = null;
+  try {
+    dbVersion = userVersionOf(ctx.paths.db);
+  } catch {
+    // Refused below: a database that cannot be read is not handed to an older release.
+  }
+  if (!Number.isInteger(dbVersion) || !Number.isInteger(journal.schemaFrom) || dbVersion > journal.schemaFrom) {
+    throw new CliError(Number.isInteger(dbVersion)
+      ? `${versionWord(journal.to)} 已经把数据库升到了版本 ${dbVersion}（切换前是 ${journal.schemaFrom ?? '读不出来'}），${versionWord(journal.from)} 读不了它：不撤回。只能接着做：clo upgrade --continue。${journal.backup ? `切换前的备份在 ${SHOWN_STATE}/backups/${journal.backup}，只供手动救急。` : ''}`
+      : '读不出数据库版本，不撤回。先 clo upgrade --status。');
+  }
+  return withUpgradeLock(ctx, id, async (lock) => {
+    // Whatever runs now runs on the state the links are about to be changed under: it stops first.
+    const unit = unitState(ctx);
+    if (!['inactive', 'failed'].includes(unit.active) && !stopUnit(ctx)) throw new CliError(`${UNIT_SHORT} 服务没有停下来（${unit.active}），不撤回。先 systemctl --user stop ${UNIT_SHORT}，再运行 clo upgrade --abort。`);
+    return abortSwitch(ctx, deps, journal, { wait, token: lock.token });
+  });
+}
+
+// What is under releases/: { candidates, kept, foreign }. candidates: release directories neither link points to.
+// Only a real directory whose name is a release's and that holds the release marker counts; anything else is foreign
+// and is never touched.
+function releasesOf(paths) {
+  const keep = [linkOf(paths, CURRENT_LINK).dir, linkOf(paths, PREVIOUS_LINK).dir].filter(Boolean);
+  const out = { candidates: [], kept: [], foreign: [] };
+  let entries = [];
+  try {
+    entries = readdirSync(releasesDir(paths), { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const isRelease = e.isDirectory() && DIR_RE.test(e.name) && lstatSync(join(releasesDir(paths), e.name, SERVER_MARKER), { throwIfNoEntry: false })?.isFile() === true;
+    if (keep.includes(e.name)) out.kept.push(e.name);
+    else if (isRelease) out.candidates.push(e.name);
+    else out.foreign.push(e.name);
+  }
+  return out;
+}
+
+// Lists the releases that are neither current nor previous; deletes them only with --confirm. Never the
+// configuration, the state or the backups.
+async function cmdPrune(ctx, flags) {
+  assertXdg(ctx);
+  assertNotRoot(ctx, 'upgrade --prune');
+  assertNoUnfinished(ctx);
+  const list = () => {
+    const found = releasesOf(ctx.paths);
+    ctx.out(`在用的和上一个版本（不会删）：${found.kept.join('、') || '（读不出来）'}。`);
+    if (found.foreign.length) ctx.out(`${RELEASES_DIR}/ 下不是版本目录的东西（没有动，也不会删）：${found.foreign.join('、')}。`);
+    return found;
+  };
+  if (flags['--confirm'] !== true) {
+    const found = list();
+    ctx.out(found.candidates.length
+      ? `可以删的旧版本：${found.candidates.join('、')}。什么都没有删。要删：clo upgrade --prune --confirm。`
+      : '没有可以删的旧版本。什么都没有删。');
+    return UPGRADE_EXIT.ok;
+  }
+  return withUpgradeLock(ctx, randomBytes(8).toString('hex'), async () => {
+    assertNoUnfinished(ctx);
+    const found = list();
+    if (!found.candidates.length) {
+      ctx.out('没有可以删的旧版本。');
+      return UPGRADE_EXIT.ok;
+    }
+    const failed = found.candidates.filter((name) => !removeRelease(ctx.paths, name));
+    const gone = found.candidates.filter((name) => !failed.includes(name));
+    ctx.log('cli_upgrade_prune', { count: gone.length });
+    if (gone.length) ctx.out(`已删掉：${gone.join('、')}。配置、状态和 ${SHOWN_STATE}/backups/ 里的备份都没有动。`);
+    if (failed.length) throw new CliError(`没能删掉：${failed.join('、')}。`);
+    return UPGRADE_EXIT.ok;
+  });
+}
+
+function backupsOf(paths) {
+  try {
+    return readdirSync(backupsDirOf(paths)).filter((n) => n.startsWith('clo.db.before-')).sort();
+  } catch {
+    return [];
+  }
+}
+
+// Where a switch stands in this install, for clo status and clo upgrade --status. Reads only; no ID of the bot, a
+// group or a person and no path under the home directory is in any line.
+export function upgradeStatusLines(ctx) {
+  const lines = [];
+  if (!isXdgLayout(ctx)) return lines;
+  const journal = readJournal(ctx);
+  if (journal?.unreadable) return [`升级：升级记录读不出来（${SHOWN_STATE}/runtime/clo/upgrade.json）。`];
+  if (journal && OPEN_PHASES.includes(journal.phase)) {
+    const what = `${directionWord(journal)}（${journal.id}，${versionWord(journal.from)} → ${versionWord(journal.to)}）`;
+    if (journal.phase === 'staged') {
+      lines.push(`升级：上次的${what}在停服务之前就中断了（下载、安装或预检的时候），在用的版本没有受影响。clo upgrade --abort 清理（${journal.createdTo ? `会删掉这次解开的 ${RELEASES_DIR}/${journal.to.dir}` : '不删任何目录'}），再重新运行。`);
+    } else if (journal.phase === 'stopping') {
+      lines.push(`升级：上次的${what}停在“服务已停、还没切换完”。clo upgrade --abort 撤回到 ${versionWord(journal.from)}${journal.wasActive ? '并重新启动服务' : '（服务原来就停着）'}${journal.withheld ? '；模式已经先改成了 dry-run，撤回时全部检查通过才回到 live' : ''}。`);
+    } else if (journal.undo === true) {
+      lines.push(`升级：上次的${what}已经撤回到 ${versionWord(journal.from)}，还没收尾。${whereNow(ctx)}。接着做：clo upgrade --continue。`);
+    } else {
+      lines.push(`升级：${what}已经切换过去，还没收尾。${whereNow(ctx)}${journal.modeDecided === true ? '（模式是你之后自己用 clo mode 定的，收尾时不会改）' : ''}。接着做：clo upgrade --continue；要撤回到 ${versionWord(journal.from)}：clo upgrade --abort。`);
+    }
+    return lines;
+  }
+  const prev = linkOf(ctx.paths, PREVIOUS_LINK);
+  if (prev.dir) lines.push(`升级：上一个版本是 ${prev.dir}，可以用 clo upgrade --rollback 换回去（它读不了现在的数据库时会拒绝）。`);
+  else if (prev.present) lines.push(`升级：${SHOWN_BASE}/${PREVIOUS_LINK} 指向的目录不在了，换不回上一个版本。`);
   return lines;
 }
 
 function cmdStatus(ctx) {
-  assertServer(ctx);
-  const here = markerOf(ctx.paths.root);
-  ctx.out(`这里：${ctx.paths.root}，版本 ${here.version ?? '（没有版本号）'}${here.repo ? `，来自 ${here.repo}` : ''}。`);
+  assertXdg(ctx);
+  const { paths } = ctx;
+  const here = markerOf(paths.repoRoot);
+  ctx.out(`程序：${SHOWN_BASE}（配置 ~/.config/clo-qq，状态 ${SHOWN_STATE}）。`);
+  ctx.out(`在用的版本（${CURRENT_LINK}）：${basename(paths.repoRoot)}${here.repo ? `，来自 ${here.repo}` : ''}。`);
+  const prev = linkOf(paths, PREVIOUS_LINK);
+  ctx.out(`上一个版本（${PREVIOUS_LINK}）：${prev.dir ?? (prev.present ? '指向的目录不在了' : '没有（还没有升级过）')}。`);
+  const found = releasesOf(paths);
+  ctx.out(`装着的版本：${[...found.kept, ...found.candidates].sort().join('、') || '（读不出来）'}${found.candidates.length ? `；其中不在用的 ${found.candidates.length} 个可以用 clo upgrade --prune 清理` : ''}${found.foreign.length ? `；${RELEASES_DIR}/ 下还有不是版本目录的东西（没有动）：${found.foreign.join('、')}` : ''}。`);
   const unit = unitState(ctx);
-  ctx.out(unit.installed ? `服务单元：指向 ${unit.root ?? '（读不出来）'}，状态 ${unit.active}。` : '服务单元：没有安装。');
-  const moved = movedOutOf(ctx);
-  ctx.out(moved.latched ? `迁出锁：有（${moved.bundleId ?? '读不出编号'}）。` : '迁出锁：无。');
+  ctx.out(unit.installed
+    ? `服务单元：${unitNamesRoot(unit, paths.unitRoot) ? `指向 ${SHOWN_BASE}/${CURRENT_LINK}` : '指向的不是这一份安装'}，状态 ${unit.active}。`
+    : '服务单元：没有安装。');
   const lines = upgradeStatusLines(ctx);
+  const journal = readJournal(ctx);
   if (lines.length) lines.forEach((l) => ctx.out(l));
-  else ctx.out('升级：没有进行中或没收尾的升级。');
+  if (!journal) ctx.out('升级记录：没有（这份安装还没有切换过版本）。');
+  else if (!journal.unreadable && !OPEN_PHASES.includes(journal.phase)) {
+    ctx.out(`升级记录：最近一次是${directionWord(journal)}（${journal.id}，${versionWord(journal.from)} → ${versionWord(journal.to)}），${journal.phase === 'done' ? '已做完' : '已撤回'}，${journal.at}。没有进行中或没收尾的切换。`);
+  }
+  const backups = backupsOf(paths);
+  ctx.out(backups.length
+    ? `数据库备份（${SHOWN_STATE}/backups/，改数据库格式的升级之前留的，只供手动救急，没有命令会用或删它们，不需要了可以手动删）：${backups.join('、')}。`
+    : '数据库备份：没有。');
   return UPGRADE_EXIT.ok;
 }
 
-// deps (from clo.mjs): untrackedBot, apply, tryEnterLive, inspectGateway, inspectStartLock, noRestart, movedMessage;
-// tests add runPeer, sleep, spawn, isTTY and readLine (the owner's terminal, for the D3 question).
+// deps (from clo.mjs): apply, tryEnterLive, inspectGateway, movedMessage; tests add runPeer, sleep,
+// spawn, at (a step at which the run is stopped), isTTY and readLine (the owner's terminal, for the D3 question).
 export async function cmdUpgrade(ctx, { positional, flags }, deps) {
   const sub = positional[0];
-  const SYNOPSIS = '用法：clo upgrade [--version <标签>] [--file <压缩包>] | --check | --rollback | --continue | --abort | --status';
-  if (sub !== undefined && (!['preflight', 'adopt'].includes(sub) || positional.length > 1)) throw usage(SYNOPSIS);
+  const SYNOPSIS = '用法：clo upgrade [--version <标签>] [--file <压缩包>] | --check | --rollback | --continue | --abort | --status | --prune [--confirm]';
+  if (sub !== undefined && (!['preflight', 'finish'].includes(sub) || positional.length > 1)) throw usage(SYNOPSIS);
   const modes = MODE_FLAGS.filter((f) => flags[f]);
   if (modes.length > 1) throw usage(`${modes.join(' 和 ')} 不能一起用。`);
   // Before anything runs: a flag this form does not take. A mistyped --check must not become an upgrade.
@@ -1501,13 +1440,14 @@ export async function cmdUpgrade(ctx, { positional, flags }, deps) {
   if (unknown.length) {
     const what = sub ? `clo upgrade ${sub}` : (modes[0] ? `clo upgrade ${modes[0]}` : 'clo upgrade');
     const takes = UPGRADE_FLAGS[form].filter((f) => f !== modes[0]);
-    throw new CliError(`${what} 不认识 ${unknown.join(' ')}（${takes.length ? `它只带 ${takes.join(' ')}` : '它不带别的参数'}）。什么都没有做。\n${SYNOPSIS}`, { code: sub === 'adopt' ? PEER_EXIT.nothingLanded : UPGRADE_EXIT.usage });
+    throw new CliError(`${what} 不认识 ${unknown.join(' ')}（${takes.length ? `它只带 ${takes.join(' ')}` : '它不带别的参数'}）。什么都没有做。\n${SYNOPSIS}`, { code: UPGRADE_EXIT.usage });
   }
   if (sub === 'preflight') return cmdPreflight(ctx, flags);
-  if (sub === 'adopt') return cmdAdopt(ctx, deps, flags);
+  if (sub === 'finish') return cmdFinish(ctx, deps, flags);
   if (modes[0] === '--status') return cmdStatus(ctx);
   if (modes[0] === '--check') return cmdCheck(ctx, deps, flags);
-  if (modes[0] === '--abort') return cmdAbort(ctx, deps);
+  if (modes[0] === '--prune') return cmdPrune(ctx, flags);
+  if (modes[0] === '--abort') return cmdAbort(ctx, deps, flags);
   if (modes[0] === '--continue') return cmdContinue(ctx, deps, flags);
   if (modes[0] === '--rollback') return cmdRollback(ctx, deps, flags);
   return cmdForward(ctx, deps, flags);

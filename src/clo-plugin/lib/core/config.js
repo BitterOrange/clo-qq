@@ -133,7 +133,8 @@ function markedBaseOf(repoRoot) {
 
 /**
  * Every path the console and the bot's launcher use. The layout comes from the program's own location and HOME only:
- * - CLO_TEST_ROOT (test mode) selects the plain layout at that root, as before;
+ * - CLO_TEST_ROOT (test mode) selects the plain layout at that root, as before (the one exception is xdgInTestMode,
+ *   below);
  * - a release under a marked base at <HOME>/.local/share/clo-qq is the xdg layout;
  * - a marked base anywhere else is refused: a copied tree must not find another user's configuration and state;
  * - everything else is the plain layout at the program's own root.
@@ -143,10 +144,13 @@ function markedBaseOf(repoRoot) {
  * repoRoot: where the program is. Production never passes it (it is this module's own location); a test passes the
  * release directory of a tree it built. It is an argument and not an environment variable on purpose: nothing in the
  * environment can say where the data is.
+ * xdgInTestMode: only with a repoRoot a test passes (makeContext gives it in test mode alone). The layout then comes
+ * from that tree as in production, and CLO_TEST_ROOT only switches test mode on (the loopback guard, the test hooks);
+ * a tree without a marked base is still the plain layout at CLO_TEST_ROOT.
  */
-export function resolvePaths(env = process.env, { repoRoot = REPO_ROOT } = {}) {
+export function resolvePaths(env = process.env, { repoRoot = REPO_ROOT, xdgInTestMode = false } = {}) {
   const testRoot = env.CLO_TEST_ROOT ? resolve(env.CLO_TEST_ROOT) : null;
-  const markedBase = testRoot ? null : markedBaseOf(repoRoot);
+  const markedBase = testRoot && !xdgInTestMode ? null : markedBaseOf(repoRoot);
   let layoutKind = LAYOUT_PLAIN;
   let root = testRoot ?? repoRoot;
   let base = null;

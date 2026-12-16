@@ -28,7 +28,7 @@ import { IS_WINDOWS, isEntryPath } from './platform.mjs';
 import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
 import { INSTALL_REFUSED, LIVE_REFUSED, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { assertNotMovedOut, cmdMove } from './move.mjs';
-import { cmdUpgrade, settleUpgradeMode, upgradePendingOf } from './upgrade.mjs';
+import { cmdUpgrade, settleUpgradeMode, upgradeUnfinished } from './upgrade.mjs';
 import { askD3, D3_UNSETTLED, promptD3IfMissing, recordD3 } from './prompt.mjs';
 import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { cmdSetup } from './setup.mjs';
@@ -80,13 +80,15 @@ const USAGE = `用法：clo <命令>
        cancel <包编号> --confirm (--bundle <包目录> | --bundle-gone) [--stale-ok] | show | verify <包目录>
   upgrade [--version <标签>] [--file <压缩包> [--sha256-file <文件>]] [--repo <owner/name>] [--wait <秒>]
           [--confirm-model-change] [--qq-platform-notified] [--accept-no-rollback]
-                                     服务器版：下载并核对新版本，解到旁边的新目录，把状态带过去并换掉服务单元；
+                                     服务器版（装在 ~/.local/share/clo-qq 的）：下载并核对新版本，解到 releases/ 下，
+                                     停服务、把 current 链接切过去、再启动；配置和状态只有一份，不搬动。
                                      只在你运行这条命令时升级，默认升到最新的正式发布
           --check                    只看有没有更新的正式发布，什么都不改
-          --rollback                 换回上一个版本的目录（把现在的状态带回去）
-          --continue | --abort | --status   升级停在半路时：接着做、撤销、看现在在哪一步`;
+          --rollback                 切回上一个版本（previous 链接指的那个），不下载
+          --continue | --abort | --status   切换停在半路时：接着做、撤回、看现在在哪一步
+          --prune [--confirm]        列出不在用的旧版本；加 --confirm 才删（在用的和上一个版本不删）`;
 
-const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback', '--alert-webhook', '--no-alert-webhook', '--dry-run']);
+const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback', '--prune', '--alert-webhook', '--no-alert-webhook', '--dry-run']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -419,10 +421,10 @@ export async function tryEnterLive(ctx, { source = null, notes = (line) => ctx.o
     const lines = [];
     const keyName = KEY_ENV[activeKindOf(cfg)] ?? KEY_ENV.openrouter;
     const hasKey = Boolean(parseEnvFile(ctx.paths.envFile)[keyName]);
-    const pending = upgradePendingOf(ctx);
+    const pending = upgradeUnfinished(ctx);
     for (const code of result.failed) {
       let hint = liveHint(code, result.failed, hasKey, keyName, facts, searchProviderOf(cfg), startHint(ctx));
-      if (code === 'identity' && pending) hint = `${hint}。升级后身份还没核对：bin/clo upgrade --continue`;
+      if (code === 'identity' && pending) hint = `${hint}。切换版本后身份还没核对：clo upgrade --continue`;
       lines.push(`  ${code}：${hint}`);
     }
     const hint = hasKey ? '' : renamedKeyHint(renamedEnvNames(ctx.paths.envFile), [keyName]);
@@ -446,9 +448,9 @@ export async function tryEnterLive(ctx, { source = null, notes = (line) => ctx.o
 // it. A clo mode the owner runs after the switch is the later word: --continue then leaves the mode alone.
 function noteModeSettled(ctx) {
   try {
-    if (settleUpgradeMode(ctx)) ctx.out('这个目录还有没收尾的升级（bin/clo upgrade --continue）：模式以你这次定的为准，收尾时不会再改。');
+    if (settleUpgradeMode(ctx)) ctx.out('还有没收尾的版本切换（clo upgrade --continue）：模式以你这次定的为准，收尾时不会再改。');
   } catch {
-    ctx.err('注意：没能记下“模式已由你定过”。这个目录还有没收尾的升级，之后的 bin/clo upgrade --continue 可能把模式改回升级前的样子：运行完它以后用 clo mode show 核对。');
+    ctx.err('注意：没能记下“模式已由你定过”。还有没收尾的版本切换，之后的 clo upgrade --continue 可能把模式改回切换前的样子：运行完它以后用 clo mode show 核对。');
   }
 }
 
@@ -1970,22 +1972,20 @@ const cmdUninstall = (ctx, args) => uninstallService(ctx, args);
 
 // clo move: export works in both layouts, import only in a fresh server release. The checks against a running bot are
 // the ones clo start runs.
-// The xdg layout's clo move and clo upgrade are not in this build yet: the code below is the plain layout's, which
-// reads and writes under one root. Refused there before anything is read, so nothing of it runs on the shared state.
+// The xdg layout's clo move is not in this build yet: the code below is the plain layout's, which reads and writes
+// under one root. Refused there before anything is read, so nothing of it runs on the shared state.
 const NOT_IN_XDG_YET = (what) => `这个版本的 clo ${what} 还不能在新布局（程序在 ~/.local/share/clo-qq）里用，什么都没有做。`;
 const cmdMoveWith = (ctx, args) => {
   if (isXdgLayout(ctx)) throw new CliError(NOT_IN_XDG_YET('move'));
   return cmdMove(ctx, args, { untrackedBot, systemdOwnsBot, serviceRefusal, apply, movedMessage: movedOutMessage });
 };
 
-// clo upgrade: server layout only. The checks against a running bot, apply, doctor and the live check list are the
-// ones the other commands run; test hooks (a peer run in-process, a sleep) come only through a test-mode context.
-const cmdUpgradeWith = (ctx, args) => {
-  if (isXdgLayout(ctx)) throw new CliError(NOT_IN_XDG_YET('upgrade'));
-  return cmdUpgrade(ctx, args, {
-    untrackedBot, apply, tryEnterLive, inspectGateway, inspectStartLock, noRestart: NO_RESTART_EXITS, movedMessage: movedOutMessage, ...(ctx.hooks ?? {}),
-  });
-};
+// clo upgrade: the xdg layout only (it refuses elsewhere itself). The checks against a running bot, apply and the live
+// check list are the ones the other commands run; test hooks (another release run in-process, a sleep, a step to stop
+// at) come only through a test-mode context.
+const cmdUpgradeWith = (ctx, args) => cmdUpgrade(ctx, args, {
+  apply, tryEnterLive, inspectGateway, movedMessage: movedOutMessage, ...(ctx.hooks ?? {}),
+});
 
 // clo setup: the single commands' own code, in order (setup.mjs). Test hooks (a sleep) only through a test-mode context.
 const cmdSetupWith = (ctx, args) => cmdSetup(ctx, args, {

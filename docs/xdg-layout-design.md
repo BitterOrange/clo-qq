@@ -1,12 +1,21 @@
 # Server layout 2: program, configuration and state apart (design)
 
 Status: **partly implemented, offline-tested only; nothing of this layout has run on a real server.** Implemented so
-far (2026-12-15): section 2 (the paths, layout detection, the "not current" refusal), the first and third bullet of
-section 6, section 7 (the unit text and its comparisons) and section 3 (the launcher, the installer's two forms and
-the smoke test of the release workflow). Not implemented yet: `clo upgrade` (sections 4 and 5), the rewrite of
-`versions.lock.json` at a switch (section 6) and `clo move` in this layout (section 8); until they are,
-`clo upgrade` and `clo move` refuse in the xdg layout, and the old upgrade (plain layout only) calls the installer's
-`--unpack-only` form. Details the installer settled, not the owner's decisions: `--verify-only` works in either form
+far (2026-12-16): section 2 (the paths, layout detection, the "not current" refusal), section 6, section 7 (the unit
+text and its comparisons), section 3 (the launcher, the installer's two forms and the smoke test of the release
+workflow), and `clo upgrade` as the switch of sections 4 and 5, with what section 9 lists removed. Not implemented
+yet: `clo move` in this layout (section 8); until it is, `clo move` refuses in the xdg layout. The other documents
+(`README.md`, `docs/server-layout.md`, `CLAUDE.md`, `DECISIONS.md`) still describe the upgrade of layout 1.
+Details `clo upgrade` settled, none of them the owner's decisions: the journal also records what `previous` pointed
+to, the database format before the switch and whether the mode was already written down, so that `--abort` can put
+each back; an `--abort` after the mode was written down (a run stopped inside or after the flip) flips back and then
+has the release that is current again finish the same guarded way as step 10 (the journal stays `switched` with an
+`undo` mark until that finish ends it as `aborted`; if it does not reach READY, `--continue` finishes it); a failure
+between the stop and the first write to the configuration puts everything back and restarts the service at once
+(exit 1, or 24 when the restart fails); `config.json`, `effective.json` and `versions.lock.json` are compared with
+what they were at the start, before the stop and again under the start lock, and a difference stops the run; the
+installer's lines are shown with the home directory written as `~`; `upgrade finish` is accepted only with the
+token of the per-user lock a running `clo upgrade` holds. Details the installer settled, not the owner's decisions: `--verify-only` works in either form
 and applies none of an install's refusals (it creates nothing; `clo upgrade --check` runs it on an installed
 system); the base and `releases/` are made before the download, because the work directory is inside `releases/`,
 and are removed again (`rmdir`) when the run stops before a release is in place; a `clo-base.json` that is already

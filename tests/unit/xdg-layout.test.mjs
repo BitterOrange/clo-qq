@@ -279,11 +279,11 @@ test('the console: a release current does not point to refuses every command wit
   assert.equal(existsSync(x.unitFile), false, 'and no unit');
   assert.equal(NO_RESTART_EXITS.includes(RUN_EXIT.refusedStart), true, 'systemd never restarts on this code');
 
-  // The exception hook: `upgrade preflight` gets past the guard (this build then says the xdg upgrade is not there yet).
+  // The exception hook: `upgrade preflight` gets past the guard (and is then refused for want of a running upgrade).
   const pre = x.clo(['upgrade', 'preflight', '--id', 'abc'], { via: 'release', version: 'v9.9.2' });
   assert.notEqual(pre.code, RUN_EXIT.refusedStart, pre.text);
   assert.doesNotMatch(pre.err, /不是在用的版本/);
-  assert.match(pre.err, /clo upgrade 还不能在新布局/);
+  assert.match(pre.err, /upgrade preflight 是 clo upgrade 在两个版本之间用的，不用手动运行/);
 
   // After the flip the roles swap: the old release refuses, the new one runs, and ~/.local/bin/clo follows current.
   x.point('v9.9.2');

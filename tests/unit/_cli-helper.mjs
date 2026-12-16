@@ -139,7 +139,9 @@ export function fakeTerminal(answers = [], { interactive = true } = {}) {
 
 // hooks: test-mode stand-ins the console passes to clo upgrade (a peer run in-process, a sleep). envProxy: why Node's
 // env proxy would be on in this console (makeContext), for the refusals that depend on it. terminal: fakeTerminal().
-export async function clo(root, argv, { env = {}, fetch, now, hooks, envProxy, terminal } = {}) {
+// repoRoot: the release directory of an xdg tree a test built (tests/unit/_xdg-helper.mjs); the console then finds the
+// layout from that tree as a real one does, and root only switches test mode on.
+export async function clo(root, argv, { env = {}, fetch, now, hooks, envProxy, terminal, repoRoot } = {}) {
   let out = '';
   let err = '';
   const code = await main(argv, {
@@ -149,6 +151,7 @@ export async function clo(root, argv, { env = {}, fetch, now, hooks, envProxy, t
     hooks,
     ...(envProxy ? { envProxy } : {}),
     ...(terminal ? { terminal } : {}),
+    ...(repoRoot ? { repoRoot } : {}),
     stdout: { write: (s) => { out += s; } },
     stderr: { write: (s) => { err += s; } },
   });

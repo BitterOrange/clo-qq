@@ -69,10 +69,17 @@ function walk(dir, rel = '') {
   return out;
 }
 
+// The import closure is the same for every release of one test file: parsed once.
+let closure = null;
+
 // The files of a release, from the working tree: { path, bytes, mode }, the marker and the manifest included.
-function releaseFiles(version) {
+// repo: the repository the marker names (a tarball built by the release workflow has one). replace: { path: bytes }
+// for files a test ships with other content (a stand-in installer, a lock file without the project's own locks); the
+// manifest lists what is shipped, so such a release still matches its manifest.
+export function releaseFiles(version, { repo = null, replace = {} } = {}) {
+  closure ??= importClosure(ROOT).files;
   const sources = [
-    ...importClosure(ROOT).files.map((f) => ({ from: f, to: f })),
+    ...closure.map((f) => ({ from: f, to: f })),
     ...WHOLE_DIRS.flatMap((d) => walk(join(ROOT, d)).map((f) => ({ from: `${d}/${f}`, to: `${d}/${f}` }))),
     ...FIXED_FILES.map((f) => ({ from: f, to: f })),
     { from: 'config.example.json', to: 'config.example.json' },
@@ -82,11 +89,24 @@ function releaseFiles(version) {
   const files = sources.map((s) => {
     let bytes = readFileSync(join(ROOT, ...s.from.split('/')));
     if (s.from === 'config.example.json') bytes = Buffer.from(serverConfigTemplate(bytes.toString('utf8')), 'utf8');
+    if (Object.hasOwn(replace, s.to)) bytes = Buffer.from(replace[s.to]);
     return { path: s.to, bytes, mode: s.to === 'bin/clo' ? 0o755 : 0o644 };
   });
-  files.push({ path: SERVER_MARKER, bytes: Buffer.from(`${JSON.stringify({ layout: 'server', version, commit: '0'.repeat(40), dirty: false, engines: NODE_ENGINES }, null, 2)}\n`), mode: 0o644 });
+  files.push({ path: SERVER_MARKER, bytes: Buffer.from(`${JSON.stringify({ layout: 'server', version, ...(repo ? { repo } : {}), commit: '0'.repeat(40), dirty: false, engines: NODE_ENGINES }, null, 2)}\n`), mode: 0o644 });
   files.push({ path: MANIFEST_FILE, bytes: Buffer.from(manifestText(files)), mode: 0o644 });
   return files;
+}
+
+// A release directory at dir: the files above, and node_modules as a link to the repository's.
+export function writeRelease(dir, version, opts) {
+  for (const f of releaseFiles(version, opts)) {
+    const abs = join(dir, ...f.path.split('/'));
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, f.bytes);
+    chmodSync(abs, f.mode);
+  }
+  symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'), 'dir');
+  return dir;
 }
 
 export const sha256Of = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
@@ -122,14 +142,7 @@ export function makeXdgInstall(label, { version = 'v9.9.1', current = true, binL
     if (AS.uid) spawnSync('chown', ['-R', '-h', `${AS.uid}:${AS.gid}`, tmp], { env: { PATH: SYS_PATH } });
   };
   x.addRelease = (v) => {
-    const dir = x.release(v);
-    for (const f of releaseFiles(v)) {
-      const abs = join(dir, ...f.path.split('/'));
-      mkdirSync(dirname(abs), { recursive: true });
-      writeFileSync(abs, f.bytes);
-      chmodSync(abs, f.mode);
-    }
-    symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'), 'dir');
+    const dir = writeRelease(x.release(v), v);
     x.own();
     return dir;
   };

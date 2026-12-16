@@ -10,7 +10,7 @@ import { d3InForce, d3Legacy, d3RecordsProblems, d3SetOf, d3Settle, d3SettleLine
 import { RECIPIENTS_V, sameRecipients } from '../../src/clo-plugin/lib/core/recipients.js';
 import { liveConfigProblems } from '../../src/clo-plugin/lib/core/config.js';
 import { importConfig } from '../../src/cli/move.mjs';
-import { adoptConfig } from '../../src/cli/upgrade.mjs';
+import { switchConfig } from '../../src/cli/upgrade.mjs';
 import { APP_ID, baseConfig, clo, configOf, effectiveOf, enabledConfig, FAKE_KEY, FAKE_SECRET, fakeProvider, fakeTerminal, GROUP_ID, makeRoot, markRunning, readyForLive, recordProvider, TEST_ANTHROPIC_BOOK, TEST_PERPLEXITY_BOOK, withDb, withProviders, writePriceBook } from './_cli-helper.mjs';
 import { FAKE_PERPLEXITY_KEY, FAKE_SEARCH_KEY } from '../harness/fake-keys.mjs';
 
@@ -502,23 +502,23 @@ test('console: a legacy acks.d3 does not count while the set is not settled (sta
 });
 
 // clo upgrade counts a new search model or host as a change of recipients; the set changes too.
-test('upgrade adopt: a change of the search model or a host alone is a change of the set; back to the old set its record applies (control: same recipients keep D3)', () => {
+test('a version switch: a change of the search model or a host alone is a change of the set; back to the old set its record applies (control: same recipients keep D3)', () => {
   const rec = (over = {}) => ({ v: RECIPIENTS_V, chat: { kind: 'openrouter', host: 'openrouter.ai', primary: A.primary, decision: A.decision, ...over.chat }, search: { provider: 'openrouter-sonar', model: 'perplexity/sonar-pro', host: 'openrouter.ai', ...over.search } });
   const from = rec();
   const set = d3SetOf(from);
   const cfg = { mode: 'live', qq: { groups: {} }, acks: recordD3In({ q0Recorded: true }, set, 'for sonar-pro', AT) };
   for (const to of [rec({ search: { model: 'perplexity/sonar-new' } }), rec({ chat: { host: 'elsewhere.example' } }), rec({ search: { host: 'elsewhere.example' } })]) {
     assert.equal(sameRecipients(from, to), false);
-    const next = adoptConfig(cfg, { recipientsChanged: true, from, to, at: AT });
+    const next = switchConfig(cfg, { recipientsChanged: true, from, to, at: AT });
     assert.equal(next.acks.d3, '', `D3 not kept for ${JSON.stringify(d3SetOf(to))}`);
     assert.deepEqual(next.acks.d3Records.map((r) => r.text), ['for sonar-pro'], 'the old record stays for the old set');
-    const back = adoptConfig(next, { recipientsChanged: true, from: to, to: from, at: AT });
+    const back = switchConfig(next, { recipientsChanged: true, from: to, to: from, at: AT });
     assert.equal(back.acks.d3, 'for sonar-pro', 'back to the old set: its record applies');
   }
-  const same = adoptConfig(cfg, { recipientsChanged: false, from, to: rec(), at: AT });
+  const same = switchConfig(cfg, { recipientsChanged: false, from, to: rec(), at: AT });
   assert.equal(same.acks.d3, 'for sonar-pro', 'control');
-  // The models that land are not settled (no matching lock): no set, so no record applies there (control above: settled).
-  const unsettled = adoptConfig(cfg, { recipientsChanged: false, from, to: rec(), toSettled: false, at: AT });
+  // The models the target renders are not settled (no matching lock): no set, so no record applies there (control above: settled).
+  const unsettled = switchConfig(cfg, { recipientsChanged: false, from, to: rec(), toSettled: false, at: AT });
   assert.equal(unsettled.acks.d3, '');
   assert.deepEqual(unsettled.acks.d3Records.map((r) => r.text), ['for sonar-pro'], 'the record stays under its set');
 });

@@ -82,8 +82,11 @@ export function assertNoEnvProxy(ctx) {
 // caller that injects env (the tests) is not this process's launch, and gets null unless it passes envProxy itself.
 // terminal: { interactive, readLine } for the owner's questions (prompt.mjs). By default a real terminal on fd 0 and 1
 // while the console writes to the process's own stdout; a test passes a stand-in, and only in test mode.
-export function makeContext({ env = process.env, fetch = globalThis.fetch, stdout = process.stdout, stderr = process.stderr, now = Date.now, envProxy = IS_WINDOWS || env !== process.env ? null : LAUNCH_ENV_PROXY, terminal = null } = {}) {
-  const paths = resolvePaths(env);
+// repoRoot: test mode only, the release directory of a tree a test built, so that clo upgrade (xdg layout only) can be
+// run in-process with the test hooks. It is an argument, never an environment variable, and is ignored outside test
+// mode: nothing a real console is given can say where the program or the data is.
+export function makeContext({ env = process.env, fetch = globalThis.fetch, stdout = process.stdout, stderr = process.stderr, now = Date.now, envProxy = IS_WINDOWS || env !== process.env ? null : LAUNCH_ENV_PROXY, terminal = null, repoRoot = null } = {}) {
+  const paths = resolvePaths(env, repoRoot && isTestMode(env) ? { repoRoot, xdgInTestMode: true } : undefined);
   const out = (line = '') => stdout.write(`${line}\n`);
   const err = (line = '') => stderr.write(`${line}\n`);
   const guarded = guardedFetch(env, fetch);

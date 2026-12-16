@@ -166,39 +166,35 @@ const INVENTORY = [
   ['tests/unit/service-install.test.mjs', 'uninstall stops through systemd, then disables, resets and removes the unit; it keeps the unit when the stop fails', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'refused: root, no user bus, the dev layout, a missing launcher, and paths systemd would mangle', 'LINUX_ONLY'],
   ['tests/unit/move-release-e2e.test.mjs', 'dev checkout -> bundle -> built release: import, apply, doctor and status in the release, the hard-cap binding still matches the same Key', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'upgrade, dry-run stays dry-run: order of the steps, state carried, the old directory locked, the unit re-pointed, acks kept', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'D3 missing at a terminal: the upgrade shows the §4.2 points, records the typed decision after a y, and live comes back', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'D3 missing with no terminal: nothing is asked and live is not restored, d3 named (the same case as above, control)', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'D3 at a terminal after a change of recipients: recorded, but the mode stays dry-run and the notices stay cleared', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'D3 per recipient set: after a change of recipients to a set with its own earlier record, that record applies and nothing is asked (control: the old set is saved)', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', '--continue at a terminal asks for a missing D3 too, and then restores live', 'LINUX_ONLY'],
-  ['tests/unit/cli-setup.test.mjs', 'server layout: setup installs and starts the service, prints the linger hint, and never runs sudo or enable-linger', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'upgrade, dry-run stays dry-run: the order of the steps, the links flipped, one state untouched in place, nothing written into a release, the unit untouched, acks kept', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', '--check only reports: it asks the installer for the latest final release and changes nothing', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'live stays live when every clo mode live check passes in the new directory', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'live is not kept when a live check fails in the new directory: dry-run, the failing item named, exit 27', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'live stays live when every clo mode live check passes again with the target release', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'live is not kept when a live check fails with the target release: dry-run, the failing item named, exit 27', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'identity: a different READY username, or an ack made without a username, is not kept and live is not restored', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'a changed recipient is a model change: refused without the flags, and with them notices are cleared, the new set has no D3 and the mode is dry-run', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'a failed download, verification or npm ci leaves the old version running and no new directory', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'preflight in the new version fails: nothing is stopped, the new directory is removed, exit 23', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'the service does not stop, or the new version takes nothing: undone, the old directory unlocked and running again, exit 24', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'the new version fails halfway through taking the state: exit 25, neither directory runs, --abort restores the old one', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'the bot does not connect after the switch: exit 26, dry-run, identity withheld; --continue finishes it and restores live', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'a service that was not running is not started by the upgrade; a latched close code travels and is not started either', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', '--rollback: the state as it is now goes back, the previous directory unlocks, this one locks, the mode is kept', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', '--rollback refuses when the previous directory is gone, was unlocked, or cannot read the newer database', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'refusals before anything is touched', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'not in a development layout, not without the service, not when the unit names another directory', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'a rollback that fails halfway: --abort puts the previous directory back as a locked snapshot and this one runs again', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'an upgrade that changes the database format asks for --accept-no-rollback before anything is stopped', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', '--abort does not start a service that was not running, and says so with exit 24 when the restart fails', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'something still runs from the old directory after the stop: nothing is exported, undone, exit 24', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'a config changed while the upgrade was downloading or checking is not carried over as it was: undone, exit 24', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'upgrade adopt refuses, with nothing landed, anything but the bundle of the upgrade that is running', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'upgrade with changed recipients: a D3 a development version bound to model names is dropped and said so (control below: a legacy one is filed with unchanged recipients)', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'doctor fails in the new directory after it adopted: exit 26, the service is not started, and the old directory cannot take the state back', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'a rollback that stopped before its very last step (the lock file of the previous directory): --continue there finishes it', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a changed recipient is a model change: refused without the flags before anything is stopped, and with them notices are cleared, the new set has no D3 and the mode is dry-run', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'upgrade with changed recipients: a D3 a development version bound to model names is dropped and said so (control above: a legacy one is called legacy)', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a failed download, verification or npm ci leaves the running release as it was and no new directory', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'the target release is asked first and its answer decides: a failed preflight, no answer, or another contract number is exit 23 with nothing stopped and the unpacked directory removed', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'upgrade preflight and upgrade finish are steps of a running clo upgrade: by hand they are refused, and only the preflight may run from a release that is not current', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'a release that is already under releases/ is checked against its manifest and reused: no download, no installer; one that does not match is refused with nothing stopped and is not deleted', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'an upgrade that changes the database format: refused without --accept-no-rollback before anything is stopped; with it, a backup is taken after the stop and before the flip, and the release that ran never migrates', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'once the target has migrated the database --abort is refused and only --continue is left; --status lists the backup; the older release then refuses the rollback in its own preflight', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'the flip is two renames, and a run that dies right after it leaves a service that can only answer nobody: dry-run, identity withheld; --continue finishes it and puts live back', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', '--abort in each phase: staged (service never touched), stopping (started again as it was), switched (links, lock file and mode back, the release left finishes the guarded way)', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'the service does not stop, something still runs after the stop, or the settings change meanwhile: put back as it was, restarted, and exit 24 only when the restart fails', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'the bot does not connect after the switch: exit 26, dry-run, identity withheld; a service that was not running is not started; a latched close code is not started either; --continue finishes', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', '--rollback: the same switch to the release previous points to, no download, the one state as it is now, the mode kept; then forward again without deleting anything, and back once more', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'a clo mode the owner runs after the switch is the later word: --continue does not put live back', 'LINUX_ONLY'],
-  ['tests/unit/upgrade-release-e2e.test.mjs', 'v1.0.0 installed from its tarball -> bin/clo upgrade --file v1.0.1 -> bin/clo upgrade --rollback, each release running its own code', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'D3 missing at a terminal: the upgrade shows the §4.2 points, records the typed decision after a y, and live comes back; with no terminal nothing is asked and live is not restored (control)', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'D3 at a terminal after a change of recipients: recorded, but the mode stays dry-run and the notices stay cleared; a set with its own earlier record is not asked about', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', '--continue at a terminal asks for a missing D3 too, and then restores live', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', '--prune lists the releases neither link points to and deletes nothing; with --confirm it deletes exactly those, sparing current, previous and everything that is not a release', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', '--status is read-only: base, current, previous, installed releases, the unit, the journal, the backups; no ID, no Key, no home directory', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'refusals before anything is touched', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'only in an installed xdg layout, with the service of this install and a state: a dev checkout, a release unpacked by hand, no unit, a foreign unit and no clo.db are refused', 'LINUX_ONLY'],
+  ['tests/unit/cli-upgrade.test.mjs', 'the READY username of an identity ack in config.json of an installed release: a number is refused by apply, absent is valid', 'LINUX_ONLY'],
+  ['tests/unit/upgrade-release-e2e.test.mjs', 'v1.0.0 installed by the installer -> clo upgrade --file v1.0.1 -> --rollback -> forward again with nothing deleted -> a third release -> --prune, each release running its own code', 'LINUX_ONLY'],
+  ['tests/unit/cli-setup.test.mjs', 'server layout: setup installs and starts the service, prints the linger hint, and never runs sudo or enable-linger', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'for bin/clo upgrade: --print-top names the verified top-level directory, --no-next-steps leaves the first-install steps out', 'LINUX_ONLY'],
   ['tests/unit/cli-mode.test.mjs', 'the heartbeat hint in the server layout names the start command by whether the unit of this directory is installed', 'LINUX_ONLY'],
   ['tests/unit/cli-mode.test.mjs', 'ack terminal in the server layout names bin/clo install, --move or systemctl by the unit installed', 'LINUX_ONLY'],
@@ -217,7 +213,6 @@ const INVENTORY = [
   ['tests/unit/service-install.test.mjs', 'install --alert-webhook adds the push service, its timer and OnFailure; a plain re-run keeps them; --no-alert-webhook removes them', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'uninstall removes the failure webhook units with the service', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'a push in the server layout adds bot_failed once per failed spell, and bot_down after two runs on the same stale heartbeat', 'LINUX_ONLY'],
-  ['tests/unit/cli-upgrade.test.mjs', 'the READY username of an identity ack in config.json of a release: a number is refused by apply, absent is valid', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh removes a tarball whose checksum differs and installs nothing; one that matches is installed', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh is repeatable, and --tests installs the test tooling from its lockfile', 'LINUX_ONLY'],
   ['tests/unit/setup-sh.test.mjs', 'setup.sh stops when an installed lockfile entry differs from versions.lock.json', 'LINUX_ONLY'],
@@ -285,14 +280,14 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // (release-server: GNU tar, file modes and symlinks), 11 for its installer (server-install: bash and GNU tar), 7 for
   // clo install (service-install: systemd user units) and 1 for the unit lifetime warning (lifecycle-own: the cgroup
   // reader is Linux only), 1 for clo move into a built release (move-release-e2e), and 1 for the release workflow's
-  // scripts run through bash (release-workflow), and 27 for clo upgrade: 25 in cli-upgrade (stub systemctl and a stub
-  // installer run through bash), 1 between two built releases (upgrade-release-e2e) and 1 for the installer's two
+  // scripts run through bash (release-workflow), and 24 for clo upgrade: 22 in cli-upgrade (stub systemctl and a stub
+  // installer run through bash), 1 between three built releases (upgrade-release-e2e) and 1 for the installer's two
   // flags (server-install). And 14 for commands run in the server layout, which the console refuses anywhere but Linux
   // (exit 78): 2 in cli-mode (the heartbeat hint and ack terminal there), 7 in cli-move (clo move import), 4 in
-  // server-layout and 1 in cli-upgrade (apply in a release root); the dev-layout half of each of those still runs on
+  // server-layout and 1 in cli-upgrade (apply in an installed release); the dev-layout half of each of those still runs on
   // Windows as a test of its own. And 1 in service-install for the systemd unit path, which is built with the
-  // platform's path separators and compared with a POSIX path (the server version is Linux only). And 7 for the D3
-  // question and the setup wizard: 6 in cli-upgrade (the question during an upgrade, and D3 kept per recipient set
+  // platform's path separators and compared with a POSIX path (the server version is Linux only). And 5 for the D3
+  // question and the setup wizard: 4 in cli-upgrade (the question during an upgrade, and D3 kept per recipient set
   // through one, a set-bound text and a names-bound one) and 1 in cli-setup (clo install --start through stub systemctl); the dev-layout setup tests run on Windows too. And 3 in service-install for the
   // failure webhook units (clo install --alert-webhook, clo uninstall, and the watch of clo alerts push there); the
   // push itself and the alert commands run on Windows too (ops-alerts). And 19 for server layout 2 (the xdg layout):
@@ -300,7 +295,7 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // xdg-layout (trees with symlinks and mode bits under a temp HOME, and the release's own bin/clo run through bash).
   // And 5 more in server-install for the installer's two forms (the XDG refusals, the failure after the unpack, the
   // ~/.local/bin/clo cases, --unpack-only, and the steps of the release smoke test run on this machine).
-  assert.equal(count('LINUX_ONLY'), 143);
+  assert.equal(count('LINUX_ONLY'), 138);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

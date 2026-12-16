@@ -42,8 +42,8 @@ export const STALE_MS = 24 * 3600000;
 export const TRANSIENT_CONTROL_KEYS = Object.freeze([
   'bot_consumer', 'heartbeat_at', 'bot_stop_request', 'connected', 'last_ready_at', 'ready_username', 'last_event_at',
   'conn_down_since', 'conn_down_alerted', 'gateway_key', 'search_key', 'discovery_until', MOVED_OUT_CONTROL, MOVED_IN_CONTROL,
-  // clo upgrade's records of one directory (upgrade.mjs): an unfinished adopt and where this state came from. Both
-  // travel in an upgrade bundle's manifest, never in a database.
+  // What the clo upgrade of layout 1 (v1.0.0-rc1, -rc2) kept in a directory's database: an unfinished adopt and
+  // where the state came from. This build writes neither; a database exported from such a directory may hold them.
   'upgrade_pending', 'upgrade_chain',
 ]);
 // The install's own keys of versions.lock.json's models section: defined in common.mjs, which doctor reads too.
@@ -365,11 +365,10 @@ export class ExportFailed extends Error {
   }
 }
 
-// The core of an export, for clo move export and clo upgrade: locks this directory (all three copies) and then writes
-// the bundle into out, which must not exist. The caller holds the start lock and has checked that nothing runs here.
-// cfg: the config the bundle carries (rewriteBundleConfig's). extraManifest: more manifest fields (clo upgrade's
-// "upgrade" block). Returns { bundleId, exportedAt, carried }; throws ExportFailed once the lock is written.
-export function exportBundle(ctx, { out, cfg, bundleId = randomBytes(8).toString('hex'), sourceRuntime = runtimeOf(cfg), extraManifest = {}, hooks = {} }) {
+// The core of an export: locks this directory (all three copies) and then writes the bundle into out, which must not
+// exist. The caller holds the start lock and has checked that nothing runs here. cfg: the config the bundle carries
+// (rewriteBundleConfig's). Returns { bundleId, exportedAt, carried }; throws ExportFailed once the lock is written.
+export function exportBundle(ctx, { out, cfg, bundleId = randomBytes(8).toString('hex'), sourceRuntime = runtimeOf(cfg), hooks = {} }) {
   const { paths } = ctx;
   const server = isServerLayout(ctx);
   const exportedAt = new Date(ctx.now()).toISOString();
@@ -424,7 +423,6 @@ export function exportBundle(ctx, { out, cfg, bundleId = randomBytes(8).toString
       files,
       carried: { terminalClose: carried },
       rewritten: { mode: 'dry-run', runtime: sourceRuntime === 'own' ? null : 'own' },
-      ...extraManifest,
     };
     writeFilePrivate(join(out, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
     writeFilePrivate(join(out, SUMS_FILE), manifestOf({ ...files, [MANIFEST_FILE]: fileSha(join(out, MANIFEST_FILE)) }));
@@ -438,7 +436,7 @@ export function exportBundle(ctx, { out, cfg, bundleId = randomBytes(8).toString
 }
 
 // Lifts this directory's lock, all three copies. The caller holds the start lock and has decided the move did not
-// happen (clo move cancel) or was undone (clo upgrade).
+// happen (clo move cancel).
 export function liftMovedOutLock(ctx) {
   if (existsSync(ctx.paths.db)) withStore(ctx, (store) => store.delControl(MOVED_OUT_CONTROL));
   rmSync(ctx.paths.movedOutFile, { force: true });
@@ -551,18 +549,13 @@ export class ImportFailed extends Error {
   }
 }
 
-// The core of an import, for clo move import and clo upgrade's adopt: stages the bundle under .runtime/, checks the
-// staged copy, marks the bundle used (its own mark and this machine's registry), then lands clo.db, the model locks and
-// the config, and marks it done. The caller holds the start lock, has verified the bundle (manifest) and has checked
-// that nothing runs here. A CliError means nothing landed and the bundle is unused; ImportFailed comes after the mark.
-//   transformConfig(cfg): what is written from the bundle's config (default importConfig).
-//   afterLand(store): rows written in the landed database, before the config.
-//   clearNotices: the landed database's /clo notice records and member list go, as config.json's notices do (default:
-//     yes, as importConfig clears every notice).
-//   replace: clo upgrade --rollback only. This root already holds a clo.db and a config.json, both older than the
-//     bundle; the bundle's state takes their place. The root's own moved-out lock file is the caller's to remove, last.
+// The core of an import: stages the bundle under .runtime/, checks the staged copy, marks the bundle used (its own
+// mark and this machine's registry), then lands clo.db, the model locks and the config (importConfig's), and marks it
+// done. The landed database's /clo notice records and member list go, as config.json's notices do. The caller holds
+// the start lock, has verified the bundle (manifest) and has checked that nothing runs here. A CliError means nothing
+// landed and the bundle is unused; ImportFailed comes after the mark.
 // Returns { counts, dbInfo, cfg, importedAt, unmarked }.
-export function importBundle(ctx, dir, manifest, { apply, transformConfig = importConfig, afterLand = null, replace = false, clearNotices = true }) {
+export function importBundle(ctx, dir, manifest, { apply }) {
   const { paths } = ctx;
   const id = manifest.bundleId;
   const reg = registryFile(ctx.env, id);
@@ -590,7 +583,7 @@ export function importBundle(ctx, dir, manifest, { apply, transformConfig = impo
       throw new CliError(`包里的 config.json 或 models.json 读不出来，没有导入。`);
     }
     if (carriedCfg?.mode !== 'dry-run' || runtimeOf(carriedCfg) !== 'own') throw new CliError('包里的 config.json 不是 dry-run 加 own 运行时，不是 clo move export 做的，或者被改过。没有导入。');
-    cfg = transformConfig(carriedCfg);
+    cfg = importConfig(carriedCfg);
     if (cfg.mode !== 'dry-run' || runtimeOf(cfg) !== 'own') throw new CliError('包里的 config.json 不是 dry-run 加 own 运行时，不是 clo move export 做的，或者被改过。没有导入。');
     assertValid(ctx, cfg);
   } catch (e) {
@@ -611,15 +604,6 @@ export function importBundle(ctx, dir, manifest, { apply, transformConfig = impo
 
   let counts;
   try {
-    if (replace) {
-      // The database this root held is older than the bundle's in every row: it is set aside, never merged, and
-      // deleted once the bundle's has landed. A latch file beside it belonged to it and goes too; the bundle carries
-      // its own latch in its rows.
-      const old = `${paths.db}.superseded`;
-      rmSync(old, { force: true });
-      if (existsSync(paths.db)) renameSync(paths.db, old);
-      for (const suffix of ['-wal', '-shm', '-journal', '.terminal_close']) rmSync(`${paths.db}${suffix}`, { force: true });
-    }
     renameSync(join(staging, 'clo.db'), paths.db);
     tryNarrowMode(paths.db);
     // openStore migrates an older schema as any start would. No recovery runs here: only a rolled-back preview.
@@ -627,8 +611,7 @@ export function importBundle(ctx, dir, manifest, { apply, transformConfig = impo
     try {
       counts = previewRecovery(store);
       store.setControl(MOVED_IN_CONTROL, JSON.stringify({ bundleId: id, at: new Date(ctx.now()).toISOString() }), 'cli');
-      if (clearNotices) store.clearNotices(null);
-      afterLand?.(store);
+      store.clearNotices(null);
     } finally {
       store.close();
     }
@@ -637,7 +620,6 @@ export function importBundle(ctx, dir, manifest, { apply, transformConfig = impo
     writeConfig(ctx, cfg);
     apply(ctx, cfg);
     rmSync(staging, { recursive: true, force: true });
-    if (replace) rmSync(`${paths.db}.superseded`, { force: true });
   } catch (e) {
     ctx.log('cli_move_import_failed', { kind: e?.code ?? e?.constructor?.name ?? 'Error' });
     throw new ImportFailed(e instanceof CliError ? e.message : (e?.code ?? e?.constructor?.name ?? '未知错误'));
@@ -670,7 +652,9 @@ async function cmdImport(ctx, positional, flags, deps) {
   if (!v.ok) throw new CliError(v.message);
   const { manifest } = v;
   const id = manifest.bundleId;
-  if (manifest.upgrade !== undefined) throw new CliError('这是 clo upgrade 的内部包，不能用 clo move import 导入。升级没做完的话，在旧目录 bin/clo upgrade --status 看该怎么继续。');
+  // The clo upgrade of layout 1 (v1.0.0-rc1, -rc2) handed its state over in a bundle of this format with an "upgrade"
+  // block. This build makes none; one found on disk belongs to an upgrade between two directories of that layout.
+  if (manifest.upgrade !== undefined) throw new CliError('这是旧布局的 clo upgrade 的内部包，不能用 clo move import 导入。那次升级没做完的话，在旧目录 bin/clo upgrade --status 看该怎么继续；要搬到这里，在旧目录 bin/clo move export。');
   if (existsSync(join(dir, VOIDED_MARK))) throw new CliError(`迁移包 ${id} 已经在旧目录撤销时作废了，不能导入。要搬，就在旧目录重新导出一个。`);
   const prior = priorImport(ctx.env, dir, id);
   if (prior.seen) {
@@ -734,18 +718,6 @@ async function cmdImport(ctx, positional, flags, deps) {
 
 // ---- cancel, show, verify ----
 
-// The id of clo upgrade's record in this directory (upgrade.mjs writes it), or null. Read here, not imported: that
-// file imports this one.
-function upgradeJournal(paths) {
-  try {
-    const j = JSON.parse(readFileSync(join(paths.cloDir, 'upgrade.json'), 'utf8'));
-    return typeof j?.id === 'string' && j.phase !== 'aborted' ? j : null;
-  } catch {
-    return null;
-  }
-}
-const upgradeJournalId = (paths) => upgradeJournal(paths)?.id ?? null;
-
 // The move did not happen, so the old directory may run again. What this machine can check: the import records under
 // this HOME and the bundle copy named by --bundle. An import on another machine leaves no trace here, so the user's
 // word (--confirm) is what covers that, and the texts say so.
@@ -756,11 +728,6 @@ async function cmdCancel(ctx, positional, flags) {
     throw new CliError(`${MOVED_OUT_FILE}、clo.db 或 config.json 里的迁出锁读不出来，没有撤销。先修好这个文件的权限或内容。`);
   }
   const id = state.bundleId;
-  if (upgradeJournalId(ctx.paths) === id) {
-    throw new CliError(upgradeJournal(ctx.paths).direction === 'rollback'
-      ? '这把迁出锁是 clo upgrade --rollback 加的，不用 clo move cancel 解。看 bin/clo upgrade --status：回滚没做完时用 bin/clo upgrade --abort；做完了，这个目录就是回滚前的那个版本，不会再运行，要再用这个版本得把它整个删掉、在正在用的目录重新 bin/clo upgrade。'
-      : '这把迁出锁是 clo upgrade 加的，不用 clo move cancel 解。看 bin/clo upgrade --status：升级没做完时用 bin/clo upgrade --abort，做完了要回到这里就在新目录 bin/clo upgrade --rollback。');
-  }
   if (positional[1] !== id) throw new CliError(`迁移包编号不对。这个目录导出的是 ${id}。`);
   const bundleArg = typeof flags['--bundle'] === 'string' && flags['--bundle'] ? resolve(flags['--bundle']) : null;
   if (!bundleArg && !flags['--bundle-gone']) {
@@ -805,7 +772,7 @@ function cmdShow(ctx) {
   const state = movedOutOf(ctx);
   if (!state.latched) ctx.out('迁出：无');
   else {
-    ctx.out(`迁出：${state.bundleId ?? '（读不出编号）'}${state.at ? `，${state.at}` : ''}${state.bundleId && upgradeJournalId(ctx.paths) === state.bundleId ? '（clo upgrade 加的锁：看 bin/clo upgrade --status，不用 clo move cancel）' : ''}`);
+    ctx.out(`迁出：${state.bundleId ?? '（读不出编号）'}${state.at ? `，${state.at}` : ''}`);
     const copies = ['file', 'db', 'config'].filter((s) => state.sources.includes(s));
     if (copies.length < 3 || state.sources.some((s) => s.endsWith('_unreadable'))) {
       ctx.out(`  三份锁不一致（看到的：${state.sources.join('、')}）。照“已锁住”处理；撤销用 clo move cancel <编号> --confirm --bundle <包目录>。`);

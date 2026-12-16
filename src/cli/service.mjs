@@ -393,7 +393,7 @@ export function installService(ctx, { flags = {} } = {}, deps) {
       throw new CliError(`已经装了 clo-qq 服务，它用的是另一个目录${state.active === 'unknown' ? '，查不到它的状态，可能正在运行' : '，正在运行'}。先 ${SYSTEMCTL_STOP}。`);
     }
     if (!flags['--move']) {
-      throw new CliError('已经装了 clo-qq 服务，它用的是另一个目录。数据按目录分开：升级用旧目录的 bin/clo upgrade（它会把数据带过来并改好服务单元）；手动搬的话，先在旧目录 clo move export --out <迁移包>，在这里 clo move import <迁移包>，再在这里运行 clo install --move。');
+      throw new CliError('已经装了 clo-qq 服务，它用的是另一个目录。数据按目录分开：要换到这里，先在旧目录 clo move export --out <迁移包>，在这里 clo move import <迁移包>，再在这里运行 clo install --move。');
     }
     const missing = [ctx.paths.db, ctx.paths.envFile, ctx.paths.configJson].filter((p) => !existsSync(p)).map((p) => shownPath(ctx.paths, p));
     if (missing.length) throw new CliError(`--move 要先把旧目录的数据搬过来，这里还没有：${missing.join('、')}。用 clo move export / import 搬（.env 由你本人填），再试。`);
@@ -408,7 +408,7 @@ export function installService(ctx, { flags = {} } = {}, deps) {
     }
     // The copy-by-hand upgrade is still accepted, but it leaves the old directory able to start again on its own.
     if (!oldAt.movedOut().latched) {
-      ctx.out(`旧目录 ${state.root} 没有迁出锁，它在服务停着时仍能 clo start。建议以后用 clo move export / import 升级。`);
+      ctx.out(`旧目录 ${state.root} 没有迁出锁，它在服务停着时仍能 clo start。建议以后用 clo move export / import 搬。`);
     }
   }
 
