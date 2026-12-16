@@ -293,7 +293,7 @@ layout_dir() {
 # What is at ~/.local/bin/clo: nothing or a dangling name of ours (made), a link into this base (replaced), or
 # anything else (foreign), which is the user's and is never touched.
 bin_link_state() {
-  local was d rest=''
+  local was d b brest base_real rest=''
   bin_state=made
   if [ -L "$bin_link" ]; then
     # Where the link points: the directory of its target, resolved (through current, so it ends inside releases/). A
@@ -307,10 +307,20 @@ bin_link_state() {
       d="${d%/*}"
     done
     d="$(CDPATH='' cd -P -- "${d:-/}" 2>/dev/null && pwd -P)" || d=''
+    # The base as a real path too, resolved the same way (the part that exists, then the rest as written): ~/.local or
+    # ~/.local/share may be a link, and d is resolved.
+    base_real="$base"
+    b="$base"
+    brest=''
+    while [ -n "$b" ] && [ ! -d "$b" ]; do
+      brest="/${b##*/}$brest"
+      b="${b%/*}"
+    done
+    b="$(CDPATH='' cd -P -- "${b:-/}" 2>/dev/null && pwd -P)" && base_real="$b$brest"
     bin_state=foreign
     case "$rest/" in
       */../*) ;;
-      *) case "$d$rest/" in "$base"/*) bin_state=replaced ;; esac ;;
+      *) case "$d$rest/" in "$base"/*|"$base_real"/*) bin_state=replaced ;; esac ;;
     esac
   elif [ -e "$bin_link" ]; then
     bin_state=foreign

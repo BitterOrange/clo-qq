@@ -867,6 +867,19 @@ test('~/.local/bin/clo: made when the name is free, replaced when it is a link i
     assert.ok(r.out.includes(`已换掉指向这里的旧链接：${r.binLink} -> ${want(r)}`), label);
     assert.deepEqual(readdirSync(join(r.home, '.local', 'bin')), ['clo'], `${label}: no temporary link left`);
   }
+  // ~/.local is a link to another disk, and an earlier install left its absolute clo link dangling there (written
+  // through HOME, so unresolved): it is this install's, and is replaced, not refused as something else.
+  seq += 1;
+  const moved = join(base, `binlink-movedlocal-${seq}`);
+  const realLocal = join(base, `binlink-movedlocal-real-${seq}`);
+  mkdirSync(join(realLocal, 'bin'), { recursive: true });
+  mkdirSync(moved);
+  symlinkSync(realLocal, join(moved, '.local'));
+  symlinkSync(join(moved, '.local', 'share', 'clo-qq', 'current', 'bin', 'clo'), join(realLocal, 'bin', 'clo'));
+  const mv = install(fileArgs(), { home: moved });
+  assert.equal(mv.code, 0, mv.err);
+  assert.match(mv.out, /已换掉指向这里的旧链接/);
+  assert.equal(realpathSync(join(moved, '.local', 'bin', 'clo')), join(realpathSync(realLocal), 'share', 'clo-qq', 'releases', TOP, 'bin', 'clo'));
   // ~/.local/bin is itself a link to a directory (dotfiles kept elsewhere): accepted, the clo link is made in it.
   seq += 1;
   const dot = join(base, `binlink-dotfiles-${seq}`);

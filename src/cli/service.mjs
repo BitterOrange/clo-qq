@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { CliError, isTestMode } from './common.mjs';
 import { isServerLayout } from './layout.mjs';
 import { BASE_MARKER, BASE_MARKER_TEXT, CURRENT_LINK, LAYOUT_XDG, PREVIOUS_LINK, RELEASES_DIR, shownPath, shownRuntime, xdgDirsOf, xdgHomesElsewhere } from '../clo-plugin/lib/core/config.js';
@@ -501,24 +501,31 @@ export async function uninstallService(ctx, _args, deps = {}) {
     ctx.out('没有安装。');
     return 0;
   }
-  // Everything that would make the removal unsafe is found before anything is changed.
-  if (xdg) assertProgramRemovable(ctx, deps, { unitInstalled: before !== null });
-
-  if (before !== null) {
+  if (!xdg) {
     const code = removeUnits(ctx, file, deps);
     if (code !== 0) return code;
-  }
-  if (!xdg) {
     ctx.out(`已停止并删除 ${UNIT_SHORT} 服务。${shownRuntime(ctx.paths)}/ 里的数据没有动。`);
     return 0;
   }
-  // The unit's process is gone now (removeUnits checked is-active). A bot that is still running is not this unit's.
-  const after = deps.inspectGateway?.(ctx.paths, ctx.env);
-  if (after && ['running', 'unknown'].includes(after.state)) {
-    ctx.err(`${before !== null ? '服务已经删掉，但' : ''}可洛进程 ${after.record.pid} 还在运行（或查不到状态），程序没有删。先 clo stop，再运行一次 clo uninstall。`);
-    return 1;
-  }
-  const removed = await (deps.withLocks ?? ((fn) => fn()))(() => removeProgram(ctx));
+  // xdg: the upgrade lock and the start lock are taken first (a busy one refuses with nothing changed), so no clo
+  // upgrade, start or run can begin between the checks and the removal. Every check runs inside them.
+  const removed = await (deps.withLocks ?? ((fn) => fn()))(() => {
+    assertProgramRemovable(ctx, deps, { unitInstalled: before !== null });
+    // Read before the base moves: whether ~/.local/bin/clo points into this install is decided on the base as it is.
+    const linkOurs = binLinkIsOurs(ctx);
+    if (before !== null) {
+      const code = removeUnits(ctx, file, deps);
+      if (code !== 0) return code;
+    }
+    // The unit's process is gone now (removeUnits checked is-active). A bot that is still running is not this unit's.
+    const after = deps.inspectGateway?.(ctx.paths, ctx.env);
+    if (after && ['running', 'unknown'].includes(after.state)) {
+      ctx.err(`${before !== null ? '服务已经删掉，但' : ''}可洛进程 ${after.record.pid} 还在运行（或查不到状态），程序没有删。先 clo stop，再运行一次 clo uninstall。`);
+      return 1;
+    }
+    return removeProgram(ctx, linkOurs);
+  });
+  if (typeof removed === 'number') return removed;
   if (before !== null) ctx.out(`已停止并删除 ${UNIT_SHORT} 服务。`);
   for (const line of removed) ctx.out(line);
   ctx.out('配置和数据都留着：~/.config/clo-qq（.env、config.json、versions.lock.json、rules.local.json）和 ~/.local/state/clo-qq（数据库、日志、备份）。');
@@ -531,13 +538,16 @@ export async function uninstallService(ctx, _args, deps = {}) {
 const IN_BASE = new Set([BASE_MARKER, CURRENT_LINK, PREVIOUS_LINK, RELEASES_DIR]);
 // The temporary links clo upgrade makes beside current and previous (setLink in upgrade.mjs), left by a killed run.
 const BASE_TMP = /^\.(current|previous)\.\d+\.tmp$/;
+// A release directory's name (the installer's top-level directory check and DIR_RE in upgrade.mjs).
+const RELEASE_NAME = /^clo-server-[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-function binLinkOf(ctx) {
-  return join(dirname(dirname(ctx.paths.base)), 'bin', 'clo');
-}
+// ~/.local/bin/clo by HOME as the shell gives it, not by the base: the base is a real path, and ~/.local or
+// ~/.local/share may be a link to elsewhere.
+const binLinkOf = (ctx) => join(resolve(ctx.env.HOME), '.local', 'bin', 'clo');
 
-// Whether ~/.local/bin/clo is this install's: a symlink whose target, read without following it further, names
-// <base>/current/bin/clo (the installer writes it absolute; an older form was relative).
+// Whether ~/.local/bin/clo is this install's: a symlink whose target ends in current/bin/clo under a directory that is
+// this base, compared as real paths (the installer writes $HOME/.local/share/clo-qq/current/bin/clo, unresolved; an
+// older form was relative). null when nothing is there. Must be read while the base is still in place.
 function binLinkIsOurs(ctx) {
   const link = binLinkOf(ctx);
   let st;
@@ -547,7 +557,14 @@ function binLinkIsOurs(ctx) {
     return null;
   }
   if (!st.isSymbolicLink()) return false;
-  return resolve(dirname(link), readlinkSync(link)) === join(ctx.paths.base, CURRENT_LINK, 'bin', 'clo');
+  const target = resolve(dirname(link), readlinkSync(link));
+  if (target === join(ctx.paths.base, CURRENT_LINK, 'bin', 'clo')) return true;
+  if (!target.endsWith(`${sep}${join(CURRENT_LINK, 'bin', 'clo')}`)) return false;
+  try {
+    return realpathSync(dirname(dirname(dirname(target)))) === realpathSync(ctx.paths.base);
+  } catch {
+    return false;
+  }
 }
 
 function assertProgramRemovable(ctx, deps, { unitInstalled }) {
@@ -561,7 +578,6 @@ function assertProgramRemovable(ctx, deps, { unitInstalled }) {
   if (g?.state === 'running' && !(unitInstalled && g.record?.supervisor === 'systemd')) {
     throw new CliError(`可洛进程 ${g.record.pid} 正在运行，不是由服务管理的。先 clo stop，再卸载。什么都没有改。`);
   }
-  if (deps.inspectStartLock?.(ctx).state === 'held') throw new CliError('有一个 clo start、clo run 或 clo upgrade 正在进行，等它结束再卸载。什么都没有改。');
   if (!unitInstalled && deps.untrackedBot?.(ctx)) throw new CliError('数据库里有一个还在续期的连接租约：有一个没有记录的可洛进程可能在运行。先停掉它再卸载。什么都没有改。');
   let marker;
   try {
@@ -571,18 +587,26 @@ function assertProgramRemovable(ctx, deps, { unitInstalled }) {
   }
   if (marker !== BASE_MARKER_TEXT) throw new CliError(`${shownPath(paths, join(paths.base, BASE_MARKER))} 不对，不确定 ~/.local/share/clo-qq 是这份安装，不删它。什么都没有改。`);
   const odd = readdirSync(paths.base).filter((n) => !IN_BASE.has(n) && !BASE_TMP.test(n));
+  // Inside releases/ only release directories, as the installer and clo upgrade make them. A killed installer's work
+  // folder or anything the owner put there is named, not deleted.
+  let inReleases = [];
+  try {
+    inReleases = readdirSync(join(paths.base, RELEASES_DIR), { withFileTypes: true }).filter((e) => !(e.isDirectory() && RELEASE_NAME.test(e.name))).map((e) => `${RELEASES_DIR}/${e.name}`);
+  } catch (e) {
+    if (e.code !== 'ENOENT') inReleases = [RELEASES_DIR];
+  }
+  odd.push(...inReleases);
   if (odd.length) throw new CliError(`~/.local/share/clo-qq 里有安装脚本没有放的东西：${odd.join('、')}。先把它们挪走，再卸载。什么都没有改。`);
 }
 
 // The program base goes in one rename (to a hidden name beside it), so the install is either all there or gone; then
 // that copy is deleted. Returns the lines to show.
-function removeProgram(ctx) {
+function removeProgram(ctx, ours) {
   const { paths } = ctx;
   const lines = [];
   const aside = join(dirname(paths.base), `.clo-qq.removing.${process.pid}`);
   renameSync(paths.base, aside);
   const link = binLinkOf(ctx);
-  const ours = binLinkIsOurs(ctx);
   if (ours === true) {
     unlinkSync(link);
     lines.push('已删除 ~/.local/bin/clo。');

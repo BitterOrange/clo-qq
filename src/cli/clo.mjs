@@ -1970,8 +1970,10 @@ const cmdInstall = (ctx, args) => {
 // In the xdg layout it also removes the program, under the upgrade lock and the start lock, after the same checks
 // against a running bot as clo start; the configuration and the state stay (service.mjs).
 const cmdUninstall = (ctx, args) => uninstallService(ctx, args, {
-  inspectGateway, inspectStartLock, untrackedBot, upgradeUnfinished: upgradeOpenOrUnreadable,
-  withLocks: (fn) => withLockFile(upgradeLockFile(ctx.paths), ctx, () => withStartLock(ctx, fn), {
+  inspectGateway, untrackedBot, upgradeUnfinished: upgradeOpenOrUnreadable,
+  withLocks: (fn) => withLockFile(upgradeLockFile(ctx.paths), ctx, () => withLockFile(startLockFile(ctx.paths), ctx, fn, {
+    busy: () => new CliError('有一个 clo start、clo run、clo move 或 clo upgrade 正在进行，等它结束再卸载。什么都没有改。'),
+  }), {
     what: '升级锁',
     busy: () => new CliError('有一个 clo upgrade 正在进行，等它结束再卸载。什么都没有改。'),
   }),
