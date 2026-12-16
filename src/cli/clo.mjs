@@ -18,7 +18,7 @@ import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCap
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetsOf, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, settleD3Config, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, releaseIntact, runDoctor } from './doctor.mjs';
-import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
+import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withLockFile, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, mayRunWhenNotCurrent, nodeGateMessage, nodeInEngines } from './layout.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
 import { foreignUnitRefusal, installService, ownUnitRefusal, startHint, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
@@ -28,7 +28,7 @@ import { IS_WINDOWS, isEntryPath } from './platform.mjs';
 import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
 import { INSTALL_REFUSED, LIVE_REFUSED, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { assertNotMovedOut, cmdMove } from './move.mjs';
-import { cmdUpgrade, settleUpgradeMode, upgradeUnfinished } from './upgrade.mjs';
+import { cmdUpgrade, settleUpgradeMode, upgradeLockFile, upgradeOpenOrUnreadable, upgradeUnfinished } from './upgrade.mjs';
 import { askD3, D3_UNSETTLED, promptD3IfMissing, recordD3 } from './prompt.mjs';
 import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { cmdSetup } from './setup.mjs';
@@ -1967,7 +1967,15 @@ const cmdInstall = (ctx, args) => {
   assertNotMovedOut(ctx, (state) => movedOutMessage(state, { refused: INSTALL_REFUSED }));
   return installService(ctx, args, { inspectGateway, inspectStartLock, untrackedBot, noRestart: NO_RESTART_EXITS });
 };
-const cmdUninstall = (ctx, args) => uninstallService(ctx, args);
+// In the xdg layout it also removes the program, under the upgrade lock and the start lock, after the same checks
+// against a running bot as clo start; the configuration and the state stay (service.mjs).
+const cmdUninstall = (ctx, args) => uninstallService(ctx, args, {
+  inspectGateway, inspectStartLock, untrackedBot, upgradeUnfinished: upgradeOpenOrUnreadable,
+  withLocks: (fn) => withLockFile(upgradeLockFile(ctx.paths), ctx, () => withStartLock(ctx, fn), {
+    what: '升级锁',
+    busy: () => new CliError('有一个 clo upgrade 正在进行，等它结束再卸载。什么都没有改。'),
+  }),
+});
 
 // clo move: export works in every layout, import only in a fresh server release (a directory unpacked by hand, or an
 // xdg install that has no configuration and no state yet). The checks against a running bot are the ones clo start runs.

@@ -301,7 +301,14 @@ bash scripts/setup.sh
 9a. **故障 webhook（可选，只做了离线测试）。** 有自己的接收端时，在 `~/.config/clo-qq/.env` 填 `CLO_ALERT_WEBHOOK_URL`，再 `clo install --alert-webhook`，见“告警和故障 webhook”。
 10. **服务停在失败状态。** 10 分钟内重启 5 次后，或者 Node 升级到 24.x 之外后（每次启动都退出码 78），服务一直停着。查清原因后 `systemctl --user reset-failed clo-qq`，再 `systemctl --user start clo-qq`。单元文件里记着运行 `clo install` 的那个 Node 的实际路径：Node 换了位置（比如换了安装方式或 nvm 版本）后，每次启动也都退出码 78，只 reset-failed 没有用，要先重新运行 `clo install`，再 `systemctl --user reset-failed clo-qq` 和 `systemctl --user start clo-qq`。
 11. **升级。** 用 `clo upgrade`，见下面“升级”一节（新布局下只做了离线测试）。配置和状态只有一份，不用搬，也不用复制任何东西。
-12. **卸载。** `clo uninstall`：经 `systemctl --user stop` 停止，确认停下后 `disable`、删除单元文件、`daemon-reload`。没停下来就保留单元文件，退出码非 0。不动 `~/.local/state/clo-qq/` 里的数据和别的单元。程序、配置和状态三个目录它都不删，要删由你自己删；`.env` 里的 Key 还能用，至少先删它。
+12. **卸载。** `clo uninstall` 把安装做的事反过来，数据留着（用户定的，2026-12-16）。不设 `--purge`。只做了离线测试，安装、卸载、再安装这一圈另外在测试用的容器里跑过（没有 systemd）。
+    - **删除：** 服务（`clo-qq.service`，装了故障 webhook 的话连同 `clo-qq-alert.service` 和 `.timer`：先 `systemctl --user stop`，确认停下后 `disable`、删单元文件、`daemon-reload`）、程序目录 `~/.local/share/clo-qq`（所有版本、`current`、`previous`、安装标记）、`~/.local/bin/clo`（只在它是指向这份安装的链接时；不是的话不动，只说一句）。
+    - **保留：** `~/.config/clo-qq`（`.env`、`config.json`、`versions.lock.json`、`rules.local.json`）和 `~/.local/state/clo-qq`（数据库、日志、备份），一个字节都不动。之后再运行一次安装脚本，它会接着用这两个目录。要全部删掉，自己删这两个目录；`.env` 里的 Key 还能用，不再用的话先到各个服务那边作废它们。
+    - **不改：** linger（是你用 sudo 开的，可能别的服务也在用），`~/.local`、`~/.local/share`、`~/.local/bin` 这些上级目录。
+    - **先检查，不满足就什么都不改：** 服务没停下来（单元文件和程序都留着）；有一个不是服务管理的可洛进程在运行（先 `clo stop`）；有一次 `clo upgrade` 没做完或升级记录读不懂；有一个 `clo start`、`clo run` 或 `clo upgrade` 正在进行；`~/.local/share/clo-qq` 里有安装脚本没有放的东西（先挪走）。
+    - 程序目录是先整个改名、再删的，所以安装要么还在，要么已经不在，不会删一半。
+    - 没有装过服务时（从来没运行过 `clo install`），不需要 systemd 用户实例也能卸载。
+    - 自己解开的发布目录（单目录）里只删服务，不删目录，因为程序和数据在同一个目录里。
 
 ##### 升级（`clo upgrade`，新布局下只做了离线测试）
 
@@ -962,7 +969,7 @@ QQ 通道        src/clo-plugin/lib/channels/qq
 
 单元和接缝要几分钟，机器忙时更久，没有可靠的时长记录；`tests/e2e-own/` 也没有。这些测试证明的是接线，不是平台行为。最近的结果和没跑的部分见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
-这些离线测试也可以在 Linux x64 上跑，命令相同，Node 换成 `.runtime/node/bin/node`，一个文件一个文件跑。那里因为平台不同跳过 8 个测试：7 个要用 `powershell.exe` 运行 `.ps1` 包装脚本的（`lifecycle.test.mjs` 4 个，`q5-probe.test.mjs` 2 个，`q5-anthropic.test.mjs` 1 个），和 1 个检查 Windows 环境变量形状的（`test-spawn-env.test.mjs`）。在 Windows 上则跳过只在 Linux 上跑的测试（`LINUX_ONLY`，现在一共 147 个）：4 个读 `/proc` 的，10 个用 bash 运行 `.sh` 脚本的（`lifecycle.test.mjs` 4 个，`setup-sh.test.mjs` 6 个），再加服务器版的各组（`clo run`、启动脚本、打包、安装脚本、`clo install`、`clo move`、`clo upgrade`、新布局的位置和识别等）；总数以 `tests/unit/platform-skips.test.mjs` 里的计数为准。`entry-symlink.test.mjs` 里经由符号链接运行 `clo.mjs` 的一组测试、`private-modes.test.mjs` 里检查文件模式的一组测试和 `qq-send-probe.test.mjs` 里检查结果文件模式的 1 个测试、`env-proxy.test.mjs` 里直接启动控制台的一组测试在 Windows 上也跳过。两个 Q5 包装脚本的文本检查（ASCII、换行、用私有 Node）拆成了单独的测试，在 Linux 上照样跑。另有几个测试在运行时看机器条件决定跳不跳（比如用 root 跑时有一个跳过）。每一处跳过和它的条件都列在 `tests/unit/platform-skips.test.mjs` 里。**这不等于支持在 Linux 上部署：** Linux 的安装脚本和 shell 包装脚本只用离线测试验证过；`versions.lock.json` 里 Linux Node 的校验值和 nodejs.org 的 `SHASUMS256.txt` 对过，压缩包本身还没有下载核对过；一个 `.runtime` 只能给一个系统、一个容器用，不能在 Windows 和 WSL 之间或两个容器之间共用；内存和时长在 Linux 上没有量过；Linux 上的真实 QQ 测试只在一个测试群里做过（Q3、Q4、Q6、Q7），真实群验收没有做。
+这些离线测试也可以在 Linux x64 上跑，命令相同，Node 换成 `.runtime/node/bin/node`，一个文件一个文件跑。那里因为平台不同跳过 8 个测试：7 个要用 `powershell.exe` 运行 `.ps1` 包装脚本的（`lifecycle.test.mjs` 4 个，`q5-probe.test.mjs` 2 个，`q5-anthropic.test.mjs` 1 个），和 1 个检查 Windows 环境变量形状的（`test-spawn-env.test.mjs`）。在 Windows 上则跳过只在 Linux 上跑的测试（`LINUX_ONLY`，现在一共 148 个）：4 个读 `/proc` 的，10 个用 bash 运行 `.sh` 脚本的（`lifecycle.test.mjs` 4 个，`setup-sh.test.mjs` 6 个），再加服务器版的各组（`clo run`、启动脚本、打包、安装脚本、`clo install`、`clo move`、`clo upgrade`、新布局的位置和识别等）；总数以 `tests/unit/platform-skips.test.mjs` 里的计数为准。`entry-symlink.test.mjs` 里经由符号链接运行 `clo.mjs` 的一组测试、`private-modes.test.mjs` 里检查文件模式的一组测试和 `qq-send-probe.test.mjs` 里检查结果文件模式的 1 个测试、`env-proxy.test.mjs` 里直接启动控制台的一组测试在 Windows 上也跳过。两个 Q5 包装脚本的文本检查（ASCII、换行、用私有 Node）拆成了单独的测试，在 Linux 上照样跑。另有几个测试在运行时看机器条件决定跳不跳（比如用 root 跑时有一个跳过）。每一处跳过和它的条件都列在 `tests/unit/platform-skips.test.mjs` 里。**这不等于支持在 Linux 上部署：** Linux 的安装脚本和 shell 包装脚本只用离线测试验证过；`versions.lock.json` 里 Linux Node 的校验值和 nodejs.org 的 `SHASUMS256.txt` 对过，压缩包本身还没有下载核对过；一个 `.runtime` 只能给一个系统、一个容器用，不能在 Windows 和 WSL 之间或两个容器之间共用；内存和时长在 Linux 上没有量过；Linux 上的真实 QQ 测试只在一个测试群里做过（Q3、Q4、Q6、Q7），真实群验收没有做。
 
 **CI：** `.github/workflows/tests.yml` 在推送到 `master` 或工作分支、每个 PR 和手动触发时跑上面这些离线测试，用 `tests/run-files.mjs` 一个文件一个文件地跑（本机也可以这样用：`.runtime/node/bin/node tests/run-files.mjs tests/unit`）。Linux 上跑单元、接缝和 `tests/e2e-own/`（mock OpenRouter 一遍，`CLO_TEST_PROVIDER=anthropic` 再跑一遍 e2e-own）；Windows 是单独的任务。OpenClaw 的 `tests/e2e/` 和它的 CI 任务已经删除，剩下的都以普通用户跑。安装步骤带 `--tests`（Windows 上 `-Tests`），多装单一出口测试用的 `acorn`。CI 不用任何密钥，测试只连回环地址，联网的只有安装步骤（nodejs.org 下载私有 Node、npm 仓库按锁文件安装）。这个工作流不部署、不发布。**CI 通过只说明离线测试通过，不是真实 QQ 验收。** 具体做法见 [DECISIONS.md](DECISIONS.md) 的“CI”一节。
 

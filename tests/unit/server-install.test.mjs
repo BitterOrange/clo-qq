@@ -1319,10 +1319,10 @@ test('the steps of the release smoke test pass on a real first install: the inst
   const r = spawnSync(BASH, [smoke, '--inside', assets], { cwd: tmp, encoding: 'utf8', timeout: 240000, env: { PATH: `${nodeDir}:${SYS_PATH}`, HOME: join(smokeBase, 'no-such-home'), XDG_STATE_HOME: join(smokeBase, 'elsewhere'), TMPDIR: tmp, LANG: 'C.UTF-8' }, ...AS });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stdout, /^SMOKE PASSED: /m);
-  for (const part of ['== a second install is refused with 1 and changes nothing', 'doctor: ok, layout server, runtime own, ', '== apply, doctor and status wrote into the configuration and state directories, and nothing into the release', '== installer --unpack-only: one release directory in --dir, and nothing else anywhere', '模式：dry-run']) {
+  for (const part of ['== a second install is refused with 1 and changes nothing', 'doctor: ok, layout server, runtime own, ', '== apply, doctor and status wrote into the configuration and state directories, and nothing into the release', '== installer --unpack-only: one release directory in --dir, and nothing else anywhere', '== clo uninstall removes the program and ~/.local/bin/clo and keeps the configuration and the state; the installer then picks them up', '已删除程序', '配置和数据都留着', '模式：dry-run']) {
     assert.ok(r.stdout.includes(part), part);
   }
-  assert.deepEqual(readFileSync(join(smokeBase, 'npm.log'), 'utf8').trim().split('\n'), ['ci --omit=dev --ignore-scripts', 'ci --omit=dev --ignore-scripts'], 'npm ran for the install and for --unpack-only, and for nothing that was refused');
+  assert.deepEqual(readFileSync(join(smokeBase, 'npm.log'), 'utf8').trim().split('\n'), ['ci --omit=dev --ignore-scripts', 'ci --omit=dev --ignore-scripts', 'ci --omit=dev --ignore-scripts'], 'npm ran for the install, for --unpack-only and for the install after clo uninstall, and for nothing that was refused');
   assert.deepEqual(readdirSync(tmp), [], 'the smoke removed its work folder, the home it installed under included');
   assert.equal(existsSync(join(smokeBase, 'no-such-home')) || existsSync(join(smokeBase, 'elsewhere')), false, 'nothing went to the HOME or the XDG directory it was started with');
   // Run as root it refuses, as the installer and clo install would.

@@ -3,12 +3,12 @@
 // clo uninstall, which write and remove that one unit. Nothing here sends a signal: systemd stops its own service.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { CliError, isTestMode } from './common.mjs';
 import { isServerLayout } from './layout.mjs';
-import { BASE_MARKER, CURRENT_LINK, LAYOUT_XDG, shownPath, shownRuntime, xdgDirsOf, xdgHomesElsewhere } from '../clo-plugin/lib/core/config.js';
+import { BASE_MARKER, BASE_MARKER_TEXT, CURRENT_LINK, LAYOUT_XDG, PREVIOUS_LINK, RELEASES_DIR, shownPath, shownRuntime, xdgDirsOf, xdgHomesElsewhere } from '../clo-plugin/lib/core/config.js';
 import { MOVED_OUT_FILE, movedOutAtRoot, movedOutState, readMovedOutRow } from '../clo-plugin/lib/core/moved.js';
 
 export const UNIT_NAME = 'clo-qq.service';
@@ -295,7 +295,9 @@ export function assertNotRoot(ctx, what) {
   if (uidOf(ctx.env) === 0) throw new CliError(`不要用 root 运行 clo ${what}。用运行可洛的那个普通用户。`);
 }
 
-export function assertServiceHost(ctx, what) {
+// needBus false: everything but the user manager (clo uninstall when there is no unit to stop: then no systemctl call
+// is made, and a host without a user manager, such as a container, can still remove the program).
+export function assertServiceHost(ctx, what, { needBus = true } = {}) {
   if (process.platform !== 'linux' || !isServerLayout(ctx)) {
     throw new CliError(`clo ${what} 只在 Linux 上的服务器版里用。开发目录用 clo start 和 clo stop。`);
   }
@@ -305,6 +307,10 @@ export function assertServiceHost(ctx, what) {
   if (configHomeElsewhere(ctx.env)) {
     throw new CliError(`这个 shell 设了 XDG_CONFIG_HOME，指向 ~/.config 以外的目录。systemd 用户实例按 ~/.config/systemd/user 找单元，clo ${what} 只用那里。先 unset XDG_CONFIG_HOME 再运行。`);
   }
+  if (needBus) assertUserManager(ctx);
+}
+
+function assertUserManager(ctx) {
   const rt = ctx.env.XDG_RUNTIME_DIR;
   if (!rt || !MANAGER_SOCKETS.some((parts) => existsSync(join(rt, ...parts)))) throw new CliError(BUS_HINT);
 }
@@ -470,26 +476,137 @@ export function installService(ctx, { flags = {} } = {}, deps) {
   return 0;
 }
 
-// Stops the unit through systemd (which stops its own process), then disables and removes it. The PID file and
-// .runtime/ are left alone: clo run removes its own record when its child exits.
-export function uninstallService(ctx, _args, deps = {}) {
-  assertServiceHost(ctx, 'uninstall');
+// clo uninstall. In the xdg layout it undoes what the installer and clo install made, and keeps the data (the owner's
+// decision of 2026-12-16: "clo install做什么，clo uninstall就反着来，不设--purge，唯一不同的是数据（.env，rules，以及其他
+// 应用数据）保留"): the units, the program base (every release, current, previous, the marker) and ~/.local/bin/clo
+// when it points into this install. The configuration directory (.env, config.json, versions.lock.json,
+// rules.local.json) and the state directory (clo.db, logs, backups) are not touched, so running the installer again
+// picks them up. In the plain layout (a directory unpacked by hand, the program and the data in one place) only the
+// unit is removed, as before.
+// deps: inspectGateway, inspectStartLock, untrackedBot, upgradeUnfinished and withLocks from clo.mjs, so the checks
+// are the ones clo start and clo upgrade use; run: spawnSync, for a test.
+export async function uninstallService(ctx, _args, deps = {}) {
+  const xdg = ctx.paths.layoutKind === LAYOUT_XDG;
+  assertServiceHost(ctx, 'uninstall', { needBus: !xdg });
   const file = unitPath(ctx.env);
   const before = readUnit(ctx.env);
-  if (before === null) {
+  if (before !== null) {
+    if (xdg) assertUserManager(ctx);
+    if (!before.startsWith(UNIT_MARKER)) throw new CliError(`${file} 不是 clo install 写的，没有动它。`);
+    if (!sameRoot(unitRootOf(before), ctx.paths.unitRoot)) {
+      throw new CliError('装着的 clo-qq 服务用的是另一个目录，不在这里卸载。到那个目录运行 clo uninstall。');
+    }
+  }
+  if (before === null && !xdg) {
     ctx.out('没有安装。');
     return 0;
   }
-  if (!before.startsWith(UNIT_MARKER)) throw new CliError(`${file} 不是 clo install 写的，没有动它。`);
-  const root = unitRootOf(before);
-  if (!sameRoot(root, ctx.paths.unitRoot)) {
-    throw new CliError('装着的 clo-qq 服务用的是另一个目录，不在这里卸载。到那个目录运行 clo uninstall。');
+  // Everything that would make the removal unsafe is found before anything is changed.
+  if (xdg) assertProgramRemovable(ctx, deps, { unitInstalled: before !== null });
+
+  if (before !== null) {
+    const code = removeUnits(ctx, file, deps);
+    if (code !== 0) return code;
   }
+  if (!xdg) {
+    ctx.out(`已停止并删除 ${UNIT_SHORT} 服务。${shownRuntime(ctx.paths)}/ 里的数据没有动。`);
+    return 0;
+  }
+  // The unit's process is gone now (removeUnits checked is-active). A bot that is still running is not this unit's.
+  const after = deps.inspectGateway?.(ctx.paths, ctx.env);
+  if (after && ['running', 'unknown'].includes(after.state)) {
+    ctx.err(`${before !== null ? '服务已经删掉，但' : ''}可洛进程 ${after.record.pid} 还在运行（或查不到状态），程序没有删。先 clo stop，再运行一次 clo uninstall。`);
+    return 1;
+  }
+  const removed = await (deps.withLocks ?? ((fn) => fn()))(() => removeProgram(ctx));
+  if (before !== null) ctx.out(`已停止并删除 ${UNIT_SHORT} 服务。`);
+  for (const line of removed) ctx.out(line);
+  ctx.out('配置和数据都留着：~/.config/clo-qq（.env、config.json、versions.lock.json、rules.local.json）和 ~/.local/state/clo-qq（数据库、日志、备份）。');
+  ctx.out('.env 里的 Key 还能用：不再用这个机器人的话，到 QQ 开放平台、OpenRouter 或 Anthropic、Perplexity 那边作废它们，再删掉 .env。');
+  ctx.out('重新安装：再运行一次安装脚本，它会接着用这两个目录里的配置和数据。要全部删掉，自己删这两个目录。');
+  ctx.out('linger 没有改：不再需要的话，sudo loginctl disable-linger <用户名>。');
+  return 0;
+}
+
+const IN_BASE = new Set([BASE_MARKER, CURRENT_LINK, PREVIOUS_LINK, RELEASES_DIR]);
+// The temporary links clo upgrade makes beside current and previous (setLink in upgrade.mjs), left by a killed run.
+const BASE_TMP = /^\.(current|previous)\.\d+\.tmp$/;
+
+function binLinkOf(ctx) {
+  return join(dirname(dirname(ctx.paths.base)), 'bin', 'clo');
+}
+
+// Whether ~/.local/bin/clo is this install's: a symlink whose target, read without following it further, names
+// <base>/current/bin/clo (the installer writes it absolute; an older form was relative).
+function binLinkIsOurs(ctx) {
+  const link = binLinkOf(ctx);
+  let st;
+  try {
+    st = lstatSync(link);
+  } catch {
+    return null;
+  }
+  if (!st.isSymbolicLink()) return false;
+  return resolve(dirname(link), readlinkSync(link)) === join(ctx.paths.base, CURRENT_LINK, 'bin', 'clo');
+}
+
+function assertProgramRemovable(ctx, deps, { unitInstalled }) {
+  const { paths } = ctx;
+  const open = deps.upgradeUnfinished?.(ctx);
+  if (open?.unreadable) throw new CliError('升级记录（~/.local/state/clo-qq/runtime/clo/upgrade.json）读不懂，不确定有没有一次没做完的 clo upgrade，不卸载。先 clo upgrade --status。什么都没有改。');
+  if (open) throw new CliError('有一次 clo upgrade 没有做完（clo upgrade --status），不卸载。先 clo upgrade --continue 或 --abort。什么都没有改。');
+  const g = deps.inspectGateway?.(paths, ctx.env);
+  // A bot under this install's unit is stopped by systemd below; any other running bot is the owner's to stop.
+  if (g?.state === 'unknown') throw new CliError(`可洛进程 ${g.record.pid} 查不到状态，可能还在运行。先 clo stop，确认它停了再卸载。`);
+  if (g?.state === 'running' && !(unitInstalled && g.record?.supervisor === 'systemd')) {
+    throw new CliError(`可洛进程 ${g.record.pid} 正在运行，不是由服务管理的。先 clo stop，再卸载。什么都没有改。`);
+  }
+  if (deps.inspectStartLock?.(ctx).state === 'held') throw new CliError('有一个 clo start、clo run 或 clo upgrade 正在进行，等它结束再卸载。什么都没有改。');
+  if (!unitInstalled && deps.untrackedBot?.(ctx)) throw new CliError('数据库里有一个还在续期的连接租约：有一个没有记录的可洛进程可能在运行。先停掉它再卸载。什么都没有改。');
+  let marker;
+  try {
+    marker = readFileSync(join(paths.base, BASE_MARKER), 'utf8');
+  } catch {
+    marker = null;
+  }
+  if (marker !== BASE_MARKER_TEXT) throw new CliError(`${shownPath(paths, join(paths.base, BASE_MARKER))} 不对，不确定 ~/.local/share/clo-qq 是这份安装，不删它。什么都没有改。`);
+  const odd = readdirSync(paths.base).filter((n) => !IN_BASE.has(n) && !BASE_TMP.test(n));
+  if (odd.length) throw new CliError(`~/.local/share/clo-qq 里有安装脚本没有放的东西：${odd.join('、')}。先把它们挪走，再卸载。什么都没有改。`);
+}
+
+// The program base goes in one rename (to a hidden name beside it), so the install is either all there or gone; then
+// that copy is deleted. Returns the lines to show.
+function removeProgram(ctx) {
+  const { paths } = ctx;
+  const lines = [];
+  const aside = join(dirname(paths.base), `.clo-qq.removing.${process.pid}`);
+  renameSync(paths.base, aside);
+  const link = binLinkOf(ctx);
+  const ours = binLinkIsOurs(ctx);
+  if (ours === true) {
+    unlinkSync(link);
+    lines.push('已删除 ~/.local/bin/clo。');
+  } else if (ours === false) {
+    lines.push('~/.local/bin/clo 不是指向这份安装的链接，没有动它。');
+  }
+  try {
+    rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
+    lines.push('已删除程序（~/.local/share/clo-qq：所有版本、current、previous 和安装标记）。');
+  } catch (e) {
+    lines.push(`程序已经挪到 ${shownPath(paths, aside)}，但没有删干净（${e.code ?? e.message}）。安装已经不在了；这个目录可以自己删掉。`);
+  }
+  return lines;
+}
+
+// Stops the unit through systemd (which stops its own process), then disables and removes it, and the failure
+// webhook units with it. The PID file and the runtime folder are left alone: clo run removes its own record when its
+// child exits. Returns 0, or 1 when the unit did not stop (its file is then kept).
+function removeUnits(ctx, file, deps) {
   const stopped = call(ctx, ['stop', UNIT_NAME], deps.run);
   const after = systemctlUser(ctx.env, ['is-active', UNIT_NAME], { run: deps.run }).stdout.trim();
   // Removing the file while the process runs would leave an orphaned unit that systemd still shows as running.
   if (!stopped || !['inactive', 'failed'].includes(after)) {
-    ctx.err(`clo-qq 服务没有停下来（状态 ${after || '读不到'}），单元文件保留。查清后再运行 clo uninstall。`);
+    ctx.err(`clo-qq 服务没有停下来（状态 ${after || '读不到'}），单元文件保留${ctx.paths.layoutKind === LAYOUT_XDG ? '，程序也没有删' : ''}。查清后再运行 clo uninstall。`);
     return 1;
   }
   if (!call(ctx, ['disable', UNIT_NAME], deps.run)) return 1;
@@ -506,6 +623,5 @@ export function uninstallService(ctx, _args, deps = {}) {
     ctx.out('也删除了故障 webhook 推送（clo-qq-alert.service 和 clo-qq-alert.timer）。');
   }
   if (!call(ctx, ['daemon-reload'], deps.run)) return 1;
-  ctx.out(`已停止并删除 ${UNIT_SHORT} 服务。${shownRuntime(ctx.paths)}/ 里的数据没有动。`);
   return 0;
 }

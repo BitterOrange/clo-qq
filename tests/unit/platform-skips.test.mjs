@@ -114,6 +114,7 @@ const INVENTORY = [
   ['tests/unit/release-integrity.test.mjs', 'verifyRelease: an untouched tree passes; each kind of damage is named by its path, alone', 'LINUX_ONLY'],
   ['tests/unit/release-integrity.test.mjs', 'an installed release that differs from its lists: doctor fails, start and run are refused, live is refused; status, stop and upgrade --status still work', 'LINUX_ONLY'],
   ['tests/unit/xdg-layout.test.mjs', 'layout detection: a release under the marked base at HOME/.local/share/clo-qq is xdg; the working tree is plain', 'LINUX_ONLY'],
+  ['tests/unit/xdg-layout.test.mjs', 'clo uninstall in the xdg layout without a unit; what it refuses before changing anything; a foreign ~/.local/bin/clo is left', 'LINUX_ONLY'],
   ['tests/unit/xdg-layout.test.mjs', 'layout detection: a release under releases/ without the marker is plain, rooted at itself', 'LINUX_ONLY'],
   ['tests/unit/xdg-layout.test.mjs', 'layout detection: a marked base at another location is refused, and so is one with no HOME or a marker that does not read', 'LINUX_ONLY'],
   ['tests/unit/xdg-layout.test.mjs', 'layout detection: HOME reached through a symlink is the same base', 'LINUX_ONLY'],
@@ -307,7 +308,7 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // And 6 for clo move in server layout 2: 4 in cli-move (export from and import into an xdg install, the import that
   // did not finish, clo install --move from a layout 1 unit), 1 in move-bundle (the place an import record names) and
   // 1 in move-release-e2e (the whole move from a layout 1 directory to a new install).
-  assert.equal(count('LINUX_ONLY'), 147);
+  assert.equal(count('LINUX_ONLY'), 148);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

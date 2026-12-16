@@ -207,6 +207,14 @@ function updateJournal(ctx, journal, patch) {
 }
 
 // A switch whose finish has not completed in this install, or null. For the hint clo mode live gives.
+// For clo uninstall: an upgrade journal that is open in any phase, or that cannot be read. Either way a switch may be
+// half done, and removing the program under it would leave nothing to finish or undo it with.
+export function upgradeOpenOrUnreadable(ctx) {
+  if (!isXdgLayout(ctx)) return null;
+  const j = readJournal(ctx);
+  return j && (j.unreadable || OPEN_PHASES.includes(j.phase)) ? j : null;
+}
+
 export function upgradeUnfinished(ctx) {
   if (!isXdgLayout(ctx)) return null;
   const j = readJournal(ctx);

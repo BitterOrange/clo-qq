@@ -4,9 +4,10 @@
 // copied from the working tree under a temp HOME (_xdg-helper.mjs), in the console's real mode, with a stub systemctl.
 // Offline only: no installer, no npm, no systemd, no bot, no request; nothing of layout 2 has run on a real server.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { processInfo } from '../../src/cli/lifecycle.mjs';
 import { after, test } from 'node:test';
 import { ensureInstallLock, MODEL_LOCK_KEYS, readSearchLock, readVersionsLock, releaseOwnedLock, writeSearchLock } from '../../src/cli/common.mjs';
 import { isXdgLayout, mayRunWhenNotCurrent } from '../../src/cli/layout.mjs';
@@ -634,12 +635,29 @@ test('clo install in the xdg layout: the unit names current and the base, surviv
   assert.equal(readFileSync(x.unitFile, 'utf8'), unitBefore);
   assert.equal(realpathSync(join(unitRootOf(unitBefore), 'bin', 'clo')), join(x.release('v9.9.2'), 'bin', 'clo'), 'the same ExecStart now reaches the new release');
 
-  // Uninstall recognises the unit as this install's.
+  // Uninstall recognises the unit as this install's, and undoes the install: units, program, ~/.local/bin/clo. The
+  // configuration and the state stay byte for byte (the owner's decision of 2026-12-16).
+  const kept = (dir) => readdirSync(dir, { recursive: true }).sort().map((p) => {
+    const f = join(dir, p);
+    return lstatSync(f).isFile() ? `${p}:${readFileSync(f, 'base64')}` : p;
+  });
+  writeFileSync(join(x.configDir, 'rules.local.json'), '{"version":1,"added":[{"id":"local.a","terms":["星辰拍卖会"],"reason":"x"}]}\n');
+  x.own();
+  const configBefore = kept(x.configDir);
+  const stateBefore = kept(x.stateDir).filter((p) => !/events\.jsonl|\.lock/.test(p));
   const un = x.clo(['uninstall']);
   assert.equal(un.code, 0, un.text);
-  assert.match(un.out, /~\/\.local\/state\/clo-qq\/runtime\/ 里的数据没有动/);
   assert.equal(existsSync(x.unitFile), false);
-  assert.ok(existsSync(join(x.stateDir, 'runtime', 'clo', 'effective.json')), 'the state is left alone');
+  assert.equal(existsSync(join(x.home, '.config', 'systemd', 'user', 'clo-qq-alert.service')), false);
+  assert.equal(existsSync(x.base), false, 'the program base is gone');
+  assert.deepEqual(readdirSync(join(x.home, '.local', 'share')), [], 'nothing left beside it, no aside copy');
+  assert.equal(existsSync(join(x.home, '.local', 'bin', 'clo')), false);
+  assert.deepEqual(kept(x.configDir), configBefore, '.env, config.json, versions.lock.json and rules.local.json are as they were');
+  assert.deepEqual(kept(x.stateDir).filter((p) => !/events\.jsonl|\.lock/.test(p)), stateBefore, 'the state is left alone');
+  assert.ok(existsSync(join(x.stateDir, 'runtime', 'clo', 'effective.json')), 'control: the state is really there');
+  assert.match(un.out, /已删除程序/);
+  assert.match(un.out, /配置和数据都留着/);
+  assert.match(un.out, /linger 没有改/);
   for (const r of [first, rerun, start, stop, run, after, un]) {
     for (const bad of [FAKE_KEY, FAKE_SECRET, APP_ID]) assert.ok(!r.text.includes(bad), bad);
   }
@@ -686,4 +704,69 @@ test('clo install --move in the xdg layout takes the unit over from a layout 1 d
   assert.equal(moved.code, 0, moved.text);
   assert.equal(readFileSync(x.unitFile, 'utf8'), unitText({ root: join(x.base, 'current'), workDir: x.base, node: NODE_REAL, noRestart: NO_RESTART_EXITS }));
   assert.match(moved.out, /没有迁出锁/, 'the old directory was not locked by an export, and that is said');
+});
+
+test('clo uninstall in the xdg layout without a unit; what it refuses before changing anything; a foreign ~/.local/bin/clo is left', { timeout: 600000, skip: LINUX_ONLY }, () => {
+  // No unit was ever installed: the program and the link still go, the data stays.
+  const x = install('uninstall-nounit');
+  x.writeConfig(x.templateConfig());
+  x.writeEnv();
+  assert.equal(x.clo(['apply']).code, 0);
+  const plain = x.clo(['uninstall']);
+  assert.equal(plain.code, 0, plain.text);
+  assert.equal(existsSync(x.base), false);
+  assert.equal(existsSync(join(x.home, '.local', 'bin', 'clo')), false);
+  assert.ok(existsSync(join(x.configDir, '.env')) && existsSync(join(x.configDir, 'config.json')));
+  assert.equal(x.log('systemctl').some((l) => /stop|disable/.test(l)), false, 'no unit, so no systemctl stop or disable');
+
+  // Refusals: a file the installer did not put in the base; a running bot not under the unit; an unfinished upgrade.
+  // Each leaves everything as it was, and the same install then uninstalls once the cause is gone (the control).
+  const y = install('uninstall-refused');
+  y.writeConfig(y.templateConfig());
+  assert.equal(y.clo(['apply']).code, 0);
+  writeFileSync(join(y.base, 'mine.txt'), 'keep\n');
+  y.own();
+  const odd = y.clo(['uninstall']);
+  assert.equal(odd.code, 1, odd.text);
+  assert.match(odd.err, /安装脚本没有放的东西：mine\.txt/);
+  assert.ok(existsSync(join(y.base, 'current')) && existsSync(join(y.home, '.local', 'bin', 'clo')), 'nothing changed');
+  rmSync(join(y.base, 'mine.txt'));
+  const pidFile = join(y.runtime, 'pids', 'gateway.json');
+  mkdirSync(dirname(pidFile), { recursive: true });
+  // This test process stands in for a bot started by hand (clo start, no supervisor): alive, with its start time as
+  // the lookup reads it.
+  assert.ok(processInfo(process.pid)?.startTime, 'control: the lookup sees this process');
+  writeFileSync(pidFile, JSON.stringify({ pid: process.pid, startTime: processInfo(process.pid).startTime, runtime: 'own' }));
+  y.own();
+  const running = y.clo(['uninstall']);
+  assert.equal(running.code, 1, running.text);
+  assert.match(running.err, /正在运行|查不到状态/);
+  assert.ok(existsSync(join(y.base, 'current')), 'nothing changed');
+  rmSync(pidFile);
+  const journal = join(y.stateDir, 'runtime', 'clo', 'upgrade.json');
+  for (const phase of ['staged', 'stopping', 'switched']) {
+    writeFileSync(journal, JSON.stringify({ format: 2, phase, direction: 'upgrade', id: '0123456789abcdef', from: { dir: 'clo-server-v9.9.1' }, to: { dir: 'clo-server-v9.9.2' } }));
+    y.own();
+    const mid = y.clo(['uninstall']);
+    assert.equal(mid.code, 1, `${phase}: ${mid.text}`);
+    assert.match(mid.err, /clo upgrade 没有做完/, phase);
+  }
+  writeFileSync(journal, '{ not json');
+  y.own();
+  const garbled = y.clo(['uninstall']);
+  assert.equal(garbled.code, 1, garbled.text);
+  assert.match(garbled.err, /升级记录.*读不懂/);
+  assert.ok(existsSync(join(y.base, 'current')), 'nothing changed');
+  // A finished upgrade's journal does not stand in the way (the control for the cases above comes at the end).
+  writeFileSync(journal, JSON.stringify({ format: 2, phase: 'done', direction: 'upgrade', id: '0123456789abcdef', from: { dir: 'clo-server-v9.9.1' }, to: { dir: 'clo-server-v9.9.2' } }));
+  y.own();
+  // ~/.local/bin/clo that is not this install's link stays.
+  rmSync(join(y.home, '.local', 'bin', 'clo'));
+  writeFileSync(join(y.home, '.local', 'bin', 'clo'), '#!/bin/sh\n# mine\n');
+  y.own();
+  const ok = y.clo(['uninstall'], { via: 'current' });
+  assert.equal(ok.code, 0, ok.text);
+  assert.match(ok.out, /~\/\.local\/bin\/clo 不是指向这份安装的链接，没有动它/);
+  assert.equal(readFileSync(join(y.home, '.local', 'bin', 'clo'), 'utf8'), '#!/bin/sh\n# mine\n');
+  assert.equal(existsSync(y.base), false);
 });

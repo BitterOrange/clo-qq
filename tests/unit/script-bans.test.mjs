@@ -212,9 +212,11 @@ test('clo install spawns only systemctl --user and loginctl show-user, never set
   assert.ok(!/import-environment|set-environment/.test(text));
   // sudo only inside the hint, never as a command. A Windows checkout may give this .mjs CRLF line ends.
   const sudo = text.split(/\r?\n/).filter((l) => /\bsudo\b/.test(l) && !/^\s*\/\//.test(l));
-  assert.equal(sudo.length, 2, sudo.join('\n'));
+  assert.equal(sudo.length, 3, sudo.join('\n'));
   assert.match(sudo[0], /^const LINGER_HINT = .*`.*sudo loginctl enable-linger \$\{user\}`;$/);
   assert.match(sudo[1], /^const BUS_HINT = '.*sudo -u 不会带上用户实例。';$/);
+  // clo uninstall leaves linger as it is and only says how the owner could turn it off.
+  assert.match(sudo[2], /^\s*ctx\.out\('linger 没有改：不再需要的话，sudo loginctl disable-linger <用户名>。'\);$/);
   // .env is never read here: only its existence is checked for --move.
   const env = text.split(/\r?\n/).filter((l) => /envFile|\.env\b/.test(l) && !/^\s*\/\//.test(l));
   assert.ok(env.length >= 1, 'positive control');

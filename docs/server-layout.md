@@ -254,8 +254,13 @@ Install:
 - Asks `loginctl show-user <user> --property=Linger --value`; anything but `yes` (a failure included) prints the linger text: without linger the user manager and the service stop when the last login session ends and do not start at boot; enable it once with `sudo loginctl enable-linger <user>`. sudo is never run.
 - Running it twice gives the same state.
 
-Uninstall:
-- No unit file: prints that nothing is installed, no systemctl call. A file without the marker, or one naming another root: refused.
+Uninstall (in the xdg layout it undoes the install and keeps the data: the owner's decision of 2026-12-16, "clo install做什么，clo uninstall就反着来，不设--purge，唯一不同的是数据（.env，rules，以及其他应用数据）保留"; offline-tested only, and the install, uninstall, install round in the smoke test's container, which has no systemd):
+- xdg layout, before anything changes, refused (exit 1) when: an upgrade journal is open in any phase (`staged`, `stopping`, `switched`) or cannot be read; a bot of this install runs and is not under the unit (`supervisor: 'systemd'` with the unit installed), or its state is unknown; the start lock is held; without a unit, a live untracked lease is seen; the marker does not read as this layout's; the base holds an entry the installer and `clo upgrade` do not put there (anything but `clo-base.json`, `current`, `previous`, `releases/` and a leftover `.current.<pid>.tmp` / `.previous.<pid>.tmp`).
+- Then the units as below. Then, if a bot is still running (not this unit's), the program is not removed (exit 1). Then, under the upgrade lock and the start lock: the base is renamed to `~/.local/share/.clo-qq.removing.<pid>` in one step (the install is either there or gone), `~/.local/bin/clo` is removed when it is a symlink whose target resolves to `<base>/current/bin/clo` (anything else at that name is left, with a line saying so), and the renamed copy is deleted (a failure there is reported with its name; the install is already gone).
+- Kept: the configuration directory and the state directory, untouched; linger; `~/.local`, `~/.local/share`, `~/.local/bin`. The installer run again finds the two directories and keeps them (§3a).
+- The user manager is needed only when there is a unit to stop: with no unit file, no systemctl call is made.
+- Plain layout: only the unit, as below; the directory holds the program and the data together and is left.
+- No unit file (plain layout): prints that nothing is installed, no systemctl call. A file without the marker, or one naming another root: refused.
 - `stop`, then `is-active`; if the stop failed or the unit is still active, refuse and **keep the unit file** (removing it while the process runs would leave an orphaned unit). Then `disable`, `reset-failed`, remove the file, `daemon-reload`. It touches no other unit, sends no signal, and leaves the PID file and the runtime folder alone.
 
 Failure webhook units (DECISIONS.md, 用户定的（2026-12-14，告知、D3、安装向导和运维）; offline-tested only, stub `systemctl`):

@@ -164,9 +164,25 @@ inside() {
   after="$(cd "$HOME" && find . -path ./.npm -prune -o -print | LC_ALL=C sort)"
   [ "$before" = "$after" ] || fail '--unpack-only changed something under the home directory'
 
+  echo '== clo uninstall removes the program and ~/.local/bin/clo and keeps the configuration and the state; the installer then picks them up'
+  keep() { (cd "$1" && find . -type f ! -name 'events.jsonl' ! -name '*.lock' -exec sha256sum -- {} + | LC_ALL=C sort); }
+  config_before="$(keep "$config")"
+  state_before="$(keep "$state")"
+  "$clo" uninstall || fail 'clo uninstall failed'
+  [ ! -e "$base" ] && [ ! -e "$HOME/.local/bin/clo" ] && [ ! -L "$HOME/.local/bin/clo" ] || fail 'clo uninstall left the program or the clo link'
+  [ "$(keep "$config")" = "$config_before" ] || fail 'clo uninstall changed the configuration directory'
+  [ "$(keep "$state")" = "$state_before" ] || fail 'clo uninstall changed the state directory'
+  bash "$installer" --file "$tarball" || fail 'the installer did not install again after clo uninstall'
+  [ -L "$base/current" ] && [ -L "$HOME/.local/bin/clo" ] || fail 'the second install did not build the program base and the link'
+  [ "$(keep "$config")" = "$config_before" ] || fail 'the second install changed the configuration directory'
+  "$clo" status > "$work/status.txt" || fail 'clo status failed after the second install'
+  grep -q 'dry-run' "$work/status.txt" || fail 'clo status after the second install does not read the kept configuration'
+  rm -f "$work/status.txt"
+
   echo
   echo 'SMOKE PASSED: verify, the first install of layout 2, npm ci, apply, doctor and status through ~/.local/bin/clo'
-  echo '(dry-run, no key, nothing written into the release), a second install refused, and --unpack-only.'
+  echo '(dry-run, no key, nothing written into the release), a second install refused, --unpack-only, and clo uninstall'
+  echo 'followed by a second install that keeps the configuration and the state.'
   echo 'Not covered: the download from a real release, systemd (clo install, linger), clo upgrade, clo move, QQ, any'
   echo 'model, a real server. Nothing of this layout has run on a real server.'
 }
