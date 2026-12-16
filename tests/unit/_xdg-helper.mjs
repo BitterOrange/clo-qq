@@ -1,4 +1,4 @@
-// An xdg install (docs/xdg-layout-design.md section 2) under a temp HOME, built from the working tree, for tests of
+// An xdg install (docs/server-layout.md section 2) under a temp HOME, built from the working tree, for tests of
 // server layout 2. Linux only. Nothing here is a real install: no installer ran, no npm ran, nothing is downloaded.
 //
 //   const x = makeXdgInstall('label');            // one release, current -> it, empty configuration and state

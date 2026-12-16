@@ -74,7 +74,7 @@ function realOrSelf(p) {
   }
 }
 
-// ---- Layouts (docs/xdg-layout-design.md section 2) ----
+// ---- Layouts (docs/server-layout.md section 2) ----
 // 'plain': everything hangs off one root (a dev checkout, a test root, a release directory unpacked by hand).
 // 'xdg': the program is a release under <HOME>/.local/share/clo-qq/releases/, the configuration is in
 // <HOME>/.config/clo-qq and the state in <HOME>/.local/state/clo-qq. Offline-tested only; no xdg install has run on a

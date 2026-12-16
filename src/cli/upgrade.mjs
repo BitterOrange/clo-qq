@@ -1,4 +1,4 @@
-// clo upgrade: switches the release an install of server layout 2 runs (docs/xdg-layout-design.md, sections 4 to 6).
+// clo upgrade: switches the release an install of server layout 2 runs (docs/server-layout.md, section 9b).
 //   upgrade [--version vX.Y.Z[-rcN]] [--file <tarball> [--sha256-file <f>]] [--repo <owner/name>] [--wait <s>]
 //           [--confirm-model-change] [--qq-platform-notified] [--accept-no-rollback]
 //   upgrade --check [--repo] | --rollback [--wait] [--confirm-model-change] [--qq-platform-notified] [--accept-no-rollback]
@@ -42,7 +42,7 @@ import { promptD3IfMissing } from './prompt.mjs';
 import { assertNotMovedOut, mergeModels } from './move.mjs';
 import { assertNotRoot, assertServiceHost, serviceToolEnv, systemctlUser, UNIT_NAME, UNIT_SHORT, unitNamesRoot, unitState } from './service.mjs';
 
-// Every state clo upgrade can end in has its own code (docs/xdg-layout-design.md section 4). 24: the run was put
+// Every state clo upgrade can end in has its own code (docs/server-layout.md section 9b). 24: the run was put
 // back, or an --abort went through, but the service could not be started again.
 export const UPGRADE_EXIT = Object.freeze({
   ok: 0, refused: 1, usage: 2, download: 20, verify: 21, npm: 22, preflight: 23, notRestarted: 24, pending: 26, dryRun: 27,
@@ -516,7 +516,7 @@ function identityPairOf(cfg) {
 
 const readJsonFile = (file) => JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, ''));
 
-// versions.lock.json as a release ships it, with this install's own lock keys merged in (design section 6).
+// versions.lock.json as a release ships it, with this install's own lock keys merged in (docs/server-layout.md section 9b).
 function lockTextFor(releaseRoot, installLock) {
   return `${JSON.stringify(mergeModels(readJsonFile(join(releaseRoot, 'versions.lock.json')), installLock?.models ?? {}), null, 2)}\n`;
 }
@@ -670,7 +670,7 @@ async function runCurrentFinish(ctx, deps, { id, token, wait }) {
   return UPGRADE_EXIT.pending;
 }
 
-// Steps 2 to 10 of the design, for an upgrade (install: the installer's source arguments, or null when the target is
+// Steps 2 to 10 of docs/server-layout.md section 9b, for an upgrade (install: the installer's source arguments, or null when the target is
 // already under releases/) and for a rollback. Called under the upgrade lock, after the refusals.
 async function switchTo(ctx, deps, flags, { id, direction, dir, version, install, unit, wait, lock }) {
   const { paths } = ctx;

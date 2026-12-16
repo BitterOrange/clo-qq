@@ -1,4 +1,4 @@
-// clo upgrade between real server releases in layout 2 (docs/xdg-layout-design.md). Three releases are built by
+// clo upgrade between real server releases in layout 2 (docs/server-layout.md section 9b). Three releases are built by
 // buildRelease from one temp git copy of this working tree, as v1.0.0, v1.0.1 and v1.0.2 (the same code under three
 // versions: what differs is the directory and the marker). The first is installed by the real installer in its
 // first-install form under a temp HOME, given a config, a .env of fake keys and a ledger in the configuration and state

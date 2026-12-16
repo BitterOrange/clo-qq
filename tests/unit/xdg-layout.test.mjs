@@ -1,4 +1,4 @@
-// Server layout 2 (docs/xdg-layout-design.md sections 2, 6 and 7): how the layout is detected, every path field in both
+// Server layout 2 (docs/server-layout.md sections 2, 6, 7, 9 and 9b): how the layout is detected, every path field in both
 // layouts, the "not current" refusal and its one exception, versions.lock.json in the configuration directory, the unit
 // text and its comparisons, and what status and doctor show. The commands run through the real launcher of a release
 // copied from the working tree under a temp HOME (_xdg-helper.mjs), in the console's real mode, with a stub systemctl.

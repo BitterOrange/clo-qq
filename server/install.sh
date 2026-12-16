@@ -2,7 +2,7 @@
 # Installer and verifier for the server release (own runtime, system Node, Debian 12). Run it as the normal user the
 # bot will run as, never as root. Two forms.
 #
-# First install (server layout 2, docs/xdg-layout-design.md): the program goes under ~/.local/share/clo-qq, and the
+# First install (server layout 2, docs/server-layout.md section 3a): the program goes under ~/.local/share/clo-qq, and the
 # configuration and the state get their own directories, outside every release.
 #   bash clo-server-install.sh [--version vX.Y.Z[-rcN] | --latest] [--repo <owner/name>]
 #   bash clo-server-install.sh --file <tarball> [--sha256-file <file>]
@@ -265,7 +265,7 @@ elif [ "$unpack_only" -eq 1 ]; then
   if ! [[ "$parent/" =~ $NAME_RE ]]; then die 1 '目录路径只能用字母、数字和 . _ / @ + -，不能有空格、%、$、\。换一个目录。'; fi
 else
   first=1
-  # The three locations are the defaults under HOME, always (docs/xdg-layout-design.md section 2). The program finds
+  # The three locations are the defaults under HOME, always (docs/server-layout.md section 2). The program finds
   # its configuration and state the same way, so a HOME that is missing leaves nowhere to install to.
   case "${HOME:-}" in
     /*) ;;

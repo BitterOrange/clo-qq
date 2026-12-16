@@ -1,5 +1,5 @@
 // server/install.sh, the installer and verifier of the server release, in its two forms (the first install of server
-// layout 2, docs/xdg-layout-design.md section 3, and --unpack-only), against a real tarball built from a temp git
+// layout 2, docs/server-layout.md section 3a, and --unpack-only), against a real tarball built from a temp git
 // copy of this working tree (as release-server.test does). Every run gets a home directory of its own under a temp
 // folder, so nothing is installed under the home of whoever runs the tests. The script runs under bash with a PATH that holds only
 // stubs (id, node, npm, curl) and links to the few system tools it needs, so no system Node, npm or curl is ever
@@ -180,7 +180,7 @@ function pack(name, from, members, extra = []) {
   writeFileSync(`${tarball}.sha256`, `${sha(readFileSync(tarball))}  ${name}.tar.gz\n`);
   return tarball;
 }
-// What a complete first install is, section 2 of docs/xdg-layout-design.md.
+// What a complete first install is, section 2 of docs/server-layout.md.
 function assertInstalled(r) {
   assert.deepEqual(readdirSync(r.base).sort(), ['clo-base.json', 'current', 'releases'], 'the base: marker, current, releases; no previous before an upgrade');
   assert.equal(readFileSync(join(r.base, BASE_MARKER), 'utf8'), BASE_MARKER_TEXT, 'the marker the program reads');
@@ -1049,8 +1049,10 @@ test('the script: bash with LF, the patterns of the release tool, and no root ri
   assert.ok(lines.includes(`BASE_MARKER='${BASE_MARKER}'`) && lines.includes(`BASE_MARKER_TEXT='${BASE_MARKER_TEXT.trimEnd()}'`), 'the marker the program reads');
   assert.equal(BASE_MARKER_TEXT, `${BASE_MARKER_TEXT.trimEnd()}\n`, 'one line and a newline, as printf writes it');
   assert.deepEqual([RELEASES_DIR, CURRENT_LINK], ['releases', 'current']);
+  // xdgDirsOf joins with the platform's separator; the script is bash, so the comparison is on forward slashes (this
+  // static test also runs on Windows).
   const dirs = xdgDirsOf('$home');
-  for (const [name, value] of [['base', dirs.base], ['config_dir', dirs.configDir], ['state_dir', dirs.stateDir]]) assert.ok(lines.includes(`  ${name}="${value}"`), `${name} is the program's location`);
+  for (const [name, value] of [['base', dirs.base], ['config_dir', dirs.configDir], ['state_dir', dirs.stateDir]]) assert.ok(lines.includes(`  ${name}="${value.replaceAll('\\', '/')}"`), `${name} is the program's location`);
   assert.match(readFileSync(join(ROOT, '.gitattributes'), 'utf8'), /^\*\.sh text eol=lf$/m);
 
   const heredocs = [...text.matchAll(/<<'?(USAGE|NEXT)'?\n([\s\S]*?)\n\1\n/g)];

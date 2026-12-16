@@ -13,7 +13,7 @@
 #
 # What a pass shows: on Debian 12 userland the installer's first-install form (--file) verifies the tarball, refuses a
 # wrong checksum, the old --dir form and an XDG_*_HOME set elsewhere, and builds server layout 2 under the home
-# directory (docs/xdg-layout-design.md section 2): the program under ~/.local/share/clo-qq with the marker and the
+# directory (docs/server-layout.md section 2): the program under ~/.local/share/clo-qq with the marker and the
 # current link, the empty configuration and state directories (owner only), ~/.local/bin/clo; it creates no .env and
 # no config.json; npm ci --omit=dev --ignore-scripts installs the SDK and ws from the registry; a second install is
 # refused; clo apply, doctor and status through ~/.local/bin/clo work on the dry-run template with no key and write

@@ -710,7 +710,7 @@ test('verify: a whole bundle passes, a cut one does not', async () => {
   assert.match(cut.out, /clo\.db 和 move\.json 记的校验值不一致/);
 });
 
-// ---- server layout 2 (docs/xdg-layout-design.md section 8): the configuration and the state are outside every release ----
+// ---- server layout 2 (docs/server-layout.md section 9a): the configuration and the state are outside every release ----
 // An xdg install under a temp HOME (tests/unit/_xdg-helper.mjs), with the console run in-process on its release
 // directory, and a layout 1 server directory beside it: one root with .env, config.json, versions.lock.json and
 // .runtime/ inside, as v1.0.0-rc1 and -rc2 were unpacked. Both run the working tree's code: what a release that was

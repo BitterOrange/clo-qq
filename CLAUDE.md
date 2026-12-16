@@ -35,7 +35,7 @@
 - **接入方式：** 只用官方接口。不用 NapCat 等非官方协议，不用代理，不修改官方客户端。不把网页 Demo 或 mock 当作 QQ 群已上线。
 - **一个消费者，一个出口：** 每个 AppID 只有一个事件消费者。所有外发都走同一个出口。
 - **提示词不是合规保证：** 提示词和本地规则可能被绕过，不解决协议 §4.2，也不等于平台要求的过滤机制。平台判定才是最终结果。
-- **隔离：** 不覆盖用户其他 Agent 的配置；不读取、复制用户本人账号的聊天客户端数据。项目运行数据独立存放在 `.runtime/`；以前的版本在那里留下的 OpenClaw 数据，程序不读也不删（第 7.6 节）。
+- **隔离：** 不覆盖用户其他 Agent 的配置；不读取、复制用户本人账号的聊天客户端数据。项目运行数据独立存放在 `.runtime/`（用安装脚本装的服务器版：状态在 `~/.local/state/clo-qq/`，配置在 `~/.config/clo-qq/`，程序在 `~/.local/share/clo-qq/`，都在这个用户自己的家目录下，见第 1 节）；以前的版本在那里留下的 OpenClaw 数据，程序不读也不删（第 7.6 节）。
 - **系统变更：** 安装 WSL 发行版、启用系统功能、重启电脑、变更防火墙、修改电源策略，都要另行征求用户同意，不自动执行。
 - **PowerShell 和安全软件：** 不全局放宽执行策略，不关闭安全软件。
 - **进程：** 只用项目持有的 PID 和状态管理进程，核对后才停。不按进程名杀用户的 Node 或其他进程。
@@ -49,7 +49,9 @@
 
 例外是服务器版：Linux 服务器（Debian 12）上的 systemd 用户服务，用系统自己的 Node（`>=24.22.1 <25`）。这是用户定的，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。它在用户的一台 Debian 12 服务器上、只在测试群里跑过一次（2026-12-15，一次样本：见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”），真实群没有跑过。用户 2026-12-11 说考虑把它发布到 GitHub Release（原话和做了什么见 `DECISIONS.md` 的“用户定的（2026-12-11，服务器版发布到 GitHub Release）”），按这句话做了发布流程和安装脚本；仓库所有者 2026-12-15 推了第一个标签 `v1.0.0-rc1`，发布流程在 GitHub Actions 上跑通一次，发出了第一个预发布；同一天发布流程的测试改成分 4 片（用户要求），用户又推了 `v1.0.0-rc2`，分片后的流程也跑通一次，发出了第二个预发布（程序代码和 rc1 相同，见 `DECISIONS.md` 的“第二个预发布 `v1.0.0-rc2`（2026-12-15）”；服务器上用 `bin/clo upgrade` 升到它、回滚到 rc1、又升回它，现在运行的是 rc2）。还没有正式发布。标签只有两种（用户定的，2026-12-11，见 `DECISIONS.md` 的“用户定的（2026-12-11，版本标签和预发布）”）：`v1.0.0` 是正式发布，`v1.0.0-rc1` 是预发布（GitHub 上标成 pre-release，不算“最新发布”）；第一个标签是 `v1.0.0-rc1`（2026-12-15），由仓库所有者推送，开发代理不推标签。在第一个正式发布之前 `releases/latest/download/…` 返回 404，文档里装预发布要给带标签的地址。
 
-服务器版的升级用 `bin/clo upgrade`（用户定的，2026-12-11，见 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”；做法是开发时定的，用户还没有确认，合同在 `docs/server-layout.md` 第 9b 节）：只在 owner 运行这条命令时升级，后台不检查、不更新；新版本解到旁边的新目录，状态带过去，旧目录锁住，`--rollback` 换回去；模式和升级前一样，告知和 D3 在接收方没变时保留（接收方变了时 D3 按接收方组合换，见第 6 节），身份确认在 AppID 和 READY 用户名都相同时保留。它只在服务器版的发布目录里用，开发目录拒绝。**它在真实服务器上只跑过两次升级和一次回滚（2026-12-15，同一台服务器：`v1.0.0-rc1` 升到 `v1.0.0-rc2`，回滚，删掉 rc2 的目录后再升一次；两个版本的程序代码相同），见 `DECISIONS.md` 的“`clo upgrade` 第一次在真实服务器上运行（2026-12-15，rc1 到 rc2）”；其余只做了离线测试。**
+服务器版在磁盘上怎么放（新布局，用户定的，2026-12-15，见 `DECISIONS.md` 的“用户定的（2026-12-15，服务器版的新布局）”；做法是开发时定的，用户还没有确认，合同在 `docs/server-layout.md`）：安装脚本把程序装在 `~/.local/share/clo-qq`（`releases/clo-server-<版本>/` 里只有程序，`current` 链接指向在用的版本），配置（`.env`、`config.json`、`versions.lock.json`）在 `~/.config/clo-qq`，状态在 `~/.local/state/clo-qq`，命令是 `~/.local/bin/clo`。一个用户只装一份。位置是固定的：不读 `XDG_DATA_HOME`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME` 来找任何东西，它们指向别处时安装脚本和 `clo install` 拒绝。所有版本共用一份配置和状态，不是 `current` 指的那个版本运行任何命令都拒绝。自己解开的发布目录（配置和状态都在那个目录里，旧布局就是这样）、开发目录和测试用的临时根照旧是单目录的样子，行为不变。**新布局只做了离线测试（安装步骤另外在 CI 的容器里跑过），没有在任何真实服务器上跑过，也还没有用它的发布；上一段说的 2026-12-15 那一次真实运行是旧布局（一个版本一个 `clo-server-<版本>/` 目录），不算新布局的验证。**
+
+服务器版的升级用 `clo upgrade`（用户定的，2026-12-11，见 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”；改成切链接是用户 2026-12-15 定的；做法是开发时定的，用户还没有确认，合同在 `docs/server-layout.md` 第 9b 节）：只在 owner 运行这条命令时升级，后台不检查、不更新；新版本解到 `releases/` 下，由目标版本自己的程序预检，停服务，切 `current` 链接，再由目标版本自己的程序收尾；配置和状态不搬动，服务单元不改，`.env` 不复制；`--rollback` 切回 `previous` 链接指的版本，`--prune` 清理旧版本；模式和升级前一样，告知和 D3 在接收方没变时保留（接收方变了时 D3 按接收方组合换，见第 6 节），身份确认在 AppID 和 READY 用户名都相同时保留。它只在用安装脚本装的服务器版里用，开发目录和自己解开的发布目录拒绝。从旧布局的目录（`v1.0.0-rc1`、`v1.0.0-rc2` 那样装的）到新布局，用 `clo move` 搬一次（用户定的，2026-12-15），告知、D3 和身份确认照搬迁的规则清除；旧目录里的 `bin/clo upgrade` 到不了新布局的版本。**现在的 `clo upgrade` 只做了离线测试，没有在任何真实服务器上跑过。2026-12-15 在真实服务器上跑过的两次升级和一次回滚（同一台服务器：`v1.0.0-rc1` 升到 `v1.0.0-rc2`，回滚，删掉 rc2 的目录后再升一次；两个版本的程序代码相同）是旧布局的那一套做法，已经整块换掉，不算它的验证，见 `DECISIONS.md` 的“`clo upgrade` 第一次在真实服务器上运行（2026-12-15，rc1 到 rc2）”。**
 
 动手前重新确认 OS/CPU 架构、私有 Node、端口占用（18790，或旧配置里的 `gatewayPort`：`clo start` 在这个端口上查有没有以前的版本留下、没有记录的 OpenClaw Gateway）、已有进程与配置。不要假定上次看到的状态仍然成立。探测时不打印 `.env` 的值和原始 ID。
 
@@ -93,11 +95,11 @@ QQ 开放平台 ⇄ WebSocket（官方 SDK，只订阅意图 1 << 25）
 ```
 
 - **事件接入用 WebSocket，不用 Webhook。** 远程部署也一样，理由和重新考虑的条件见 `DECISIONS.md`。
-- **每个 AppID 一个消费者。** 第二个监听器、官方插件、临时脚本都不能和可洛进程同时连同一个 AppID。Q0 探测工具（`src/tools/qq-listener.mjs`、`qq-send-probe.mjs`）只用于探测，不和可洛进程同时跑。启动锁、PID 记录、`clo.db` 里的连接租约和心跳、`clo start` 的端口检查一起守这一条；以前的版本留下的没有 `runtime` 字段的 PID 记录按 OpenClaw Gateway 处理：它还在跑时 `clo start` 拒绝，`clo stop` 能停它。另一个检出目录里用同一个 AppID 跑的进程，这些都发现不了。
+- **每个 AppID 一个消费者。** 第二个监听器、官方插件、临时脚本都不能和可洛进程同时连同一个 AppID。Q0 探测工具（`src/tools/qq-listener.mjs`、`qq-send-probe.mjs`）只用于探测，不和可洛进程同时跑。启动锁、PID 记录、`clo.db` 里的连接租约和心跳、`clo start` 的端口检查一起守这一条；以前的版本留下的没有 `runtime` 字段的 PID 记录按 OpenClaw Gateway 处理：它还在跑时 `clo start` 拒绝，`clo stop` 能停它。另一个检出目录里用同一个 AppID 跑的进程，这些都发现不了。服务器版的新布局里所有版本共用一份状态（一份 PID 记录、启动锁和租约），不是 `current` 指的那个版本运行任何命令都拒绝（只做了离线测试）；别的用户、别的机器上的进程同样发现不了。
 - **可洛进程只有一个管理者**：`clo start`、`clo stop`（服务器版另有 systemd 和 `clo run`，见 `docs/server-layout.md`）。它不监听任何端口，没有控制面板，也没有本地 token。
 - **所有输出**，包括回复、固定句、命令回执、群告知（`/clo notice`）、定时提醒和失败通知，都经过同一个出口。`connection.js` 创建 SDK 实例，只交给 `exit.js`；没有插件入口，也没有别的发送路径；模型请求里没有工具，模型硬要调工具时这个回合按失败算。禁止模型绕过出口调用任何发送接口。
 - 按代码，可洛进程对外的请求有这几种（没有抓包确认过）：QQ、在用的模型接口、在用的搜索接口，以及直连 Anthropic 时读价格页的 GET（第 6 节）。
-- 项目运行数据都放在 `.runtime/`。可洛进程的工作目录（`.runtime/gateway-cwd`，名字是以前留下的）不是项目根。
+- 项目运行数据都放在 `.runtime/`。可洛进程的工作目录（`.runtime/gateway-cwd`，名字是以前留下的）不是项目根。用安装脚本装的服务器版里，`.runtime/` 的内容在 `~/.local/state/clo-qq/runtime/`，`.env`、`config.json` 和 `versions.lock.json` 在 `~/.config/clo-qq/`，版本目录里只有程序（第 1 节）。
 
 ## 4. 配置与接入体验
 
@@ -105,7 +107,7 @@ QQ 开放平台 ⇄ WebSocket（官方 SDK，只订阅意图 1 << 25）
 
 | 业务项 | 位置 | 说明 |
 |---|---|---|
-| 模式 | `mode` | `dry-run` 或 `live`，只有 `clo mode` 能写 `live`。记录在案的例外只有一个：服务器版的 `clo upgrade`（含 `--rollback`、`--continue`）在升级前是 live 时把 live 放回去（用户定的，2026-12-11，见 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”），而且只在新目录里 `clo mode live` 的全部检查重新通过之后（这一条是开发时加的，用户还没有确认）；有一项不过就留在 dry-run |
+| 模式 | `mode` | `dry-run` 或 `live`，只有 `clo mode` 能写 `live`。记录在案的例外只有一个：服务器版的 `clo upgrade`（含 `--rollback`、`--continue`，和 `--abort` 撤回时的收尾）在升级前是 live 时把 live 放回去（用户定的，2026-12-11，见 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”），而且只在切换之后由在用的那个版本把 `clo mode live` 的全部检查重新通过之后（这一条是开发时加的，用户还没有确认）；有一项不过就留在 dry-run。切换途中模式先写成 dry-run |
 | 账号 | `qq.appId` | 必须等于 `CLO_QQ_APP_ID` |
 | 管理员 | `qq.owner.groupMember[群 ID]` | 按群列稳定成员 ID。没有 owner 的群不能 live |
 | 允许的群 | `qq.allowedGroupIds`、`qq.groups` | 这是群 ID，不是发送者 ID。准入群的普通成员都能聊天 |
@@ -379,7 +381,7 @@ Key 限额低于本地预算不算错误，只是每天实际花费先碰到它�
 
 - 普通断线按退避重连，每天重建连接最多 100 次。收到平台警告、身份不符、平台关闭连接、重复异常时停止发送并保留诊断，不反复重新登录或无限重连。
 - **断线和停机期间的消息按丢失处理。** 两次样本都没有补发，官方事件页的说法与此不符，平台没有确认。没有读取历史的公开接口，不去试探未公开的接口。重启后不补答。
-- 关机、睡眠、断网时机器人不可用。不要未经同意修改系统电源策略；README 写明在线条件。可洛进程死掉时 QQ 上收不到告警，这一版没有看门狗（服务器版的 systemd 单元写了 `Restart=on-failure`，只离线测过，见 `docs/server-layout.md`）。服务器版可选故障 webhook（`clo install --alert-webhook`，地址在 `.env` 的 `CLO_ALERT_WEBHOOK_URL`，只发告警种类和时间，默认关，只离线测过，没有发到真实地址）。
+- 关机、睡眠、断网时机器人不可用。不要未经同意修改系统电源策略；README 写明在线条件。可洛进程死掉时 QQ 上收不到告警，这一版没有看门狗（服务器版的 systemd 单元写了 `Restart=on-failure`，只离线测过，见 `docs/server-layout.md`；用安装脚本装的服务器版里单元指向 `current` 链接，`clo upgrade` 不改单元，切换版本时停服务到新版本连上之间不在线，期间的消息同样按丢失处理）。服务器版可选故障 webhook（`clo install --alert-webhook`，地址在 `.env`（服务器版是 `~/.config/clo-qq/.env`）的 `CLO_ALERT_WEBHOOK_URL`，只发告警种类和时间，默认关，只离线测过，没有发到真实地址）。
 
 ### 8.4 内容策略
 
@@ -462,16 +464,17 @@ persona/                     # 可洛人设、内容范围、判定提示词、�
 policy/                      # 本地规则和危险信号短表
 src/bot/                     # 可洛进程的入口
 src/clo-plugin/              # 通道、gate、回合程序、出口、账本（目录名是以前留下的，不再是插件）
-src/cli/                     # clo 控制台、doctor、启停、安装向导 setup；服务器版的 move（搬状态）和 upgrade（升级、回滚）
+src/cli/                     # clo 控制台、doctor、启停、安装向导 setup；服务器版的 move（搬状态）和 upgrade（切换版本、回滚、清理旧版本）
 src/tools/                   # Q0、Q5 探测工具
 scripts/setup.ps1  start.ps1  stop.ps1  status.ps1  doctor.ps1  clo.ps1
 scripts/release-server.sh    # 服务器版的打包（只在 Linux 上）
-server/bin/clo               # 服务器版的启动脚本，发布后是 bin/clo
-server/install.sh            # 服务器版的安装和校验脚本，发布里叫 clo-server-install.sh；压缩包里也带一份（bin/clo-server-install.sh），给 bin/clo upgrade 用
+server/bin/clo               # 服务器版的启动脚本，发布后是 bin/clo；装好后经 ~/.local/share/clo-qq/current/bin/clo 和 ~/.local/bin/clo 运行
+server/install.sh            # 服务器版的安装和校验脚本，发布里叫 clo-server-install.sh：首次安装（程序、配置、状态分开放在家目录下）和只解开一个版本目录两种用法；压缩包里也带一份（bin/clo-server-install.sh），给 clo upgrade 用
 .github/workflows/           # tests.yml 跑离线测试；release.yml 在推送版本标签（v1.0.0 或 v1.0.0-rc1）时发布服务器版
 tests/                       # 离线测试及回放样例；tests/tooling/ 是只给测试用的包；tests/smoke/ 是发布前的容器检查
 docs/group-chat-design.md    # 实现合同
-docs/server-layout.md        # 服务器版的合同（第 9b 节是 clo upgrade）
+docs/server-layout.md        # 服务器版的合同（新布局；第 2 节是各样东西放在哪里，第 9a 节是 clo move，第 9b 节是 clo upgrade）
+docs/xdg-layout-design.md    # 新布局原来的设计稿，现在只是一段指向合同和 DECISIONS.md 的说明
 ```
 
 **仓库按公开处理。** 调研记录、原始计划和部署日志放 git 忽略的 `.private/`，仓库里的文件不能依赖它们才读得懂。提交前做隐私审计：不放密钥、真实 ID、群友消息和本机路径。提交只在用户要求时做。

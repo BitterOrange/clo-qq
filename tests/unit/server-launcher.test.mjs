@@ -113,7 +113,7 @@ test('the console gets no test hook, proxy or Node option from the caller; PATH 
   for (const k of ['PATH', 'HOME', 'KEEP_ME']) assert.ok(exported.has(k), `control: ${k} passes`);
 });
 
-// Layout 2 (docs/xdg-layout-design.md): the launcher is reached through <base>/current/bin/clo (the unit) and through
+// Layout 2 (docs/server-layout.md section 4): the launcher is reached through <base>/current/bin/clo (the unit) and through
 // ~/.local/bin/clo, a symlink to that. Either way the console entry is the release's own, by its real path.
 function xdgTree() {
   const t = tree();

@@ -3,7 +3,7 @@
 //                        config in dry-run on the own runtime, and the model-lock history. No .env, logs or host state.
 //   import <dir>         (server layout, fresh release only) consumes the bundle and puts its state in place.
 // "This directory" is one root in the plain layout (a dev checkout, a release unpacked by hand, a layout 1 server
-// directory). In the xdg layout (docs/xdg-layout-design.md section 8) it is the install: export reads the
+// directory). In the xdg layout (docs/server-layout.md section 9a) it is the install: export reads the
 // configuration and state directories and import writes there, never into a release directory. The bundle format is
 // the same in both, so a bundle from a layout 1 directory imports into an xdg install. The xdg side is offline-tested
 // only.

@@ -3,7 +3,7 @@
 // built release's own bin/clo imports the bundle, applies, runs doctor and status. The SDK comes from the repository's
 // node_modules through a link, as npm ci --omit=dev would put it there; npm itself is never run, so nothing is fetched.
 // Linux only (the release needs GNU tar and bash).
-// The second test is the move from server layout 1 to layout 2 (docs/xdg-layout-design.md section 8), end to end on
+// The second test is the move from server layout 1 to layout 2 (docs/server-layout.md section 9a), end to end on
 // one machine under a temp HOME: a layout 1 directory (one directory with .env, config.json, versions.lock.json and
 // .runtime/) that runs under the unit, the first install of a second built release by the real installer, clo move
 // export in the old directory, clo move import in the new install, .env copied by hand, clo install --move --start,
