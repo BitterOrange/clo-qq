@@ -29,9 +29,10 @@
 // marker) is enough and much cheaper than a command.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { MODULES_LISTING, nodeModulesListing } from '../../src/cli/doctor.mjs';
 import { NODE_ENGINES, SERVER_MARKER } from '../../src/cli/layout.mjs';
 import { BASE_MARKER, BASE_MARKER_TEXT, CURRENT_LINK, PREVIOUS_LINK, RELEASES_DIR } from '../../src/clo-plugin/lib/core/config.js';
 import { importClosure, manifestText, serverConfigTemplate, SHIPPED_INSTALLER } from '../../src/tools/release-server.mjs';
@@ -97,7 +98,8 @@ export function releaseFiles(version, { repo = null, replace = {} } = {}) {
   return files;
 }
 
-// A release directory at dir: the files above, and node_modules as a link to the repository's.
+// A release directory at dir: the files above, a copy of the repository's node_modules, and its listing as the
+// installer writes it after npm ci.
 export function writeRelease(dir, version, opts) {
   for (const f of releaseFiles(version, opts)) {
     const abs = join(dir, ...f.path.split('/'));
@@ -105,7 +107,8 @@ export function writeRelease(dir, version, opts) {
     writeFileSync(abs, f.bytes);
     chmodSync(abs, f.mode);
   }
-  symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'), 'dir');
+  cpSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'), { recursive: true, verbatimSymlinks: true });
+  writeFileSync(join(dir, MODULES_LISTING), nodeModulesListing(dir));
   return dir;
 }
 

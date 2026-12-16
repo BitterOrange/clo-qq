@@ -17,7 +17,7 @@ import {
 import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCapControlKey, KEY_ENV, liveStartCheck, providerRecord, providerRulesRecorded } from '../clo-plugin/lib/core/providers/registry.js';
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetsOf, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, settleD3Config, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
-import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
+import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, releaseIntact, runDoctor } from './doctor.mjs';
 import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, mayRunWhenNotCurrent, nodeGateMessage, nodeInEngines } from './layout.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
@@ -1833,6 +1833,10 @@ export function prepareStart(ctx) {
   // First: a directory that moved out (clo move export) must not connect, whatever else holds. Definitive, so clo run
   // exits 78 and systemd does not restart it.
   assertNotMovedOut(ctx, movedOutMessage);
+  // A release whose files differ from its lists does not run (the owner's decision of 2026-12-16). Definitive: clo run
+  // exits 78. Nothing else is gated here: doctor, status, stop and clo upgrade away from this release still work.
+  const intact = releaseIntact(ctx.paths);
+  if (intact !== true) throw new CliError(`在用的发布目录没有通过完整性核对（${intact}），不启动。详情：clo doctor。`);
   const cfg = readConfig(ctx);
   assertTestModeWired(cfg, ctx.env);
   const current = inspectGateway(ctx.paths, ctx.env);

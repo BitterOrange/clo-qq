@@ -35,7 +35,7 @@ import { D3_NEEDS_LOCK, d3InForce, d3RecordFor, d3SetOf, d3Settle } from '../clo
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
 import { assertApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetOfEffective, d3SetsOf, ensureInstallLock, forceEffectiveDryRun, isTestMode, readConfig, readEffective, readVersionsLock, withStore, writeConfig } from './common.mjs';
-import { formatDoctor, FULL_LEVEL, MANIFEST_FILE, releaseManifestProblems, runDoctor } from './doctor.mjs';
+import { formatDoctor, FULL_LEVEL, MANIFEST_FILE, MODULES_LISTING, runDoctor, verifyRelease } from './doctor.mjs';
 import { isServerLayout, isXdgLayout, SERVER_MARKER } from './layout.mjs';
 import { withLockFile, withStartLock } from './lifecycle.mjs';
 import { promptD3IfMissing } from './prompt.mjs';
@@ -315,7 +315,7 @@ function runInstaller(ctx, deps, args) {
 }
 
 const INSTALLER_EXITS = { 3: UPGRADE_EXIT.download, 4: UPGRADE_EXIT.verify, 5: UPGRADE_EXIT.npm };
-const INSTALLER_WHY = { [UPGRADE_EXIT.download]: '下载失败', [UPGRADE_EXIT.verify]: '核对没有通过', [UPGRADE_EXIT.npm]: 'npm ci 失败', [UPGRADE_EXIT.refused]: '安装脚本拒绝了' };
+const INSTALLER_WHY = { [UPGRADE_EXIT.download]: '下载失败', [UPGRADE_EXIT.verify]: '核对没有通过', [UPGRADE_EXIT.npm]: 'npm ci 或 node_modules 的清单没有做完', [UPGRADE_EXIT.refused]: '安装脚本拒绝了' };
 
 // The installer's own lines, indented. It names the directory it unpacked into in full; the home directory in front of
 // it is shown as ~, as everywhere else in this command's output.
@@ -441,7 +441,8 @@ function removeRelease(paths, name) {
 }
 
 // true, or why a directory under releases/ is not a complete release: every file its manifest lists is there with
-// that hash (versions.lock.json too: nothing writes into a release in this layout), and npm ci has run.
+// that hash (versions.lock.json too: nothing writes into a release in this layout), nothing else is in it, and
+// node_modules is what the installer listed after npm ci.
 function releaseProblem(paths, name) {
   const dir = releaseDir(paths, name);
   let st;
@@ -451,11 +452,12 @@ function releaseProblem(paths, name) {
     return '目录不在了';
   }
   if (!st.isDirectory()) return '不是一个目录';
-  const m = releaseManifestProblems(dir, { skip: new Set() });
-  if (m !== true) return m;
+  const found = verifyRelease(dir, { exact: true });
+  if (found.manifest !== true) return found.manifest;
   if (!existsSync(join(dir, 'bin', 'clo'))) return '没有 bin/clo';
-  if (!existsSync(join(dir, 'node_modules'))) return '没有 node_modules（npm ci 没有做完）';
-  return true;
+  if (found.extra !== true) return found.extra;
+  if (found.modules === 'absent') return `没有 ${MODULES_LISTING}（npm ci 没有做完，或者装它的安装脚本不写这份清单）`;
+  return found.modules;
 }
 
 const withUpgradeLock = (ctx, id, fn) => withLockFile(upgradeLockFile(ctx.paths), ctx, fn, {

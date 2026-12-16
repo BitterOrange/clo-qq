@@ -731,9 +731,30 @@ test('a release that is already under releases/ is checked against its manifest 
   renameSync(join(m.release(V2), 'node_modules'), join(m.tmp, 'nm'));
   const noNpm = await m.cli(['upgrade', '--version', V2]);
   assert.equal(noNpm.code, UPGRADE_EXIT.verify, out(noNpm));
-  assert.match(noNpm.err, /没有 node_modules/);
+  assert.match(noNpm.err, /node_modules 不在/);
   renameSync(join(m.tmp, 'nm'), join(m.release(V2), 'node_modules'));
   assert.deepEqual(stops(m), []);
+  // node_modules is not what the installer listed after npm ci; a file the manifest does not list; no list at all.
+  const wsPkg = join(m.release(V2), 'node_modules', 'ws', 'package.json');
+  const wsReal = readFileSync(wsPkg);
+  writeFileSync(wsPkg, '{}\n');
+  const badModule = await m.cli(['upgrade', '--version', V2]);
+  assert.equal(badModule.code, UPGRADE_EXIT.verify, out(badModule));
+  assert.match(badModule.err, /不是完整的发布（node_modules 与安装时的清单不符：node_modules\/ws\/package\.json）/);
+  writeFileSync(wsPkg, wsReal);
+  writeFileSync(join(m.release(V2), 'src', 'extra.mjs'), '// not in the manifest\n');
+  const extraFile = await m.cli(['upgrade', '--version', V2]);
+  assert.equal(extraFile.code, UPGRADE_EXIT.verify, out(extraFile));
+  assert.match(extraFile.err, /发布目录里有清单没有列的文件：src\/extra\.mjs/);
+  rmSync(join(m.release(V2), 'src', 'extra.mjs'));
+  renameSync(join(m.release(V2), 'NODE_MODULES.sha256'), join(m.tmp, 'listing'));
+  const noList = await m.cli(['upgrade', '--version', V2]);
+  assert.equal(noList.code, UPGRADE_EXIT.verify, out(noList));
+  assert.match(noList.err, /没有 NODE_MODULES\.sha256/);
+  renameSync(join(m.tmp, 'listing'), join(m.release(V2), 'NODE_MODULES.sha256'));
+  assert.deepEqual(stops(m), [], 'none of them stopped the service');
+  assert.equal(m.journal(), null);
+  assert.equal(m.link('current'), dirOf(V1));
 
   const r = await m.cli(['upgrade', '--version', V2]);
   assert.equal(r.code, UPGRADE_EXIT.ok, out(r));
@@ -1161,6 +1182,21 @@ test('--rollback: the same switch to the release previous points to, no download
   m.ageHeartbeat();
   const unit = readFileSync(m.unitFile, 'utf8');
   const trees = [treeHash(m.release(V1)), treeHash(m.release(V2))];
+  m.clearLogs();
+  m.peerLog.length = 0;
+  m.steps.length = 0;
+
+  // The release to go back to no longer matches its lists: refused with 21 before anything is stopped. The same
+  // command with the file put back is the positive control, below.
+  const oldWs = join(m.release(V1), 'node_modules', 'ws', 'package.json');
+  const oldWsReal = readFileSync(oldWs);
+  writeFileSync(oldWs, '{}\n');
+  const damaged = await m.cli(['upgrade', '--rollback']);
+  assert.equal(damaged.code, UPGRADE_EXIT.verify, out(damaged));
+  assert.match(damaged.err, /node_modules 与安装时的清单不符：node_modules\/ws\/package\.json/);
+  assert.deepEqual(stops(m), []);
+  assert.deepEqual([m.link('current'), m.link('previous')], [dirOf(V2), dirOf(V1)]);
+  writeFileSync(oldWs, oldWsReal);
   m.clearLogs();
   m.peerLog.length = 0;
   m.steps.length = 0;

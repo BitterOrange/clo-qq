@@ -459,7 +459,7 @@ test('the built console runs in the server layout and refuses a config that name
   const rel = join(base, 'run-copy');
   cpSync(built.dir, rel, { recursive: true });
   // The SDK, as npm ci --omit=dev would put it there; only the console's imports need it here.
-  symlinkSync(join(ROOT, 'node_modules'), join(rel, 'node_modules'), 'dir');
+  cpSync(join(ROOT, 'node_modules'), join(rel, 'node_modules'), { recursive: true });
   const troot = join(base, 'troot');
   mkdirSync(troot);
   const cfg = JSON.parse(readFileSync(join(rel, 'config.example.json'), 'utf8'));

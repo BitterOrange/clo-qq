@@ -102,7 +102,7 @@ test('dev checkout -> bundle -> built release: import, apply, doctor and status 
   // The unpacked release, with the SDK where npm ci would put it.
   const rel = join(base, 'release');
   cpSync(built.dir, rel, { recursive: true });
-  symlinkSync(join(ROOT, 'node_modules'), join(rel, 'node_modules'), 'dir');
+  cpSync(join(ROOT, 'node_modules'), join(rel, 'node_modules'), { recursive: true });
   chmodSync(join(rel, 'bin', 'clo'), 0o755);
   const home = join(base, 'user-home');
   mkdirSync(home);
@@ -131,6 +131,11 @@ test('dev checkout -> bundle -> built release: import, apply, doctor and status 
     const c = report.checks.find((x) => x.id === id);
     assert.ok(c?.ok, `${id}: ${c?.detail}`);
   }
+  // A release unpacked by hand has no list of node_modules (no installer ran): a reminder in this layout, not a failure.
+  const modules = report.checks.find((x) => x.id === 'release_modules');
+  assert.deepEqual([modules.ok, modules.severity], [false, 'warn']);
+  assert.match(modules.detail, /没有 NODE_MODULES\.sha256，node_modules 没有核对过/);
+  assert.equal(report.ok, true, JSON.stringify(report.failed));
   const status = bin('status');
   assert.equal(status.status, 0, `${status.stdout}\n${status.stderr}`);
 
@@ -189,7 +194,7 @@ test('layout 1 directory running under the unit -> first install of a new releas
   for (const d of [home, xdg, stubs, nodeDir, join(m, 'tmp')]) mkdirSync(d, { recursive: true });
   writeFileSync(join(xdg, 'bus'), '');
   symlinkSync(NODE, join(nodeDir, 'node'));
-  put(join(nodeDir, 'npm'), `#!${BASH}\nprintf '%s\\n' "$*" >> '${m}/npm.log'\nln -s '${join(ROOT, 'node_modules')}' node_modules\n`);
+  put(join(nodeDir, 'npm'), `#!${BASH}\nprintf '%s\\n' "$*" >> '${m}/npm.log'\ncp -R '${join(ROOT, 'node_modules')}' node_modules\n`);
   // The unit is a state file: start and stop change it, and each call is logged with the directory the unit names.
   put(join(stubs, 'systemctl'), `#!${BASH}
 printf '%s\\n' "$*" >> '${m}/systemctl.log'
@@ -205,7 +210,7 @@ exit 0
 `);
   put(join(stubs, 'loginctl'), `#!${BASH}\necho yes\n`);
   cpSync(built.dir, old, { recursive: true });
-  symlinkSync(join(ROOT, 'node_modules'), join(old, 'node_modules'), 'dir');
+  cpSync(join(ROOT, 'node_modules'), join(old, 'node_modules'), { recursive: true });
   chmodSync(join(old, 'bin', 'clo'), 0o755);
   // The tarball and its checksum file where the installing user can read them, as after an scp.
   const tarball = join(m, 'download', 'clo-server.tar.gz');

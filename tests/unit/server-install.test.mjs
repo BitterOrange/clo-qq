@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { MODULES_LISTING, nodeModulesListing, verifyRelease } from '../../src/cli/doctor.mjs';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -38,7 +39,12 @@ let tools;
 let serve;
 let seq = 0;
 const sha = (buf) => createHash('sha256').update(buf).digest('hex');
-const walk = (dir, at = dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name), at) : [relative(at, join(dir, e.name))])).sort();
+// What npm ci (here: the stand-in) and the installer add to a release after it is unpacked.
+const LISTED = `${createHash('sha256').update('one\n').digest('hex')}  node_modules/stub/lib/index.js\n${createHash('sha256').update('{}\n').digest('hex')}  node_modules/.package-lock.json\nlink:lib/index.js  node_modules/stub/main\n`;
+const AFTER_NPM = ['NODE_MODULES.sha256', 'node_modules/.package-lock.json', 'node_modules/stub/lib/index.js', 'node_modules/stub/main'];
+const walkAll = (dir, at = dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walkAll(join(dir, e.name), at) : [relative(at, join(dir, e.name))])).sort();
+// The release's own files: what the tarball held.
+const walk = (dir) => walkAll(dir).filter((p) => !AFTER_NPM.includes(p));
 const toolEnv = () => ({ PATH: SYS_PATH, HOME: home });
 const sys = (cmd, args, cwd) => {
   const r = spawnSync(cmd, args, { cwd, env: toolEnv(), encoding: 'utf8' });
@@ -62,6 +68,10 @@ exit 97
 `;
 const stubNpm = (label) => `#!${BASH}
 { printf 'NPM ${label}\\n'; printf 'ARGV'; printf ' [%s]' "$@"; printf '\\n'; printf 'CWD %s\\n' "$PWD"; export -p; } > "$STUB_NPM_OUT"
+if [ "\${STUB_NPM_EXIT:-0}" -eq 0 ]; then
+  mkdir -p node_modules/stub/lib && printf 'one\n' > node_modules/stub/lib/index.js && printf '{}\n' > node_modules/.package-lock.json && ln -s lib/index.js node_modules/stub/main || exit 9
+  eval "\${STUB_NPM_EXTRA:-}"
+fi
 exit "\${STUB_NPM_EXIT:-0}"
 `;
 const STUB_CURL = `#!${BASH}
@@ -209,6 +219,13 @@ test('first install from --file: the tree of the layout with its modes, npm ci i
   assert.equal(r.code, 0, r.err);
   assertInstalled(r);
   assert.ok(built.files.length > 50, 'positive control: the release is not empty');
+  // After npm ci the installer lists node_modules: files by hash, links by target, whole lines in byte order. The
+  // program computes the same text from the same tree.
+  assert.deepEqual(walkAll(r.target), [...built.files, ...AFTER_NPM].sort());
+  assert.equal(readFileSync(join(r.target, MODULES_LISTING), 'utf8'), LISTED);
+  assert.equal(nodeModulesListing(r.target), LISTED);
+  assert.ok(r.out.includes('node_modules 的清单已写好：NODE_MODULES.sha256'));
+  assert.deepEqual(verifyRelease(r.target, { exact: true }), { manifest: true, extra: true, modules: true });
   assert.deepEqual(readdirSync(r.home).sort(), ['.config', '.local']);
   assert.deepEqual(readdirSync(join(r.home, '.local')).sort(), ['bin', 'share', 'state']);
   assert.equal(statSync(join(r.target, 'bin', 'clo')).mode & 0o100, 0o100, 'bin/clo can be run');
@@ -689,7 +706,7 @@ test('a first install that fails after unpacking undoes everything this run crea
   const racer = join(base, 'stubs-racer');
   putStub(racer, 'id', STUB_ID);
   putStub(racer, 'node', stubNode(null));
-  putStub(racer, 'npm', `#!${BASH}\nprintf '%s\\n' '${BASE_MARKER_TEXT.trimEnd()}' > "$HOME/.local/share/clo-qq/${BASE_MARKER}"\nln -s releases/clo-server-v0.0.9 "$HOME/.local/share/clo-qq/current"\n`);
+  putStub(racer, 'npm', `#!${BASH}\nprintf '%s\\n' '${BASE_MARKER_TEXT.trimEnd()}' > "$HOME/.local/share/clo-qq/${BASE_MARKER}"\nln -s releases/clo-server-v0.0.9 "$HOME/.local/share/clo-qq/current"\nmkdir -p node_modules/stub && printf 'one\\n' > node_modules/stub/index.js\n`);
   const raced = install(fileArgs(), { path: `${racer}:${tools}` });
   assert.equal(raced.code, 1);
   assert.match(raced.err, /current 在安装过程中出现了（另一次安装？），不覆盖，安装没有完成/);
@@ -937,6 +954,20 @@ test('--unpack-only --dir: one verified release directory with npm ci in it and 
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(readdirSync(r.dest), [TOP], 'the release directory and nothing else: no marker, no current');
   assert.deepEqual(walk(r.target), built.files);
+  assert.equal(readFileSync(join(r.target, MODULES_LISTING), 'utf8'), LISTED, 'the list of node_modules is written in this form too');
+  // What cannot be listed stops with 5 and no list: a name outside the plain characters, something that is neither
+  // file, directory nor link, no node_modules at all. The directory is left, as for a failed npm ci in this form.
+  for (const [extra, why] of [["printf x > 'node_modules/stub/a b.js'", '有名字带特殊字符的文件'], ['/usr/bin/mkfifo node_modules/stub/pipe', '里面有不是文件、目录或链接的东西'], ['rm -r node_modules', 'node_modules 不是目录']]) {
+    const odd = unpack(fileArgs(), { env: { STUB_NPM_EXTRA: extra } });
+    assert.equal(odd.code, 5, extra);
+    assert.ok(odd.err.includes(`node_modules 的清单没有写成（${why}）`), odd.err);
+    assert.equal(existsSync(join(odd.target, MODULES_LISTING)), false, extra);
+    assert.deepEqual(walk(odd.target).filter((p) => !p.startsWith('node_modules/')), built.files, 'the verified directory is left');
+  }
+  // On a first install the same failure undoes the install.
+  const oddFirst = install(fileArgs(), { env: { STUB_NPM_EXTRA: '/usr/bin/mkfifo node_modules/stub/pipe' } });
+  assert.equal(oddFirst.code, 5);
+  emptied(oddFirst);
   assert.equal(mode(r.target), 0o700);
   assert.deepEqual(entries(r.home), [], 'nothing under the home directory: no base, no configuration or state directory, no clo link');
   assert.ok(r.npm.includes(`CWD ${r.target}\n`));
@@ -1278,7 +1309,7 @@ test('the steps of the release smoke test pass on a real first install: the inst
   for (const d of [nodeDir, tmp, assets]) mkdirSync(d, { recursive: true });
   for (const name of [ASSET_TARBALL, `${ASSET_TARBALL}.sha256`, ASSET_INSTALLER]) cpSync(join(base, 'assets', name), join(assets, name));
   symlinkSync(NODE, join(nodeDir, 'node'));
-  putStub(nodeDir, 'npm', `#!${BASH}\nprintf '%s\\n' "$*" >> '${smokeBase}/npm.log'\nln -s '${join(ROOT, 'node_modules')}' node_modules\n`);
+  putStub(nodeDir, 'npm', `#!${BASH}\nprintf '%s\\n' "$*" >> '${smokeBase}/npm.log'\ncp -R '${join(ROOT, 'node_modules')}' node_modules\n`);
   // The folders above the smoke's own must let that user through; what the smoke makes it makes itself, owner only.
   chmodSync(base, 0o755);
   if (AS.uid) sys('chown', ['-R', `${AS.uid}:${AS.gid}`, smokeBase]);
@@ -1372,9 +1403,10 @@ test('the script: bash with LF, the patterns of the release tool, and no root ri
   // Two links, each made in the work folder and renamed into place.
   assert.deepEqual(having(/\bln\b/, /need ln/), ['if ! ln -s -- "releases/$top" "$work/current" || ! mv -T -- "$work/current" "$base/current"; then',
     'if ! ln -s -- "$bin_target" "$work/clo" || ! mv -T -- "$work/clo" "$bin_link"; then die 1 "建不了 $bin_link，安装没有完成。"; fi']);
-  // Six renames: the release and the two links into place, each onto one fixed name; and the undo's three, each into
-  // the work folder, which the one rm above then deletes.
-  assert.equal(having(/\bmv\b/).length, 6);
+  // Seven renames: the release, the list of node_modules and the two links into place, each onto one fixed name; and
+  // the undo's three, each into the work folder, which the one rm above then deletes.
+  assert.equal(having(/\bmv\b/).length, 7);
+  assert.ok(codeLines.includes('mv -T -- "$work/$MODULES_LISTING" "$target/$MODULES_LISTING" || modules_failed \'写不进发布目录\''));
   assert.ok(codeLines.includes('mv -T -- "$root" "$target"'));
   for (const l of ['if [ "$made_current" -eq 1 ] && [ -L "$base/current" ]; then mv -T -- "$base/current" "$work/undo-current" 2>/dev/null || true; fi',
     'if [ "$made_marker" -eq 1 ] && [ -f "$base/$BASE_MARKER" ] && [ ! -L "$base/current" ] && [ ! -e "$base/current" ]; then mv -T -- "$base/$BASE_MARKER" "$work/undo-marker" 2>/dev/null || true; fi',

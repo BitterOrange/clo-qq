@@ -383,7 +383,7 @@ test('apply, doctor and status: files land in the configuration and state direct
   assert.equal(report.layoutKind, 'xdg');
   assert.equal(report.testMode, false, 'the real mode');
   const check = (id) => report.checks.find((c) => c.id === id);
-  for (const id of ['release_manifest', 'lock_release', 'install_layout', 'moved_out', 'secret_modes', 'file_modes', 'lock_versions', 'env_file', 'system_prompt']) {
+  for (const id of ['release_manifest', 'release_modules', 'lock_release', 'install_layout', 'moved_out', 'secret_modes', 'file_modes', 'lock_versions', 'env_file', 'system_prompt']) {
     assert.equal(check(id)?.ok, true, `${id}: ${check(id)?.detail}`);
   }
   assert.match(check('install_layout').detail, /clo-server-v9\.9\.1.*~\/\.local\/share\/clo-qq.*~\/\.config\/clo-qq.*~\/\.local\/state\/clo-qq/);

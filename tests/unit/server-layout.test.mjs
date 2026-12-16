@@ -154,7 +154,10 @@ test('doctor in the server layout: node_engines instead of private_node; CLAUDE.
   const check = (id) => runDoctor(ctxOf(r.root, SERVER), { level: CONFIG_LEVEL }).checks.find((c) => c.id === id);
   assert.equal(check('node_engines').ok, true);
   assert.equal(check('lock_versions').ok, true, check('lock_versions').detail);
-  assert.equal(check('release_manifest').severity, 'warn', 'a manifest problem never stops a start');
+  // The repository put into the server layout by a test is not a release (no marker file): a reminder only. In a real
+  // release the same finding fails and stops a start (tests/unit/release-integrity.test.mjs).
+  assert.equal(check('release_manifest').severity, 'warn');
+  assert.equal(check('release_modules').severity, 'warn');
 });
 
 test('doctor in the dev layout: private_node, CLAUDE.md and .gitignore are checked; node_engines and release_manifest are not', async () => {

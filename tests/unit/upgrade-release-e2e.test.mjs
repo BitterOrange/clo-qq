@@ -92,7 +92,7 @@ test('v1.0.0 installed by the installer -> clo upgrade --file v1.0.1 -> --rollba
   writeFileSync(join(xdg, 'bus'), '');
   // The Node of this run under a folder that has an npm beside it which installs nothing.
   symlinkSync(NODE, join(nodeDir, 'node'));
-  put(join(nodeDir, 'npm'), `#!${BASH}\nprintf '%s\\n' "$*" >> '${base}/npm.log'\nln -s '${join(ROOT, 'node_modules')}' node_modules\n`);
+  put(join(nodeDir, 'npm'), `#!${BASH}\nprintf '%s\\n' "$*" >> '${base}/npm.log'\ncp -R '${join(ROOT, 'node_modules')}' node_modules\n`);
   // The fake bot behind systemctl start and stop: it works on the one state, whatever release current points to.
   put(join(base, 'fake-bot.mjs'), `
 import { openStore } from ${JSON.stringify(join(ROOT, 'src', 'clo-plugin', 'lib', 'core', 'store.js'))};

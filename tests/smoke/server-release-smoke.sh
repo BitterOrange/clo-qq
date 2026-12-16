@@ -111,6 +111,9 @@ inside() {
   [ -d "$rel/node_modules/@tencent-connect/qqbot-nodejs" ] && [ -d "$rel/node_modules/ws" ] || fail 'npm ci did not install the SDK and ws'
   [ ! -e "$rel/.env" ] && [ ! -e "$rel/config.json" ] || fail 'the installer created a .env or a config.json in the release'
   (cd "$rel" && sha256sum -c --quiet MANIFEST.sha256) || fail 'MANIFEST.sha256 does not match after npm ci'
+  [ -s "$rel/NODE_MODULES.sha256" ] || fail 'the installer wrote no NODE_MODULES.sha256 after npm ci'
+  (cd "$rel" && grep -v '^link:' NODE_MODULES.sha256 | sha256sum -c --quiet) || fail 'NODE_MODULES.sha256 does not match node_modules'
+  [ "$(wc -l < "$rel/NODE_MODULES.sha256")" -eq "$(cd "$rel" && find node_modules -type f -o -type l | wc -l)" ] || fail 'NODE_MODULES.sha256 does not list every file of node_modules'
 
   echo '== a second install is refused with 1 and changes nothing'
   before="$(listing "$rel")"
@@ -131,7 +134,7 @@ inside() {
     process.stdin.on("data", (d) => { text += d; }).on("end", () => {
       const r = JSON.parse(text);
       const failed = r.checks.filter((c) => !c.ok && c.severity === "error").map((c) => c.id);
-      const need = ["config_valid", "effective_runtime", "node_engines", "lock_versions", "release_manifest"];
+      const need = ["config_valid", "effective_runtime", "node_engines", "lock_versions", "release_manifest", "release_modules"];
       const missing = need.filter((id) => !r.checks.some((c) => c.id === id && c.ok));
       if (r.ok !== true || r.layout !== "server" || r.runtime !== "own" || failed.length || missing.length) {
         console.error(`doctor: ok=${r.ok} layout=${r.layout} runtime=${r.runtime} failed=${failed.join(",")} missing=${missing.join(",")}`);

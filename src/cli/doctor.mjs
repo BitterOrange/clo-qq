@@ -1,6 +1,6 @@
 // Read-only checks. A detail may name a key or a size; it never holds a secret or an ID.
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ignoredKeysIn, LAYOUT_XDG, providerOfConfig, runtimeOf, shownPath } from '../clo-plugin/lib/core/config.js';
@@ -15,7 +15,7 @@ import { effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, rea
 import { d3InForce } from '../clo-plugin/lib/core/d3Records.js';
 import { d3SetsOf, isTestMode, launcherOf, lockMatches, releaseOwnedLock, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
-import { layoutOf, NODE_ENGINES, nodeInEngines } from './layout.mjs';
+import { layoutOf, NODE_ENGINES, nodeInEngines, SERVER_MARKER } from './layout.mjs';
 import { IS_WINDOWS, sameBinary } from './platform.mjs';
 import { ALERT_WEBHOOK_ENV, alertWebhookUrl, webhookUrlProblem } from './alerts.mjs';
 
@@ -293,7 +293,17 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
   } else {
     // The release's own files as the release tool listed them. In the plain layout versions.lock.json is left out:
     // clo model lock writes it there. In the xdg layout nothing writes into a release, so it is checked like the rest.
-    attempt('release_manifest', () => releaseManifestProblems(paths.repoRoot, { skip: xdg ? NO_SKIP : MANIFEST_SKIP }), 'warn');
+    // A release an installer put in place (the marker file is there) must match: a difference fails, and start, live
+    // and a switch to it are refused (assertReleaseIntact, clo upgrade). The repository forced into the server layout
+    // by a test has no manifest and keeps the reminder. In the xdg layout a file the manifest does not list is a
+    // difference too; a plain release directory also holds the owner's .env, config.json and .runtime.
+    const real = isRealRelease(paths);
+    const found = verifyRelease(paths.repoRoot, { skip: xdg ? NO_SKIP : MANIFEST_SKIP, exact: xdg });
+    const fix = xdg ? '。修复：clo upgrade --version <版本> 换到一个完整的版本，或 clo upgrade --rollback；不要手改这个目录' : '。修复：重新解开这个发布';
+    const programBad = [found.manifest, found.extra].filter((x) => x !== true).join('；');
+    add('release_manifest', programBad === '', programBad === '' ? '' : `${programBad}${real ? fix : ''}`, real ? 'error' : 'warn');
+    if (found.modules === 'absent') add('release_modules', false, `没有 ${MODULES_LISTING}，node_modules 没有核对过（装它的安装脚本不写这份清单）${xdg ? fix : ''}`, xdg ? 'error' : 'warn');
+    else add('release_modules', found.modules === true, found.modules === true ? '' : `${found.modules}${real ? fix : ''}`, real ? 'error' : 'warn');
   }
   if (xdg) {
     // Where the three parts are, by their fixed names under ~: no home directory and no user name is printed.
@@ -387,6 +397,130 @@ export function releaseManifestProblems(root, { skip = MANIFEST_SKIP } = {}) {
     }
   }
   return bad.length ? `与发布清单不符：${bad.slice(0, 10).join('、')}${bad.length > 10 ? ` 等 ${bad.length} 个` : ''}` : true;
+}
+
+// node_modules as the installer left it after npm ci: one line per regular file, "<sha256>  <path>", and one per
+// symlink, "link:<target>  <path>", written by server/install.sh. It shows that node_modules is what npm ci left at
+// install time, not who built it: whoever can write the directory can rewrite both lists.
+export const MODULES_LISTING = 'NODE_MODULES.sha256';
+const MODULES_LINE = /^([0-9a-f]{64}|link:[A-Za-z0-9._@+/-]+)  (node_modules\/[A-Za-z0-9._@+/-]+)$/;
+const MODULES_MAX_BYTES = 2 * 1024 * 1024;
+const MODULES_MAX_ENTRIES = 20000;
+const few = (names) => `${names.slice(0, 10).join('、')}${names.length > 10 ? ` 等 ${names.length} 个` : ''}`;
+
+// Every entry under dir that is not a directory, as [release-relative path, 'file' | 'link' | 'other'], never
+// following a link. Throws past the limit.
+function walkEntries(root, rel, out, limit) {
+  for (const e of readdirSync(join(root, ...rel.split('/')), { withFileTypes: true })) {
+    const p = `${rel}/${e.name}`;
+    if (e.isDirectory()) walkEntries(root, p, out, limit);
+    else out.push([p, e.isFile() ? 'file' : (e.isSymbolicLink() ? 'link' : 'other')]);
+    if (out.length > limit) throw new Error('too many');
+  }
+  return out;
+}
+
+// What the listing of root/node_modules would be now. Throws on an entry that is neither file, directory nor link.
+export function nodeModulesListing(root) {
+  const lines = [];
+  for (const [p, kind] of walkEntries(root, 'node_modules', [], MODULES_MAX_ENTRIES)) {
+    if (kind === 'other') throw new Error(`odd entry ${p}`);
+    const abs = join(root, ...p.split('/'));
+    lines.push(kind === 'link' ? `link:${readlinkSync(abs)}  ${p}` : `${createHash('sha256').update(readFileSync(abs)).digest('hex')}  ${p}`);
+  }
+  // Whole lines in byte order, as LC_ALL=C sort does.
+  return `${lines.map((l) => Buffer.from(l)).sort(Buffer.compare).join('\n')}\n`;
+}
+
+function modulesProblems(root) {
+  let top;
+  try {
+    top = lstatSync(join(root, 'node_modules'));
+  } catch {
+    return 'node_modules 不在（npm ci 没有做完）';
+  }
+  if (!top.isDirectory()) return 'node_modules 不是目录';
+  let text;
+  try {
+    if (lstatSync(join(root, MODULES_LISTING)).size > MODULES_MAX_BYTES) return `${MODULES_LISTING} 读不懂`;
+    text = readFileSync(join(root, MODULES_LISTING), 'utf8');
+  } catch (e) {
+    return e.code === 'ENOENT' ? 'absent' : `${MODULES_LISTING} 读不了`;
+  }
+  const listed = new Map();
+  const lines = text.split('\n');
+  if (lines.pop() !== '' || lines.length === 0) return `${MODULES_LISTING} 读不懂`;
+  for (const line of lines) {
+    const m = MODULES_LINE.exec(line);
+    if (!m || listed.has(m[2])) return `${MODULES_LISTING} 读不懂`;
+    listed.set(m[2], m[1]);
+  }
+  let entries;
+  try {
+    entries = walkEntries(root, 'node_modules', [], MODULES_MAX_ENTRIES);
+  } catch (e) {
+    return e.message === 'too many' ? 'node_modules 里文件太多' : 'node_modules 读不了';
+  }
+  const bad = [];
+  for (const [p, kind] of entries) {
+    const want = listed.get(p);
+    listed.delete(p);
+    let have = null;
+    try {
+      const abs = join(root, ...p.split('/'));
+      if (kind === 'link') have = `link:${readlinkSync(abs)}`;
+      else if (kind === 'file') have = createHash('sha256').update(readFileSync(abs)).digest('hex');
+    } catch { /* unreadable: counts as different */ }
+    if (want === undefined || have !== want) bad.push(p);
+  }
+  bad.push(...listed.keys());
+  return bad.length ? `node_modules 与安装时的清单不符：${few(bad.sort())}` : true;
+}
+
+// Files in a release directory that its manifest does not list (node_modules and the two lists aside), and any
+// symlink. Empty directories are ignored. Only meaningful where nothing but the installer writes into the release.
+function extraProblems(root) {
+  let text;
+  try {
+    text = readFileSync(join(root, MANIFEST_FILE), 'utf8');
+  } catch {
+    return true; // the manifest check already says it is missing
+  }
+  const listed = new Set(text.split('\n').map((l) => /^[0-9a-f]{64} [ *](.+)$/.exec(l)?.[1]).filter(Boolean));
+  const extra = [];
+  try {
+    for (const e of readdirSync(root, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === MANIFEST_FILE || e.name === MODULES_LISTING) continue;
+      if (!e.isDirectory()) {
+        if (!e.isFile() || !listed.has(e.name)) extra.push(e.name);
+        continue;
+      }
+      for (const [p, kind] of walkEntries(root, e.name, [], MODULES_MAX_ENTRIES)) if (kind !== 'file' || !listed.has(p)) extra.push(p);
+    }
+  } catch {
+    return '发布目录读不了';
+  }
+  return extra.length ? `发布目录里有清单没有列的文件：${few(extra.sort())}` : true;
+}
+
+// { manifest, extra, modules }: each true or what is wrong; modules may be 'absent' (no listing: a release whose
+// installer wrote none).
+export function verifyRelease(root, { skip = NO_SKIP, exact = false } = {}) {
+  return { manifest: releaseManifestProblems(root, { skip }), extra: exact ? extraProblems(root) : true, modules: modulesProblems(root) };
+}
+
+// A release an installer or a hand unpack put in place: the marker the release tool writes is there. The repository
+// in the server layout a test asked for is not one.
+export const isRealRelease = (paths) => existsSync(join(paths.repoRoot, SERVER_MARKER));
+
+// true, or one sentence saying why the release at paths.repoRoot is not intact. A missing listing counts only in
+// the xdg layout: every installer that builds that layout writes one.
+export function releaseIntact(paths) {
+  if (!isRealRelease(paths)) return true;
+  const xdg = paths.layoutKind === LAYOUT_XDG;
+  const found = verifyRelease(paths.repoRoot, { skip: xdg ? NO_SKIP : MANIFEST_SKIP, exact: xdg });
+  const bad = [found.manifest, found.extra, found.modules === 'absent' ? (xdg ? `没有 ${MODULES_LISTING}` : true) : found.modules].filter((x) => x !== true);
+  return bad.length ? bad.join('；') : true;
 }
 
 export function formatDoctor(report) {

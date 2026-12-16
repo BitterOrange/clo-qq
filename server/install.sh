@@ -38,7 +38,8 @@
 #
 # What the first install creates, under the home directory of the user who runs it (the locations are fixed:
 # XDG_DATA_HOME, XDG_CONFIG_HOME and XDG_STATE_HOME are not followed, and one that points elsewhere is refused):
-#   ~/.local/share/clo-qq/releases/clo-server-<version>/   the tarball's content, then npm ci --omit=dev --ignore-scripts
+#   ~/.local/share/clo-qq/releases/clo-server-<version>/   the tarball's content, then npm ci --omit=dev --ignore-scripts,
+#                                                          then NODE_MODULES.sha256, the list of what npm ci left
 #   ~/.config/clo-qq/  and  ~/.local/state/clo-qq/         empty, owner only; the user's files and the bot's state
 #   ~/.local/share/clo-qq/clo-base.json                    the marker by which the program knows this layout
 #   ~/.local/share/clo-qq/current -> releases/clo-server-<version>    written last of the three, by a rename
@@ -74,7 +75,8 @@
 #   3  a download failed; nothing this run created is left
 #   4  a check failed (checksum, listing or manifest); nothing this run created is left, the directories it made on
 #      the way included
-#   5  npm ci failed. First install: everything this run created is removed. --unpack-only: the release directory is
+#   5  npm ci failed, or the list of node_modules (NODE_MODULES.sha256, written after npm ci in either form) could
+#      not be written. First install: everything this run created is removed. --unpack-only: the release directory is
 #      left in place, verified (bin/clo upgrade relies on that)
 # The messages are Chinese (UTF-8), as the other tools'.
 # Run by sh (dash on Debian) instead of bash, the next line says so and stops; it is the only line sh has to read.
@@ -97,6 +99,9 @@ NAME_RE='^[A-Za-z0-9._@+/-]+$'
 TOP_RE='^clo-server-[0-9A-Za-z][0-9A-Za-z._-]*$'
 # The marker of server layout 2 in the program base: BASE_MARKER and BASE_MARKER_TEXT of src/clo-plugin/lib/core/config.js.
 BASE_MARKER='clo-base.json'
+# The list of node_modules written after npm ci (MODULES_LISTING and MODULES_LINE in src/cli/doctor.mjs).
+MODULES_LISTING='NODE_MODULES.sha256'
+MODULES_LINE_RE='^([0-9a-f]{64}|link:[A-Za-z0-9._@+/-]+)  node_modules/[A-Za-z0-9._@+/-]+$'
 BASE_MARKER_TEXT='{"layout":"xdg","v":1}'
 
 say() { printf '%s\n' "$*"; }
@@ -586,6 +591,24 @@ if ! (cd "$target" && PATH="$node_dir:$PATH" "$npm" ci --omit=dev --ignore-scrip
   fi
   die 5 "npm ci 失败。目录已经解开并核对过：$target。查清原因后在这个目录里重新运行 npm ci --omit=dev --ignore-scripts。"
 fi
+
+# 6b. What npm ci left, listed: one line per file ("<sha256>  <path>") and per link ("link:<target>  <path>"), whole
+# lines in byte order. The program checks node_modules against it before it starts and before a switch to this
+# release (MODULES_LISTING in src/cli/doctor.mjs). It records what was installed here, not who built it.
+modules_failed() {
+  if [ "$first" -eq 1 ]; then die 5 "npm ci 做完了，但 node_modules 的清单没有写成（$1），安装没有完成。"; fi
+  die 5 "npm ci 做完了，但 node_modules 的清单没有写成（$1）。目录：$target。查清原因后，自己删掉这一个目录，再重新运行。"
+}
+if [ ! -d "$target/node_modules" ] || [ -L "$target/node_modules" ]; then modules_failed 'node_modules 不是目录'; fi
+odd="$(cd "$target" && find node_modules ! -type f ! -type d ! -type l -print -quit)" || modules_failed '读不了 node_modules'
+if [ -n "$odd" ]; then modules_failed '里面有不是文件、目录或链接的东西'; fi
+(cd "$target" && { find node_modules -type f -exec sha256sum -- {} + && find node_modules -type l -printf 'link:%l  %p\n'; } | LC_ALL=C sort > "$work/$MODULES_LISTING") || modules_failed '算不出校验值'
+if [ ! -s "$work/$MODULES_LISTING" ]; then modules_failed '清单是空的'; fi
+while IFS= read -r line; do
+  [[ "$line" =~ $MODULES_LINE_RE ]] || modules_failed '有名字带特殊字符的文件'
+done < "$work/$MODULES_LISTING"
+mv -T -- "$work/$MODULES_LISTING" "$target/$MODULES_LISTING" || modules_failed '写不进发布目录'
+say "node_modules 的清单已写好：$MODULES_LISTING"
 
 if [ "$first" -eq 0 ]; then
   say "已装好：$target"

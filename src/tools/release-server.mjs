@@ -62,6 +62,8 @@ export const NEVER_SHIPPED = Object.freeze([
   /^config\.json$/,
   // The moved-out lock of clo move export: it belongs to the directory that exported, never to a release.
   /^clo-moved-out\.json$/,
+  // Written by the installer after npm ci, never shipped: it lists what npm ci left on that machine.
+  /^NODE_MODULES\.sha256$/,
   /\.jsonl$/,
   /\.log$/,
   /(^|\/)\.git(\/|$)/,
