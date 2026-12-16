@@ -247,7 +247,7 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
   const eff = readEffective();
   if (!eff) throw new Error('effective config is missing or invalid');
   const cp = eff.contentPolicy;
-  const policy = loadPolicy({ policyFile: cp.policyFile, sha256: cp.sha256, rulesFile: cp.rulesFile, crisisFile: cp.crisisFile });
+  const policy = loadPolicy({ policyFile: cp.policyFile, sha256: cp.sha256, rulesFile: cp.rulesFile, crisisFile: cp.crisisFile, localRulesFile: cp.localRulesFile });
   const runGen = randomUUID();
   const log = createLog(eff.paths.eventLog, { gen: runGen.slice(0, 8) });
   const store = openStore(eff.paths.db, { runGen });

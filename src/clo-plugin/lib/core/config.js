@@ -8,6 +8,7 @@ import { searchLockUsable } from './models.js';
 import { DEFAULT_LOG_DAYS } from './logRotate.js';
 import { parseCron } from './cron.js';
 import { MOVED_OUT_FILE } from './moved.js';
+import { LOCAL_RULES_FILE } from './localRules.js';
 import { d3InForce, d3RecordsProblems } from './d3Records.js';
 import { isSelector, MODEL_IDS, MODEL_TABLE, modelRow, refusalOf, SELECTORS } from './providers/modelLines.js';
 import {
@@ -131,6 +132,9 @@ function markedBaseOf(repoRoot) {
   return base;
 }
 
+// Where the owner's rules file is, for a paths object that may have been built by hand (tests) without the field.
+export const localRulesFileOf = (paths) => paths.localRulesFile ?? (paths.configJson ? join(dirname(paths.configJson), LOCAL_RULES_FILE) : undefined);
+
 /**
  * Every path the console and the bot's launcher use. The layout comes from the program's own location and HOME only:
  * - CLO_TEST_ROOT (test mode) selects the plain layout at that root, as before (the one exception is xdgInTestMode,
@@ -195,6 +199,7 @@ export function resolvePaths(env = process.env, { repoRoot = REPO_ROOT, xdgInTes
     configJson: join(configDir, 'config.json'),
     envFile,
     versionsLock: join(configDir, 'versions.lock.json'),
+    localRulesFile: join(configDir, LOCAL_RULES_FILE),
     // The file copy of the moved-out lock (clo move export).
     movedOutFile: join(stateDir, MOVED_OUT_FILE),
     // Only what an older build left there: nothing is created in it or read from it. Kept so its mode is narrowed.
@@ -746,6 +751,8 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       policyFile: atRepo(paths.repoRoot, cp.file),
       rulesFile: atRepo(paths.repoRoot, cp.outputFilter.rulesFile),
       crisisFile: atRepo(paths.repoRoot, cp.crisis.routeTermsFile),
+      // The owner's rules, outside every release (localRules.js): the configuration directory, or the root.
+      localRulesFile: localRulesFileOf(paths),
       linesFile: join(paths.repoRoot, 'persona', 'policy-lines.zh.json'),
       noticeFile: join(paths.repoRoot, 'persona', 'group-notice-lines.zh.json'),
     },

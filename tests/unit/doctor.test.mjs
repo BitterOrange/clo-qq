@@ -539,3 +539,25 @@ test('bot_env fails when the bot would hold a model Key it should not (the check
   assert.deepEqual(names({ OPENROUTER_API_KEY: 'x', CLO_PROVIDER_API_KEY: 'x' }), ['OPENROUTER_API_KEY', 'CLO_PROVIDER_API_KEY'], 'positive control: two would be seen');
   for (const kind of ['anthropic', 'openrouter']) assert.deepEqual(ensureOwnEnvClean(ownEnvForCheck(ctx.paths, ctx.env, { kind })), [], `the check env is clean: ${kind}`);
 });
+
+test('local_rules: the owner\'s rules file is counted when it is fine, and fails when the bot could not load it; status says the same', async () => {
+  const root = await prepared('localrules');
+  const check = () => doctor(root).checks.find((c) => c.id === 'local_rules');
+  assert.deepEqual([check().ok, check().detail], [true, '默认 13 条（停用 0），自加 0 条'], 'control: no file is the shipped rules alone');
+  const file = join(root, 'rules.local.json');
+  writeFileSync(file, JSON.stringify({ version: 1, overrides: [{ id: 'privacy.cn_mobile', action: 'disable', reason: '误拦' }], added: [{ id: 'local.auction', terms: ['星辰拍卖会'], reason: '自己定的' }] }));
+  assert.deepEqual([check().ok, check().detail], [true, '默认 13 条（停用 1），自加 1 条']);
+  const st = await clo(root, ['status']);
+  assert.match(st.out, /本地规则：默认 13 条（停用 1），自加 1 条/);
+  assert.ok(!st.out.includes('星辰拍卖会'), 'status never prints a term');
+  // An override for a rule this release does not ship: a reminder, not a failure.
+  writeFileSync(file, JSON.stringify({ version: 1, overrides: [{ id: 'gone.rule', action: 'disable', reason: 'x' }] }));
+  assert.deepEqual([check().ok, check().severity], [false, 'warn']);
+  assert.match(check().detail, /默认规则已经没有的：gone\.rule/);
+  assert.equal(doctor(root).ok, true);
+  writeFileSync(file, '{"version":1,"added":[{"id":"bad"}]}');
+  assert.deepEqual([check().ok, check().severity], [false, 'error']);
+  assert.match(check().detail, /rules\.local\.json 读不出来或格式不对（rule_id）/);
+  assert.ok(failedIds(doctor(root)).includes('local_rules'));
+  assert.match((await clo(root, ['status'])).out, /本地规则：rules\.local\.json 读不了或格式不对，可洛进程不会启动/);
+});

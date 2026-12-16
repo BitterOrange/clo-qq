@@ -3,6 +3,8 @@
 .env.*
 !.env.example
 config.json
+# The owner's own rules (clo policy rule ...): shipped rules switched off, and added terms
+/rules.local.json
 
 # Runtime state: private Node, packages, the bot's state (and what an older OpenClaw build left), logs, PIDs
 .runtime/

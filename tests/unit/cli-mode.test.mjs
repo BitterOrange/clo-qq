@@ -1,6 +1,6 @@
 // Modes, live preconditions, pause, status, targets, budget, policy. In-process, temp root, fake provider.
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { processInfo } from '../../src/cli/lifecycle.mjs';
@@ -411,7 +411,7 @@ test('policy test names rules and line numbers and never echoes the text', async
   assert.equal((await clo(r, ['policy', 'test', file])).code, 0, 'clean text passes (control)');
 });
 
-test('policy rule disable records the reason and takes effect; the shipped file is not touched', async () => {
+test('policy rules: disable, enable, add and remove go into rules.local.json; the shipped rules file is never written', async () => {
   const shipped = readFileSync(join(ROOT, 'policy', 'rules.json'), 'utf8');
   const rules = JSON.parse(shipped);
   const r = root('ruledisable');
@@ -420,6 +420,7 @@ test('policy rule disable records the reason and takes effect; the shipped file 
   const cfg = baseConfig();
   cfg.contentPolicy.outputFilter.rulesFile = copy;
   writeFileSync(join(r, 'config.json'), JSON.stringify(cfg));
+  const local = join(r, 'rules.local.json');
 
   const hits = readFileSync(join(ROOT, 'tests', 'fixtures', 'policy-hit.zh.txt'), 'utf8').split('\n').filter(Boolean).map((l) => l.split('\t'));
   const id = rules.rules.find((x) => x.status === 'active').id;
@@ -430,13 +431,106 @@ test('policy rule disable records the reason and takes effect; the shipped file 
 
   assert.equal((await clo(r, ['policy', 'rule', 'disable', id])).code, 1, 'needs a reason');
   assert.equal((await clo(r, ['policy', 'rule', 'disable', 'no.such', '--reason', 'x'])).code, 1);
-  assert.equal((await clo(r, ['policy', 'rule', 'disable', id, '--reason', '误拦了正常回答'])).code, 0);
-  const after_ = readJson(copy).rules.find((x) => x.id === id);
-  assert.equal(after_.status, 'disabled');
-  assert.equal(after_.disabledReason, '误拦了正常回答');
-  assert.equal(after_.disabledBy, 'cli');
+  assert.equal(existsSync(local), false, 'a refused command writes nothing');
+  const off = await clo(r, ['policy', 'rule', 'disable', id, '--reason', '误拦了正常回答']);
+  assert.equal(off.code, 0, off.err);
+  assert.match(off.out, /升级后保留/);
+  assert.equal(readFileSync(copy, 'utf8'), shipped, 'the shipped rules file is byte for byte the same');
+  const rec = readJson(local);
+  assert.deepEqual([rec.version, rec.overrides.length, rec.overrides[0].id, rec.overrides[0].reason, rec.overrides[0].action], [1, 1, id, '误拦了正常回答', 'disable']);
+  if (process.platform !== 'win32') assert.equal(statSync(local).mode & 0o777, 0o600);
   assert.equal((await clo(r, ['policy', 'test', sample])).code, 0, 'no longer hits');
+  assert.equal((await clo(r, ['policy', 'rule', 'disable', id, '--reason', 'again'])).code, 1, 'already off');
+
+  // enable puts it back; enabling it again is refused.
+  assert.equal((await clo(r, ['policy', 'rule', 'enable', id])).code, 0);
+  assert.equal((await clo(r, ['policy', 'test', sample])).code, 1, 'hits again');
+  assert.equal((await clo(r, ['policy', 'rule', 'enable', id])).code, 1);
+
+  // add: literal terms, matched through spacing and full-width forms; refusals next to an accepted neighbour.
+  const term = '星辰拍卖会';
+  writeFileSync(sample, `欢迎来 星 辰 拍 卖 会 看看\n`);
+  assert.equal((await clo(r, ['policy', 'test', sample])).code, 0, 'control: the term is no rule yet');
+  for (const [args, re] of [
+    [['bad name', term], /名字只能是/],
+    [['ok', '星'], /词太短/],
+    [['ok', 'x'.repeat(41)], /词太长/],
+    [['ok', term, '--reason'], /--reason/],
+    [['ok', ...Array.from({ length: 9 }, (_, i) => `词语${i}`)], /最多 8 个词/],
+  ]) {
+    const res = await clo(r, ['policy', 'rule', 'add', ...args, ...(args.includes('--reason') ? [] : ['--reason', '自己定的'])]);
+    assert.equal(res.code, 1, args.join(' '));
+    assert.match(res.err, re, args.join(' '));
+  }
+  const crisisTerm = JSON.parse(readFileSync(join(ROOT, 'policy', 'crisis-route.json'), 'utf8')).terms[0];
+  const crisis = await clo(r, ['policy', 'rule', 'add', 'ok', crisisTerm, '--reason', '自己定的']);
+  assert.equal(crisis.code, 1);
+  assert.match(crisis.err, /危险信号短表重叠/);
+  const okLine = readFileSync(join(ROOT, 'policy', 'self-test-ok.zh.txt'), 'utf8').split('\n').find((l) => [...l].length >= 4);
+  const selfTest = await clo(r, ['policy', 'rule', 'add', 'ok', [...okLine].slice(0, 4).join(''), '--reason', '自己定的']);
+  assert.equal(selfTest.code, 1);
+  assert.match(selfTest.err, /自检文本/);
+  const add = await clo(r, ['policy', 'rule', 'add', 'auction', term, '--reason', '自己定的']);
+  assert.equal(add.code, 0, add.err);
+  assert.match(add.out, /已加 local\.auction（1 个词）/);
+  assert.equal((await clo(r, ['policy', 'rule', 'add', 'local.auction', '别的词语', '--reason', 'x'])).code, 1, 'already there');
+  assert.equal((await clo(r, ['policy', 'test', sample])).code, 1, 'the added term hits through the spaces');
+  writeFileSync(sample, '欢迎来ｓｔａｒ\n');
+  assert.equal((await clo(r, ['policy', 'rule', 'add', 'star', 'STAR', '--reason', 'x'])).code, 0);
+  assert.equal((await clo(r, ['policy', 'test', sample])).code, 1, 'full-width and case fold to the same copy');
+
+  // rules lists both kinds and never prints a shipped pattern.
+  const list = await clo(r, ['policy', 'rules']);
+  assert.equal(list.code, 0, list.err);
+  assert.match(list.out, new RegExp(`local\\.auction：${term}（自己定的）`));
+  assert.match(list.out, /默认 \d+ 条（停用 0），自加 2 条/);
+  for (const rule of rules.rules) assert.ok(!list.out.includes(rule.pattern), rule.id);
+
+  assert.equal((await clo(r, ['policy', 'rule', 'remove', 'star'])).code, 0);
+  assert.equal((await clo(r, ['policy', 'test', sample])).code, 0, 'removed');
+  assert.equal((await clo(r, ['policy', 'rule', 'remove', 'star'])).code, 1);
+  assert.equal(readFileSync(copy, 'utf8'), shipped, 'still never written');
   assert.equal(readFileSync(join(ROOT, 'policy', 'rules.json'), 'utf8'), shipped);
+
+  // A broken file stops apply with one sentence, and policy test too; moving it away is the way out.
+  writeFileSync(local, '{"version":1,"added":[{"id":"bad"}]}');
+  const broken = await clo(r, ['apply']);
+  assert.equal(broken.code, 1);
+  assert.match(broken.err, /rules\.local\.json 读不出来或格式不对（rule_id），不启动/);
+  rmSync(local);
+  assert.equal((await clo(r, ['apply'])).code, 0, 'control: without the file apply works');
+});
+
+test('apply copies disables an earlier build wrote into the shipped file into rules.local.json, once, and leaves that file as it is', async () => {
+  const rules = JSON.parse(readFileSync(join(ROOT, 'policy', 'rules.json'), 'utf8'));
+  const id = rules.rules[0].id;
+  Object.assign(rules.rules[0], { status: 'disabled', disabledReason: '旧的停用', disabledAt: '2026-11-20T00:00:00.000Z', disabledBy: 'cli' });
+  const r = root('legacydisable');
+  const copy = join(r, 'rules.json');
+  const text = `${JSON.stringify(rules, null, 2)}\n`;
+  writeFileSync(copy, text);
+  const cfg = baseConfig();
+  cfg.contentPolicy.outputFilter.rulesFile = copy;
+  writeFileSync(join(r, 'config.json'), JSON.stringify(cfg));
+  const first = await clo(r, ['apply']);
+  assert.equal(first.code, 0, first.err);
+  assert.match(first.out, /以前停用的 1 条已记进/);
+  assert.deepEqual(readJson(join(r, 'rules.local.json')).overrides.map((o) => [o.id, o.reason, o.at]), [[id, '旧的停用', '2026-11-20T00:00:00.000Z']]);
+  assert.equal(readFileSync(copy, 'utf8'), text, 'the shipped file is not restored or written');
+  const second = await clo(r, ['apply']);
+  assert.doesNotMatch(second.out, /以前停用的/, 'once');
+  assert.equal(readJson(join(r, 'rules.local.json')).overrides.length, 1);
+  // The shipped file still says disabled: that is the earlier build's edit, which only restoring the file undoes.
+  const enable = await clo(r, ['policy', 'rule', 'enable', id]);
+  assert.equal(enable.code, 1);
+  assert.match(enable.err, /恢复成发布时的样子/);
+  // A release whose shipped file is as published (an upgrade): the adopted override keeps the rule off there, and
+  // enable then works. Positive control for the record being what an upgrade carries.
+  writeFileSync(copy, readFileSync(join(ROOT, 'policy', 'rules.json'), 'utf8'));
+  writeFileSync(join(r, 'one.txt'), `${readFileSync(join(ROOT, 'tests', 'fixtures', 'policy-hit.zh.txt'), 'utf8').split('\n').map((l) => l.split('\t')).find(([rid]) => rid === id)[1]}\n`);
+  assert.equal((await clo(r, ['policy', 'test', join(r, 'one.txt')])).code, 0, 'still off after the shipped file is restored');
+  assert.equal((await clo(r, ['policy', 'rule', 'enable', id])).code, 0);
+  assert.equal((await clo(r, ['policy', 'test', join(r, 'one.txt')])).code, 1, 'on again');
 });
 
 test('policy hash reports the block and the workspace section', async () => {

@@ -39,6 +39,8 @@ The xdg layout has fixed locations under the home directory of the user the serv
   .env                                 one copy, 0600, written by the owner; no installer or upgrade step reads or copies it
   config.json
   versions.lock.json                   the release's file with this install's model and search locks merged in (§9b)
+  rules.local.json                     the owner's rules (clo policy rule ...): shipped rules switched off, added terms;
+                                       optional; an upgrade and a rollback leave it as it is
 ~/.local/state/clo-qq/                 STATE (0700)
   runtime/                             what .runtime/ is in a dev checkout: clo/ (clo.db, effective.json,
                                        system-prompt.md, upgrade.json), logs/, pids/, home/, gateway-cwd/
@@ -430,7 +432,7 @@ g. `versions.lock.json.before-<id>` and the work folder are removed, the journal
 - at every switch, rewritten from the target release's file with the install's keys merged in (`mergeModels`); the previous content is kept as `versions.lock.json.before-<id>` until the switch is `done` (or put back by `--abort`), then removed;
 - `doctor` (`lock_release`, a warning) compares the release-owned part with the current release's file and reports a difference: `current` was changed by hand, or the file was edited.
 
-In the plain layout it is the file in the root, as before. `policy/rules.json` is rewritten in the release directory by `clo policy rule disable`, and that edit is not carried to the next release in either layout: a known limitation, not changed here.
+In the plain layout it is the file in the root, as before. `policy/rules.json` is never written (since 2026-12-16): `clo policy rule …` writes `rules.local.json` in the configuration directory, which every release shares, so the owner's rules outlive a switch in either direction. A release older than that feature does not read the file: after a rollback to one, the owner's disables do not apply and the added terms do nothing.
 
 **Records.**
 

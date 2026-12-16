@@ -15,6 +15,7 @@ import { effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, rea
 import { d3InForce } from '../clo-plugin/lib/core/d3Records.js';
 import { d3SetsOf, isTestMode, launcherOf, lockMatches, releaseOwnedLock, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
+import { localRulesReport } from './policy-rules.mjs';
 import { layoutOf, NODE_ENGINES, nodeInEngines, SERVER_MARKER } from './layout.mjs';
 import { IS_WINDOWS, sameBinary } from './platform.mjs';
 import { ALERT_WEBHOOK_ENV, alertWebhookUrl, webhookUrlProblem } from './alerts.mjs';
@@ -126,6 +127,12 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
     const s = checkSentinels(prompt, fresh.effective.contentPolicy.version);
     return s.ok || `system-prompt.md 的策略标记：${s.reason}`;
   });
+  // The owner's rules file: one that cannot be used fails (the bot would not start); leftovers are a reminder.
+  if (fresh) {
+    const rep = localRulesReport(ctx, fresh.effective.contentPolicy);
+    if (!rep.ok) add('local_rules', false, rep.detail);
+    else add('local_rules', !rep.warn, rep.warn ? `${rep.detail}；${rep.warn}` : rep.detail, 'warn');
+  }
   // Not shipped in a release; the repository checks it.
   if (!server) attempt('claude_md_baseline', () => {
     const bytes = readFileSync(join(paths.repoRoot, 'CLAUDE.md'));

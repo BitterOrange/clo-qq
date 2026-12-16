@@ -17,7 +17,8 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { LEASE_STALE_MS } from '../clo-plugin/lib/channels/qq/lease.js';
-import { LAYOUT_XDG, runtimeOf, shownPath } from '../clo-plugin/lib/core/config.js';
+import { LAYOUT_XDG, localRulesFileOf, runtimeOf, shownPath } from '../clo-plugin/lib/core/config.js';
+import { LOCAL_RULES_FILE } from '../clo-plugin/lib/core/localRules.js';
 import {
   MOVED_IN_CONTROL, MOVED_OUT_CONFIG_KEY, MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutRecord, movedOutState, movedOutText, parseMovedOut, readMovedOutRow,
 } from '../clo-plugin/lib/core/moved.js';
@@ -523,6 +524,7 @@ async function cmdExport(ctx, flags, deps, hooks) {
     ctx.out(`已导出迁移包 ${bundleId} 到 ${out}。`);
     ctx.out('包里有：clo.db（账本、去重、计数、锁存、声明的指纹）、config.json（含真实 ID，模式 dry-run，运行时 own）、models.json（模型和搜索价格的锁定记录）。');
     if (carried !== null) ctx.out(`clo.db 里锁存着关闭码 ${carried}。到了服务器也不会连接：先处理完平台那边的事，再在服务器上 clo ack terminal。`);
+    if (existsSync(localRulesFileOf(paths))) ctx.out(`${LOCAL_RULES_FILE}（你停用的默认规则和自己加的词）不在包里。要保留就自己把 ${shownPath(paths, localRulesFileOf(paths))} 拷到新位置的配置目录（单目录的安装是它的根目录）。`);
     ctx.out('包里没有 .env。到服务器上照这里的键名自己填写；Key 和这里相同时，hard-cap 和 search-cap 的声明还对得上，换了 Key 就要在 dry-run 下重新声明。');
     ctx.out('导入时会清除每个群的“已告知”、D3 记录（包括按接收方组合保存的每一条）和机器人身份确认：换了运行的机器，这三样要你本人在服务器上重新做。');
     ctx.out('这个目录已经锁住：clo start、clo run、clo install、clo mode live 都会拒绝，同一个 AppID 只能有一个消费者。');

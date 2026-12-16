@@ -1176,7 +1176,18 @@ test('--rollback: the same switch to the release previous points to, no download
   assert.equal(none.code, 1);
   assert.match(none.err, /没有上一个版本/);
   assert.deepEqual(stops(m), []);
+  // The owner's rules, written while the first release ran: an upgrade and a rollback keep them as they are.
+  const shippedId = JSON.parse(readFileSync(join(m.release(V1), 'policy', 'rules.json'), 'utf8')).rules[0].id;
+  assert.equal((await m.cli(['policy', 'rule', 'disable', shippedId, '--reason', '误拦'])).code, 0);
+  assert.equal((await m.cli(['policy', 'rule', 'add', 'auction', '星辰拍卖会', '--reason', '自己定的'])).code, 0);
+  const localRules = join(m.configDir, 'rules.local.json');
+  const localBytes = readFileSync(localRules, 'utf8');
   assert.equal((await m.cli(['upgrade'])).code, UPGRADE_EXIT.ok);
+  assert.equal(m.link('current'), dirOf(V2), 'control: the switch happened');
+  assert.equal(readFileSync(localRules, 'utf8'), localBytes, 'the owner\'s rules are as they were after the upgrade');
+  const listed = await m.cli(['policy', 'rules']);
+  assert.match(listed.out, new RegExp(`${esc(shippedId)}（[a-z]+）：停用（误拦`));
+  assert.match(listed.out, /local\.auction：星辰拍卖会（自己定的）/);
   // Something the newer release wrote into the state after the upgrade: it must still be there after the way back.
   m.db((store) => store.setControl('interject_paused', 'budget', 'test'));
   m.ageHeartbeat();
@@ -1214,6 +1225,7 @@ test('--rollback: the same switch to the release previous points to, no download
   assert.equal(m.db((s) => s.q("SELECT status FROM reservations WHERE id='r-settled'").get().status), 'settled');
   assert.equal(readFileSync(m.unitFile, 'utf8'), unit);
   assert.deepEqual([treeHash(m.release(V1)), treeHash(m.release(V2))], trees, 'neither release directory was written to');
+  assert.equal(readFileSync(localRules, 'utf8'), localBytes, 'and the owner\'s rules after the rollback');
   assert.match(r.out, new RegExp(`回滚完成：现在运行的是 ${esc(V1)}`));
   assert.match(r.out, new RegExp(`要再用它：clo upgrade --version ${esc(V2)}（不用重新下载，也不用删任何东西），或者再 clo upgrade --rollback 一次`));
   assert.match(r.out, /模式：live（和之前一样/);

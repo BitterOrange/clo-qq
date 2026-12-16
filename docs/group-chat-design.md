@@ -865,7 +865,9 @@ trigger=crisis_route：只判断 crisis，其余一律 skip。
 
 ### 8.6 Rules files
 
-`policy/rules.json`: `{ version, rules:[{ id, category, pattern, basis, addedBy, addedAt, status }] }`. Categories `sexual`, `crime`, `privacy` only. `pattern` is a `u`-flag RegExp source run on `normalizeCopy(text)`. A short hand-written list. **No political term. No self-harm term.** Not imported from any community list. Outbound text is never altered.
+`policy/rules.json`: `{ version, rules:[{ id, category, pattern, basis, addedBy, addedAt, status }] }`. Categories `sexual`, `crime`, `privacy` only. `pattern` is a `u`-flag RegExp source run on `normalizeCopy(text)`. A short hand-written list. **No political term. No self-harm term.** Not imported from any community list. Outbound text is never altered. The program never writes this file.
+
+`rules.local.json` (the owner's, in the configuration directory; `src/clo-plugin/lib/core/localRules.js`, the owner's decision of 2026-12-16): `{ version: 1, overrides:[{ id, action:'disable', reason, at, by }], added:[{ id:'local.<name>', terms:[...], reason, addedAt, addedBy }] }`. An override switches off one shipped rule (one this release does not ship is kept and ignored). An added rule is literal terms only, matched with `includes` on the same `normalizeCopy` copy, checked after the shipped patterns; a hit is `{ ruleId:'local.<name>', category:'local' }` and every caller treats it as a shipped hit. At most 50 rules, 8 terms each, 2 to 40 code points after normalizing; a term overlapping a crisis term is refused by the loader, and `clo policy rule add` also refuses a term that would hit `self-test-ok.zh.txt`. A file that is there and cannot be used makes `loadPolicy` throw: the bot does not start, and `clo apply` and `clo mode live` refuse. Written only by `clo policy rule disable|enable|add|remove` and by `clo apply`'s one-time copy of disables an earlier build wrote into the shipped file.
 
 `policy/crisis-route.json`: `{ version, terms:[...], basis, addedBy, addedAt }`. Self-harm, abuse and emergency phrases. Only `isCrisisRoute` reads it.
 

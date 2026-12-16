@@ -1,7 +1,7 @@
 // Shared console helpers: context, config and lock files, and `apply`.
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { activeKindOf, buildEffective, ConfigError, createEffectiveReader, LAYOUT_XDG, liveConfigProblems, loadBusinessConfig, lockFitProblems, providerOfConfig, providerOfEffective, resolvePaths, runtimeOf, shownPath, validateBusinessConfig } from '../clo-plugin/lib/core/config.js';
+import { activeKindOf, buildEffective, ConfigError, createEffectiveReader, LAYOUT_XDG, liveConfigProblems, localRulesFileOf, loadBusinessConfig, lockFitProblems, providerOfConfig, providerOfEffective, resolvePaths, runtimeOf, shownPath, validateBusinessConfig } from '../clo-plugin/lib/core/config.js';
 import { ACTIVE_PROVIDER_CONTROL, providerRecord } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CAPS, SEARCH_ENABLED_CONTROL, SEARCH_LOCK_ID, SEARCH_LOCK_KEYS, SEARCH_MODEL, SEARCH_OFF, SEARCH_PERPLEXITY, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { createLedger } from '../clo-plugin/lib/core/ledger.js';
@@ -13,6 +13,7 @@ import { noticeCovers, noticeVariantOf } from '../clo-plugin/lib/core/notice.js'
 import { effectivePrices, PRICE_FETCHED_KEY, readFetchedRow } from '../clo-plugin/lib/core/prices.js';
 import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
 import { d3SetOf, d3Settle, d3SettleLines, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
+import { adoptLegacyDisables, readLocalRules } from './policy-rules.mjs';
 import { layoutOf } from './layout.mjs';
 import { IS_WINDOWS } from './platform.mjs';
 import { terminalOf } from './terminal.mjs';
@@ -522,7 +523,7 @@ export function secretFiles(paths) {
 // Off Windows only. Files and folders that may hold an ID, a hash salt or log lines: doctor warns. config.json is
 // the user's; everything under the runtime folder is the project's, and apply narrows it.
 export function privateFiles(paths) {
-  return [paths.configJson, paths.runtime, paths.cloDir, paths.logsDir, paths.legacyStateDir, paths.effectiveJson, paths.eventLog, paths.gatewayLog, `${paths.gatewayLog}.1`, join(paths.runtime, 'q0-salt'), join(paths.runtime, 'q0b-dm-target')];
+  return [paths.configJson, localRulesFileOf(paths), paths.runtime, paths.cloDir, paths.logsDir, paths.legacyStateDir, paths.effectiveJson, paths.eventLog, paths.gatewayLog, `${paths.gatewayLog}.1`, join(paths.runtime, 'q0-salt'), join(paths.runtime, 'q0b-dm-target')];
 }
 
 export function apply(ctx, cfg, { allowLive = false } = {}) {
@@ -530,6 +531,10 @@ export function apply(ctx, cfg, { allowLive = false } = {}) {
   // Before anything reads a lock: in the xdg layout the install's own versions.lock.json starts as the release's.
   if (ensureInstallLock(ctx)) ctx.out(`已从在用的版本复制出 ${shownPath(paths, paths.versionsLock)}（模型和搜索的锁定以后记在这里）。`);
   const { effective, workspace } = assertApplicable(ctx, cfg, { allowLive });
+  // The owner's rules file: disables an earlier build wrote into the shipped file are copied into it once, and a file
+  // that cannot be used stops here, before a start, with the same sentence the bot would fail on.
+  adoptLegacyDisables(ctx, effective.contentPolicy);
+  readLocalRules(ctx, effective.contentPolicy);
   const dirs = [paths.home, paths.cloDir, paths.logsDir, paths.gatewayCwd, dirname(paths.pidFile), join(paths.runtime, 'temp')];
   if (IS_WINDOWS) {
     for (const d of dirs) {

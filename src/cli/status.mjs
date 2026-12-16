@@ -10,6 +10,8 @@ import { openStore } from '../clo-plugin/lib/core/store.js';
 import { botNoticeCovers, d3SetsOf, maskId, readConfig, readEffective } from './common.mjs';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
 import { upgradeStatusLines } from './upgrade.mjs';
+import { localRulesReport } from './policy-rules.mjs';
+import { LOCAL_RULES_FILE } from '../clo-plugin/lib/core/localRules.js';
 import { alertLine } from './alerts.mjs';
 import { priceStatusLines, priceStatusOf } from './prices.mjs';
 import { d3SetText, d3View, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
@@ -30,6 +32,12 @@ function d3StatusOf(ctx, cfg) {
   const records = Array.isArray(cfg?.acks?.d3Records) ? cfg.acks.d3Records : [];
   const view = d3View(cfg, set, legacyHome);
   return { set, setText: set ? d3SetText(set) : null, recordedAt: view.own && view.recorded ? String(view.own.at).slice(0, 10) : null, recorded: view.recorded, legacy: view.legacy, stray: view.stray, others: records.filter((r) => !sameD3Set(r?.set, set)).length };
+}
+
+function localRulesShown(ctx, effective) {
+  if (!effective?.contentPolicy?.rulesFile) return null;
+  const rep = localRulesReport(ctx, effective.contentPolicy);
+  return !rep.ok || rep.exists ? rep : null;
 }
 
 export function collectStatus(ctx) {
@@ -53,6 +61,8 @@ export function collectStatus(ctx) {
     configError,
     mode: cfg?.mode ?? null,
     effectiveMode: effective?.mode ?? null,
+    // The owner's rules file, shown when there is one (or when it cannot be used: then the bot will not start).
+    localRules: localRulesShown(ctx, effective),
     // What the next start runs, and what the PID record says is running. They differ until a stop and a start.
     runtime: cfg ? runtimeOf(cfg) : runtimeOf(effective),
     pidRuntime: gateway.record ? recordRuntime(gateway.record) : null,
@@ -194,6 +204,7 @@ export function formatStatus(s) {
   lines.push(...(s.upgrade ?? []));
   if (s.movedIn) lines.push(`迁入：从迁移包 ${s.movedIn.bundleId} 导入（${s.movedIn.at}）。`);
   lines.push(`模式：${s.mode ?? '无配置'}${s.effectiveMode && s.effectiveMode !== s.mode ? `（生效中：${s.effectiveMode}，运行 clo apply）` : ''}`);
+  if (s.localRules) lines.push(s.localRules.ok ? `本地规则：${s.localRules.detail}` : `本地规则：${LOCAL_RULES_FILE} 读不了或格式不对，可洛进程不会启动`);
   lines.push(`QQ：${s.qqEnabled ? '启用' : '关闭'}，AppID ${s.appIdMasked ?? '未填'}，身份已确认：${yn(s.identityConfirmed)}${s.db?.readyUsername ? `，READY 用户名：${s.db.readyUsername}` : ''}`);
   const d3 = s.d3 ?? {};
   const d3Set = d3.setText ? `；接收方组合：${d3.setText}${s.d3Recorded && d3.recordedAt ? `，这条记于 ${d3.recordedAt}` : ''}` : '';

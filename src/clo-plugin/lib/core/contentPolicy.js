@@ -1,6 +1,7 @@
 // Local content rules. check() only reads a normalized copy; outbound text is never altered here.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { LOCAL_CATEGORY, readLocalRulesRaw, validateLocalRules } from './localRules.js';
 
 const INVISIBLE = /[­͏؜ᅟᅠ឴឵᠋-᠏​-‏‪-‮⁠-⁯ㅤ︀-️﻿ﾠ]/gu;
 
@@ -81,7 +82,8 @@ function compileRules(parsed) {
     const re = new RegExp(r.pattern, 'u');
     if (r.status === 'active') active.push({ id: r.id, category: r.category, re });
   }
-  return active;
+  // ids: every shipped rule; legacy: rules an earlier build's "clo policy rule disable" switched off in the shipped file.
+  return { active, ids: seen, legacy: parsed.rules.filter((r) => r.status === 'disabled' && r.disabledBy === 'cli').map((r) => r.id) };
 }
 
 function compileCrisis(parsed) {
@@ -92,22 +94,41 @@ function compileCrisis(parsed) {
   });
 }
 
-export function loadPolicy({ policyFile, sha256, rulesFile, crisisFile }) {
+// localRulesFile: the owner's file (localRules.js), or undefined for the shipped rules alone. A file that is there
+// and cannot be used throws: the bot does not start on a rule set the owner did not write.
+export function loadPolicy({ policyFile, sha256, rulesFile, crisisFile, localRulesFile }) {
   const actual = sha256Hex(readFileSync(policyFile));
   if (actual !== (sha256 || POLICY_V1_SHA256)) throw new Error('content policy hash mismatch');
-  const rules = compileRules(JSON.parse(readFileSync(rulesFile, 'utf8')));
+  const shipped = compileRules(JSON.parse(readFileSync(rulesFile, 'utf8')));
   const crisis = compileCrisis(JSON.parse(readFileSync(crisisFile, 'utf8')));
+  const local = validateLocalRules(readLocalRulesRaw(localRulesFile), { normalize: normalizeCopy, crisisTerms: crisis });
+  const off = new Set(local.overrides.map((o) => o.id));
+  const rules = shipped.active.filter((r) => !off.has(r.id));
+  const added = local.added.map((r) => ({ id: r.id, terms: r.terms.map(normalizeCopy) }));
+  const counts = {
+    shipped: shipped.ids.size,
+    disabled: shipped.active.length - rules.length,
+    added: added.length,
+    // An override for a rule this release does not ship (a newer or older release may): kept, ignored, counted.
+    staleOverrides: local.overrides.filter((o) => !shipped.ids.has(o.id)).map((o) => o.id),
+    legacyDisabled: shipped.legacy,
+  };
 
   return {
     sha256: actual,
-    ruleCount: rules.length,
+    ruleCount: rules.length + added.length,
+    counts,
     check(text) {
       const copy = normalizeCopy(text);
       for (const r of rules) {
         if (r.re.test(copy)) return { hit: true, ruleId: r.id, category: r.category };
       }
+      for (const r of added) {
+        if (r.terms.some((t) => copy.includes(t))) return { hit: true, ruleId: r.id, category: LOCAL_CATEGORY };
+      }
       return { hit: false };
     },
+    crisisTerms: crisis,
     checkLeak(text, { secrets = [], rawIds = [] } = {}) {
       const copy = normalizeCopy(text);
       const leak = (ruleId) => ({ hit: true, ruleId, category: 'leak' });

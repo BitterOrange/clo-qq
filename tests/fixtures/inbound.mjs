@@ -143,11 +143,13 @@ function deepMerge(base, over) {
   return base;
 }
 
-export const loadRealPolicy = () => loadPolicy({
+// localRulesFile: the owner's rules file (rules.local.json) to load with the shipped rules, as the bot does.
+export const loadRealPolicy = ({ localRulesFile } = {}) => loadPolicy({
   policyFile: join(ROOT, 'persona', 'CONTENT-POLICY.md'),
   sha256: '',
   rulesFile: join(ROOT, 'policy', 'rules.json'),
   crisisFile: join(ROOT, 'policy', 'crisis-route.json'),
+  localRulesFile,
 });
 
 let msgCounter = 0;
@@ -239,7 +241,7 @@ export function fakeExit(over = {}) {
 // searchClient: with runtime 'own', the gate gets the real search step (search.js) over this client, the harness's
 // ledger and the real policy. searchSecrets: what the step treats as the process's secrets.
 // searchRules and getSearchKey go to the ledger: what a provider with an attested cap is checked against at each claim.
-export function makeHarness({ effective, decide, dispatch, exit, dbFile, start = T0, attach = true, runGen = 'gen-1', log, runtime, searchClient, searchSecrets = [], searchRules, getSearchKey } = {}) {
+export function makeHarness({ effective, decide, dispatch, exit, dbFile, start = T0, attach = true, runGen = 'gen-1', log, runtime, searchClient, searchSecrets = [], searchRules, getSearchKey, localRulesFile } = {}) {
   const clock = { t: start };
   const now = () => clock.t;
   const eff = { current: effective === undefined ? makeEffective() : effective };
@@ -265,7 +267,7 @@ export function makeHarness({ effective, decide, dispatch, exit, dbFile, start =
   const logFn = log ?? ((event, data) => logs.push({ event, ...data }));
   const pinned = runtime === undefined ? {} : { runtime };
   const ledger = createLedger({ store, getEffective, fetch: async () => { throw new Error('no network in this test'); }, getKey: () => 'FAKE-KEY', now, log: logFn, ...pinned, ...(searchRules ? { searchRules } : {}), ...(getSearchKey ? { getSearchKey } : {}) });
-  const policy = loadRealPolicy();
+  const policy = loadRealPolicy({ localRulesFile });
 
   const decideCalls = [];
   const decideFn = decide ?? (async () => decisionOf());

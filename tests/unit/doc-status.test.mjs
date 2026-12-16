@@ -1780,7 +1780,7 @@ const designPathMissing = (text) => {
       const pathLike = /^(lib|src|tests|unit|e2e|e2e-own|seam|harness|fixtures|scripts|persona|policy|docs|core|channels|providers)\//.test(tok);
       const named = /\.(m?js|json|md|txt|ps1|sh|sha256)$/.test(tok);
       if (!pathLike && !named) continue;
-      if (!pathLike && ['effective.json', 'config.json', 'system-prompt.md', 'events.jsonl'].includes(tok)) continue;
+      if (!pathLike && ['effective.json', 'config.json', 'system-prompt.md', 'events.jsonl', 'rules.local.json'].includes(tok)) continue;
       if (!pathLike ? tracked.has(tok) : resolves(tok)) continue;
       missing.push(tok);
     }

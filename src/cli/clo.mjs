@@ -32,6 +32,8 @@ import { cmdUpgrade, settleUpgradeMode, upgradeUnfinished } from './upgrade.mjs'
 import { askD3, D3_UNSETTLED, promptD3IfMissing, recordD3 } from './prompt.mjs';
 import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
 import { cmdSetup } from './setup.mjs';
+import { cmdPolicyRule, cmdPolicyRules, localRulesReport } from './policy-rules.mjs';
+import { LOCAL_RULES_FILE } from '../clo-plugin/lib/core/localRules.js';
 import { cmdPrices, priceStatusLines, priceStatusOf } from './prices.mjs';
 import { dropFetchedForLock } from '../clo-plugin/lib/core/prices.js';
 import { D3_NEEDS_LOCK, d3InForce, d3SetText, d3Settle, d3SettleLines, d3View, forgetD3In, recordD3In, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
@@ -51,7 +53,8 @@ const USAGE = `用法：clo <命令>
   owner add <群> --id <成员ID>
   targets arm --minutes <n> | list [--reveal] | clear
   budget show | accept-unsettled | clear-pause | clear-search-pause
-  policy test <文件> | rule disable <规则ID> --reason <原因> | hash
+  policy test <文件> | rules | rule disable <规则ID> --reason <原因> | rule enable <规则ID>
+         | rule add <名字> <词> [<词>…] --reason <说明> | rule remove <名字> | hash
   model show | set-primary <id> | set-decision <id> | refresh | check
         lock --provider <接口>               按价格表锁定这个接口的模型价格
         [--confirm-price] [--qq-platform-notified]
@@ -866,21 +869,10 @@ function cmdPolicy(ctx, { positional, flags }) {
     ctx.out(`共 ${hits} 行命中规则；${crisis} 行在危险信号短表里（只触发判定，从不拦截）。`);
     return hits ? 1 : 0;
   }
-  if (sub === 'rule') {
-    if (positional[1] !== 'disable') throw new CliError(USAGE);
-    const id = need(positional[2], '规则 ID');
-    const reason = need(flags['--reason'], ' --reason');
-    const { cp } = policyFiles(ctx);
-    const parsed = JSON.parse(readFileSync(cp.rulesFile, 'utf8'));
-    const rule = parsed.rules.find((r) => r.id === id);
-    if (!rule) throw new CliError(`没有规则 ${id}。`);
-    if (rule.status !== 'active') throw new CliError(`规则 ${id} 当前不是 active。`);
-    Object.assign(rule, { status: 'disabled', disabledReason: reason, disabledAt: new Date(ctx.now()).toISOString(), disabledBy: 'cli' });
-    writeAtomic(cp.rulesFile, `${JSON.stringify(parsed, null, 2)}\n`);
-    ctx.log('cli_policy_rule_disabled', { ruleId: id });
-    ctx.out(`已停用 ${id} 并记录原因。运行中的可洛进程重启后才读到新规则。`);
-    return 0;
-  }
+  // The rules a release ships are never written: disables and the owner's own terms go into the owner's file in the
+  // configuration directory (policy-rules.mjs), which an upgrade keeps.
+  if (sub === 'rules') return cmdPolicyRules(ctx, policyFiles(ctx).cp);
+  if (sub === 'rule') return cmdPolicyRule(ctx, policyFiles(ctx).cp, { positional, flags }, USAGE);
   if (sub === 'hash') {
     const { cp } = policyFiles(ctx);
     const actual = sha256Hex(readFileSync(cp.policyFile));
@@ -893,6 +885,9 @@ function cmdPolicy(ctx, { positional, flags }) {
     } else {
       ctx.out('system-prompt.md：还没生成（clo apply）');
     }
+    // The owner's file enters no hash: the shipped hashes stay comparable between installs.
+    const rep = localRulesReport(ctx, cp);
+    ctx.out(`${LOCAL_RULES_FILE}：${!rep.ok ? '读不了' : (rep.exists ? `有（停用 ${rep.counts.disabled}，自加 ${rep.counts.added}）` : '没有')}`);
     return actual === cp.sha256 ? 0 : 1;
   }
   throw new CliError(USAGE);
