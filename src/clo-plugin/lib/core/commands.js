@@ -17,6 +17,8 @@ const MODE_LABEL = { live: '正常运行', 'dry-run': '试运行' };
 
 // The fixed ack of /new, /reset or /stop.
 export const commandAck = (command) => ACKS[command];
+// Every acknowledgement text, for the check that an owner's rule cannot stop one (src/cli/policy-rules.mjs).
+export const allCommandAcks = () => Object.values(ACKS);
 
 // Invisible characters and full-width forms cannot hide a command from the owner check.
 export function parseCommand(text) {

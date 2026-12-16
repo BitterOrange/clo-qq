@@ -470,6 +470,16 @@ test('policy rules: disable, enable, add and remove go into rules.local.json; th
   const selfTest = await clo(r, ['policy', 'rule', 'add', 'ok', [...okLine].slice(0, 4).join(''), '--reason', '自己定的']);
   assert.equal(selfTest.code, 1);
   assert.match(selfTest.err, /自检文本/);
+  // A term inside one of her own fixed texts: the refusal sentence, the group notice, a command's acknowledgement.
+  const fixedLines = JSON.parse(readFileSync(join(ROOT, 'persona', 'policy-lines.zh.json'), 'utf8'));
+  const notice = JSON.parse(readFileSync(join(ROOT, 'persona', 'group-notice-lines.zh.json'), 'utf8'));
+  // Four characters in a row from the text, CJK only, so the piece is a real substring of it.
+  const piece = (s) => /\p{Script=Han}{4}/u.exec(s)[0];
+  for (const text of [fixedLines.policyDropped, notice.memberLine, '本群已暂停']) {
+    const res = await clo(r, ['policy', 'rule', 'add', 'ok', piece(text), '--reason', '自己定的']);
+    assert.equal(res.code, 1, text);
+    assert.match(res.err, /固定句/, text);
+  }
   const add = await clo(r, ['policy', 'rule', 'add', 'auction', term, '--reason', '自己定的']);
   assert.equal(add.code, 0, add.err);
   assert.match(add.out, /已加 local\.auction（1 个词）/);

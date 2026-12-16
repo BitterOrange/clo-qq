@@ -8,6 +8,7 @@ import { localRulesFileOf, shownPath } from '../clo-plugin/lib/core/config.js';
 import { normalizeCopy } from '../clo-plugin/lib/core/contentPolicy.js';
 import { emptyLocalRules, LOCAL_ID_RE, LOCAL_LIMITS, LOCAL_RULES_FILE, LocalRulesError, readLocalRulesRaw, termProblem, validateLocalRules } from '../clo-plugin/lib/core/localRules.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
+import { allCommandAcks } from '../clo-plugin/lib/core/commands.js';
 import { CliError } from './common.mjs';
 
 export const LOCAL_RULES_BROKEN = (code) => `${LOCAL_RULES_FILE} 读不出来或格式不对（${code}），不启动。改好它，或把它移走（移走后只用默认规则）。`;
@@ -22,6 +23,18 @@ const TERM_REFUSALS = {
 const crisisTermsOf = (cp) => JSON.parse(readFileSync(cp.crisisFile, 'utf8')).terms.map(normalizeCopy);
 const shippedOf = (cp) => JSON.parse(readFileSync(cp.rulesFile, 'utf8')).rules;
 const fileOf = (ctx) => localRulesFileOf(ctx.paths);
+
+// Every string in the fixed-line files (the refusal lines and the group notice), and the command acknowledgements.
+function fixedTextsOf(cp) {
+  const out = [];
+  const walk = (v) => {
+    if (typeof v === 'string') out.push(v);
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+  };
+  for (const f of [cp.linesFile, cp.noticeFile]) if (f) walk(JSON.parse(readFileSync(f, 'utf8')));
+  return [...out, ...allCommandAcks()];
+}
 
 // The owner's file, validated. Throws CliError with the one sentence apply, start and the commands all show.
 export function readLocalRules(ctx, cp) {
@@ -168,9 +181,13 @@ export function cmdPolicyRule(ctx, cp, { positional, flags }, usage) {
   const crisisTerms = crisisTermsOf(cp);
   // A term that would stop an ordinary sentence of the self-test text would also make clo mode live refuse.
   const okLines = readFileSync(join(ctx.paths.repoRoot, 'policy', 'self-test-ok.zh.txt'), 'utf8').split(/\r?\n/).filter(Boolean).map(normalizeCopy);
+  // The bot's own fixed texts pass the same check at the exit: a term in one of them would silently stop the refusal
+  // sentence, the group notice (so a group could never be told) or a command's acknowledgement.
+  const fixed = fixedTextsOf(cp).map(normalizeCopy);
   for (const t of terms) {
     const why = termProblem(t, { normalize: normalizeCopy, crisisTerms });
     if (why) throw new CliError(`${TERM_REFUSALS[why]}。什么都没有改。`);
+    if (fixed.some((l) => l.includes(normalizeCopy(t)))) throw new CliError('这个词会拦住可洛自己的固定句（拒答句、群告知或命令回执），不能加。什么都没有改。');
     if (okLines.some((l) => l.includes(normalizeCopy(t)))) throw new CliError('这个词会拦住自检文本里的正常句子，不能加。什么都没有改。');
   }
   local.added.push({ id, terms, reason, addedAt: stamp(ctx), addedBy: 'cli' });
