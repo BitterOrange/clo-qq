@@ -42,9 +42,17 @@
 #   ~/.config/clo-qq/  and  ~/.local/state/clo-qq/         empty, owner only; the user's files and the bot's state
 #   ~/.local/share/clo-qq/clo-base.json                    the marker by which the program knows this layout
 #   ~/.local/share/clo-qq/current -> releases/clo-server-<version>    written last of the three, by a rename
-#   ~/.local/bin/clo -> ~/.local/share/clo-qq/current/bin/clo         only when nothing else is at that name
-# in that order. A failure before the release directory is in place leaves nothing this run created. A failure after
-# it (npm ci) leaves that directory and no current link; the next run refuses the directory and says to delete it.
+#   ~/.local/bin/clo -> ~/.local/share/clo-qq/current/bin/clo         the last step; an own older link is replaced
+# in that order. The install is all of it or nothing: when a step fails, whichever it is (a check, npm ci, the marker,
+# current, the clo link), the script removes what this run created and exits non-zero. That is the release directory,
+# current, the marker, and every directory this run made, ancestors such as ~/.local and ~/.local/share included, as
+# far as they are empty (rmdir, never more: a file the owner put into one of them in the meantime keeps that directory).
+# A directory of the layout that was there before is made owner only (chmod go-rwx) and gets its old mode back. Nothing
+# that was there before the run is removed, and ~/.local/bin/clo is never removed: making it is the last step that can
+# fail, and a failed rename leaves an older link as it was. Something else at ~/.local/bin/clo (a file, a directory, a
+# link that does not point into this install) is refused before anything is downloaded or created.
+# Not covered: a run that is killed (SIGKILL, power loss) can leave a release directory and no current; the next run
+# refuses that directory by name and deletes nothing.
 # One install per user: when current exists the script refuses, and upgrading is bin/clo upgrade.
 # It prints the steps left to the user. It does not start the bot and does not install the service.
 #
@@ -57,13 +65,17 @@
 # Exit codes:
 #   0  done (or, with --verify-only, every check passed)
 #   1  refused before anything was unpacked: root, Node or npm missing or out of range, a tool missing, no HOME, an
-#      XDG_*_HOME set elsewhere, already installed, a bad --dir, or the target directory exists. Also, on a first
-#      install, the marker or the current link could not be written after npm ci (the message says so; the release
-#      directory is left as after exit 5)
+#      XDG_*_HOME set elsewhere, already installed, a bad --dir, the target directory exists; on a first install
+#      also: one of the layout's directories is not a directory or not this user's, a marker this script did not
+#      write, and ~/.local/bin is not a directory or cannot be written, or ~/.local/bin/clo is something else (these
+#      before any download). Also, on a first install, a directory, the marker, the current link or the clo link
+#      could not be made, after npm ci or before it: everything this run created is removed
 #   2  wrong usage (also: run by sh instead of bash)
-#   3  a download failed
-#   4  a check failed (checksum, listing or manifest); no release directory was left
-#   5  npm ci failed; the release directory is in place and verified (first install: no current link was made)
+#   3  a download failed; nothing this run created is left
+#   4  a check failed (checksum, listing or manifest); nothing this run created is left, the directories it made on
+#      the way included
+#   5  npm ci failed. First install: everything this run created is removed. --unpack-only: the release directory is
+#      left in place, verified (bin/clo upgrade relies on that)
 # The messages are Chinese (UTF-8), as the other tools'.
 # Run by sh (dash on Debian) instead of bash, the next line says so and stops; it is the only line sh has to read.
 if [ -z "${BASH_VERSION:-}" ]; then echo '请用 bash 运行：bash clo-server-install.sh' >&2; exit 2; fi
@@ -244,6 +256,98 @@ if [ "$verify_only" -eq 0 ]; then
   if [ -z "$npm" ]; then die 1 '找不到 npm。它通常和 Node 一起装；请先装好。'; fi
 fi
 
+# A directory under the home directory, with whichever of its ancestors are missing. Every directory this makes is
+# recorded, deepest first, so the undo can remove exactly those (rmdir: only when empty). The paths match NAME_RE, so
+# the list is split on spaces.
+make_dir() {
+  local d="$1" todo=''
+  while [ "$d" != "$home" ] && [ ! -d "$d" ]; do
+    todo="$d $todo"
+    d="${d%/*}"
+  done
+  for d in $todo; do
+    mkdir -- "$d" || return 1
+    made_dirs="$d $made_dirs"
+  done
+}
+# One of the four directories of the layout. Made by this run it is owner only by the umask. One that was there before
+# (checked further up: a real directory of this user) loses whatever access group and others had; the owner's own
+# bits are left as they are, and the mode it had is kept for the undo.
+layout_dir() {
+  local d="$1" was
+  if [ ! -d "$d" ]; then
+    make_dir "$d" || die 1 "建不了 $d。"
+    return 0
+  fi
+  if [ -z "$(find "$d" -maxdepth 0 -perm /077 2>/dev/null)" ]; then return 0; fi
+  was="$(find "$d" -maxdepth 0 -printf '%m' 2>/dev/null)" || die 1 "读不出 $d 的权限。"
+  chmod go-rwx -- "$d" || die 1 "改不了 $d 的权限（它要只有你自己能访问）。"
+  old_modes="$was:$d $old_modes"
+  say "已把 $d 改成只有你自己能访问（去掉了同组和其他用户的权限，原来是 $was）。"
+}
+# What is at ~/.local/bin/clo: nothing or a dangling name of ours (made), a link into this base (replaced), or
+# anything else (foreign), which is the user's and is never touched.
+bin_link_state() {
+  local was d rest=''
+  bin_state=made
+  if [ -L "$bin_link" ]; then
+    # Where the link points: the directory of its target, resolved (through current, so it ends inside releases/). A
+    # link left by an earlier install can point to a current that is gone: then the part of the path that exists is
+    # resolved and the rest is taken as written, unless the rest has a .. in it.
+    was="$(readlink -- "$bin_link" 2>/dev/null || true)"
+    case "$was" in /*) ;; *) was="$bin_dir/$was" ;; esac
+    d="${was%/*}"
+    while [ -n "$d" ] && [ ! -d "$d" ]; do
+      rest="/${d##*/}$rest"
+      d="${d%/*}"
+    done
+    d="$(CDPATH='' cd -P -- "${d:-/}" 2>/dev/null && pwd -P)" || d=''
+    bin_state=foreign
+    case "$rest/" in
+      */../*) ;;
+      *) case "$d$rest/" in "$base"/*) bin_state=replaced ;; esac ;;
+    esac
+  elif [ -e "$bin_link" ]; then
+    bin_state=foreign
+  fi
+}
+
+work=''
+sha_explicit=0
+# On every exit. It removes the work folder, and on a first install that did not finish it undoes what this run made:
+# current, the marker and the release directory are moved into the work folder (so the one rm below stays the only
+# one, and it only ever deletes a folder this run made with mktemp), then the directories this run made are removed
+# as far as they are empty, deepest first, and a directory whose mode was changed gets its mode back. A current this
+# run did not make is never moved, and then the marker stays too: another install owns them. ~/.local/bin/clo is not
+# touched: making it is the last step that can fail. Nothing here may change the exit code of the script.
+cleanup() {
+  local undone=0 d m
+  if [ "$first" -eq 1 ] && [ "$installed" -eq 0 ] && [ -n "$work" ] && [ -d "$work" ]; then
+    if [ "$made_current" -eq 1 ] && [ -L "$base/current" ]; then mv -T -- "$base/current" "$work/undo-current" 2>/dev/null || true; fi
+    if [ "$made_marker" -eq 1 ] && [ -f "$base/$BASE_MARKER" ] && [ ! -L "$base/current" ] && [ ! -e "$base/current" ]; then mv -T -- "$base/$BASE_MARKER" "$work/undo-marker" 2>/dev/null || true; fi
+    if [ "$placed" -eq 1 ]; then
+      mv -T -- "$target" "$work/undo-release" 2>/dev/null || true
+      undone=1
+    fi
+  fi
+  # A tarball can hold a directory its owner cannot write; make the work folder deletable first.
+  if [ -n "$work" ] && [ -d "$work" ]; then
+    chmod -R u+rwX -- "$work" 2>/dev/null || true
+    rm -rf -- "$work" || true
+  fi
+  if [ "$first" -eq 1 ] && [ "$installed" -eq 0 ]; then
+    for d in $made_dirs; do rmdir -- "$d" 2>/dev/null || true; done
+    for m in $old_modes; do chmod "${m%%:*}" -- "${m#*:}" 2>/dev/null || true; done
+  fi
+  if [ "$undone" -eq 1 ]; then
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      printf '%s\n' "没能撤干净：$target 还在。确认里面没有你放的东西后，自己删掉这一个目录，再运行这个脚本。" >&2
+    else
+      printf '%s\n' '这次安装建的东西已经撤掉（发布目录、current、clo-base.json 和这次新建的空目录）；原来就有的没有动，改过权限的目录也改回去了。查清原因后重新运行这个脚本。' >&2
+    fi
+  fi
+}
+
 # Where the release goes. With --verify-only nothing goes anywhere, and the work folder is under the temp directory.
 # first: this run is a first install (neither --verify-only nor --unpack-only).
 first=0
@@ -252,9 +356,17 @@ base=''
 home=''
 config_dir=''
 state_dir=''
-made_base=0
-made_releases=0
+target=''
 placed=0
+made_dirs=''
+old_modes=''
+made_marker=0
+made_current=0
+installed=0
+bin_dir=''
+bin_link=''
+bin_target=''
+bin_state=made
 exists_hint='已经存在，不覆盖。'
 if [ "$verify_only" -eq 1 ]; then
   work_base="${TMPDIR:-/tmp}"
@@ -277,11 +389,24 @@ else
   if ! [[ "$home/" =~ $NAME_RE ]]; then die 1 '主目录的路径只能用字母、数字和 . _ / @ + -，不能有空格、%、$、\。换一个用户。'; fi
   # An XDG_*_HOME that points somewhere else is not followed by anything here, and the user should know that before
   # files are written: the same refusal as clo install (xdgHomesElsewhere in src/clo-plugin/lib/core/config.js).
+  # Compared as directories, not as text (the program compares with path.resolve): a value that exists is where cd -P
+  # says it is; one that does not exist is its text without doubled slashes, /. segments and trailing slashes.
   elsewhere=''
+  real_dir() {
+    local p="$1"
+    if [ -d "$p" ] && (CDPATH='' cd -P -- "$p" 2>/dev/null && pwd -P); then return 0; fi
+    while [[ "$p" == *//* ]]; do p="${p//\/\//\/}"; done
+    while [[ "$p" == */./* ]]; do p="${p//\/.\//\/}"; done
+    while [ "$p" != / ] && { [ "${p%/}" != "$p" ] || [ "${p%/.}" != "$p" ]; }; do
+      p="${p%/.}"
+      p="${p%/}"
+    done
+    printf '%s\n' "${p:-/}"
+  }
   same_dir() {
-    local a="$1" b="$2"
-    while [ "${a%/}" != "$a" ]; do a="${a%/}"; done
-    [ "$a" = "$HOME/$b" ] || [ "$a" = "${HOME%/}/$b" ] || [ "$a" = "$home/$b" ]
+    local a
+    a="$(real_dir "$1")"
+    [ "$a" = "$(real_dir "$home/$2")" ] || [ "$a" = "$(real_dir "$HOME/$2")" ]
   }
   if [ -n "${XDG_DATA_HOME:-}" ] && ! same_dir "$XDG_DATA_HOME" .local/share; then elsewhere="$elsewhere XDG_DATA_HOME"; fi
   if [ -n "${XDG_CONFIG_HOME:-}" ] && ! same_dir "$XDG_CONFIG_HOME" .config; then elsewhere="$elsewhere XDG_CONFIG_HOME"; fi
@@ -300,6 +425,8 @@ else
   fi
   for d in "$base" "$parent" "$config_dir" "$state_dir"; do
     if { [ -e "$d" ] || [ -L "$d" ]; } && { [ ! -d "$d" ] || [ -L "$d" ]; }; then die 1 "$d 已经存在，但不是目录，不动它。先把它挪开。"; fi
+    # These four are made owner only; that takes a directory of this user.
+    if [ -d "$d" ] && [ ! -O "$d" ]; then die 1 "$d 已经存在，但不是这个用户的目录，不动它，也不安装。"; fi
   done
   # A marker that is already there must be this layout's own (a run that failed after writing it); anything else is
   # not overwritten.
@@ -308,43 +435,33 @@ else
     if [ -f "$base/$BASE_MARKER" ] && [ ! -L "$base/$BASE_MARKER" ]; then marker_now="$(cat -- "$base/$BASE_MARKER" 2>/dev/null || true)"; fi
     if [ "$marker_now" != "$BASE_MARKER_TEXT" ]; then die 1 "$base/$BASE_MARKER 已经存在，内容不是这个脚本写的，不覆盖。先把它挪开。"; fi
   fi
+  # ~/.local/bin/clo is part of the install: without it the install fails. So what is known to stand in its way
+  # is refused here, before anything is downloaded or created. A ~/.local/bin that is a link to a directory is fine.
+  bin_dir="$home/.local/bin"
+  bin_link="$bin_dir/clo"
+  bin_target="$base/current/bin/clo"
+  if { [ -e "$bin_dir" ] || [ -L "$bin_dir" ]; } && [ ! -d "$bin_dir" ]; then die 1 "$bin_dir 已经存在，但不是目录，不动它。先把它挪开。"; fi
+  bin_link_state
+  if [ "$bin_state" = foreign ]; then
+    die 1 "$bin_link 已经存在，不是指向这份安装（$base）的链接，不动它，也不安装。安装要在这个名字上建 clo 的链接：先把它挪开或改名，再运行这个脚本。"
+  fi
+  if [ -d "$bin_dir" ] && [ ! -w "$bin_dir" ]; then die 1 "$bin_dir 不能写，建不了 clo 的链接，不安装。"; fi
+  # Only a run that was killed leaves this (a run that fails removes what it made).
   exists_hint='已经存在，不覆盖：它是上一次没有装完留下的（没有 current），这个脚本不删它。确认里面没有你放的东西后，自己删掉这一个目录，再运行这个脚本。'
 fi
 if [ -n "$parent" ] && [ -n "$version" ] && { [ -e "$parent/clo-server-$version" ] || [ -L "$parent/clo-server-$version" ]; }; then
   die 1 "$parent/clo-server-$version $exists_hint"
 fi
+# From here on the script creates things; whatever a first install made is undone when it does not finish.
+trap cleanup EXIT
 if [ "$first" -eq 1 ]; then
   # The base and releases/ now, because the work folder must be on the file system of the release directory (the last
-  # step is a rename). Whichever of the two this run made is removed again (rmdir: only when empty) when the run
-  # stops before a release is in place.
-  if [ ! -d "$base" ]; then
-    mkdir -p -- "$base" || die 1 "建不了 $base。"
-    made_base=1
-  fi
-  if [ ! -d "$parent" ]; then
-    mkdir -- "$parent" || die 1 "建不了 $parent。"
-    made_releases=1
-  fi
+  # step is a rename).
+  layout_dir "$base"
+  layout_dir "$parent"
   [ -w "$parent" ] || die 1 "$parent 不能写。"
 fi
 if [ -n "$parent" ]; then work_base="$parent"; fi
-
-work=''
-sha_explicit=0
-# A tarball can hold a directory its owner cannot write; make the work folder deletable first. Neither command may
-# change the exit code of the script.
-cleanup() {
-  if [ -n "$work" ] && [ -d "$work" ]; then
-    chmod -R u+rwX -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" || true
-  fi
-  # A first install that stopped before its release was in place: the empty directories this run made go again.
-  if [ "$placed" -eq 0 ]; then
-    if [ "$made_releases" -eq 1 ]; then rmdir -- "$parent" 2>/dev/null || true; fi
-    if [ "$made_base" -eq 1 ]; then rmdir -- "$base" 2>/dev/null || true; fi
-  fi
-}
-trap cleanup EXIT
 work="$(mktemp -d "$work_base/.clo-install.XXXXXX")" || die 1 '建不了临时目录。'
 
 # 1. The tarball and its checksum file.
@@ -453,8 +570,8 @@ fi
 # so nothing of this layout is missing once the release directory is there. Then a rename inside one directory, onto a
 # name that did not exist a moment ago.
 if [ "$first" -eq 1 ]; then
-  mkdir -p -- "$config_dir" || die 1 "建不了 $config_dir。"
-  mkdir -p -- "$state_dir" || die 1 "建不了 $state_dir。"
+  layout_dir "$config_dir"
+  layout_dir "$state_dir"
 fi
 if [ -e "$target" ] || [ -L "$target" ]; then die 1 "$target $exists_hint"; fi
 mv -T -- "$root" "$target"
@@ -465,7 +582,7 @@ say "已解开：$target"
 say '运行 npm ci --omit=dev --ignore-scripts（只装 QQ SDK 和它依赖的 ws）'
 if ! (cd "$target" && PATH="$node_dir:$PATH" "$npm" ci --omit=dev --ignore-scripts); then
   if [ "$first" -eq 1 ]; then
-    die 5 "npm ci 失败，安装没有完成（没有建 current，clo 还不能用）。目录已经解开并核对过：$target。查清原因后，自己删掉这一个目录，再重新运行这个脚本。"
+    die 5 "npm ci 失败，安装没有完成。原因看上面 npm 的输出。"
   fi
   die 5 "npm ci 失败。目录已经解开并核对过：$target。查清原因后在这个目录里重新运行 npm ci --omit=dev --ignore-scripts。"
 fi
@@ -478,44 +595,24 @@ fi
 
 # 7. The marker, then current. The program reads the marker to know this layout and refuses to run while current is
 # missing, so current is the last of the two and is put in place by a rename: it is either absent or complete.
-if ! printf '%s\n' "$BASE_MARKER_TEXT" > "$base/$BASE_MARKER"; then die 1 "写不了 $base/$BASE_MARKER，安装没有完成（没有建 current）。"; fi
-if [ -e "$base/current" ] || [ -L "$base/current" ]; then die 1 "$base/current 在安装过程中出现了（另一次安装？），不覆盖。"; fi
+if [ ! -e "$base/$BASE_MARKER" ]; then made_marker=1; fi
+if ! printf '%s\n' "$BASE_MARKER_TEXT" > "$base/$BASE_MARKER"; then die 1 "写不了 $base/$BASE_MARKER，安装没有完成。"; fi
+if [ -e "$base/current" ] || [ -L "$base/current" ]; then die 1 "$base/current 在安装过程中出现了（另一次安装？），不覆盖，安装没有完成。"; fi
 if ! ln -s -- "releases/$top" "$work/current" || ! mv -T -- "$work/current" "$base/current"; then
   die 1 "建不了 $base/current，安装没有完成。"
 fi
+made_current=1
 
-# 8. ~/.local/bin/clo, a convenience and nothing more: made when the name is free, replaced when it is a link into
-# this base, left alone otherwise. No shell profile is edited. Nothing here can fail the install, which is complete.
-bin_dir="$home/.local/bin"
-bin_link="$bin_dir/clo"
-bin_target="$base/current/bin/clo"
-bin_state=made
-if [ -L "$bin_link" ]; then
-  # Where the link points: its target's directory, resolved (through current, so it ends inside releases/); for a
-  # link that cannot be followed, the target as written.
-  was="$(readlink -- "$bin_link" 2>/dev/null || true)"
-  case "$was" in /*) ;; *) was="$bin_dir/$was" ;; esac
-  was_dir="$(CDPATH='' cd -P -- "${was%/*}" 2>/dev/null && pwd -P)" || was_dir="${was%/*}"
-  case "$was_dir/" in "$base"/*) bin_state=replaced ;; *) bin_state=foreign ;; esac
-elif [ -e "$bin_link" ]; then
-  bin_state=foreign
-fi
-if [ "$bin_state" != foreign ]; then
-  if ! { mkdir -p -- "$bin_dir" && ln -s -- "$bin_target" "$work/clo" && mv -T -- "$work/clo" "$bin_link"; } 2>/dev/null; then bin_state=failed; fi
-fi
+# 8. ~/.local/bin/clo: made when the name is free, replaced (by a rename) when it is a link into this base. It is part
+# of the install: when it cannot be made the install fails and is undone. No shell profile is edited. This is the last
+# step that can fail, so the undo never has a clo link to take back.
+bin_link_state
+if [ "$bin_state" = foreign ]; then die 1 "$bin_link 在安装过程中出现了，不覆盖，安装没有完成。"; fi
+make_dir "$bin_dir" 2>/dev/null || die 1 "建不了 $bin_dir，安装没有完成。"
+if ! ln -s -- "$bin_target" "$work/clo" || ! mv -T -- "$work/clo" "$bin_link"; then die 1 "建不了 $bin_link，安装没有完成。"; fi
+installed=1
+if [ "$bin_state" = replaced ]; then bin_line="已换掉指向这里的旧链接：$bin_link -> $bin_target"; else bin_line="已建链接：$bin_link -> $bin_target"; fi
 how_line='下面写的 clo 就是 ~/.local/bin/clo；~/.local/bin 不在 PATH 里时（command -v clo 没有输出），'
-case "$bin_state" in
-  made) bin_line="已建链接：$bin_link -> $bin_target" ;;
-  replaced) bin_line="已换掉指向这里的旧链接：$bin_link -> $bin_target" ;;
-  foreign)
-    bin_line="$bin_link 已经有别的东西，没有动它。运行可洛用完整路径：$bin_target"
-    how_line='这台机器上的 ~/.local/bin/clo 不是这次装的可洛，所以下面写的 clo 都要'
-    ;;
-  *)
-    bin_line="没能建 $bin_link（安装本身已经完成）。运行可洛用完整路径：$bin_target"
-    how_line='~/.local/bin/clo 没有建成，所以下面写的 clo 都要'
-    ;;
-esac
 
 if [ "$next_steps" -eq 0 ]; then
   say "已装好：$target"

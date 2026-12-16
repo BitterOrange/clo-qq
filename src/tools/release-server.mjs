@@ -252,7 +252,7 @@ export function releaseNotes({ version, commit, sha256: sum, githubRepo }) {
     '- 程序：`~/.local/share/clo-qq/releases/clo-server-<版本>/`，`~/.local/share/clo-qq/current` 指向正在用的那一版；',
     '- 配置（`.env`、`config.json`）：`~/.config/clo-qq/`；',
     '- 状态（账本、日志）：`~/.local/state/clo-qq/`；',
-    '- 命令：`~/.local/bin/clo`（那里已经有别的东西时脚本不动它；`~/.local/bin` 不在 `PATH` 里时用 `~/.local/share/clo-qq/current/bin/clo`）。',
+    '- 命令：`~/.local/bin/clo`（那里已经有别的东西时脚本不安装，先挪开它；`~/.local/bin` 不在 `PATH` 里时用 `~/.local/share/clo-qq/current/bin/clo`）。',
     '',
     '已经用这种布局装过的，不再运行安装脚本，升级和回滚用：',
     '',

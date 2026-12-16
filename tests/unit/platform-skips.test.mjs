@@ -150,8 +150,9 @@ const INVENTORY = [
   ['tests/unit/server-install.test.mjs', 'run by sh instead of bash it says so in one line and stops with 2', "t.skip('no dash on this machine')"],
   ['tests/unit/server-install.test.mjs', 'one install per user: a second install is refused with 1 and names clo upgrade; root, no HOME and an odd home path are refused, and nothing is created', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'an XDG_DATA_HOME, XDG_CONFIG_HOME or XDG_STATE_HOME set elsewhere is refused with 1 and never followed; set to the default it installs', 'LINUX_ONLY'],
-  ['tests/unit/server-install.test.mjs', 'a failure after the release is unpacked leaves that directory and no current; the next run refuses the directory and deletes nothing', 'LINUX_ONLY'],
-  ['tests/unit/server-install.test.mjs', '~/.local/bin/clo: made when the name is free, replaced when it is a link into this base, left alone when it is anything else', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', 'a first install that fails after unpacking undoes everything this run created, and nothing that was there before', 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', "a directory of the layout that was there before is made owner only; a link or another user\\'s directory in its place is refused", 'LINUX_ONLY'],
+  ['tests/unit/server-install.test.mjs', '~/.local/bin/clo: made when the name is free, replaced when it is a link into this base, otherwise refused before anything is downloaded or created', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', '--unpack-only --dir: one verified release directory with npm ci in it and nothing else; --dir without it is wrong usage', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'the steps of the release smoke test pass on a real first install: the installer, then clo apply, doctor and status through ~/.local/bin/clo', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'Node outside >=24.22.1 <25, no Node, no npm or a missing tool: 1 before any download; CLO_NODE wins over PATH', 'LINUX_ONLY'],
@@ -304,7 +305,7 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // And 6 for clo move in server layout 2: 4 in cli-move (export from and import into an xdg install, the import that
   // did not finish, clo install --move from a layout 1 unit), 1 in move-bundle (the place an import record names) and
   // 1 in move-release-e2e (the whole move from a layout 1 directory to a new install).
-  assert.equal(count('LINUX_ONLY'), 144);
+  assert.equal(count('LINUX_ONLY'), 145);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

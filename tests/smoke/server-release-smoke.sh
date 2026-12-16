@@ -80,7 +80,7 @@ inside() {
   bash "$installer" --file "$tarball" --sha256-file "$work/zero.sha256" || code=$?
   [ "$code" -eq 4 ] || fail "a wrong checksum gave exit $code, not 4"
   rm -f "$work/zero.sha256"
-  [ ! -e "$base" ] && [ ! -e "$config" ] && [ ! -e "$state" ] || fail 'a refused install left something behind'
+  [ -z "$(ls -A "$HOME")" ] || fail 'a refused install left something behind under the home directory'
 
   echo '== the old form (--dir without --unpack-only) is wrong usage, 2; an XDG_STATE_HOME set elsewhere is refused, 1'
   mkdir "$work/old" "$work/elsewhere"

@@ -132,7 +132,9 @@ after(() => {
 
 // One run with a home directory of its own (or the one given, to run twice in one home). The first-install form
 // installs under that home; the paths it must make are returned so a test never builds them a second way.
-function install(args, { env = {}, path = null, script = INSTALLER, home: given = null, cwd = null } = {}) {
+// plainUser: the run must not have root's rights (a directory it cannot write has to stop it). Where the tests run as
+// root, the home and the run's folder are given to nobody and the script runs as nobody; elsewhere it runs as it is.
+function install(args, { env = {}, path = null, script = INSTALLER, home: given = null, cwd = null, plainUser = false } = {}) {
   seq += 1;
   const dir = join(base, `run-${seq}`);
   const runHome = given ?? join(dir, 'home');
@@ -140,11 +142,18 @@ function install(args, { env = {}, path = null, script = INSTALLER, home: given 
   if (!given) mkdirSync(runHome);
   const npmOut = join(dir, 'npm.txt');
   const curlLog = join(dir, 'curl.txt');
+  let as = {};
+  if (plainUser && process.getuid() === 0) {
+    as = { uid: 65534, gid: 65534 };
+    chmodSync(base, 0o755);
+    sys('chown', ['-R', '65534:65534', dir, runHome]);
+  }
   const r = spawnSync(BASH, [script, ...args], {
     cwd: cwd ?? dir,
     encoding: 'utf8',
     timeout: 60000,
     env: { PATH: path ?? `${stubs}:${tools}`, HOME: runHome, LANG: 'C.UTF-8', STUB_UID: '1000', STUB_NPM_OUT: npmOut, STUB_CURL_LOG: curlLog, STUB_CURL_DIR: serve, ...env },
+    ...as,
   });
   const b = join(runHome, '.local', 'share', 'clo-qq');
   return {
@@ -165,11 +174,12 @@ const fileArgs = () => ['--file', built.tarball];
 // Every entry under a directory, links and directories included, as paths relative to it.
 const entries = (dir, at = dir) => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).flatMap((e) => [relative(at, join(dir, e.name)), ...(e.isDirectory() ? entries(join(dir, e.name), at) : [])]) : []).sort();
 const filesUnder = (dir) => entries(dir).filter((p) => !lstatSync(join(dir, p)).isDirectory());
-// A first install that was refused or failed a check left nothing: no file anywhere under the home, and none of the
-// three directories of the layout. (The empty ~/.local/share that mkdir -p made on the way may stay.)
+// A first install that was refused, failed a check or failed later left nothing in a home that was empty before: no
+// file, no link and no directory, the ancestors it made on the way (~/.local, ~/.local/share, ~/.config) included.
 const emptied = (r) => {
   assert.deepEqual(filesUnder(r.home), [], 'no file or link was left under the home directory, the work folder included');
   for (const d of [r.base, r.configDir, r.stateDir]) assert.equal(existsSync(d), false, `${relative(r.home, d)} was not left behind`);
+  assert.deepEqual(readdirSync(r.home), [], 'the home directory is as empty as before the run');
 };
 const mode = (p) => statSync(p).mode & 0o777;
 
@@ -522,39 +532,203 @@ test('an XDG_DATA_HOME, XDG_CONFIG_HOME or XDG_STATE_HOME set elsewhere is refus
   const ok = install(fileArgs(), { home: h, env: { XDG_DATA_HOME: join(h, '.local', 'share'), XDG_CONFIG_HOME: `${join(h, '.config')}/`, XDG_STATE_HOME: join(h, '.local', 'state') } });
   assert.equal(ok.code, 0, ok.err);
   assertInstalled(ok);
+  // Compared as directories, not as text: doubled slashes, /. segments and a trailing /. name the same directory,
+  // whether it exists yet (the second home has ~/.local/share and ~/.config already) or not; and so does a link
+  // that leads to the default directory.
+  for (const exists of [false, true]) {
+    seq += 1;
+    const d = join(base, `xdg-spelled-${seq}`);
+    mkdirSync(d);
+    if (exists) for (const rel of [['.local', 'share'], ['.config'], ['.local', 'state']]) mkdirSync(join(d, ...rel), { recursive: true });
+    const spelled = install(fileArgs(), { home: d, env: { XDG_DATA_HOME: `${d}//.local/./share/.`, XDG_CONFIG_HOME: `${d}/./.config//`, XDG_STATE_HOME: `${d}/.local//state/./` } });
+    assert.equal(spelled.code, 0, `${exists}: ${spelled.err}`);
+    assertInstalled(spelled);
+  }
+  seq += 1;
+  const viaLink = join(base, `xdg-link-${seq}`);
+  mkdirSync(join(viaLink, '.local', 'share'), { recursive: true });
+  symlinkSync(join(viaLink, '.local', 'share'), join(base, `xdg-link-to-default-${seq}`));
+  const linked = install(fileArgs(), { home: viaLink, env: { XDG_DATA_HOME: join(base, `xdg-link-to-default-${seq}`) } });
+  assert.equal(linked.code, 0, linked.err);
+  assertInstalled(linked);
+  // A link that leads elsewhere, and a spelling of another directory, are still refused.
+  seq += 1;
+  const away = join(base, `xdg-away-${seq}`);
+  mkdirSync(away);
+  symlinkSync(away, join(base, `xdg-link-away-${seq}`));
+  for (const value of [join(base, `xdg-link-away-${seq}`), '/srv//data/.']) {
+    const r = install(fileArgs(), { env: { XDG_DATA_HOME: value } });
+    assert.equal(r.code, 1, value);
+    assert.ok(r.err.includes('这个 shell 设了 XDG_DATA_HOME，指向默认位置以外的目录'), value);
+    emptied(r);
+  }
+  assert.deepEqual(readdirSync(away), []);
 });
 
-test('a failure after the release is unpacked leaves that directory and no current; the next run refuses the directory and deletes nothing', { skip: LINUX_ONLY }, () => {
+test('a first install that fails after unpacking undoes everything this run created, and nothing that was there before', { skip: LINUX_ONLY }, () => {
+  const UNDONE = '这次安装建的东西已经撤掉（发布目录、current、clo-base.json 和这次新建的空目录）；原来就有的没有动';
+  // A stand-in mv before the real one on PATH: it fails for the one destination named in FAIL_MV, so one rename of the
+  // script fails and every other one (the undo's own included) is the real mv.
+  const failMv = join(base, 'fail-mv');
+  putStub(failMv, 'mv', `#!${BASH}\nfor last; do :; done\ncase "$last" in *"$FAIL_MV") exit 1 ;; esac\nexec ${realpathSync(join(tools, 'mv'))} "$@"\n`);
+  const mvPath = `${failMv}:${stubs}:${tools}`;
+
+  // npm ci fails: exit 5, and the home is as empty as it was.
   const failed = install(fileArgs(), { env: { STUB_NPM_EXIT: '1' } });
   assert.equal(failed.code, 5);
-  assert.match(failed.err, /npm ci 失败，安装没有完成（没有建 current，clo 还不能用）/);
-  assert.match(failed.err, /自己删掉这一个目录，再重新运行这个脚本/);
+  assert.ok(failed.err.includes('npm ci 失败，安装没有完成。原因看上面 npm 的输出。'), failed.err);
+  assert.ok(failed.err.includes(UNDONE), failed.err);
   assert.doesNotMatch(failed.out, /已装好/);
-  assert.deepEqual(readdirSync(failed.releases), [TOP], 'the verified release is in place, the work folder is gone');
-  assert.deepEqual(walk(failed.target), built.files);
-  assert.deepEqual(readdirSync(failed.base), ['releases'], 'no current and no marker: the program cannot run from here');
-  assert.equal(existsSync(failed.binLink), false, 'no clo link');
-  // The program agrees that this is not an install it may run in: no marker, so not the xdg layout.
-  assert.equal(resolvePaths({ HOME: failed.home }, { repoRoot: failed.target }).layoutKind, 'plain');
+  assert.ok(failed.out.includes(`已解开：${failed.target}`) && failed.npm.includes(`CWD ${failed.target}\n`), 'positive control: the release was in place and npm ran in it');
+  emptied(failed);
+  // Control, in the same home: the same command with a working npm installs, and leaves what the failed run must not.
+  const ok = install(fileArgs(), { home: failed.home });
+  assert.equal(ok.code, 0, ok.err);
+  assertInstalled(ok);
+  assert.ok(lstatSync(ok.binLink).isSymbolicLink());
+  assert.doesNotMatch(ok.err, /撤掉/);
 
-  writeFileSync(join(failed.target, 'mine.txt'), 'keep\n');
+  // What was there before stays, with its mode: a configuration directory with a file in it, the marker of this
+  // layout (a killed run), an empty releases/, an empty ~/.local/bin. Only what this run made goes.
+  seq += 1;
+  const kept = join(base, `undo-kept-${seq}`);
+  mkdirSync(join(kept, '.config', 'clo-qq'), { recursive: true });
+  writeFileSync(join(kept, '.config', 'clo-qq', 'note.txt'), 'mine\n');
+  mkdirSync(join(kept, '.local', 'share', 'clo-qq', 'releases'), { recursive: true });
+  writeFileSync(join(kept, '.local', 'share', 'clo-qq', BASE_MARKER), BASE_MARKER_TEXT);
+  mkdirSync(join(kept, '.local', 'bin'));
+  chmodSync(join(kept, '.config', 'clo-qq'), 0o755);
+  chmodSync(join(kept, '.local', 'share', 'clo-qq'), 0o750);
+  const snapshot = (h) => entries(h).map((p) => `${p} ${(lstatSync(join(h, p)).mode & 0o7777).toString(8)}`);
+  const keptBefore = snapshot(kept);
+  const k = install(fileArgs(), { home: kept, env: { STUB_NPM_EXIT: '1' } });
+  assert.equal(k.code, 5);
+  assert.ok(k.err.includes(UNDONE), k.err);
+  assert.ok(k.out.includes(`已把 ${k.configDir} 改成只有你自己能访问`), 'positive control: the mode was changed during the run');
+  assert.deepEqual(snapshot(kept), keptBefore, 'every entry and every mode as before the run; nothing added, nothing removed');
+  assert.equal(readFileSync(join(kept, '.config', 'clo-qq', 'note.txt'), 'utf8'), 'mine\n');
+  const kOk = install(fileArgs(), { home: kept });
+  assert.equal(kOk.code, 0, kOk.err);
+  assert.equal(readlinkSync(kOk.current), `releases/${TOP}`);
+
+  // A file the owner put into the configuration directory while the script ran (here: by the npm stand-in) is the
+  // owner's. It stays, with the directory around it; everything else goes.
+  const envNpm = join(base, 'stubs-owner-file');
+  putStub(envNpm, 'id', STUB_ID);
+  putStub(envNpm, 'node', stubNode(null));
+  putStub(envNpm, 'npm', `#!${BASH}\nprintf 'OWNER=1\\n' > "$HOME/.config/clo-qq/.env"\nexit 1\n`);
+  const owner = install(fileArgs(), { path: `${envNpm}:${tools}` });
+  assert.equal(owner.code, 5);
+  assert.deepEqual(entries(owner.home), ['.config', '.config/clo-qq', '.config/clo-qq/.env'], 'the release, the base and the state directory are gone; the owner\'s file is not');
+  assert.equal(readFileSync(join(owner.configDir, '.env'), 'utf8'), 'OWNER=1\n');
+
+  // current cannot be put in place: exit 1, undone. Control: without the stand-in, the same home installs.
+  const noCurrent = install(fileArgs(), { path: mvPath, env: { FAIL_MV: '/clo-qq/current' } });
+  assert.equal(noCurrent.code, 1);
+  assert.ok(noCurrent.err.includes(`建不了 ${noCurrent.current}，安装没有完成。`), noCurrent.err);
+  assert.ok(noCurrent.err.includes(UNDONE));
+  assert.match(noCurrent.npm, /^NPM path\n/, 'positive control: npm had run, so this is a failure after npm ci');
+  emptied(noCurrent);
+  const currentOk = install(fileArgs(), { path: mvPath, home: noCurrent.home, env: { FAIL_MV: '/no-such-name' } });
+  assert.equal(currentOk.code, 0, currentOk.err);
+  assertInstalled(currentOk);
+
+  // ~/.local/bin/clo cannot be made: the install fails and is undone (the owner's decision of 2026-12-16).
+  const noLink = install(fileArgs(), { path: mvPath, env: { FAIL_MV: '/.local/bin/clo' } });
+  assert.equal(noLink.code, 1);
+  assert.ok(noLink.err.includes(`建不了 ${noLink.binLink}，安装没有完成。`), noLink.err);
+  assert.ok(noLink.err.includes(UNDONE));
+  assert.doesNotMatch(noLink.out, /已装好|已建链接/);
+  emptied(noLink);
+  // With an older link of this install at that name: the link is as it was, and so is the directory it is in.
+  seq += 1;
+  const linked = join(base, `undo-linked-${seq}`);
+  mkdirSync(join(linked, '.local', 'bin'), { recursive: true });
+  symlinkSync('../share/clo-qq/current/bin/clo', join(linked, '.local', 'bin', 'clo'));
+  const l = install(fileArgs(), { home: linked, path: mvPath, env: { FAIL_MV: '/.local/bin/clo' } });
+  assert.equal(l.code, 1);
+  assert.ok(l.err.includes(`建不了 ${l.binLink}，安装没有完成。`), l.err);
+  assert.equal(readlinkSync(l.binLink), '../share/clo-qq/current/bin/clo');
+  assert.deepEqual(entries(linked), ['.local', '.local/bin', '.local/bin/clo']);
+  const lOk = install(fileArgs(), { home: linked, path: mvPath, env: { FAIL_MV: '/no-such-name' } });
+  assert.equal(lOk.code, 0, lOk.err);
+  assert.equal(readlinkSync(lOk.binLink), join(lOk.base, 'current', 'bin', 'clo'));
+  assert.ok(lOk.out.includes('已换掉指向这里的旧链接'));
+
+  // ~/.local/bin cannot be made at the last step (~/.local turned unwritable is simulated by a stand-in mkdir that
+  // fails for that one name): exit 1, undone.
+  const failMkdir = join(base, 'fail-mkdir');
+  putStub(failMkdir, 'mkdir', `#!${BASH}\nfor last; do :; done\ncase "$last" in */.local/bin) exit 1 ;; esac\nexec ${realpathSync(join(tools, 'mkdir'))} "$@"\n`);
+  const noBin = install(fileArgs(), { path: `${failMkdir}:${stubs}:${tools}` });
+  assert.equal(noBin.code, 1);
+  assert.ok(noBin.err.includes(`建不了 ${join(noBin.home, '.local', 'bin')}，安装没有完成。`), noBin.err);
+  emptied(noBin);
+
+  // The marker cannot be written (the base is there and read-only, releases/ in it is writable): exit 1, the release
+  // directory is gone, and the home is as before. Not as root, which may write anywhere.
+  seq += 1;
+  const sealed = join(base, `undo-sealed-${seq}`);
+  mkdirSync(join(sealed, '.local', 'share', 'clo-qq', 'releases'), { recursive: true, mode: 0o700 });
+  chmodSync(join(sealed, '.local', 'share', 'clo-qq', 'releases'), 0o700);
+  chmodSync(join(sealed, '.local', 'share', 'clo-qq'), 0o700);
+  const sealedBefore = entries(sealed);
+  // The base is 0500: owner only already, so the script changes no mode, and nothing can be created in it.
+  chmodSync(join(sealed, '.local', 'share', 'clo-qq'), 0o500);
+  const m = install(fileArgs(), { home: sealed, plainUser: true });
+  assert.equal(m.code, 1, m.err);
+  assert.ok(m.err.includes(`写不了 ${m.base}/${BASE_MARKER}，安装没有完成。`), m.err);
+  assert.ok(m.err.includes(UNDONE));
+  assert.match(m.npm, /^NPM path\n/, 'positive control: the release was placed and npm ran before the marker failed');
+  assert.deepEqual(entries(sealed), sealedBefore, 'the release directory is gone; the directories that were there stay');
+  chmodSync(join(sealed, '.local', 'share', 'clo-qq'), 0o700);
+  const mOk = install(fileArgs(), { home: sealed, plainUser: true });
+  assert.equal(mOk.code, 0, mOk.err);
+  assertInstalled(mOk);
+
+  // A current that appeared while the script ran is another install's: it is not moved, and the marker stays with it.
+  const racer = join(base, 'stubs-racer');
+  putStub(racer, 'id', STUB_ID);
+  putStub(racer, 'node', stubNode(null));
+  putStub(racer, 'npm', `#!${BASH}\nprintf '%s\\n' '${BASE_MARKER_TEXT.trimEnd()}' > "$HOME/.local/share/clo-qq/${BASE_MARKER}"\nln -s releases/clo-server-v0.0.9 "$HOME/.local/share/clo-qq/current"\n`);
+  const raced = install(fileArgs(), { path: `${racer}:${tools}` });
+  assert.equal(raced.code, 1);
+  assert.match(raced.err, /current 在安装过程中出现了（另一次安装？），不覆盖，安装没有完成/);
+  assert.equal(readlinkSync(raced.current), 'releases/clo-server-v0.0.9');
+  assert.equal(readFileSync(join(raced.base, BASE_MARKER), 'utf8'), BASE_MARKER_TEXT);
+  assert.equal(existsSync(raced.target), false, 'this run\'s release directory is gone');
+  assert.equal(existsSync(raced.releases), false, 'and so is releases/, which this run made and which is empty again');
+  assert.deepEqual(readdirSync(raced.base).sort(), [BASE_MARKER, 'current'].sort(), 'the base stays: the other install\'s marker and current are in it');
+  assert.equal(existsSync(raced.binLink), false);
+
+  // --unpack-only is not a first install: npm ci failing leaves the verified directory (bin/clo upgrade relies on it).
+  const u = unpack(fileArgs(), { env: { STUB_NPM_EXIT: '1' } });
+  assert.equal(u.code, 5);
+  assert.deepEqual(readdirSync(u.dest), [TOP]);
+  assert.doesNotMatch(u.err, /撤掉/);
+
+  // A release directory without current can still be left by a run that was killed. The next run refuses it by name
+  // and deletes nothing.
+  seq += 1;
+  const left = join(base, `undo-left-${seq}`);
+  mkdirSync(join(left, '.local', 'share', 'clo-qq', 'releases', TOP), { recursive: true });
+  writeFileSync(join(left, '.local', 'share', 'clo-qq', 'releases', TOP, 'mine.txt'), 'keep\n');
+  const leftBefore = entries(left);
   for (const args of [fileArgs(), []]) {
-    const again = install(args, { home: failed.home, script: built.installer });
+    const again = install(args, { home: left, script: built.installer });
     assert.equal(again.code, 1);
-    assert.ok(again.err.includes(`${failed.target} 已经存在，不覆盖：它是上一次没有装完留下的（没有 current），这个脚本不删它。`), again.err);
+    assert.ok(again.err.includes(`${again.target} 已经存在，不覆盖：它是上一次没有装完留下的（没有 current），这个脚本不删它。`), again.err);
     assert.match(again.err, /自己删掉这一个目录，再运行这个脚本/);
     assert.equal(again.npm, null);
-    assert.equal(readFileSync(join(failed.target, 'mine.txt'), 'utf8'), 'keep\n', 'what was there stays');
-    assert.deepEqual(readdirSync(failed.releases), [TOP], 'no work folder left');
-    assert.deepEqual(readdirSync(failed.base), ['releases']);
+    assert.equal(readFileSync(join(again.target, 'mine.txt'), 'utf8'), 'keep\n', 'what was there stays');
+    assert.deepEqual(entries(left), leftBefore, 'nothing added and nothing removed, the work folder included');
     // The written-in version is known before any request, so the download form stops without one.
     if (args.length === 0) assert.equal(again.curl, null);
   }
   // Control: with that one directory deleted by the user, the same command installs.
-  rmSync(failed.target, { recursive: true });
-  const ok = install(fileArgs(), { home: failed.home });
-  assert.equal(ok.code, 0, ok.err);
-  assertInstalled(ok);
+  rmSync(join(left, '.local', 'share', 'clo-qq', 'releases', TOP), { recursive: true });
+  const leftOk = install(fileArgs(), { home: left });
+  assert.equal(leftOk.code, 0, leftOk.err);
+  assertInstalled(leftOk);
 
   // Something that is not a directory where one of the four directories goes, or a marker this script did not write:
   // refused before anything is unpacked, and left as it was.
@@ -563,11 +737,12 @@ test('a failure after the release is unpacked leaves that directory and no curre
     const h = join(base, `blocked-${seq}`);
     mkdirSync(join(h, ...rel.slice(0, -1)), { recursive: true });
     writeFileSync(join(h, ...rel), 'mine\n');
+    const before = entries(h);
     const r = install(fileArgs(), { home: h });
     assert.equal(r.code, 1, label);
     assert.match(r.err, /已经存在，但不是目录，不动它/, label);
     assert.equal(readFileSync(join(h, ...rel), 'utf8'), 'mine\n', label);
-    assert.deepEqual(filesUnder(h), [rel.join('/')], `${label}: nothing else was created`);
+    assert.deepEqual(entries(h), before, `${label}: nothing else was created`);
     assert.equal(r.npm, null, label);
   }
   seq += 1;
@@ -590,11 +765,71 @@ test('a failure after the release is unpacked leaves that directory and no curre
   assert.deepEqual(readdirSync(own.configDir), ['note.txt']);
 });
 
-test('~/.local/bin/clo: made when the name is free, replaced when it is a link into this base, left alone when it is anything else', { skip: LINUX_ONLY }, () => {
-  const prepared = (label, prepare) => {
+test('a directory of the layout that was there before is made owner only; a link or another user\'s directory in its place is refused', { skip: LINUX_ONLY }, () => {
+  const DIRS = [['.config', 'clo-qq'], ['.local', 'state', 'clo-qq'], ['.local', 'share', 'clo-qq'], ['.local', 'share', 'clo-qq', 'releases']];
+  seq += 1;
+  const h = join(base, `modes-${seq}`);
+  for (const rel of DIRS) mkdirSync(join(h, ...rel), { recursive: true });
+  // After all are made: chmod of a parent does not change a child.
+  for (const [i, rel] of DIRS.entries()) chmodSync(join(h, ...rel), [0o755, 0o750, 0o711, 0o775][i]);
+  writeFileSync(join(h, '.config', 'clo-qq', 'note.txt'), 'mine\n');
+  assert.equal(mode(join(h, '.config', 'clo-qq')), 0o755, 'positive control: group and others could get in before');
+  const r = install(fileArgs(), { home: h });
+  assert.equal(r.code, 0, r.err);
+  for (const rel of DIRS) {
+    assert.equal(mode(join(h, ...rel)), 0o700, rel.join('/'));
+    assert.ok(r.out.includes(`已把 ${join(h, ...rel)} 改成只有你自己能访问（去掉了同组和其他用户的权限，原来是 `), rel.join('/'));
+  }
+  assert.equal(readFileSync(join(h, '.config', 'clo-qq', 'note.txt'), 'utf8'), 'mine\n');
+  assert.equal(mode(join(h, '.config')), 0o755, 'the directory above is the user\'s own and is left alone');
+  // A fresh install says nothing of the kind: it made them owner only itself.
+  const fresh = install(fileArgs());
+  assert.equal(fresh.code, 0, fresh.err);
+  assert.doesNotMatch(fresh.out, /改成只有你自己能访问/);
+
+  // A symlink where one of the four goes, even one to a directory: refused, the link and its target untouched.
+  for (const rel of DIRS) {
+    seq += 1;
+    const lh = join(base, `modes-link-${seq}`);
+    const real = join(base, `modes-real-${seq}`);
+    mkdirSync(real);
+    chmodSync(real, 0o755);
+    mkdirSync(join(lh, ...rel.slice(0, -1)), { recursive: true });
+    symlinkSync(real, join(lh, ...rel));
+    const before = entries(lh);
+    const l = install(fileArgs(), { home: lh });
+    assert.equal(l.code, 1, rel.join('/'));
+    assert.ok(l.err.includes(`${join(lh, ...rel)} 已经存在，但不是目录，不动它。`), l.err);
+    assert.deepEqual(entries(lh), before);
+    assert.equal(mode(real), 0o755, 'the link\'s target keeps its mode');
+    assert.deepEqual(readdirSync(real), []);
+  }
+  // Another user's directory there (only root can make one, so only where the tests run as root): refused.
+  if (process.getuid() === 0) {
+    seq += 1;
+    const oh = join(base, `modes-other-${seq}`);
+    mkdirSync(join(oh, '.config', 'clo-qq'), { recursive: true });
+    sys('chown', ['65534:65534', join(oh, '.config', 'clo-qq')]);
+    chmodSync(join(oh, '.config', 'clo-qq'), 0o777);
+    const before = entries(oh);
+    const o = install(fileArgs(), { home: oh });
+    assert.equal(o.code, 1);
+    assert.ok(o.err.includes(`${join(oh, '.config', 'clo-qq')} 已经存在，但不是这个用户的目录，不动它，也不安装。`), o.err);
+    assert.deepEqual(entries(oh), before);
+    assert.equal(mode(join(oh, '.config', 'clo-qq')), 0o777);
+    assert.equal(o.npm, null);
+  }
+});
+
+test('~/.local/bin/clo: made when the name is free, replaced when it is a link into this base, otherwise refused before anything is downloaded or created', { skip: LINUX_ONLY }, () => {
+  const home = (label) => {
     seq += 1;
     const h = join(base, `binlink-${label}-${seq}`);
     mkdirSync(join(h, '.local', 'bin'), { recursive: true });
+    return h;
+  };
+  const prepared = (label, prepare) => {
+    const h = home(label);
     prepare(join(h, '.local', 'bin', 'clo'), h);
     return install(fileArgs(), { home: h });
   };
@@ -615,44 +850,86 @@ test('~/.local/bin/clo: made when the name is free, replaced when it is a link i
     assert.ok(r.out.includes(`已换掉指向这里的旧链接：${r.binLink} -> ${want(r)}`), label);
     assert.deepEqual(readdirSync(join(r.home, '.local', 'bin')), ['clo'], `${label}: no temporary link left`);
   }
+  // ~/.local/bin is itself a link to a directory (dotfiles kept elsewhere): accepted, the clo link is made in it.
+  seq += 1;
+  const dot = join(base, `binlink-dotfiles-${seq}`);
+  mkdirSync(join(dot, 'dotfiles-bin'), { recursive: true });
+  mkdirSync(join(dot, '.local'));
+  symlinkSync('../dotfiles-bin', join(dot, '.local', 'bin'));
+  const viaLink = install(fileArgs(), { home: dot });
+  assert.equal(viaLink.code, 0, viaLink.err);
+  assert.equal(readlinkSync(join(dot, 'dotfiles-bin', 'clo')), want(viaLink));
 
   // Anything else is the user's: a file, a directory, a link to somewhere else (another program called clo, or the
-  // clo of another home). The install itself is complete, and the text gives the full path instead.
+  // clo of another home). Refused with 1 before anything is created, downloaded or run, in either form; the item is
+  // as it was. Control for each: with the item moved away, the same home installs.
   const elsewhere = join(base, 'another-clo');
   writeFileSync(elsewhere, '#!/bin/sh\n');
   const otherBase = join(base, 'other-home', '.local', 'share', 'clo-qq', 'current', 'bin');
   mkdirSync(otherBase, { recursive: true });
   writeFileSync(join(otherBase, 'clo'), '#!/bin/sh\n');
   const cases = [
-    ['file', (link) => writeFileSync(link, 'mine\n'), (r) => assert.equal(readFileSync(r.binLink, 'utf8'), 'mine\n')],
-    ['directory', (link) => mkdirSync(link), (r) => assert.deepEqual(readdirSync(r.binLink), [])],
-    ['link-elsewhere', (link) => symlinkSync(elsewhere, link), (r) => assert.equal(readlinkSync(r.binLink), elsewhere)],
-    ['link-other-base', (link) => symlinkSync(join(otherBase, 'clo'), link), (r) => assert.equal(readlinkSync(r.binLink), join(otherBase, 'clo'))],
-    ['dangling-elsewhere', (link) => symlinkSync(join(base, 'gone', 'clo'), link), (r) => assert.equal(readlinkSync(r.binLink), join(base, 'gone', 'clo'))],
+    ['file', (link) => writeFileSync(link, 'mine\n'), (link) => assert.equal(readFileSync(link, 'utf8'), 'mine\n')],
+    ['directory', (link) => mkdirSync(link), (link) => assert.deepEqual(readdirSync(link), [])],
+    ['link-elsewhere', (link) => symlinkSync(elsewhere, link), (link) => assert.equal(readlinkSync(link), elsewhere)],
+    ['link-other-base', (link) => symlinkSync(join(otherBase, 'clo'), link), (link) => assert.equal(readlinkSync(link), join(otherBase, 'clo'))],
+    ['dangling-elsewhere', (link) => symlinkSync(join(base, 'gone', 'clo'), link), (link) => assert.equal(readlinkSync(link), join(base, 'gone', 'clo'))],
   ];
   for (const [label, prepare, unchanged] of cases) {
-    const r = prepared(label, prepare);
-    assert.equal(r.code, 0, `${label}: ${r.err}`);
-    unchanged(r);
-    assert.ok(r.out.includes(`${r.binLink} 已经有别的东西，没有动它。运行可洛用完整路径：${want(r)}`), label);
-    // The steps must not send the user to somebody else's clo.
-    assert.ok(r.out.includes('这台机器上的 ~/.local/bin/clo 不是这次装的可洛，所以下面写的 clo 都要\n把 clo 换成 ~/.local/share/clo-qq/current/bin/clo'), label);
-    assert.doesNotMatch(r.out, /下面写的 clo 就是 ~\/\.local\/bin\/clo/, label);
-    assert.doesNotMatch(r.out, /已建链接|已换掉/, label);
-    assert.equal(readlinkSync(r.current), `releases/${TOP}`, `${label}: the install is complete all the same`);
-    assert.equal(existsSync(want(r)), true, label);
+    const h = home(label);
+    const link = join(h, '.local', 'bin', 'clo');
+    prepare(link);
+    const before = entries(h);
+    for (const args of [fileArgs(), []]) {
+      const r = install(args, { home: h, script: built.installer });
+      assert.equal(r.code, 1, `${label}: ${r.err}`);
+      assert.ok(r.err.includes(`${r.binLink} 已经存在，不是指向这份安装（${r.base}）的链接，不动它，也不安装。`), `${label}: ${r.err}`);
+      assert.match(r.err, /先把它挪开或改名，再运行这个脚本/, label);
+      unchanged(link);
+      assert.deepEqual(entries(h), before, `${label}: nothing was created, no base and no work folder`);
+      assert.equal(r.npm, null, `${label}: npm did not run`);
+      assert.equal(r.curl, null, `${label}: nothing was downloaded`);
+      assert.doesNotMatch(r.out, /已装好|已建链接|已换掉|已解开/, label);
+    }
+    rmSync(link, { recursive: true });
+    const ok = install(fileArgs(), { home: h });
+    assert.equal(ok.code, 0, `${label}: ${ok.err}`);
+    assert.equal(readlinkSync(ok.binLink), want(ok), label);
   }
-  // ~/.local/bin cannot be made (a file is in its place): the install is complete, and the text says the link is not.
-  seq += 1;
-  const h = join(base, `binlink-nodir-${seq}`);
-  mkdirSync(join(h, '.local'), { recursive: true });
-  writeFileSync(join(h, '.local', 'bin'), 'mine\n');
-  const nodir = install(fileArgs(), { home: h });
-  assert.equal(nodir.code, 0, nodir.err);
-  assert.ok(nodir.out.includes(`没能建 ${nodir.binLink}（安装本身已经完成）。运行可洛用完整路径：${want(nodir)}`));
-  assert.ok(nodir.out.includes('~/.local/bin/clo 没有建成，所以下面写的 clo 都要\n把 clo 换成 ~/.local/share/clo-qq/current/bin/clo'));
-  assert.equal(readFileSync(join(h, '.local', 'bin'), 'utf8'), 'mine\n');
-  assert.equal(readlinkSync(nodir.current), `releases/${TOP}`);
+  // Positive control for "nothing was downloaded": the download form does ask when nothing is in the way.
+  const fetched = install([], { script: built.installer });
+  assert.equal(fetched.code, 0, fetched.err);
+  assert.match(fetched.curl, /^CURL /);
+
+  // ~/.local/bin is a file, or a link to nowhere: refused the same way, before anything is created.
+  for (const [label, plant] of [['file', (p) => writeFileSync(p, 'mine\n')], ['dangling', (p) => symlinkSync(join(base, 'gone-bin'), p)]]) {
+    seq += 1;
+    const h = join(base, `binlink-nodir-${label}-${seq}`);
+    mkdirSync(join(h, '.local'), { recursive: true });
+    plant(join(h, '.local', 'bin'));
+    const before = entries(h);
+    const nodir = install(fileArgs(), { home: h });
+    assert.equal(nodir.code, 1, label);
+    assert.ok(nodir.err.includes(`${join(h, '.local', 'bin')} 已经存在，但不是目录，不动它。先把它挪开。`), nodir.err);
+    assert.deepEqual(entries(h), before, label);
+    assert.equal(nodir.npm, null, label);
+    rmSync(join(h, '.local', 'bin'));
+    const ok = install(fileArgs(), { home: h });
+    assert.equal(ok.code, 0, `${label}: ${ok.err}`);
+  }
+  // ~/.local/bin cannot be written: refused. Not as root, which may write anywhere.
+  const ro = home('readonly');
+  chmodSync(join(ro, '.local', 'bin'), 0o555);
+  const roBefore = entries(ro);
+  const refused = install(fileArgs(), { home: ro, plainUser: true });
+  assert.equal(refused.code, 1, refused.err);
+  assert.ok(refused.err.includes(`${join(ro, '.local', 'bin')} 不能写，建不了 clo 的链接，不安装。`), refused.err);
+  assert.deepEqual(entries(ro), roBefore);
+  assert.equal(refused.npm, null);
+  chmodSync(join(ro, '.local', 'bin'), 0o755);
+  const roOk = install(fileArgs(), { home: ro, plainUser: true });
+  assert.equal(roOk.code, 0, roOk.err);
+  assert.equal(readlinkSync(roOk.binLink), want(roOk));
 });
 
 test('--unpack-only --dir: one verified release directory with npm ci in it and nothing else; --dir without it is wrong usage', { skip: LINUX_ONLY }, () => {
@@ -1082,22 +1359,32 @@ test('the script: bash with LF, the patterns of the release tool, and no root ri
   const having = (re, not = /$^/) => codeLines.filter((l) => re.test(l) && !not.test(l));
   // One rm -rf, on the work folder it made; one curl, with https only.
   assert.deepEqual(having(/\brm\b/), ['rm -rf -- "$work" || true']);
-  // rmdir (which removes only an empty directory) on the two directories this run made, and only before a release is
-  // in place.
-  assert.deepEqual(having(/\brmdir\b/, /need rmdir/), ['if [ "$made_releases" -eq 1 ]; then rmdir -- "$parent" 2>/dev/null || true; fi', 'if [ "$made_base" -eq 1 ]; then rmdir -- "$base" 2>/dev/null || true; fi']);
-  // chmod only inside that work folder, and only to give the owner access.
-  assert.deepEqual(having(/\bchmod\b/, /need chmod/), ['chmod -R u+rwX -- "$work" 2>/dev/null || true', "chmod -R u+rwX -- \"$work/x\" || die 4 '解压失败，没有安装。'"]);
-  // mkdir: the work folder's inside, and the directories of the layout by their fixed names.
-  assert.deepEqual(having(/\bmkdir\b/), ['mkdir -p -- "$base" || die 1 "建不了 $base。"', 'mkdir -- "$parent" || die 1 "建不了 $parent。"', 'mkdir "$work/x"',
-    'mkdir -p -- "$config_dir" || die 1 "建不了 $config_dir。"', 'mkdir -p -- "$state_dir" || die 1 "建不了 $state_dir。"',
-    'if ! { mkdir -p -- "$bin_dir" && ln -s -- "$bin_target" "$work/clo" && mv -T -- "$work/clo" "$bin_link"; } 2>/dev/null; then bin_state=failed; fi']);
-  // Two links, each made in the work folder and renamed into place; three renames in all, each onto one fixed name.
-  assert.deepEqual(having(/\bln\b/, /need ln/).map((l) => l.replace(/^if ! \{ mkdir -p -- "\$bin_dir" && /, '')), ['if ! ln -s -- "releases/$top" "$work/current" || ! mv -T -- "$work/current" "$base/current"; then',
-    'ln -s -- "$bin_target" "$work/clo" && mv -T -- "$work/clo" "$bin_link"; } 2>/dev/null; then bin_state=failed; fi']);
-  assert.equal(having(/\bmv\b/).length, 3);
+  // rmdir (which removes only an empty directory) on the directories this run made, in the undo and nowhere else.
+  assert.deepEqual(having(/\brmdir\b/, /need rmdir/), ['for d in $made_dirs; do rmdir -- "$d" 2>/dev/null || true; done']);
+  // chmod inside that work folder, to give the owner access; on one of the layout's four directories that was there
+  // before, to make it owner only; and in the undo, to give such a directory its old mode back.
+  assert.deepEqual(having(/\bchmod\b/, /need chmod/), ['chmod go-rwx -- "$d" || die 1 "改不了 $d 的权限（它要只有你自己能访问）。"', 'chmod -R u+rwX -- "$work" 2>/dev/null || true',
+    'for m in $old_modes; do chmod "${m%%:*}" -- "${m#*:}" 2>/dev/null || true; done', "chmod -R u+rwX -- \"$work/x\" || die 4 '解压失败，没有安装。'"]);
+  assert.deepEqual(having(/layout_dir "/), ['layout_dir "$base"', 'layout_dir "$parent"', 'layout_dir "$config_dir"', 'layout_dir "$state_dir"'], 'the four directories of the layout, by their fixed names');
+  // mkdir: one directory under the home at a time, each recorded for the undo; and the work folder's inside.
+  assert.deepEqual(having(/\bmkdir\b/), ['mkdir -- "$d" || return 1', 'mkdir "$work/x"']);
+  assert.deepEqual(having(/\bmake_dir "/), ['make_dir "$d" || die 1 "建不了 $d。"', 'make_dir "$bin_dir" 2>/dev/null || die 1 "建不了 $bin_dir，安装没有完成。"']);
+  // Two links, each made in the work folder and renamed into place.
+  assert.deepEqual(having(/\bln\b/, /need ln/), ['if ! ln -s -- "releases/$top" "$work/current" || ! mv -T -- "$work/current" "$base/current"; then',
+    'if ! ln -s -- "$bin_target" "$work/clo" || ! mv -T -- "$work/clo" "$bin_link"; then die 1 "建不了 $bin_link，安装没有完成。"; fi']);
+  // Six renames: the release and the two links into place, each onto one fixed name; and the undo's three, each into
+  // the work folder, which the one rm above then deletes.
+  assert.equal(having(/\bmv\b/).length, 6);
   assert.ok(codeLines.includes('mv -T -- "$root" "$target"'));
+  for (const l of ['if [ "$made_current" -eq 1 ] && [ -L "$base/current" ]; then mv -T -- "$base/current" "$work/undo-current" 2>/dev/null || true; fi',
+    'if [ "$made_marker" -eq 1 ] && [ -f "$base/$BASE_MARKER" ] && [ ! -L "$base/current" ] && [ ! -e "$base/current" ]; then mv -T -- "$base/$BASE_MARKER" "$work/undo-marker" 2>/dev/null || true; fi',
+    'mv -T -- "$target" "$work/undo-release" 2>/dev/null || true']) assert.ok(codeLines.includes(l), l);
+  // The undo is switched off in one place, after the last step that can fail; ~/.local/bin/clo is never removed.
+  assert.deepEqual(having(/\binstalled=/), ['installed=0', 'installed=1']);
+  assert.equal(codeLines.indexOf('installed=1'), codeLines.findIndex((l) => l.includes('mv -T -- "$work/clo" "$bin_link"')) + 1);
+  assert.deepEqual(having(/\$bin_link/).filter((l) => /\b(rm|rmdir|unlink)\b/.test(l)), []);
   // One write that is not into the work folder: the marker.
-  assert.deepEqual(having(/[^2&]> ?"\$(base|home|config_dir|state_dir|parent|target|bin)/), ['if ! printf \'%s\\n\' "$BASE_MARKER_TEXT" > "$base/$BASE_MARKER"; then die 1 "写不了 $base/$BASE_MARKER，安装没有完成（没有建 current）。"; fi']);
+  assert.deepEqual(having(/[^2&]> ?"\$(base|home|config_dir|state_dir|parent|target|bin)/), ['if ! printf \'%s\\n\' "$BASE_MARKER_TEXT" > "$base/$BASE_MARKER"; then die 1 "写不了 $base/$BASE_MARKER，安装没有完成。"; fi']);
   // The XDG variables are compared and named, never used as a place: each appears in its one comparison line.
   assert.deepEqual(having(/XDG_[A-Z]+_HOME/).map((l) => l.match(/XDG_[A-Z]+_HOME/g).join(' ')), ['XDG_DATA_HOME XDG_DATA_HOME XDG_DATA_HOME', 'XDG_CONFIG_HOME XDG_CONFIG_HOME XDG_CONFIG_HOME', 'XDG_STATE_HOME XDG_STATE_HOME XDG_STATE_HOME']);
   for (const l of having(/XDG_[A-Z]+_HOME/)) assert.match(l, /^if \[ -n "\$\{XDG_[A-Z]+_HOME:-\}" \] && ! same_dir "\$XDG_[A-Z]+_HOME" \S+; then elsewhere="\$elsewhere XDG_[A-Z]+_HOME"; fi$/);
