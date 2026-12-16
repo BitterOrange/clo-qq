@@ -166,6 +166,8 @@ const INVENTORY = [
   ['tests/unit/service-install.test.mjs', 'uninstall stops through systemd, then disables, resets and removes the unit; it keeps the unit when the stop fails', 'LINUX_ONLY'],
   ['tests/unit/service-install.test.mjs', 'refused: root, no user bus, the dev layout, a missing launcher, and paths systemd would mangle', 'LINUX_ONLY'],
   ['tests/unit/move-release-e2e.test.mjs', 'dev checkout -> bundle -> built release: import, apply, doctor and status in the release, the hard-cap binding still matches the same Key', 'LINUX_ONLY'],
+  ['tests/unit/move-release-e2e.test.mjs', 'layout 1 directory running under the unit -> first install of a new release -> move export there -> move import here -> .env by hand -> clo install --move --start -> the old directory refuses to start', 'LINUX_ONLY'],
+  ['tests/unit/move-bundle.test.mjs', 'the place an import record names: the root in the plain layout; the runtime folder and config.json in the xdg layout; a layout 1 record reads as before', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'upgrade, dry-run stays dry-run: the order of the steps, the links flipped, one state untouched in place, nothing written into a release, the unit untouched, acks kept', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', '--check only reports: it asks the installer for the latest final release and changes nothing', 'LINUX_ONLY'],
   ['tests/unit/cli-upgrade.test.mjs', 'live stays live when every clo mode live check passes again with the target release', 'LINUX_ONLY'],
@@ -203,6 +205,10 @@ const INVENTORY = [
   ['tests/unit/cli-move.test.mjs', 'an import that did not finish can be redone with --again-from once its root is gone; a finished one cannot', 'LINUX_ONLY'],
   ['tests/unit/cli-move.test.mjs', 'import checks the db: a newer schema, leftover lease rows, and a stale bundle without --stale-ok', 'LINUX_ONLY'],
   ['tests/unit/cli-move.test.mjs', "the one-consumer refusals of import: another root's unit, an unknown or running bot, no HOME; the control passes", 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'xdg: export reads the configuration and state directories, puts the file copy of the lock in the state directory and writes nothing into the release; each copy alone locks; cancel lifts all three', 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'xdg: a bundle from a layout 1 server directory imports into a fresh install, into the configuration and state directories only; notices, D3 and identity are cleared; the one-time rule holds across layouts', 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'xdg: an import that did not finish is redone with --again-from once what landed is deleted; the old directory may cancel only when both the runtime folder and config.json are gone', 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'xdg: clo install --move checks the layout 1 directory the unit names where layout 1 keeps its PID record and start lock, then writes the unit of this install', 'LINUX_ONLY'],
   ['tests/unit/cli-move.test.mjs', 'a latched close is imported, and the import says so and drops --start', 'LINUX_ONLY'],
   ['tests/unit/cli-move.test.mjs', 'no Key and no raw ID in the import output; the import names what stays behind', 'LINUX_ONLY'],
   ['tests/unit/server-layout.test.mjs', 'server layout: a config that names another runtime is refused; own, named or not, applies and doctor passes', 'LINUX_ONLY'],
@@ -295,7 +301,10 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // xdg-layout (trees with symlinks and mode bits under a temp HOME, and the release's own bin/clo run through bash).
   // And 5 more in server-install for the installer's two forms (the XDG refusals, the failure after the unpack, the
   // ~/.local/bin/clo cases, --unpack-only, and the steps of the release smoke test run on this machine).
-  assert.equal(count('LINUX_ONLY'), 138);
+  // And 6 for clo move in server layout 2: 4 in cli-move (export from and import into an xdg install, the import that
+  // did not finish, clo install --move from a layout 1 unit), 1 in move-bundle (the place an import record names) and
+  // 1 in move-release-e2e (the whole move from a layout 1 directory to a new install).
+  assert.equal(count('LINUX_ONLY'), 144);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

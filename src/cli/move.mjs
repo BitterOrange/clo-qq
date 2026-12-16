@@ -2,6 +2,11 @@
 //   export --out <dir>   (dev or server layout) locks this directory, then writes a bundle: a sanitized clo.db, the
 //                        config in dry-run on the own runtime, and the model-lock history. No .env, logs or host state.
 //   import <dir>         (server layout, fresh release only) consumes the bundle and puts its state in place.
+// "This directory" is one root in the plain layout (a dev checkout, a release unpacked by hand, a layout 1 server
+// directory). In the xdg layout (docs/xdg-layout-design.md section 8) it is the install: export reads the
+// configuration and state directories and import writes there, never into a release directory. The bundle format is
+// the same in both, so a bundle from a layout 1 directory imports into an xdg install. The xdg side is offline-tested
+// only.
 //   cancel <id> --confirm --bundle <dir> | --bundle-gone   lifts the lock again, for a move that did not happen.
 //   show | verify <dir>
 // One consumer per AppID holds throughout: the old directory is locked before anything is copied (all three copies of
@@ -12,7 +17,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { LEASE_STALE_MS } from '../clo-plugin/lib/channels/qq/lease.js';
-import { runtimeOf } from '../clo-plugin/lib/core/config.js';
+import { LAYOUT_XDG, runtimeOf, shownPath } from '../clo-plugin/lib/core/config.js';
 import {
   MOVED_IN_CONTROL, MOVED_OUT_CONFIG_KEY, MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutRecord, movedOutState, movedOutText, parseMovedOut, readMovedOutRow,
 } from '../clo-plugin/lib/core/moved.js';
@@ -295,7 +300,7 @@ export function registryFile(env, bundleId) {
   return join(env.HOME, '.local', 'state', 'clo-qq', 'moves', `${bundleId}.json`);
 }
 
-// Where a bundle went before: { seen, root, at, done } from the registry and the bundle's own mark. A record that
+// Where a bundle went before: { seen, root, config, at, done } from the registry and the bundle's own mark. A record that
 // cannot be read is seen, with no root, so nothing can name it. done: either record says the import finished, so its
 // root has had every chance to run, and whatever it did since is not in the bundle.
 export function priorImport(env, dir, bundleId) {
@@ -306,10 +311,26 @@ export function priorImport(env, dir, bundleId) {
   if (!records.length) return { seen: false, done: false };
   const good = records.find((x) => x.ok && typeof x.value?.root === 'string');
   const done = records.some((x) => x.ok && x.value?.done === true);
-  return { seen: true, root: good?.value.root ?? null, at: good?.value.at ?? null, done };
+  // config: from any readable record of the same place (the two are written together; either may be the older build's).
+  const config = records.find((x) => x.ok && typeof x.value?.config === 'string' && x.value.root === good?.value.root)?.value.config ?? null;
+  return { seen: true, root: good?.value.root ?? null, config, at: good?.value.at ?? null, done };
 }
 
-const importRecord = (id, root, at, done) => `${JSON.stringify({ bundleId: id, root, at, ...(done ? { done: true } : {}) })}\n`;
+const isXdg = (paths) => paths.layoutKind === LAYOUT_XDG;
+// How a file of this install is named in a message: the plain layout's fixed text (as before, on Windows too), or
+// where the xdg layout keeps it, under ~.
+const named = (paths, plain, file) => (isXdg(paths) ? shownPath(paths, file) : plain);
+// What an import record calls the place a bundle went to, and what --again-from names. Plain layout: the root. xdg
+// layout: the runtime folder under the state directory, where clo.db lands. Not the state directory itself: the
+// registry is in it, so "that place is gone" could never be true there.
+export const importPlaceOf = (paths) => (isXdg(paths) ? paths.runtime : paths.root);
+// config: xdg layout only, the config.json an import writes outside that place. An install whose runtime folder was
+// deleted but whose config.json stayed can still start (on a new, empty clo.db), so it counts as still there.
+const importRecord = (id, paths, at, done) => `${JSON.stringify({ bundleId: id, root: importPlaceOf(paths), ...(isXdg(paths) ? { config: paths.configJson } : {}), at, ...(done ? { done: true } : {}) })}\n`;
+// Whether the place an import record names still exists. prior: priorImport's answer, with a root.
+export const importPlaceExists = (prior) => existsSync(prior.root) || (typeof prior.config === 'string' && existsSync(prior.config));
+// Which of the two is still there, for the refusal that names it.
+const importPlaceLeft = (prior) => (existsSync(prior.root) || typeof prior.config !== 'string' ? prior.root : prior.config);
 
 const ageHours = (ms) => Math.max(0, Math.round(ms / 360000) / 10);
 
@@ -319,8 +340,9 @@ const ageHours = (ms) => Math.max(0, Math.round(ms / 360000) / 10);
 // so none of it is cleaned any more.
 function leftBehind(paths) {
   const items = [];
-  if (existsSync(paths.db)) items.push('.runtime/clo/clo.db（账本、去重、盐；ID 采集表里可能有原始 ID）');
-  if (existsSync(`${paths.db}.v1.bak`)) items.push('.runtime/clo/clo.db.v1.bak（升级前的数据库副本）');
+  const rt = named(paths, '.runtime', paths.runtime);
+  if (existsSync(paths.db)) items.push(`${rt}/clo/clo.db（账本、去重、盐；ID 采集表里可能有原始 ID）`);
+  if (existsSync(`${paths.db}.v1.bak`)) items.push(`${rt}/clo/clo.db.v1.bak（升级前的数据库副本）`);
   // The two logs and their rotated generations (logRotate.js): events.jsonl.1, gateway.log.1 and so on.
   let logs = [];
   try {
@@ -328,10 +350,10 @@ function leftBehind(paths) {
   } catch {
     // No logs folder.
   }
-  if (logs.length) items.push(`.runtime/logs/（${logs.join('、')}）`);
+  if (logs.length) items.push(`${rt}/logs/（${logs.join('、')}）`);
   const q0 = ['q0-salt', 'q0b-dm-target'].filter((f) => existsSync(join(paths.runtime, f)));
-  if (q0.length) items.push(`.runtime/${q0.join('、.runtime/')}（Q0 探测留下的；q0b-dm-target 是一个私聊目标）`);
-  if (existsSync(paths.envFile)) items.push('.env（里面的 Key 还能用）');
+  if (q0.length) items.push(`${rt}/${q0.join(`、${rt}/`)}（Q0 探测留下的；q0b-dm-target 是一个私聊目标）`);
+  if (existsSync(paths.envFile)) items.push(`${named(paths, '.env', paths.envFile)}（里面的 Key 还能用）`);
   const host = openclawLeftovers(paths);
   if (host.length) items.push(`OpenClaw 状态 ${host.join('、')}（${OPENCLAW_LEFTOVER_NOTE}）`);
   return items;
@@ -450,7 +472,15 @@ async function cmdExport(ctx, flags, deps, hooks) {
   if (typeof flags['--out'] !== 'string' || !flags['--out']) throw new CliError('要写 --out <目录>：迁移包放在哪里。这个目录必须还不存在。');
   const out = resolve(flags['--out']);
   if (existsSync(out)) throw new CliError(`${out} 已经存在。迁移包只写进新目录，不覆盖。`);
-  if ([paths.root, paths.repoRoot, paths.runtime].some((d) => insideOrSame(d, out))) throw new CliError('迁移包不能放在这个目录里面。换一个目录。');
+  const xdg = isXdg(paths);
+  // Not inside anything of this install: the bundle leaves it. xdg layout: the program base (every release), the
+  // configuration directory and the state directory.
+  const own = xdg ? [paths.base, paths.configDir, paths.stateDir] : [paths.root, paths.repoRoot, paths.runtime];
+  if (own.some((d) => insideOrSame(d, out))) {
+    throw new CliError(xdg
+      ? '迁移包不能放在程序、配置或状态目录里面（~/.local/share/clo-qq、~/.config/clo-qq、~/.local/state/clo-qq）。换一个目录。'
+      : '迁移包不能放在这个目录里面。换一个目录。');
+  }
   const moved = movedOutOf(ctx);
   if (moved.latched) {
     throw new CliError(moved.bundleId
@@ -496,7 +526,9 @@ async function cmdExport(ctx, flags, deps, hooks) {
     ctx.out('包里没有 .env。到服务器上照这里的键名自己填写；Key 和这里相同时，hard-cap 和 search-cap 的声明还对得上，换了 Key 就要在 dry-run 下重新声明。');
     ctx.out('导入时会清除每个群的“已告知”、D3 记录（包括按接收方组合保存的每一条）和机器人身份确认：换了运行的机器，这三样要你本人在服务器上重新做。');
     ctx.out('这个目录已经锁住：clo start、clo run、clo install、clo mode live 都会拒绝，同一个 AppID 只能有一个消费者。');
-    ctx.out(`锁有三份：${MOVED_OUT_FILE}、clo.db 里的一行、config.json 里的 "${MOVED_OUT_CONFIG_KEY}"。前两份是 git 忽略的文件，git clean -X 或删掉 .runtime/ 会一起删掉它们，那时只剩 config.json 这一份；config.json 也删了，这个目录就不再锁住。要清理旧目录，就整个删掉，至少先删 .env。`);
+    ctx.out(xdg
+      ? `锁有三份：${shownPath(paths, paths.movedOutFile)}、clo.db 里的一行、${shownPath(paths, paths.configJson)} 里的 "${MOVED_OUT_CONFIG_KEY}"。任何一份还在，这里就不启动；三份都删了，这里就不再锁住。要清理这一份安装，至少先删 ${shownPath(paths, paths.envFile)}。`
+      : `锁有三份：${MOVED_OUT_FILE}、clo.db 里的一行、config.json 里的 "${MOVED_OUT_CONFIG_KEY}"。前两份是 git 忽略的文件，git clean -X 或删掉 .runtime/ 会一起删掉它们，那时只剩 config.json 这一份；config.json 也删了，这个目录就不再锁住。要清理旧目录，就整个删掉，至少先删 .env。`);
     ctx.out(`导入没成、要回到这里运行：clo move cancel ${bundleId} --confirm --bundle ${out}（同时作废这个包）。已经在服务器上导入过的，不要撤销：别的机器上的导入，这里看不到。`);
     if (server && unitState(ctx).installed && unitNamesRoot(unitState(ctx), paths.unitRoot)) {
       ctx.out('这台机器上的服务单元还指向这里，开机时会因为迁出锁拒绝启动（返回 78，不重启）。新目录在同一台机器上的话，在新目录 clo install --move；不在的话，在这里 clo uninstall。');
@@ -507,7 +539,9 @@ async function cmdExport(ctx, flags, deps, hooks) {
     if (left.length) {
       ctx.out('这个目录里还留着下面这些，程序没有删。保留期清理只在可洛运行时做，锁住以后这里不会再清理：');
       for (const item of left) ctx.out(`  ${item}`);
-      ctx.out('删不删由你决定；要删，等服务器上跑起来以后再删。只删 clo.db 会少一份迁出锁，最稳妥是整个目录一起删。');
+      ctx.out(xdg
+        ? '删不删由你决定；要删，等新的那边跑起来以后再删。只删 clo.db 会少一份迁出锁，最稳妥是配置和状态两个目录一起删。'
+        : '删不删由你决定；要删，等服务器上跑起来以后再删。只删 clo.db 会少一份迁出锁，最稳妥是整个目录一起删。');
     }
     return 0;
   });
@@ -515,9 +549,11 @@ async function cmdExport(ctx, flags, deps, hooks) {
 
 // ---- import ----
 
+// What makes an install not fresh: a database (or what one leaves beside it), a config.json, a moved-out lock. In the
+// xdg layout these are in the state and configuration directories; a release directory holds none of them.
 const IMPORT_BLOCKERS = (paths) => [
-  ['.runtime/clo/clo.db', paths.db], ['clo.db-wal', `${paths.db}-wal`], ['clo.db-shm', `${paths.db}-shm`], ['clo.db-journal', `${paths.db}-journal`],
-  ['config.json', paths.configJson], [MOVED_OUT_FILE, paths.movedOutFile],
+  [named(paths, '.runtime/clo/clo.db', paths.db), paths.db], ['clo.db-wal', `${paths.db}-wal`], ['clo.db-shm', `${paths.db}-shm`], ['clo.db-journal', `${paths.db}-journal`],
+  [named(paths, 'config.json', paths.configJson), paths.configJson], [named(paths, MOVED_OUT_FILE, paths.movedOutFile), paths.movedOutFile],
 ];
 
 class RecoveryPreview extends Error {
@@ -549,9 +585,10 @@ export class ImportFailed extends Error {
   }
 }
 
-// The core of an import: stages the bundle under .runtime/, checks the staged copy, marks the bundle used (its own
-// mark and this machine's registry), then lands clo.db, the model locks and the config (importConfig's), and marks it
-// done. The landed database's /clo notice records and member list go, as config.json's notices do. The caller holds
+// The core of an import: stages the bundle under the runtime folder (.runtime/, or the state directory's runtime/),
+// checks the staged copy, marks the bundle used (its own mark and this machine's registry), then lands clo.db, the
+// model locks and the config (importConfig's), and marks it done. In the xdg layout all of it goes to the state and
+// configuration directories; nothing is written into a release directory. The landed database's /clo notice records and member list go, as config.json's notices do. The caller holds
 // the start lock, has verified the bundle (manifest) and has checked that nothing runs here. A CliError means nothing
 // landed and the bundle is unused; ImportFailed comes after the mark.
 // Returns { counts, dbInfo, cfg, importedAt, unmarked }.
@@ -593,7 +630,7 @@ export function importBundle(ctx, dir, manifest, { apply }) {
 
   // The bundle is used from here on: marked before any state lands, so a failure below still counts as an import.
   const importedAt = new Date(ctx.now()).toISOString();
-  const record = importRecord(id, paths.root, importedAt, false);
+  const record = importRecord(id, paths, importedAt, false);
   try {
     writeFilePrivate(join(dir, IMPORTED_MARK), record);
     writeAtomic(reg, record);
@@ -627,7 +664,7 @@ export function importBundle(ctx, dir, manifest, { apply }) {
   ctx.log('cli_move_import', { kind: manifest.source?.runtime === 'own' ? 'own' : 'openclaw' });
   // Done: from here this root can run, so the bundle may never be imported again, even with --again-from, and the old
   // directory's cancel refuses where it can see either record.
-  const doneRecord = importRecord(id, paths.root, importedAt, true);
+  const doneRecord = importRecord(id, paths, importedAt, true);
   const unmarked = [];
   for (const [file, write] of [[join(dir, IMPORTED_MARK), writeFilePrivate], [reg, writeAtomic]]) {
     try {
@@ -645,7 +682,12 @@ async function cmdImport(ctx, positional, flags, deps) {
   if (typeof positional[1] !== 'string' || !positional[1]) throw new CliError('要写迁移包的目录：clo move import <包目录>。');
   const dir = resolve(positional[1]);
   const present = IMPORT_BLOCKERS(paths).filter(([, p]) => existsSync(p)).map(([n]) => n);
-  if (present.length) throw new CliError(`这里已经有 ${present.join('、')}。导入只往刚解包的发布目录里放，不合并也不覆盖。换一个新解包的目录。`);
+  const xdg = isXdg(paths);
+  if (present.length) {
+    throw new CliError(xdg
+      ? `这里已经有 ${present.join('、')}。导入只往还没有配置过、也没有运行过的安装里放，不合并也不覆盖。config.json 只是你刚照模板复制的、可洛也没有在这里运行过的话，删掉它再导入（按迁移包导入时不用自己复制 config.json）；已经运行过的安装不能导入。`
+      : `这里已经有 ${present.join('、')}。导入只往刚解包的发布目录里放，不合并也不覆盖。换一个新解包的目录。`);
+  }
   const blocked = deps.serviceRefusal(ctx);
   if (blocked) throw new CliError(blocked.message);
   const v = verifyBundle(dir);
@@ -664,7 +706,7 @@ async function cmdImport(ctx, positional, flags, deps) {
     if (prior.done) throw new CliError(`${head}那次导入已经做完，那个目录可能已经运行过：账本、去重和锁存都比这个包新。不能再导入这个包。要再搬，就在正在用的那个目录 clo move export，导入新的包。`);
     if (typeof again !== 'string') throw new CliError(`${head}第一次导入没有做完时，只要那个目录已经删掉、或者就是这个重新解包的目录，才能再导入：clo move import <包目录> --again-from <第一次导入的目录>。`);
     if (resolve(again) !== resolve(prior.root)) throw new CliError(`${head}--again-from 写的不是第一次导入的目录。`);
-    if (resolve(prior.root) !== resolve(paths.root) && existsSync(prior.root)) throw new CliError(`${head}第一次导入的目录还在。先停掉它（systemctl --user stop clo-qq 或 clo stop）并删掉，再导入。`);
+    if (resolve(prior.root) !== resolve(importPlaceOf(paths)) && importPlaceExists(prior)) throw new CliError(`${head}第一次导入的目录还在${existsSync(prior.root) ? '' : `（它的 ${importPlaceLeft(prior)} 还在）`}。先停掉它（systemctl --user stop clo-qq 或 clo stop）并删掉，再导入。`);
   }
   const at = Date.parse(manifest.exportedAt);
   const age = ctx.now() - at;
@@ -684,7 +726,11 @@ async function cmdImport(ctx, positional, flags, deps) {
       landed = importBundle(ctx, dir, manifest, { apply: deps.apply });
     } catch (e) {
       if (!(e instanceof ImportFailed)) throw e;
-      throw new CliError(`导入没做完（${e.detail}）。把这个发布目录删掉，重新解包后再导入同一个包：clo move import ${dir} --again-from ${paths.root}。`);
+      // Whatever landed has to go before the bundle is imported again: the freshness check would refuse it. In the
+      // xdg layout that is the runtime folder and config.json; the release directory holds nothing of it.
+      throw new CliError(xdg
+        ? `导入没做完（${e.detail}）。把 ${shownPath(paths, paths.runtime)} 和 ${shownPath(paths, paths.configJson)}（有的话）删掉，再导入同一个包：clo move import ${dir} --again-from ${importPlaceOf(paths)}。`
+        : `导入没做完（${e.detail}）。把这个发布目录删掉，重新解包后再导入同一个包：clo move import ${dir} --again-from ${paths.root}。`);
     }
     const { counts, dbInfo, unmarked } = landed;
 
@@ -699,16 +745,18 @@ async function cmdImport(ctx, positional, flags, deps) {
       ctx.out(`重启恢复（可洛第一次启动时做，这里只是预计）：${counts.sends_uncertain} 条发送会记成不确定，${counts.holds_unsettled} 笔预留会记成未结算（不重发，不当作没花）。`);
       if (counts.paid_paused) ctx.out('有未结算的付费，第一次启动时会暂停付费（crash_unsettled），见 clo status 和 clo budget。');
     }
-    if (terminal !== null) ctx.out(`clo.db 里锁存着关闭码 ${terminal}。可洛在这里也不会连接（返回 4），要先处理完平台那边的事，再 bin/clo ack terminal。`);
+    // The command as the owner types it: ~/.local/bin/clo in the xdg layout, the directory's own launcher otherwise.
+    const cmd = xdg ? 'clo' : 'bin/clo';
+    if (terminal !== null) ctx.out(`clo.db 里锁存着关闭码 ${terminal}。可洛在这里也不会连接（返回 4），要先处理完平台那边的事，再 ${cmd} ack terminal。`);
     ctx.out('接下来：');
-    ctx.out('  1. 在这里新建 .env（权限 600），键名和旧目录相同；Key 换了的话，在 dry-run 下 clo ack hard-cap / clo ack search-cap 重新声明。');
+    ctx.out(`  1. ${xdg ? `新建 ${shownPath(paths, paths.envFile)}` : '在这里新建 .env'}（权限 600），键名和旧目录相同；Key 换了的话，在 dry-run 下 clo ack hard-cap / clo ack search-cap 重新声明。`);
     ctx.out('  2. 服务器的所在地区、QQ 开放平台的 IP 白名单由你确认，程序不检查。');
-    ctx.out('  3. bin/clo doctor');
+    ctx.out(`  3. ${cmd} doctor`);
     ctx.out(terminal !== null
-      ? '  4. bin/clo install（这台机器第一次装）或 bin/clo install --move（换掉同机的旧目录）。先不要 --start：关闭码解除之前它不会连接'
-      : '  4. bin/clo install --start（这台机器第一次装）或 bin/clo install --move --start（换掉同机的旧目录）');
-    ctx.out('  5. bin/clo status：看到已连接、心跳新鲜、READY 用户名正确，再 bin/clo ack identity');
-    ctx.out('  6. 各群重新告知、重新记录 D3 后：bin/clo mode live');
+      ? `  4. ${cmd} install（这台机器第一次装）或 ${cmd} install --move（换掉同机的旧目录）。先不要 --start：关闭码解除之前它不会连接`
+      : `  4. ${cmd} install --start（这台机器第一次装）或 ${cmd} install --move --start（换掉同机的旧目录）`);
+    ctx.out(`  5. ${cmd} status：看到已连接、心跳新鲜、READY 用户名正确，再 ${cmd} ack identity`);
+    ctx.out(`  6. 各群重新告知、重新记录 D3 后：${cmd} mode live`);
     ctx.out('旧目录还锁着。那边还留着 clo.db（ID 采集表里可能有原始 ID）、可能有的 clo.db.v1.bak、events.jsonl 和 gateway.log、Q0 留下的 q0-salt 和 q0b-dm-target、还能用的 .env，以及 OpenClaw 状态（会话库里有被派发回合的正文）。程序没有动它们，那边也不再做保留期清理，删不删由你决定。');
     ctx.out(`迁移包用完了：两边各删一份（这里的 ${dir}，旧机器上的那份）。`);
     if (unmarked.length) ctx.out(`注意：没能在 ${unmarked.join('、')} 记下“导入已完成”，这个包还可能被 --again-from 再导入一次。现在就把这个包的每一份都删掉。`);
@@ -750,8 +798,8 @@ async function cmdCancel(ctx, positional, flags) {
   if (prior.seen && prior.done) {
     throw new CliError(`迁移包 ${id} 已经导入到 ${prior.root ?? '（记录读不出来）'}，导入做完了。之后的账本、去重和锁存都在那边，这里的是旧的，不撤销。要继续运行，就从正在用的那个目录往下搬（clo move export）。`);
   }
-  if (prior.seen && (!prior.root || existsSync(prior.root))) {
-    throw new CliError(`迁移包 ${id} 已经导入到 ${prior.root ?? '（记录读不出来）'}，那个目录还在。它现在是这个 AppID 的消费者，这里不撤销。真要回到这里，先停掉并删掉那个目录。`);
+  if (prior.seen && (!prior.root || importPlaceExists(prior))) {
+    throw new CliError(`迁移包 ${id} 已经导入到 ${prior.root ?? '（记录读不出来）'}，那个目录还在${prior.root && !existsSync(prior.root) ? `（它的 ${importPlaceLeft(prior)} 还在）` : ''}。它现在是这个 AppID 的消费者，这里不撤销。真要回到这里，先停掉并删掉那个目录。`);
   }
   if (bundleArg) {
     writeFilePrivate(join(bundleArg, VOIDED_MARK), `${JSON.stringify({ bundleId: id, at: new Date(ctx.now()).toISOString() })}\n`);

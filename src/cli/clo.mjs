@@ -19,7 +19,7 @@ import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render
 import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetsOf, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, settleD3Config, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, runDoctor } from './doctor.mjs';
 import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withStartLock } from './lifecycle.mjs';
-import { isServerLayout, isXdgLayout, mayRunWhenNotCurrent, nodeGateMessage, nodeInEngines } from './layout.mjs';
+import { isServerLayout, mayRunWhenNotCurrent, nodeGateMessage, nodeInEngines } from './layout.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
 import { foreignUnitRefusal, installService, ownUnitRefusal, startHint, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
 import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind, shownAlerts } from './status.mjs';
@@ -1970,15 +1970,9 @@ const cmdInstall = (ctx, args) => {
 };
 const cmdUninstall = (ctx, args) => uninstallService(ctx, args);
 
-// clo move: export works in both layouts, import only in a fresh server release. The checks against a running bot are
-// the ones clo start runs.
-// The xdg layout's clo move is not in this build yet: the code below is the plain layout's, which reads and writes
-// under one root. Refused there before anything is read, so nothing of it runs on the shared state.
-const NOT_IN_XDG_YET = (what) => `这个版本的 clo ${what} 还不能在新布局（程序在 ~/.local/share/clo-qq）里用，什么都没有做。`;
-const cmdMoveWith = (ctx, args) => {
-  if (isXdgLayout(ctx)) throw new CliError(NOT_IN_XDG_YET('move'));
-  return cmdMove(ctx, args, { untrackedBot, systemdOwnsBot, serviceRefusal, apply, movedMessage: movedOutMessage });
-};
+// clo move: export works in every layout, import only in a fresh server release (a directory unpacked by hand, or an
+// xdg install that has no configuration and no state yet). The checks against a running bot are the ones clo start runs.
+const cmdMoveWith = (ctx, args) => cmdMove(ctx, args, { untrackedBot, systemdOwnsBot, serviceRefusal, apply, movedMessage: movedOutMessage });
 
 // clo upgrade: the xdg layout only (it refuses elsewhere itself). The checks against a running bot, apply and the live
 // check list are the ones the other commands run; test hooks (another release run in-process, a sleep, a step to stop

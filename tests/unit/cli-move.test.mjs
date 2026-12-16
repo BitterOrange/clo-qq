@@ -2,13 +2,16 @@
 // moved-out lock at every start path: clo start, run, install, mode live, the bot itself and doctor. Nothing reaches a
 // network, and no real .env is read: each root has its own fake one.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { IMPORTED_MARK, MANIFEST_FILE, STALE_MS, TRANSIENT_CONTROL_KEYS, VOIDED_MARK } from '../../src/cli/move.mjs';
 import { CONSUMER_LEASE_KEY } from '../../src/clo-plugin/lib/channels/qq/lease.js';
-import { MOVED_IN_CONTROL, MOVED_OUT_CONTROL, MOVED_OUT_FILE } from '../../src/clo-plugin/lib/core/moved.js';
-import { APP_ID, clo, configOf, dbOf, effectiveOf, enabledConfig, FAKE_KEY, FAKE_SECRET, GROUP_ID, makeRoot, OWNER_ID, readJson, withDb } from './_cli-helper.mjs';
+import { MOVED_IN_CONTROL, MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutText } from '../../src/clo-plugin/lib/core/moved.js';
+import { openStore } from '../../src/clo-plugin/lib/core/store.js';
+import { APP_ID, clo, configOf, dbOf, effectiveOf, enabledConfig, fakeProvider, FAKE_KEY, FAKE_SECRET, GROUP_ID, makeRoot, OWNER_ID, readJson, withDb } from './_cli-helper.mjs';
+import { makeXdgInstall } from './_xdg-helper.mjs';
 
 const roots = [];
 after(() => roots.forEach((r) => r.cleanup()));
@@ -705,4 +708,350 @@ test('verify: a whole bundle passes, a cut one does not', async () => {
   const cut = await clo(r.root, ['move', 'verify', outDir(r)]);
   assert.equal(cut.code, 1);
   assert.match(cut.out, /clo\.db 和 move\.json 记的校验值不一致/);
+});
+
+// ---- server layout 2 (docs/xdg-layout-design.md section 8): the configuration and the state are outside every release ----
+// An xdg install under a temp HOME (tests/unit/_xdg-helper.mjs), with the console run in-process on its release
+// directory, and a layout 1 server directory beside it: one root with .env, config.json, versions.lock.json and
+// .runtime/ inside, as v1.0.0-rc1 and -rc2 were unpacked. Both run the working tree's code: what a release that was
+// really built from rc2 writes is not exercised here. Offline only; nothing of layout 2 has met a real server.
+
+const xdgs = [];
+after(() => xdgs.forEach((x) => x.cleanup()));
+
+// Every file of a directory with its size and content (links by their target): anything written into it shows.
+const treeOf = (dir, at = dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+  const p = join(dir, e.name);
+  if (e.isSymbolicLink()) return [`${p.slice(at.length)}->${readlinkSync(p)}`];
+  return e.isDirectory() ? treeOf(p, at) : [`${p.slice(at.length)}:${createHash('sha256').update(readFileSync(p)).digest('hex')}`];
+}).sort().join('\n');
+
+function xdgInstall(label) {
+  const x = makeXdgInstall(label);
+  xdgs.push(x);
+  const testRoot = join(x.tmp, 'test-root');
+  mkdirSync(testRoot);
+  // CLO_TEST_ROOT only switches test mode on: the layout comes from the release directory the console is given.
+  x.testEnv = { ...x.env, CLO_TEST_UID: '1000', CLO_TEST_USER: 'clo-test' };
+  x.cli = (argv, opts = {}) => clo(testRoot, argv, { ...opts, env: { ...x.testEnv, ...opts.env }, repoRoot: x.release() });
+  x.ctx = async () => {
+    const { makeContext } = await import('../../src/cli/common.mjs');
+    const { testEnv } = await import('./_cli-helper.mjs');
+    return makeContext({ env: testEnv(testRoot, x.testEnv), repoRoot: x.release(), stdout: { write() {} }, stderr: { write() {} }, fetch: () => { throw new Error('no network'); } });
+  };
+  x.dbFile = join(x.runtime, 'clo', 'clo.db');
+  x.db = (fn) => {
+    mkdirSync(join(x.runtime, 'clo'), { recursive: true });
+    const store = openStore(x.dbFile);
+    try {
+      return fn(store);
+    } finally {
+      store.close();
+    }
+  };
+  x.cfg = () => readJson(join(x.configDir, 'config.json'));
+  x.registry = (id) => join(x.stateDir, 'moves', `${id}.json`);
+  return x;
+}
+
+// What an install that has run holds: every confirmation given, a notice on record, a pause, a ledger row.
+function ranConfig() {
+  const cfg = enabledConfig();
+  cfg.runtime = 'own';
+  cfg.acks = { q0Recorded: true, d3: 'test-only decision', identityConfirmedAppId: APP_ID, identityConfirmedUsername: 'clo-test-bot' };
+  cfg.qq.groups[GROUP_ID].noticeGiven = true;
+  return cfg;
+}
+const ranRows = (store) => {
+  store.setControl('global_paused', '1', 'test');
+  store.q("INSERT INTO discovery(group_id, member_id, first_seen, last_seen, count) VALUES ('RAWGROUPID-CANARY', 'RAWMEMBER-CANARY', 1, 1, 1)").run();
+  store.q("INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, actual_micros, status, source, event_key, model, run_gen, created_at, settled_at, provider) VALUES ('r1', '2026-12-01', '2026-12-01', 'addressed', 'reply', 1000, 900, 'settled', NULL, 'e1', 'm', 'g', 1, 2, NULL)").run();
+  store.markNotice(store.key(GROUP_ID), { chat: 'openrouter', search: 'none' });
+  store.markMemberNoticed(store.key(GROUP_ID), GROUP_ID, OWNER_ID);
+};
+
+// A layout 1 server directory that has run, on the same machine (the same HOME, so the same registry of imports).
+function layout1Root(label, home) {
+  const r = makeRoot(label, ranConfig());
+  roots.push(r);
+  mkdirSync(join(r.root, '.runtime', 'clo'), { recursive: true });
+  withDb(r.root, ranRows);
+  return { ...r, cli: (argv, opts = {}) => clo(r.root, argv, { ...opts, env: serverEnv(home, opts.env) }) };
+}
+
+test('xdg: export reads the configuration and state directories, puts the file copy of the lock in the state directory and writes nothing into the release; each copy alone locks; cancel lifts all three', { skip: LINUX_ONLY }, async () => {
+  const x = xdgInstall('exp');
+  x.writeConfig(ranConfig());
+  x.writeEnv();
+  x.db(ranRows);
+  const tree = treeOf(x.release());
+  // Not inside the program base (any release), the configuration directory or the state directory.
+  for (const inside of [join(x.base, 'b'), join(x.release(), 'b'), join(x.configDir, 'b'), join(x.stateDir, 'b'), join(x.runtime, 'b')]) {
+    const refused = await x.cli(['move', 'export', '--out', inside]);
+    assert.equal(refused.code, 1, inside);
+    assert.match(refused.err, /不能放在程序、配置或状态目录里面/);
+    assert.equal(existsSync(inside), false);
+  }
+  assert.equal(existsSync(join(x.stateDir, MOVED_OUT_FILE)), false, 'no refusal wrote a lock');
+
+  const out = join(x.tmp, 'bundle');
+  const ex = await x.cli(['move', 'export', '--out', out]);
+  assert.equal(ex.code, 0, ex.err);
+  const id = /已导出迁移包 ([0-9a-f]{16})/.exec(ex.out)[1];
+  assert.deepEqual(readdirSync(out).sort(), ['SHA256SUMS', 'clo.db', 'config.json', 'models.json', 'move.json']);
+  const manifest = readJson(join(out, MANIFEST_FILE));
+  assert.deepEqual([manifest.format, manifest.kind, manifest.source.layout, manifest.source.runtime], [1, 'clo-move', 'server', 'own'], 'the bundle format is the plain layout\'s');
+  const carried = readJson(join(out, 'config.json'));
+  assert.deepEqual([carried.mode, carried.runtime, carried.movedOut, carried.qq.appId], ['dry-run', 'own', undefined, APP_ID], 'the bundle carries the configuration directory\'s config');
+  // The three copies: the state directory's file, the row, the configuration directory's config.json. None elsewhere.
+  assert.equal(readJson(join(x.stateDir, MOVED_OUT_FILE)).bundleId, id);
+  assert.equal(x.cfg().movedOut.bundleId, id);
+  assert.equal(JSON.parse(x.db((store) => store.getControl(MOVED_OUT_CONTROL))).bundleId, id);
+  for (const d of [x.release(), x.base, x.configDir, x.runtime]) assert.equal(existsSync(join(d, MOVED_OUT_FILE)), false, d);
+  assert.equal(treeOf(x.release()), tree, 'nothing was written into the release directory');
+  // The texts name the files where this layout keeps them, and no home directory.
+  for (const part of ['~/.local/state/clo-qq/clo-moved-out.json', '~/.config/clo-qq/config.json 里的 "movedOut"', '~/.local/state/clo-qq/runtime/clo/clo.db', '~/.config/clo-qq/.env（里面的 Key 还能用）']) assert.ok(ex.out.includes(part), part);
+  assert.doesNotMatch(ex.out, /git clean|\.runtime\//, 'not the plain layout\'s wording');
+  for (const bad of [FAKE_KEY, FAKE_SECRET, APP_ID, GROUP_ID, OWNER_ID, 'RAWGROUPID-CANARY']) assert.ok(!`${ex.out}${ex.err}`.includes(bad), bad);
+  assert.ok(!ex.out.replaceAll(out, '').includes(x.home), 'only the bundle path the owner typed is absolute');
+  assert.match((await x.cli(['move', 'show'])).out, new RegExp(`迁出：${id}`));
+  assert.match((await x.cli(['move', 'export', '--out', join(x.tmp, 'b2')])).err, /已经迁出过/);
+
+  // Each copy alone still locks every start path; an unreadable file copy fails closed.
+  const fileText = readFileSync(join(x.stateDir, MOVED_OUT_FILE), 'utf8');
+  const record = x.cfg().movedOut;
+  const row = x.db((store) => store.getControl(MOVED_OUT_CONTROL));
+  const setCopies = ({ file = null, db = null, config = null }) => {
+    if (file === null) rmSync(join(x.stateDir, MOVED_OUT_FILE), { force: true });
+    else writeFileSync(join(x.stateDir, MOVED_OUT_FILE), file);
+    x.db((store) => (db === null ? store.delControl(MOVED_OUT_CONTROL) : store.setControl(MOVED_OUT_CONTROL, db, 'test')));
+    const cfg = x.cfg();
+    delete cfg.movedOut;
+    if (config !== null) cfg.movedOut = config;
+    x.writeConfig(cfg);
+  };
+  for (const [name, copies] of [['file', { file: fileText }], ['db', { db: row }], ['config', { config: record }], ['unreadable file', { file: 'not json' }]]) {
+    setCopies(copies);
+    for (const argv of [['start'], ['install'], ['mode', 'live']]) {
+      const refused = await x.cli(argv);
+      assert.equal(refused.code, 1, `${name}: ${argv.join(' ')}`);
+      assert.match(refused.err, /迁出/, `${name}: ${argv.join(' ')}`);
+    }
+  }
+  // Control: with no copy the same start is not stopped at the lock (it stops later, at the test-mode wiring).
+  setCopies({});
+  const free = await x.cli(['start']);
+  assert.notEqual(free.code, 0);
+  assert.doesNotMatch(free.err, /迁出/);
+
+  // Cancel: all three back, then lifted together, and the bundle is voided.
+  setCopies({ file: fileText, db: row, config: record });
+  const cancel = await x.cli(['move', 'cancel', id, '--confirm', '--bundle', out]);
+  assert.equal(cancel.code, 0, cancel.err);
+  assert.equal(existsSync(join(x.stateDir, MOVED_OUT_FILE)), false);
+  assert.equal(x.cfg().movedOut, undefined);
+  assert.equal(x.db((store) => store.getControl(MOVED_OUT_CONTROL)), null);
+  assert.ok(existsSync(join(out, VOIDED_MARK)));
+  assert.match((await x.cli(['move', 'show'])).out, /迁出：无/);
+  assert.equal(treeOf(x.release()), tree, 'and still nothing in the release directory');
+});
+
+test('xdg: a bundle from a layout 1 server directory imports into a fresh install, into the configuration and state directories only; notices, D3 and identity are cleared; the one-time rule holds across layouts', { skip: LINUX_ONLY }, async () => {
+  const x = xdgInstall('imp');
+  const old = layout1Root('imp-l1', x.home);
+  const refresh = await old.cli(['model', 'refresh'], { fetch: fakeProvider().fetch });
+  assert.equal(refresh.code, 0, refresh.err);
+  const oldLock = readJson(join(old.root, 'versions.lock.json')).models.lock;
+  assert.ok(oldLock, 'positive control: the layout 1 directory has a model lock to carry');
+  const b = join(old.base, 'bundle');
+  const ex = await old.cli(['move', 'export', '--out', b]);
+  assert.equal(ex.code, 0, ex.err);
+  const id = /已导出迁移包 ([0-9a-f]{16})/.exec(ex.out)[1];
+  assert.ok(existsSync(join(old.root, MOVED_OUT_FILE)), 'layout 1 keeps its file copy at the root, as before');
+
+  // Fresh means: no config.json, no clo.db, no lock, in the configuration and state directories. One at a time.
+  x.writeConfig({});
+  const hasCfg = await x.cli(['move', 'import', b]);
+  assert.equal(hasCfg.code, 1);
+  assert.match(hasCfg.err, /这里已经有 ~\/\.config\/clo-qq\/config\.json。/);
+  assert.match(hasCfg.err, /删掉它再导入/);
+  rmSync(join(x.configDir, 'config.json'));
+  mkdirSync(join(x.runtime, 'clo'), { recursive: true });
+  writeFileSync(x.dbFile, '');
+  assert.match((await x.cli(['move', 'import', b])).err, /这里已经有 ~\/\.local\/state\/clo-qq\/runtime\/clo\/clo\.db。/);
+  rmSync(x.dbFile);
+  writeFileSync(`${x.dbFile}-wal`, '');
+  assert.match((await x.cli(['move', 'import', b])).err, /这里已经有 clo\.db-wal。/);
+  rmSync(`${x.dbFile}-wal`);
+  writeFileSync(join(x.stateDir, MOVED_OUT_FILE), movedOutText('0123456789abcdef', new Date().toISOString()));
+  assert.match((await x.cli(['move', 'import', b])).err, /这里已经有 ~\/\.local\/state\/clo-qq\/clo-moved-out\.json。/);
+  rmSync(join(x.stateDir, MOVED_OUT_FILE));
+  assert.equal(existsSync(join(b, IMPORTED_MARK)), false, 'no refusal consumed the bundle');
+  assert.equal(existsSync(x.registry(id)), false);
+
+  // Control: the same install with those gone. A .env the owner already wrote is not in the way.
+  x.writeEnv();
+  const tree = treeOf(x.release());
+  const imp = await x.cli(['move', 'import', b]);
+  assert.equal(imp.code, 0, imp.err);
+  assert.match(imp.out, new RegExp(`已导入迁移包 ${id}`));
+  const cfg = x.cfg();
+  assert.deepEqual([cfg.mode, cfg.runtime, cfg.qq.appId], ['dry-run', 'own', APP_ID]);
+  // Cleared exactly as a move between two layout 1 directories clears them; everything else kept.
+  assert.equal(cfg.qq.groups[GROUP_ID].noticeGiven, false);
+  assert.deepEqual([cfg.acks.d3, cfg.acks.d3Records, cfg.acks.d3For, cfg.acks.identityConfirmedAppId, cfg.acks.identityConfirmedUsername], ['', [], undefined, '', undefined]);
+  assert.equal(cfg.acks.q0Recorded, true, 'Q0 is kept');
+  assert.equal(readJson(join(x.runtime, 'clo', 'effective.json')).mode, 'dry-run');
+  x.db((store) => {
+    assert.equal(store.getControl('global_paused'), '1', 'a pause travels');
+    assert.equal(store.q("SELECT status FROM reservations WHERE id='r1'").get().status, 'settled', 'the ledger travels');
+    assert.equal(JSON.parse(store.getControl(MOVED_IN_CONTROL)).bundleId, id);
+    assert.equal(store.q('SELECT COUNT(*) AS n FROM discovery').get().n, 0);
+    assert.equal(store.noticeOf(store.key(GROUP_ID)), null, 'the /clo notice record is cleared');
+    assert.equal(store.q('SELECT COUNT(*) AS n FROM notice_members').get().n, 0);
+  });
+  assert.notEqual(withDb(old.root, (store) => store.noticeOf(store.key(GROUP_ID))), null, 'positive control: the directory left behind still has the notice record');
+  // The model locks land in the configuration directory's copy, over the release's own file content.
+  const landedLock = readJson(join(x.configDir, 'versions.lock.json'));
+  assert.deepEqual(landedLock.models.lock, oldLock);
+  assert.deepEqual(landedLock.node, readJson(join(x.release(), 'versions.lock.json')).node, 'the release-owned part is the release\'s');
+  // Nothing in the release directory, the base or anywhere but the two directories.
+  assert.equal(treeOf(x.release()), tree, 'nothing was written into the release directory');
+  for (const name of ['config.json', '.env', '.runtime', 'clo.db', MOVED_OUT_FILE]) assert.equal(existsSync(join(x.release(), name)), false, name);
+  assert.deepEqual(readdirSync(x.base).sort(), ['clo-base.json', 'current', 'releases']);
+  assert.deepEqual(readdirSync(x.configDir).sort(), ['.env', 'config.json', 'versions.lock.json']);
+  assert.equal(existsSync(join(x.stateDir, MOVED_OUT_FILE)), false, 'an import locks nothing here');
+  // The registry: the place is the runtime folder, with the config.json that is outside it.
+  assert.deepEqual(readJson(x.registry(id)), { bundleId: id, root: x.runtime, config: join(x.configDir, 'config.json'), at: readJson(x.registry(id)).at, done: true });
+  assert.equal(readJson(join(b, IMPORTED_MARK)).done, true);
+  // The next steps as this layout types them.
+  for (const part of ['新建 ~/.config/clo-qq/.env（权限 600）', '  3. clo doctor', 'clo install --move --start（换掉同机的旧目录）', 'clo ack identity', 'clo mode live']) assert.ok(imp.out.includes(part), part);
+  assert.doesNotMatch(imp.out, /bin\/clo/);
+  for (const bad of [FAKE_KEY, FAKE_SECRET, APP_ID, GROUP_ID, OWNER_ID, x.home]) assert.ok(!`${imp.out}${imp.err}`.includes(bad), bad);
+  const status = await x.cli(['status']);
+  assert.equal(status.code, 0, status.err);
+  assert.match(status.out, new RegExp(`迁入：从迁移包 ${id} 导入（`));
+  assert.match(status.out, /身份已确认：否/);
+  assert.match(status.out, /D3：未记录/);
+
+  // Once: not again here, not into a layout 1 directory of this user (the registry is one for both layouts), and
+  // the directory that exported may not cancel.
+  assert.match((await x.cli(['move', 'import', b])).err, /这里已经有/);
+  const s2 = serverRoot('imp-l1-second');
+  const second = await clo(s2.root, ['move', 'import', b, '--again-from', x.runtime], { env: serverEnv(x.home) });
+  assert.equal(second.code, 1);
+  assert.match(second.err, /已经做完/);
+  assert.equal(existsSync(dbOf(s2.root)), false);
+  const cancel = await old.cli(['move', 'cancel', id, '--confirm', '--bundle-gone']);
+  assert.equal(cancel.code, 1);
+  assert.match(cancel.err, /导入做完了/);
+  const oldStart = await old.cli(['start']);
+  assert.equal(oldStart.code, 1);
+  assert.match(oldStart.err, /已经迁出/);
+});
+
+test('xdg: an import that did not finish is redone with --again-from once what landed is deleted; the old directory may cancel only when both the runtime folder and config.json are gone', { skip: LINUX_ONLY }, async () => {
+  const { cmdMove } = await import('../../src/cli/move.mjs');
+  const failing = { untrackedBot: () => null, systemdOwnsBot: () => false, serviceRefusal: () => null, movedMessage: () => 'locked', apply: () => { throw new Error('injected'); } };
+  const halfDone = async (label) => {
+    const x = xdgInstall(label);
+    const old = layout1Root(`${label}-l1`, x.home);
+    const b = join(old.base, 'bundle');
+    const ex = await old.cli(['move', 'export', '--out', b]);
+    assert.equal(ex.code, 0, ex.err);
+    const id = /已导出迁移包 ([0-9a-f]{16})/.exec(ex.out)[1];
+    // The first import fails at its last step: the database and config.json have landed.
+    await assert.rejects(cmdMove(await x.ctx(), { positional: ['import', b], flags: {} }, failing), (e) => {
+      assert.match(e.message, /导入没做完/);
+      assert.ok(e.message.includes(`把 ~/.local/state/clo-qq/runtime 和 ~/.config/clo-qq/config.json（有的话）删掉`), e.message);
+      assert.ok(e.message.includes(`--again-from ${x.runtime}`), e.message);
+      return true;
+    });
+    assert.deepEqual([readJson(x.registry(id)).root, readJson(x.registry(id)).config, readJson(x.registry(id)).done], [x.runtime, join(x.configDir, 'config.json'), undefined]);
+    assert.ok(existsSync(x.dbFile) && existsSync(join(x.configDir, 'config.json')), 'positive control: both landed');
+    return { x, old, b, id };
+  };
+
+  // 1. Redone in the same install.
+  const { x, old, b, id } = await halfDone('half');
+  assert.match((await x.cli(['move', 'import', b, '--again-from', x.runtime])).err, /这里已经有/, 'what landed is still in the way');
+  const there = await old.cli(['move', 'cancel', id, '--confirm', '--bundle', b]);
+  assert.equal(there.code, 1);
+  assert.match(there.err, /那个目录还在/);
+  rmSync(x.runtime, { recursive: true, force: true });
+  // The runtime folder is gone and config.json is not: the install could still start, so it still counts.
+  const cfgLeft = await old.cli(['move', 'cancel', id, '--confirm', '--bundle', b]);
+  assert.equal(cfgLeft.code, 1);
+  assert.match(cfgLeft.err, /config\.json 还在/);
+  assert.ok(existsSync(join(old.root, MOVED_OUT_FILE)), 'the old directory is still locked');
+  assert.match((await x.cli(['move', 'import', b, '--again-from', x.runtime])).err, /这里已经有 ~\/\.config\/clo-qq\/config\.json/);
+  rmSync(join(x.configDir, 'config.json'));
+  assert.match((await x.cli(['move', 'import', b])).err, /--again-from/);
+  assert.match((await x.cli(['move', 'import', b, '--again-from', x.stateDir])).err, /不是第一次导入的目录/);
+  const again = await x.cli(['move', 'import', b, '--again-from', x.runtime]);
+  assert.equal(again.code, 0, again.err);
+  assert.equal(readJson(x.registry(id)).done, true);
+  assert.equal(x.cfg().acks.d3, '');
+  const late = await old.cli(['move', 'cancel', id, '--confirm', '--bundle', b]);
+  assert.equal(late.code, 1);
+  assert.match(late.err, /导入做完了/);
+
+  // 2. Given up: with both gone the old directory may cancel (the control of the two refusals above).
+  const g = await halfDone('half-cancel');
+  rmSync(g.x.runtime, { recursive: true, force: true });
+  rmSync(join(g.x.configDir, 'config.json'));
+  const ok = await g.old.cli(['move', 'cancel', g.id, '--confirm', '--bundle', g.b]);
+  assert.equal(ok.code, 0, ok.err);
+  assert.equal(existsSync(join(g.old.root, MOVED_OUT_FILE)), false);
+  assert.match((await g.x.cli(['move', 'import', g.b, '--again-from', g.x.runtime])).err, /已经在旧目录撤销时作废了/);
+});
+
+test('xdg: clo install --move checks the layout 1 directory the unit names where layout 1 keeps its PID record and start lock, then writes the unit of this install', { skip: LINUX_ONLY }, async () => {
+  const { processInfo, digestOf } = await import('../../src/cli/lifecycle.mjs');
+  const { unitText } = await import('../../src/cli/service.mjs');
+  const { NO_RESTART_EXITS } = await import('../../src/cli/run.mjs');
+  const x = xdgInstall('takeover');
+  x.writeConfig(ranConfig());
+  x.writeEnv();
+  x.db(ranRows);
+  // A layout 1 release directory that owns the unit, stopped.
+  const old = join(x.tmp, 'clo-server-v1.0.0-rc2');
+  mkdirSync(join(old, 'bin'), { recursive: true });
+  writeFileSync(join(old, 'bin', 'clo'), '#!/bin/sh\n');
+  mkdirSync(join(old, '.runtime', 'pids'), { recursive: true });
+  mkdirSync(join(x.home, '.config', 'systemd', 'user'), { recursive: true });
+  const node = realpathSync(process.execPath);
+  const oldUnit = unitText({ root: old, node, noRestart: NO_RESTART_EXITS });
+  const mine = unitText({ root: join(x.base, 'current'), workDir: x.base, node, noRestart: NO_RESTART_EXITS });
+  writeFileSync(x.unitFile, oldUnit);
+
+  // A bot of the old directory that runs (this process, recorded as it).
+  const info = processInfo(process.pid);
+  writeFileSync(join(old, '.runtime', 'pids', 'gateway.json'), JSON.stringify({ pid: process.pid, startTime: info.startTime, commandDigest: digestOf(info.commandLine), port: null, runtime: 'own' }));
+  const runs = await x.cli(['install', '--move', '--start']);
+  assert.equal(runs.code, 1);
+  assert.match(runs.err, /正在运行。同一个 AppID 只能有一个消费者/);
+  rmSync(join(old, '.runtime', 'pids', 'gateway.json'));
+  // A start in progress there.
+  writeFileSync(join(old, '.runtime', 'pids', 'start.lock'), JSON.stringify({ pid: process.pid, startTime: info.startTime }));
+  const starting = await x.cli(['install', '--move']);
+  assert.equal(starting.code, 1);
+  assert.match(starting.err, /有一个启动正在进行/);
+  assert.equal(readFileSync(x.unitFile, 'utf8'), oldUnit, 'the unit is untouched by both refusals');
+  assert.ok(!x.log('systemctl').some((l) => /\bstart\b/.test(l)), 'and nothing was started');
+  // The same two files in this install's own state are not what was read: a record there of a dead process changes nothing.
+  rmSync(join(old, '.runtime', 'pids', 'start.lock'));
+
+  // Control: with neither, the unit becomes this install's. The old directory has no moved-out lock, and that is said.
+  const moved = await x.cli(['install', '--move']);
+  assert.equal(moved.code, 0, moved.err);
+  assert.equal(readFileSync(x.unitFile, 'utf8'), mine);
+  assert.match(moved.out, /没有迁出锁/);
+  // After a clo move export there (its file copy at the root, as layout 1 keeps it) nothing is said.
+  writeFileSync(x.unitFile, oldUnit);
+  writeFileSync(join(old, MOVED_OUT_FILE), movedOutText('0123456789abcdef', new Date().toISOString()));
+  const locked = await x.cli(['install', '--move']);
+  assert.equal(locked.code, 0, locked.err);
+  assert.equal(readFileSync(x.unitFile, 'utf8'), mine);
+  assert.doesNotMatch(locked.out, /没有迁出锁/);
 });

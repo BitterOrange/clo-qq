@@ -3,9 +3,18 @@
 Status: **partly implemented, offline-tested only; nothing of this layout has run on a real server.** Implemented so
 far (2026-12-16): section 2 (the paths, layout detection, the "not current" refusal), section 6, section 7 (the unit
 text and its comparisons), section 3 (the launcher, the installer's two forms and the smoke test of the release
-workflow), and `clo upgrade` as the switch of sections 4 and 5, with what section 9 lists removed. Not implemented
-yet: `clo move` in this layout (section 8); until it is, `clo move` refuses in the xdg layout. The other documents
-(`README.md`, `docs/server-layout.md`, `CLAUDE.md`, `DECISIONS.md`) still describe the upgrade of layout 1.
+workflow), `clo upgrade` as the switch of sections 4 and 5, with what section 9 lists removed, and `clo move` in
+this layout (section 8). The other documents (`README.md`, `docs/server-layout.md`, `CLAUDE.md`, `DECISIONS.md`)
+still describe layout 1.
+Details `clo move` settled, none of them the owner's decisions: an import record (the registry and the bundle's own
+mark) names the runtime folder `~/.local/state/clo-qq/runtime` as the place of an xdg import, and also the
+`config.json` it wrote; that place counts as still there while either exists (an install left with a `config.json`
+could start on an empty database), so `--again-from` takes the runtime folder and the old directory's
+`clo move cancel` waits for both to be gone; the export refuses an `--out` inside the program base, the
+configuration directory or the state directory; an import that did not finish says to delete the runtime folder and
+`config.json`, not a release directory. One check was made by hand and is not a committed test: a bundle exported by
+the real `v1.0.0-rc2` tarball's own `bin/clo move export` (offline, fake keys) was imported by this code into an
+xdg install built by the test helper.
 Details `clo upgrade` settled, none of them the owner's decisions: the journal also records what `previous` pointed
 to, the database format before the switch and whether the mode was already written down, so that `--abort` can put
 each back; an `--abort` after the mode was written down (a run stopped inside or after the flip) flips back and then

@@ -9,18 +9,20 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 import {
-  assertBundleDb, BUNDLE_FILES, BUNDLE_FORMAT, bundlePrivacyLines, importConfig, MANIFEST_FILE, manifestOf, mergeModels, MODEL_LOCK_KEYS, rewriteBundleConfig,
-  sanitizeSnapshot, SUMS_FILE, TRANSIENT_CONTROL_KEYS, verifyBundle,
+  assertBundleDb, BUNDLE_FILES, BUNDLE_FORMAT, BUNDLE_KIND, bundlePrivacyLines, IMPORTED_MARK, importConfig, importPlaceExists, importPlaceOf, MANIFEST_FILE, manifestOf, mergeModels,
+  MODEL_LOCK_KEYS, priorImport, registryFile, rewriteBundleConfig, sanitizeSnapshot, SUMS_FILE, TRANSIENT_CONTROL_KEYS, verifyBundle,
 } from '../../src/cli/move.mjs';
 import { EXIT, runBot } from '../../src/bot/main.mjs';
 import { CONSUMER_LEASE_KEY } from '../../src/clo-plugin/lib/channels/qq/lease.js';
 import { checkMovedOut } from '../../src/clo-plugin/lib/channels/qq/startup.js';
+import { resolvePaths } from '../../src/clo-plugin/lib/core/config.js';
 import { MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutAtRoot, movedOutFileOf, movedOutState, movedOutText, rootOfDb } from '../../src/clo-plugin/lib/core/moved.js';
 import { hardCapControlKey } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { openStore, SCHEMA_VERSION } from '../../src/clo-plugin/lib/core/store.js';
 import { makeEffective } from '../fixtures/inbound.mjs';
 import { startMockQq } from '../harness/mock-qq.mjs';
 import { ROOT } from './_cli-helper.mjs';
+import { bareTree, XDG_LINUX_ONLY as LINUX_ONLY } from './_xdg-helper.mjs';
 
 const dirs = [];
 const mocks = [];
@@ -297,6 +299,62 @@ test('the root file sits next to .runtime/, derived from the db path; movedOutAt
   // An empty file is a database with no tables: no row.
   writeFileSync(db, '');
   assert.equal(movedOutAtRoot(root).latched, false);
+});
+
+test('the bundle format is the one layout 1 wrote: format 1, kind clo-move, three files; no layout decides it', () => {
+  // v1.0.0-rc1 and -rc2 export exactly this, and an xdg install must take their bundles (design section 8). A change
+  // here is a change of the contract between two installs, not a refactoring.
+  assert.equal(BUNDLE_FORMAT, 1);
+  assert.equal(BUNDLE_KIND, 'clo-move');
+  assert.deepEqual([...BUNDLE_FILES], ['clo.db', 'config.json', 'models.json']);
+  assert.deepEqual([MANIFEST_FILE, SUMS_FILE, IMPORTED_MARK], ['move.json', 'SHA256SUMS', 'move.imported.json']);
+});
+
+test('the place an import record names: the root in the plain layout; the runtime folder and config.json in the xdg layout; a layout 1 record reads as before', { skip: LINUX_ONLY }, () => {
+  const t = bareTree('place');
+  dirs.push(t.tmp);
+  const xdg = resolvePaths({ HOME: t.home }, { repoRoot: t.repoRoot });
+  assert.equal(xdg.layoutKind, 'xdg', 'positive control: the tree is an xdg install');
+  assert.equal(importPlaceOf(xdg), join(t.home, '.local', 'state', 'clo-qq', 'runtime'));
+  const plainRoot = temp('plain');
+  const plain = resolvePaths({ CLO_TEST_ROOT: plainRoot });
+  assert.equal(importPlaceOf(plain), plainRoot);
+  // The registry is in the state directory, beside the runtime folder and never inside it: deleting what an import
+  // landed does not delete the record of the import.
+  const env = { HOME: t.home };
+  const id = '0123456789abcdef';
+  const reg = registryFile(env, id);
+  assert.equal(reg, join(t.home, '.local', 'state', 'clo-qq', 'moves', `${id}.json`));
+  assert.ok(!reg.startsWith(`${importPlaceOf(xdg)}/`));
+
+  // An xdg record: still there while either the runtime folder or config.json exists.
+  mkdirSync(join(t.home, '.local', 'state', 'clo-qq', 'moves'), { recursive: true });
+  mkdirSync(importPlaceOf(xdg), { recursive: true });
+  mkdirSync(xdg.configDir, { recursive: true });
+  writeFileSync(xdg.configJson, '{}');
+  writeFileSync(reg, JSON.stringify({ bundleId: id, root: importPlaceOf(xdg), config: xdg.configJson, at: '2026-12-01T00:00:00.000Z' }));
+  const both = priorImport(env, null, id);
+  assert.deepEqual([both.seen, both.root, both.config, both.done], [true, importPlaceOf(xdg), xdg.configJson, false]);
+  assert.equal(importPlaceExists(both), true);
+  rmSync(importPlaceOf(xdg), { recursive: true });
+  assert.equal(importPlaceExists(priorImport(env, null, id)), true, 'config.json alone: the install could still start');
+  mkdirSync(importPlaceOf(xdg));
+  rmSync(xdg.configJson);
+  assert.equal(importPlaceExists(priorImport(env, null, id)), true, 'the runtime folder alone');
+  rmSync(importPlaceOf(xdg), { recursive: true });
+  assert.equal(importPlaceExists(priorImport(env, null, id)), false, 'control: both gone');
+
+  // A record as layout 1 wrote it (no config field): only its root counts, as before.
+  writeFileSync(reg, JSON.stringify({ bundleId: id, root: plainRoot, at: '2026-12-01T00:00:00.000Z', done: true }));
+  const old = priorImport(env, null, id);
+  assert.deepEqual([old.root, old.config, old.done], [plainRoot, null, true]);
+  assert.equal(importPlaceExists(old), true);
+  rmSync(plainRoot, { recursive: true });
+  assert.equal(importPlaceExists(old), false);
+  // A config field in a record of another place is not taken over (the bundle's own mark and the registry disagree).
+  const bundle = temp('bundle-mark');
+  writeFileSync(join(bundle, IMPORTED_MARK), JSON.stringify({ bundleId: id, root: '/somewhere/else', config: xdg.configJson, at: 'x' }));
+  assert.equal(priorImport(env, bundle, id).config, null);
 });
 
 test('the Q0 tools check the lock first, before they read .env', () => {
