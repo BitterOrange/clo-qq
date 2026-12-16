@@ -572,8 +572,10 @@ test('claudeModel.cacheRetention (owner, 2026-12-14): still accepted as short, s
   bad.claudeModel.cacheRetention = 'long';
   assert.ok(errorsOf(bad).includes('claudeModel.cacheRetention'), 'validation is unchanged');
   // Requests and holds read the effective file; it is byte-for-byte the same either way.
-  const a = buildEffective(withKey, { paths, env: {} });
-  const b = buildEffective(without, { paths, env: {} });
+  // One clock for both, so the two differ only by the key under test (generatedAt was a millisecond apart once in CI).
+  const now = () => Date.parse('2026-12-14T00:00:00Z');
+  const a = buildEffective(withKey, { paths, env: {}, now });
+  const b = buildEffective(without, { paths, env: {}, now });
   assert.equal(a.models.primary.cacheRetention, 'short');
   assert.deepEqual(a, b);
 });
