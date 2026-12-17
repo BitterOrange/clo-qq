@@ -24,7 +24,7 @@ import {
 } from '../clo-plugin/lib/core/moved.js';
 import { ensurePrivateDirs, mkdirPrivate, PRIVATE_MODES, tryNarrowMode, writeFilePrivate } from '../clo-plugin/lib/core/private-fs.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { openStore, SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
+import { countPairingRows, dropPairingRows, openStore, SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
 import { assertValid, CliError, MODEL_LOCK_KEYS, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, readConfig, readEffective, readVersionsLock, withStore, writeConfig } from './common.mjs';
 import { CLOUD_DIR } from './doctor.mjs';
 import { isServerLayout, SERVER_MARKER } from './layout.mjs';
@@ -194,7 +194,8 @@ export function assertBundleDb(file, { maxVersion = SCHEMA_VERSION } = {}) {
     try {
       const marks = TRANSIENT_CONTROL_KEYS.map(() => '?').join(',');
       leftover = db.prepare(`SELECT COUNT(*) AS n FROM control WHERE key IN (${marks})`).get(...TRANSIENT_CONTROL_KEYS).n
-        + db.prepare('SELECT COUNT(*) AS n FROM discovery').get().n;
+        + db.prepare('SELECT COUNT(*) AS n FROM discovery').get().n
+        + countPairingRows(db);
     } catch {
       throw new CliError('包里的 clo.db 损坏或不完整，没有导入。');
     }
@@ -218,6 +219,7 @@ export function sanitizeSnapshot(db, { closeCode = null, now = Date.now() } = {}
   const del = db.prepare('DELETE FROM control WHERE key=?');
   for (const k of TRANSIENT_CONTROL_KEYS) del.run(k);
   db.exec('DELETE FROM discovery');
+  dropPairingRows(db);
   db.exec('VACUUM');
   const check = db.prepare('PRAGMA integrity_check').get();
   if (Object.values(check ?? {})[0] !== 'ok') throw new Error('integrity_check failed on the snapshot');

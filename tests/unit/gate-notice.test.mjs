@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { commandRoute, parseCommand } from '../../src/clo-plugin/lib/core/commands.js';
+import { commandRoute, noticePendingAck, parseCommand } from '../../src/clo-plugin/lib/core/commands.js';
+import { NOTICE_REMIND_MS } from '../../src/clo-plugin/lib/core/gate.js';
 import { fillNotice, loadNoticeLines, NOTICE_CHATS, NOTICE_MAX_PARTS, NOTICE_SEARCHES, noticeCovers, noticeVariantOf } from '../../src/clo-plugin/lib/core/notice.js';
 import { anthropicEffective, GROUP_A, GROUP_B, loadRealPolicy, makeEffective, makeHarness, MEMBER, MEMBER2, OWNER, perplexityEffective, ROOT, searchEffective, tempDir } from '../fixtures/inbound.mjs';
 
@@ -155,22 +156,51 @@ test('the notice texts are pinned: a change shows in review', () => {
   assert.equal(createHash('sha256').update(readFileSync(NOTICE_FILE)).digest('hex'), want);
 });
 
-test('live, a group not yet told: an @ is skipped before any decision, hold, buffer or send; a told group still answers', async () => {
+test('live, a group not yet told: an @ gets the one reminder and nothing else; a told group still answers', async () => {
   const h = makeHarness({ effective: untold() });
   const e = await h.sendAndFlush(h.at({ text: '可洛，在吗' }));
-  assert.equal(h.state(e), 'skipped:notice_pending');
+  assert.equal(h.state(e), 'skipped:notice_reminded');
+  assert.deepEqual(h.exit.acks.map((a) => a.ackText), [noticePendingAck()], 'a fixed line that names /clo notice');
+  assert.match(noticePendingAck(), /\/clo notice/);
+  assert.equal(h.exit.acks[0].ref.messageId, e.messageId, 'a passive reply to the @');
+  const again = await h.sendAndFlush(h.at({ text: '在吗' }));
+  assert.equal(h.state(again), 'skipped:notice_pending', 'one reminder per group in NOTICE_REMIND_MS');
   const plain = await h.sendAndFlush(h.event({ text: '大家今天吃什么' }));
-  assert.equal(h.state(plain), 'skipped:notice_pending');
+  assert.equal(h.state(plain), 'skipped:notice_pending', 'a plain line gets no reminder');
   assert.equal(h.decideCalls.length, 0);
   assert.equal(h.dispatched.length, 0);
   assert.equal(h.reservations(e).length, 0);
-  assert.equal(h.exit.finished.length + h.exit.fixed.length + h.exit.acks.length + h.exit.notices.length, 0, 'nothing sent');
-  assert.deepEqual(h.store.listAlerts().map((a) => a.kind), ['notice_pending_addressed'], 'the @ tells the owner, the plain line does not');
+  assert.equal(h.exit.finished.length + h.exit.fixed.length + h.exit.notices.length, 0, 'nothing else sent');
+  assert.equal(h.exit.acks.length, 1);
+  const kinds = h.store.listAlerts().map((a) => a.kind);
+  assert.ok(kinds.length >= 1 && kinds.every((k) => k === 'notice_pending_addressed'), 'the @ tells the owner, the plain line does not');
   assert.deepEqual(Object.keys(h.store.listAlerts()[0].detail), ['groupKey']);
+  h.advance(NOTICE_REMIND_MS);
+  const later = await h.sendAndFlush(h.at({ text: '还在吗' }));
+  assert.equal(h.state(later), 'skipped:notice_reminded', 'positive control: the next window reminds again');
+  assert.equal(h.exit.acks.length, 2);
 
   const told = await h.sendAndFlush(h.at({ conversationId: GROUP_B }));
   assert.equal(h.state(told), 'completed:sent', 'positive control: a told group replies');
   assert.deepEqual(h.dispatched[0].history, [], 'what was said before the notice is never uploaded');
+  await h.close();
+});
+
+test('a group not yet told: no reminder in dry-run, nor while paused, nor for a name', async () => {
+  const h = makeHarness({ effective: { ...untold(), mode: 'dry-run' } });
+  const d = await h.sendAndFlush(h.at());
+  assert.match(h.state(d), /^dry_run:/);
+  h.eff.current = untold({ nameMention: true });
+  const n = await h.sendAndFlush(h.event({ text: '可洛小姐今天好像很忙' }));
+  assert.equal(h.state(n), 'skipped:notice_pending');
+  await h.send(cmd(h, '/clo pause'));
+  const acksBefore = h.exit.acks.length;
+  const p = await h.sendAndFlush(h.at());
+  assert.equal(h.state(p), 'paused:paused');
+  assert.equal(h.exit.acks.length, acksBefore, 'paused: silent');
+  await h.send(cmd(h, '/clo resume'));
+  const r = await h.sendAndFlush(h.at());
+  assert.equal(h.state(r), 'skipped:notice_reminded', 'positive control');
   await h.close();
 });
 
@@ -217,7 +247,7 @@ test('/clo notice in live: sent with the variant in use, marked; the group then 
   h.eff.current = untold();
   h.eff.current.models.primary.id = 'anthropic/claude-fable-5.2';
   const model = await h.sendAndFlush(h.at());
-  assert.equal(h.state(model), 'skipped:notice_pending', 'another model');
+  assert.equal(h.state(model), 'skipped:notice_reminded', 'another model');
   // A provider change likewise.
   h.eff.current = anthropicEffective({ qq: { groups: { [GROUP_A]: { noticeGiven: false } } } });
   const after = await h.sendAndFlush(h.at());
@@ -234,7 +264,7 @@ test('/clo notice not confirmed sent: not marked, the group stays pending', asyn
     assert.equal(h.store.noticeOf(h.store.key(GROUP_A)), null, reason);
   }
   const e = await h.sendAndFlush(h.at());
-  assert.equal(h.state(e), 'skipped:notice_pending');
+  assert.equal(h.state(e), 'skipped:notice_reminded');
   h.exit.noticeResult = null;
   await h.send(cmd(h, '/clo notice'));
   assert.notEqual(h.store.noticeOf(h.store.key(GROUP_A)), null, 'positive control');

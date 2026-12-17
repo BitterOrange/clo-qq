@@ -1,4 +1,5 @@
 // Console for the project. scripts\clo.ps1 passes its arguments here.
+import { randomBytes, randomInt } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +32,7 @@ import { assertNotMovedOut, cmdMove } from './move.mjs';
 import { cmdUpgrade, settleUpgradeMode, upgradeLockFile, upgradeOpenOrUnreadable, upgradeUnfinished } from './upgrade.mjs';
 import { askD3, D3_UNSETTLED, promptD3IfMissing, recordD3 } from './prompt.mjs';
 import { displayNameOf } from '../clo-plugin/lib/core/providers/modelLines.js';
+import { PAIRING_MAX_MS, PAIRING_MAX_TRIES, pairingCodeHash } from '../clo-plugin/lib/core/store.js';
 import { cmdSetup } from './setup.mjs';
 import { cmdPolicyRule, cmdPolicyRules, localRulesReport } from './policy-rules.mjs';
 import { LOCAL_RULES_FILE } from '../clo-plugin/lib/core/localRules.js';
@@ -48,6 +50,7 @@ const USAGE = `用法：clo <命令>
   alerts list [--all] [--json] | ack <编号>... | ack --kind <种类> | ack --all
          push                        把新告警的种类和时间发到故障 webhook（.env 里的 CLO_ALERT_WEBHOOK_URL，没有就不发）
   group list | add <群> --id <群ID> | remove <群>
+        pair <群> [--minutes <n>]            打印配对码并等着：在新群里 @可洛 发 /clo pair <码>，群和你（owner）一起加上
         set <群> [--interject on|off] [--name-mention on|off] [--display-names on|off] [--search on|off] [--member-line on|off]
         notice-done <群>                    你本人告知后记为已告知（也可以在群里 @可洛 发 /clo notice）
   owner add <群> --id <成员ID>
@@ -608,6 +611,7 @@ function cmdGroup(ctx, { positional, flags }) {
     }
     return 0;
   }
+  if (sub === 'pair') return cmdGroupPair(ctx, cfg, positional, flags);
   if (sub === 'add') {
     if (cfg.mode === 'live') throw new CliError('live 下不能加群：新群会立刻被准入，而告知还没做。先 clo mode dry-run。');
     const label = need(positional[1], '群的名称');
@@ -660,6 +664,81 @@ function cmdGroup(ctx, { positional, flags }) {
     return 0;
   }
   throw new CliError(USAGE);
+}
+
+// clo group pair (decision of 2026-12-17): a one-use code for the group and its owner, instead of arm, list, add and owner
+// add. Live is allowed: a group not yet told answers owner commands and /clo notice only. The bot writes the group and
+// member of a real @ with the right code (store.claimPairing); this command adds both, applies, and deletes the row.
+const GROUP_LABEL = /^[^\s/\\]{1,32}$/;
+const PAIR_POLL_MS = 1000;
+const realSleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+
+async function cmdGroupPair(ctx, cfg, positional, flags) {
+  const label = need(positional[1], '群的名称');
+  if (!GROUP_LABEL.test(label)) throw new CliError('群的名称要 1 到 32 个字符，不能有空格和斜杠。');
+  if (Object.values(cfg.qq.groups ?? {}).some((g) => g.label === label)) throw new CliError(`已经有叫 ${label} 的群了，换个名称。`);
+  const maxMinutes = PAIRING_MAX_MS / 60000;
+  const minutes = flags['--minutes'] === undefined ? maxMinutes : Number(flags['--minutes']);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > maxMinutes) throw new CliError(`--minutes 必须是 1 到 ${maxMinutes} 的整数。`);
+  if (!cfg.qq.enabled) throw new CliError('QQ 没有启用（config.json 的 qq.enabled），可洛收不到配对码。');
+  // The bot's heartbeat, not the PID record: a bot run by systemd or clo run counts the same.
+  if (!collectStatus(ctx).heartbeatFresh) throw new CliError('可洛进程的心跳不新鲜（没在运行，或者还没连上），配对码没人收。先启动她，等 clo status 显示“心跳新鲜：是”再配对。');
+  const code = String(randomInt(0, 1000000)).padStart(6, '0');
+  const salt = randomBytes(16).toString('hex');
+  const until = ctx.now() + minutes * 60000;
+  withStore(ctx, (store) => store.armPairing({ label, salt, codeHash: pairingCodeHash(salt, code), untilMs: until }));
+  ctx.log('cli_group_pair', { count: minutes });
+  ctx.out(`配对码：${code}（${minutes} 分钟内有效，只能用一次，输错 ${PAIRING_MAX_TRIES} 次作废）。`);
+  ctx.out(`用要当 owner 的那个 QQ 号，在要加的群里真实 @可洛（从成员列表里选她），发：/clo pair ${code}`);
+  ctx.out('码不对时她不回话（这个群还不在名单里）。等着……（Ctrl+C 放弃，配对码随之作废）');
+  // Ctrl+C takes the code back with it. A test runs without it.
+  const onInt = () => {
+    try {
+      withStore(ctx, (store) => store.clearPairing());
+    } finally {
+      process.exit(130);
+    }
+  };
+  if (!isTestMode(ctx.env)) process.once('SIGINT', onInt);
+  try {
+    const sleep = ctx.hooks?.sleep ?? realSleep;
+    for (;;) {
+      const row = withStore(ctx, (store) => store.readPairing());
+      if (!row || row.label !== label) {
+        ctx.out(ctx.now() >= until ? `${minutes} 分钟内没有收到正确的配对码，配对码已作废。` : `配对码作废了：输错了 ${PAIRING_MAX_TRIES} 次，或者被另一个 clo group pair 换掉了。`);
+        return 1;
+      }
+      if (row.claimedAt !== null) return finishPairing(ctx, label, row);
+      if (ctx.now() >= until) {
+        withStore(ctx, (store) => store.clearPairing());
+        ctx.out(`${minutes} 分钟内没有收到正确的配对码，配对码已作废。`);
+        return 1;
+      }
+      await sleep(PAIR_POLL_MS);
+    }
+  } finally {
+    process.removeListener('SIGINT', onInt);
+  }
+}
+
+function finishPairing(ctx, label, row) {
+  try {
+    const cfg = readConfig(ctx);
+    assertValid(ctx, cfg);
+    const listed = cfg.qq.groups?.[row.groupId];
+    if (listed) throw new CliError(`这个群已经在名单里了（名称 ${listed.label}），没有改配置。要加 owner 用 clo owner add ${listed.label} --id <成员ID>。`);
+    if (Object.values(cfg.qq.groups ?? {}).some((g) => g.label === label)) throw new CliError(`等待期间已经有别的群叫 ${label} 了，没有改配置。换个名称再配对一次。`);
+    addGroupTo(cfg, label, row.groupId);
+    addOwnerTo(cfg, row.groupId, row.memberId);
+    saveAndApply(ctx, cfg);
+    ctx.out(`已加入群 ${label}（${maskId(row.groupId)}），owner 是发配对码的人（${maskId(row.memberId)}）。插话、点名、显示名和搜索默认关闭。`);
+    ctx.out(cfg.mode === 'live'
+      ? '她会在群里回一句“本群已加入”。告知之前她在这个群只回 owner 命令和 /clo notice：在群里 @可洛 发 /clo notice（告知文字还是草稿，先过目），或你本人告知后 clo group notice-done ' + label + '。'
+      : '现在是 dry-run，她不在群里回话。进 live 之前先告知这个群：live 下 @可洛 发 /clo notice，或你本人告知后 clo group notice-done ' + label + '。');
+    return 0;
+  } finally {
+    withStore(ctx, (store) => store.clearPairing());
+  }
 }
 
 function cmdOwner(ctx, { positional, flags }) {

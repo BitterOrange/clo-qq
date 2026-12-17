@@ -1,5 +1,5 @@
-// Durable state on node:sqlite. Identifiers at rest are HMAC keys; only `discovery` holds raw IDs.
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+// Durable state on node:sqlite. Identifiers at rest are HMAC keys; only `discovery` and `pairing` hold raw IDs.
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -26,6 +26,9 @@ const ALERTS_PER_HOUR = 6;
 const DISCOVERY_MAX_MS = 15 * 60000;
 const DISCOVERY_MAX_ROWS = 1000;
 const SNAPSHOT_KEEP_MS = 14 * DAY;
+// clo group pair: a code lasts at most this long, and this many wrong tries spend it.
+export const PAIRING_MAX_MS = 10 * 60000;
+export const PAIRING_MAX_TRIES = 5;
 const WAL_WAIT_MS = 5000;
 // The one order for paid_paused. A lower rank never overwrites a higher one; an equal rank overwrites.
 // The provider pauses (registry PROVIDER_PAUSES) sit beside the OpenRouter limits: no settlement pause may replace them.
@@ -91,6 +94,23 @@ const placeholders = (n) => new Array(n).fill('?').join(',');
 // so the schema stays at 2 and an older build opens the file and ignores the table.
 const NOTICE_SCHEMA = `CREATE TABLE IF NOT EXISTS notice_members(group_key TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY(group_key, hash))`;
+// clo group pair (decision of 2026-12-17): one code at a time. The CLI writes the code's hash; the bot, on a real @ with
+// `/clo pair <code>` from a group not on the list, writes that group and member there for the CLI, which adds them to
+// config.json and deletes the row. The raw IDs stay only that long; the backup, an export and an import drop the row.
+// Created at open, so the schema stays at 2 and an older build opens the file and ignores the table.
+const PAIRING_SCHEMA = `CREATE TABLE IF NOT EXISTS pairing(slot INTEGER PRIMARY KEY CHECK(slot=1), label TEXT NOT NULL,
+  salt TEXT NOT NULL, code_hash TEXT NOT NULL, until INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+  group_id TEXT, member_id TEXT, claimed_at INTEGER)`;
+export const pairingCodeHash = (salt, code) => createHash('sha256').update(`${salt}:${code}`).digest('hex');
+// The table of a file opened by an older build, or a snapshot, may not exist.
+export function dropPairingRows(db) {
+  if (db.prepare("SELECT 1 AS y FROM sqlite_master WHERE type='table' AND name='pairing'").get()) db.exec('DELETE FROM pairing');
+}
+export function countPairingRows(db) {
+  return db.prepare("SELECT 1 AS y FROM sqlite_master WHERE type='table' AND name='pairing'").get()
+    ? db.prepare('SELECT COUNT(*) AS n FROM pairing').get().n : 0;
+}
+
 export const NOTICE_SENT_PREFIX = 'notice_sent:';
 const NOTICE_SALT = 'notice_salt';
 
@@ -142,6 +162,7 @@ function scrubBackup(file) {
     b.exec('PRAGMA secure_delete=ON');
     b.exec('DELETE FROM discovery');
     b.prepare('DELETE FROM control WHERE key=?').run('discovery_until');
+    dropPairingRows(b);
     b.exec('VACUUM');
   } finally {
     b.close();
@@ -249,6 +270,7 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
   const db = openDb(dbFile, { now, onMigrationSnapshot });
   try {
     db.exec(NOTICE_SCHEMA);
+    db.exec(PAIRING_SCHEMA);
   } catch (err) {
     db.close();
     throw err;
@@ -790,6 +812,47 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
       });
     },
 
+    // clo group pair. One code at a time: arming again replaces the last one, claimed or not.
+    armPairing({ label, salt, codeHash, untilMs }) {
+      tx(() => {
+        q('DELETE FROM pairing').run();
+        q('INSERT INTO pairing(slot, label, salt, code_hash, until, tries) VALUES (1, ?, ?, ?, ?, 0)')
+          .run(String(label), String(salt), String(codeHash), Math.min(untilMs, now() + PAIRING_MAX_MS));
+      });
+    },
+    // The bot's side. 'none' (no code waiting, or one already claimed), 'expired', 'wrong', 'spent' (the wrong try that
+    // used up the code) or 'ok'. Only 'ok' writes the IDs. An expired or spent code is deleted.
+    claimPairing({ code, groupId, memberId, at = now() }) {
+      return tx(() => {
+        const row = q('SELECT * FROM pairing WHERE slot=1').get();
+        if (!row || row.claimed_at !== null) return 'none';
+        if (row.until <= at) {
+          q('DELETE FROM pairing').run();
+          return 'expired';
+        }
+        const want = Buffer.from(row.code_hash, 'hex');
+        const got = Buffer.from(pairingCodeHash(row.salt, String(code ?? '')), 'hex');
+        if (want.length === got.length && timingSafeEqual(want, got)) {
+          q('UPDATE pairing SET group_id=?, member_id=?, claimed_at=? WHERE slot=1').run(String(groupId), String(memberId), at);
+          return 'ok';
+        }
+        if (row.tries + 1 >= PAIRING_MAX_TRIES) {
+          q('DELETE FROM pairing').run();
+          return 'spent';
+        }
+        q('UPDATE pairing SET tries=tries+1 WHERE slot=1').run();
+        return 'wrong';
+      });
+    },
+    readPairing() {
+      const r = q('SELECT * FROM pairing WHERE slot=1').get();
+      if (!r) return null;
+      return { label: r.label, until: r.until, tries: r.tries, groupId: r.group_id ?? null, memberId: r.member_id ?? null, claimedAt: r.claimed_at ?? null };
+    },
+    clearPairing() {
+      q('DELETE FROM pairing').run();
+    },
+
     // groupIds: the groups on the list now. With it, notice records and member rows of any other group go.
     janitor(at, retention, { groupIds } = {}) {
       const removed = tx(() => {
@@ -807,6 +870,8 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
         // An alert nobody acknowledged goes after reservationDays (90 by default), so the table stays bounded.
         count('alertsUnacked', q('DELETE FROM alerts WHERE acked_at IS NULL AND at<?').run(at - retention.reservationDays * DAY));
         count('snapshots', q('DELETE FROM key_snapshots WHERE taken_at<?').run(at - SNAPSHOT_KEEP_MS));
+        // A code whose clo group pair died (killed, not Ctrl+C) leaves its row, raw IDs too if it was claimed.
+        count('pairing', q('DELETE FROM pairing WHERE until<?').run(at - PAIRING_MAX_MS));
         // A member whose row is gone sees the one line again, which is harmless.
         count('noticeMembers', q('DELETE FROM notice_members WHERE at<?').run(at - retention.reservationDays * DAY));
         if (Array.isArray(groupIds)) {

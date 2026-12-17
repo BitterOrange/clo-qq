@@ -11,6 +11,10 @@ const ACKS = {
   '/new': '已开始新的对话。',
   '/reset': '已重置本群对话。',
   '/stop': '已停止当前回复。',
+  paired: '本群已加入，还没有告知群友。请 owner @我 发 /clo notice 告知；告知之前，我在这里只回 owner 的命令和 /clo notice。',
+  pairListed: '本群已经在名单里。',
+  pairListedUntold: '本群已经在名单里，还没有告知群友。请 owner @我 发 /clo notice 告知。',
+  noticePending: '本群还没有告知群友，我暂时不能回话。请本群的 owner @我 发 /clo notice 告知。',
 };
 
 const MODE_LABEL = { live: '正常运行', 'dry-run': '试运行' };
@@ -33,6 +37,8 @@ export function parseCommand(text) {
 
 // 'local' changes or reads pause state here. 'gate' is /new, /reset and /stop, which the gate carries out itself.
 // 'notice' is /clo notice: the gate sends the fixed group notice through the exit.
+// 'pair' is /clo pair <code> (clo group pair): from a group not on the list the gate hands the code to the store; in a
+// listed group an owner's gets a fixed ack only.
 export function commandRoute(cmd) {
   if (cmd.name === 'new' || cmd.name === 'reset' || cmd.name === 'stop') return cmd.standalone ? 'gate' : 'unknown';
   if (cmd.name === 'status') return cmd.standalone ? 'local' : 'unknown';
@@ -41,6 +47,7 @@ export function commandRoute(cmd) {
   if (extra !== undefined) return 'unknown';
   if (verb === 'status') return arg === undefined ? 'local' : 'unknown';
   if (verb === 'notice') return arg === undefined ? 'notice' : 'unknown';
+  if (verb === 'pair') return arg === undefined ? 'unknown' : 'pair';
   if (verb === 'pause') return arg === undefined || arg === 'all' ? 'local' : 'unknown';
   if (verb === 'resume') return arg === undefined || arg === 'all' || arg === 'interject' ? 'local' : 'unknown';
   return 'unknown';
@@ -52,6 +59,19 @@ export function listedCommand(text) {
   const cmd = parseCommand(text);
   return cmd && commandRoute(cmd) !== 'unknown' ? cmd : null;
 }
+
+// The code of a /clo pair message, or null. Lower case is fine: commandRoute lowers its own copy only.
+export function pairCodeIn(text) {
+  const cmd = parseCommand(text);
+  if (!cmd || cmd.name !== 'clo' || commandRoute(cmd) !== 'pair') return null;
+  return cmd.args[1];
+}
+
+// The ack of an owner's /clo pair in a listed group: paired when it is the message that just added the group.
+export const pairAck = (paired, noticed) => (paired ? ACKS.paired : noticed ? ACKS.pairListed : ACKS.pairListedUntold);
+// What a real @ or a reply to her gets in a group not yet told (decision of 2026-12-17), at most once per group per
+// NOTICE_REMIND_MS (gate.js).
+export const noticePendingAck = () => ACKS.noticePending;
 
 // noticed: whether this group counts as told (notice.js groupNoticed).
 export function runLocalCommand(cmd, { store, groupKey, effective, noticed = false }) {

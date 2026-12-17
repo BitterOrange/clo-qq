@@ -1,7 +1,7 @@
 // Inbound gate: everything between normalize and the model turn, in the order of design section 5.1.
 // Non-admitted traffic leaves before any write or buffer. Writes commit before the effect they allow.
 import { randomUUID } from 'node:crypto';
-import { commandAck, commandRoute, listedCommand, runLocalCommand } from './commands.js';
+import { commandAck, commandRoute, listedCommand, noticePendingAck, pairAck, pairCodeIn, runLocalCommand } from './commands.js';
 import { createContextBuffer } from './context.js';
 import { namePattern, routeDecision, shapeCurrentText } from './decision.js';
 import { checkDisplayName, speakerLabel } from './displayName.js';
@@ -19,6 +19,13 @@ const HOUR = 3600000;
 const PASSIVE_WINDOW_MS = 285000;
 const INTERJECT_LEASE_MS = 120000;
 export const STOP_GRACE_MS = 5000;
+// After a /clo pair the CLI claims, how long the bot waits for the group to be on the list with the sender as its owner,
+// and how often it looks. The message itself must still be fresh then (the stale check runs again).
+export const PAIR_WAIT_MS = 60000;
+const PAIR_POLL_MS = 500;
+// A real @ or a reply to her in a group not yet told gets one fixed reminder per group in this long (decision of
+// 2026-12-17); the rest of them are skipped as before.
+export const NOTICE_REMIND_MS = 10 * 60000;
 // How long an aborted run gets to end before its group's queue moves on without it.
 export const ABORT_GRACE_MS = 5000;
 const ABANDONED = Symbol('abandoned');
@@ -402,6 +409,11 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     if (route === 'unknown') return end(rec, 'received', 'ignored', 'cmd_unknown');
     if (!exit) return end(rec, 'received', 'failed', 'exit_refused');
     if (route === 'notice') return runNotice(rec, eff);
+    if (route === 'pair') {
+      const ack = await exit.commandAck(refOf(rec), pairAck(pairedEvents.delete(rec.evt.messageId), noticedNow(rec, eff, group)));
+      log('command_ack', { eventKey: rec.eventKey, reason: ack?.reason ?? null });
+      return end(rec, 'received', 'completed', 'cmd_owner');
+    }
     if (route === 'local') {
       const { ackText } = runLocalCommand(cmd, { store, group, groupKey: rec.groupKey, effective: eff, noticed: noticedNow(rec, eff, group) });
       const ack = await exit.commandAck(refOf(rec), ackText);
@@ -1449,6 +1461,59 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     return rule.ok ? 'would_window' : storedReason(rule.reason);
   }
 
+  // ---- clo group pair (decision of 2026-12-17) ----
+
+  // Message IDs that come back into admit after their own /clo pair put the group on the list: their ack says so.
+  const pairedEvents = new Set();
+  const pairTimers = new Set();
+
+  // A group not on the list: a real @ whose text is `/clo pair <code>` goes to the store, nothing else does. Nothing is
+  // sent here, right or wrong: the group is not on the list. The log line carries the outcome only, no ID.
+  function tryPair(evt, eff) {
+    const code = pairCodeIn(evt.text);
+    if (code === null || evt.isRealAt !== true) return;
+    const at = now();
+    if (staleReason(evt, evt.receivedAt ?? at, eff.window)) return;
+    let result;
+    try {
+      result = store.claimPairing({ code, groupId: evt.conversationId, memberId: evt.senderId, at });
+    } catch {
+      result = 'error';
+    }
+    log('pair_attempt', { reason: result });
+    if (result === 'spent') tryQuietly(() => store.addAlert('pair_code_spent', {}));
+    if (result === 'ok') waitForPairing(evt);
+  }
+
+  // The CLI adds the group and its owner and applies. Once the effective file has both, the message goes through admit
+  // as an owner command of a listed group, so its ack takes the usual path and checks (exit, notice, pause, mode).
+  function waitForPairing(evt) {
+    const until = now() + PAIR_WAIT_MS;
+    const look = () => {
+      pairTimers.delete(timer);
+      if (stopped) return;
+      const eff = getEffective();
+      const group = eff ? groupOf(eff, evt.conversationId) : null;
+      if (group?.ownerMemberIds?.includes(evt.senderId) && !admissionDrop(evt, eff, store, exit)) {
+        pairedEvents.add(evt.messageId);
+        const work = admit(evt, eff).finally(() => {
+          adhoc.delete(work);
+          pairedEvents.delete(evt.messageId);
+        });
+        adhoc.add(work);
+        return;
+      }
+      if (now() >= until) {
+        log('pair_unconfirmed', {});
+        return;
+      }
+      timer = setTimer(look, PAIR_POLL_MS);
+      pairTimers.add(timer);
+    };
+    let timer = setTimer(look, PAIR_POLL_MS);
+    pairTimers.add(timer);
+  }
+
   // ---- entry ----
 
   // A log line only. A quote of a human's message is unmatched too, and classify never looks the ref up for a real @.
@@ -1509,6 +1574,16 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       // nothing said before the notice is uploaded later. No decision, hold or model call.
       if (!noticedNow(rec, eff, group)) {
         if (ADDRESSED_CLASSES.has(rec.cls)) tryQuietly(() => store.addAlert('notice_pending_addressed', { groupKey }));
+        // A real @ or a reply to her is told why she is silent, once per group per NOTICE_REMIND_MS (decision of
+        // 2026-12-17). A fixed line through the exit; a name is not, as it may only be about her.
+        if ((rec.cls === 'at' || rec.cls === 'reply_bot') && exit) {
+          const at = now();
+          if (store.bumpCounter(`notice_remind:${groupKey}`, at + NOTICE_REMIND_MS, 1).ok) {
+            const ack = await exit.commandAck(refOf(rec), noticePendingAck());
+            log('notice_remind', { eventKey, groupKey, reason: ack?.reason ?? null });
+            return end(rec, 'received', 'skipped', 'notice_reminded');
+          }
+        }
         return end(rec, 'received', 'skipped', 'notice_pending');
       }
 
@@ -1548,6 +1623,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         // A group taken off the list is off, and adding it back must not bring its old names with it.
         if (drop === 'not_admitted') context?.forgetNames(store.key(evt.conversationId));
         log('gate_drop', { reason: drop });
+        if (drop === 'not_admitted') tryPair(evt, eff);
         return;
       }
       const work = admit(evt, eff);
@@ -1574,6 +1650,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       for (const flight of running) flight.controller.abort(abortReason('shutdown'));
       if (sweepTimer) clearTimer(sweepTimer);
       sweepTimer = null;
+      for (const t of pairTimers) clearTimer(t);
+      pairTimers.clear();
       if (ownSweepTimer) clearTimer(ownSweepTimer);
       ownSweepTimer = null;
       const done = (async () => {

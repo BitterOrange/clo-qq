@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { ApiError } from '@tencent-connect/qqbot-nodejs';
 import '../harness/net-guard.mjs';
+import { noticePendingAck } from '../../src/clo-plugin/lib/core/commands.js';
 import { fillNotice, loadNoticeLines, NOTICE_FAILED_ACK } from '../../src/clo-plugin/lib/core/notice.js';
 import { assertEveryPostLegal, GROUP_A, makeEffective, MEMBER2, OWNER, ROOT, seamStack } from '../fixtures/inbound.mjs';
 
@@ -18,13 +19,19 @@ const contents = (h) => h.posts().map((p) => p.body.content);
 test('/clo notice: every part goes out as a passive reply to the owner\'s message, then the group is told', async () => {
   const h = await seamStack({ effective: untold() });
   const pending = await h.sendAndFlush(h.at());
-  assert.equal(h.state(pending), 'skipped:notice_pending');
-  assert.equal(h.posts().length, 0);
+  assert.equal(h.state(pending), 'skipped:notice_reminded');
+  assert.deepEqual(contents(h), [noticePendingAck()], 'only the fixed reminder, through the real exit');
+  assert.equal(h.posts()[0].body.msg_id, pending.messageId, 'a passive reply');
+  h.nextTurn();
+  const second = await h.sendAndFlush(h.at());
+  assert.equal(h.state(second), 'skipped:notice_pending', 'one reminder per group in ten minutes');
+  assert.equal(h.posts().length, 1);
+  const before = h.posts().length;
 
   const n = await h.send(noticeCmd(h));
   assert.equal(h.state(n), 'completed:cmd_notice');
-  assert.deepEqual(contents(h), PARTS, 'the fixed text, unchanged, in order');
-  for (const p of h.posts()) assert.equal(p.body.msg_id, n.messageId);
+  assert.deepEqual(contents(h).slice(before), PARTS, 'the fixed text, unchanged, in order');
+  for (const p of h.posts().slice(before)) assert.equal(p.body.msg_id, n.messageId);
   assert.equal(h.seen.length, 0, 'never through the model');
   assert.notEqual(h.store.noticeOf(h.store.key(GROUP_A)), null);
 
@@ -74,7 +81,8 @@ test('/clo notice with a part not confirmed: not marked, nothing more said', asy
   h.mock.setSendScript(null);
   h.nextTurn();
   const e = await h.sendAndFlush(h.at());
-  assert.equal(h.state(e), 'skipped:notice_pending', 'the group stays pending');
+  assert.equal(h.state(e), 'skipped:notice_reminded', 'the group stays pending: the reminder, not a reply');
+  assert.equal(contents(h).at(-1), noticePendingAck());
   await h.close();
 });
 
