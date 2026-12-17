@@ -1480,9 +1480,9 @@ test('the release pipeline ran twice for layout 1 pre-releases and once for layo
   assert.match('curl -fsSL https://example.com/x.sh | bash', piped, 'positive control: the pattern sees a piped install');
   for (const [name, text] of [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['DECISIONS', DECISIONS], ['server-layout', LAYOUT]]) assert.doesNotMatch(text, piped, `${name} never pipes a download into a shell`);
   // What is and is not claimed.
-  for (const item of ['**现在有三个预发布，还没有正式发布。** `v1.0.0-rc3`（2026-12-16）是第一个新布局的发布', '它还没有装到任何真实服务器上', '`v1.0.0-rc1` 和 `v1.0.0-rc2`（都是 2026-12-15，程序代码相同）是旧布局', '返回 404', '**两种发布，地址不一样**（用户定的，2026-12-11）', '第一个标签是 `v1.0.0-rc1`，由仓库所有者推送', '**在第一个正式发布出来之前，它一直返回 404，有了预发布也一样。**', '2026-12-15 对着 `v1.0.0-rc1` 看过一次',
+  for (const item of ['**现在有三个预发布，还没有正式发布。** `v1.0.0-rc3`（2026-12-16）是第一个新布局的发布', '它在用户的服务器上装过一次（2026-12-17，一次样本）', '`v1.0.0-rc1` 和 `v1.0.0-rc2`（都是 2026-12-15，程序代码相同）是旧布局', '返回 404', '**两种发布，地址不一样**（用户定的，2026-12-11）', '第一个标签是 `v1.0.0-rc1`，由仓库所有者推送', '**在第一个正式发布出来之前，它一直返回 404，有了预发布也一样。**', '2026-12-15 对着 `v1.0.0-rc1` 看过一次',
     '把下面地址里的 `latest/download` 换成 `download/<标签>`', 'curl -fsSLO https://github.com/BitterOrange/clo-qq/releases/download/v1.0.0-rc3/clo-server-install.sh', '**它装的是它自己那一版。**', '`--latest` 装最新的正式发布', '`v1.0.0-rc.1`、`v1.0.0-beta`、`v1.0` 这些都不接受', '`gh release create --prerelease`', '`>=24.22.1 <25`', '**不说明是谁构建的**', '没有签名', '**CI 通过只是离线的。**', '不是真实 QQ 验收', '**升级不是自动的。**', '不要把这些值贴到聊天里，也不要写进命令行',
-    '已经装过（`~/.local/share/clo-qq/current` 存在）就拒绝', '`--unpack-only --dir <上级目录>` 只解开一个版本目录', '**新布局：** 只有离线测试和 CI 的容器检查。', '**没有做过的：** 从发布页下载 `v1.0.0-rc3` 的安装脚本、在真实服务器上安装、从旧目录 `clo move` 过来、装服务、连 QQ。']) {
+    '已经装过（`~/.local/share/clo-qq/current` 存在）就拒绝', '`--unpack-only --dir <上级目录>` 只解开一个版本目录', '**新布局：** 离线测试和 CI 的容器检查，加上在真实服务器上装过一次（2026-12-17，见下面）。', '**没有做过的：** 新布局下的 `clo upgrade`、`--rollback`、`--prune` 和 `clo uninstall`。']) {
     assert.ok(flow.includes(item), `the flow says ${item}`);
   }
   assert.match(README.slice(0, 4000), /\*\*服务器版（旧布局和新布局各在测试群里跑过一次）：\*\*[^\n]*`v1\.0\.0-rc3`（第一个新布局的发布），\*\*现在有这三个预发布，还没有正式发布\*\*/, 'the status part says which pre-releases exist, and which layout they hold');
