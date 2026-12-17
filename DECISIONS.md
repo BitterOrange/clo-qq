@@ -1161,6 +1161,17 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 | 卸载：单目录 | 自己解开的发布目录（单目录）里只删服务，不删目录 | 程序和数据在同一个目录里，删目录就删了数据 |
 | 文件核对：两个限制 | 在用版本里的安装脚本坏了时下载不了新版本，出路是 `--rollback` 或已经在 `releases/` 下的版本；`--abort` 撤回到一个坏了的版本时服务起不来（退出码 24） | |
 
+## 第三个预发布 `v1.0.0-rc3`（2026-12-16）
+
+用户说过“没问题就发下一个rc”。开发代理在 `c2755cd` 上试了一次推标签，开发环境照旧拒绝（HTTP 403，和 rc2 那次一样），没有绕过；之后用户自己推了 `v1.0.0-rc3`。**一次样本，已观察**（2026-12-17 看的）：
+
+- 发布流程跑通：4 片测试（两种接口各两片）、打包和 Debian 12 容器检查、发布都通过，从开始到发布完约 8 分 35 秒（UTC 18:31:52 到 18:40:27）。
+- 发成预发布（pre-release），名字 `clo-server v1.0.0-rc3`，带三个文件：`clo-server-install.sh`、`clo-server.tar.gz`、`clo-server.tar.gz.sha256`。`releases/latest/download/…` 仍然 404。
+- 下载下来核对：`.sha256` 和压缩包对得上；顶层目录 `clo-server-v1.0.0-rc3/`，103 项；`clo-server.json` 写的提交是 `c2755cd`、不是脏的；`MANIFEST.sha256` 核对通过；程序文件和 `c2755cd` 的相同（`bin/clo`、`bin/clo-server-install.sh` 和仓库里的 `server/bin/clo`、`server/install.sh` 相同）；压缩包里没有 `node_modules`，也没有 `NODE_MODULES.sha256`（这份清单由安装脚本在 `npm ci` 之后写）。发布页上的安装脚本和仓库里的只差写进去的仓库名和版本号（`v1.0.0-rc3`）。
+- 容器检查的日志里有新布局的首次安装、`node_modules` 清单写好、`clo uninstall` 之后再装一次，最后 `SMOKE PASSED`。这是 CI 的容器，不是服务器：没有 systemd、linger、QQ 和模型。
+
+**这是第一个新布局的发布。它还没有装到任何真实服务器上**：从旧目录（rc2）用 `clo move` 搬过来、在新布局里升级和回滚，都还没有做。
+
 ## 待定（决策点 D）
 
 | 编号 | 问题 | 依据 |
