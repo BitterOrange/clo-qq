@@ -37,6 +37,8 @@ before(async () => {
   // NODE_OPTIONS is never in the env clo start builds; it is added here only to observe what the process loads.
   await s.start({ env: { NODE_OPTIONS: `--import=${pathToFileURL(rec.file).href}` } });
   await until(() => s.control('heartbeat_at'), 'the first heartbeat', 30000);
+  // The heartbeat starts before READY: wait for READY itself, which writes connected, the time and the name together.
+  await until(() => s.control('last_ready_at'), 'READY', 30000);
   listenersWhileUp = listeningPids();
 });
 

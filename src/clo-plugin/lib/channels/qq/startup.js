@@ -224,10 +224,13 @@ export function startControls({ store, ledger, getEffective, log, now = Date.now
   return {
     noteConnection({ connected, lastReadyAt, username }) {
       connectedNow = connected;
+      // One transaction, so clo status never reads a READY half written (connected without the name).
       try {
-        store.setControl('connected', connected ? 'true' : 'false', 'connection');
-        if (lastReadyAt) store.setControl('last_ready_at', lastReadyAt, 'connection');
-        if (username) store.setControl('ready_username', username, 'connection');
+        store.tx(() => {
+          store.setControl('connected', connected ? 'true' : 'false', 'connection');
+          if (lastReadyAt) store.setControl('last_ready_at', lastReadyAt, 'connection');
+          if (username) store.setControl('ready_username', username, 'connection');
+        });
       } catch {
         log('status_error', { reason: 'connection' });
       }
