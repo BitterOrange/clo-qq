@@ -1185,6 +1185,17 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 
 **没有做的：** 新布局下的 `clo upgrade`、`--rollback`、`--prune`、`clo uninstall` 都还没有在真实服务器上跑过；重启服务器后的开机自启没有试；真实群没有跑过。
 
+## 第四个预发布 `v1.0.0-rc4`（2026-12-17）
+
+用户说“准备 rc4”。开发代理在 `2e544aa` 上确认了 CI（`b6e84d8` 的全部任务通过，包括 Windows），没有推标签；用户自己推了 `v1.0.0-rc4`。**一次样本，已观察**（2026-12-17 看的）：
+
+- 发布流程跑通：4 片测试、打包和 Debian 12 容器检查、发布都通过，从开始到发布完约 8 分 40 秒（UTC 08:28:26 到 08:37:06）。
+- 发成预发布（pre-release），名字 `clo-server v1.0.0-rc4`，带三个文件。`releases/latest/download/…` 仍然 404。
+- 下载下来核对：`.sha256` 和压缩包对得上；顶层目录 `clo-server-v1.0.0-rc4/`，103 项；`clo-server.json` 写的提交是 `2e544aa`、不是脏的；`MANIFEST.sha256` 核对通过；清单里能在仓库找到的 86 个文件和 `2e544aa` 的相同（配对码的代码在里面），`bin/clo`、`bin/clo-server-install.sh` 和仓库里的相同；没有 `node_modules`，也没有 `NODE_MODULES.sha256`。发布页上的安装脚本和仓库里的只差写进去的仓库名和版本号（`v1.0.0-rc4`）。
+- 容器检查的日志里有新布局的首次安装、`node_modules` 清单写好、`clo uninstall` 之后再装一次，最后 `SMOKE PASSED`。这是 CI 的容器，不是服务器。
+
+**它还没有装到任何服务器上。** 用户的服务器上是 rc3；从 rc3 用 `clo upgrade --version v1.0.0-rc4` 升上来，会是新布局的 `clo upgrade` 第一次在真实服务器上运行。
+
 ## 用户定的（2026-12-17，配对码加群、未告知时提醒）
 
 起因：用户在 QQ 里把机器人加进了另一个群，群里发 `/clo notice` 没有反应。原因是这个群还不在准入名单里：名单外的群的消息在 gate 第一步就丢弃，owner 也是按群登记的（同一个人在不同群里的成员 ID 不同）。手动加群要 8 步（dry-run、`targets arm`、发消息、`targets list --reveal`、`group add`、`owner add`、live、`/clo notice`），用户说“等等……怎么这个麻烦？”。开发代理提议配对码，用户说“实现配对码。”；做的过程中又说“顺便配对成功的消息，以及未告知时被at，都应该提醒未告知，提示发送命令告知”。
