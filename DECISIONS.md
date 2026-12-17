@@ -1172,6 +1172,19 @@ U2 改的是第 4 节和 `src/cli/common.mjs` 里那条“只有 `clo mode live`
 
 **这是第一个新布局的发布。它还没有装到任何真实服务器上**：从旧目录（rc2）用 `clo move` 搬过来、在新布局里升级和回滚，都还没有做。
 
+## 新布局第一次在真实服务器上运行（2026-12-17，`v1.0.0-rc3`）
+
+用户说“安装好了，我都启动成功了”，之后贴了 `clo status`、`clo doctor`、`systemctl --user status clo-qq`、`readlink ~/.local/share/clo-qq/current` 和 `ls ~/.local/share/clo-qq/releases` 的输出。**一次样本，只在测试群里。** 下面只写输出里看得到的（ID、主机名、路径和机器人的显示名不抄进来）：
+
+- **安装：** 在用的版本是 `clo-server-v1.0.0-rc3`，`current` 指向 `releases/clo-server-v1.0.0-rc3`，`releases/` 下只有这一个版本。`release_modules` 通过，说明版本目录里有 `NODE_MODULES.sha256`；这份清单只有安装脚本在 `npm ci` 之后写，所以是用安装脚本装的，`npm ci` 在服务器上跑过。
+- **搬迁：** `clo status` 显示“迁入：从迁移包 … 导入”，时间是 2026-12-17（UTC 06:02）。迁移包是从哪里导出的（旧的 rc2 目录还是开发目录），用户没有说；旧目录现在的状态也没有看到。
+- **服务：** `clo-qq.service` 是 enabled、active (running)，由 systemd 管；进程从 `~/.local/share/clo-qq` 下面运行。`clo status` 说可洛进程在运行、心跳新鲜、连接已连上，READY 时间在服务启动之后。
+- **live：** 模式 live，身份已确认，D3 记于 2026-12-17（接收方组合：直连 Anthropic，Opus 5.5 和 Haiku 5.5，`perplexity-search`）。测试群显示“已告知（/clo notice）”；导入会清掉告知，所以这是装好之后重新发的。
+- **doctor：** 全部通过，包括 `release_manifest`、`release_modules`（文件核对第一次在真实服务器上跑）、`install_layout`、`lock_release`、`local_rules`（默认 13 条，没有停用，没有自加）、`moved_out`。只有一条提醒 `config_old_keys`（`config.json` 里留着三个不起作用的旧键）。
+- **其他：** 今天的事件有 2 个完成、1 个 dry-run，@ 花了约 $0.0345，搜索 1 次；导入的数据库里也有搬迁之前的记录，分不出哪些发生在 rc3 上。价格抓取“2026-12-17 04:55 成功”在搬迁之前，是随数据库带过来的。
+
+**没有做的：** 新布局下的 `clo upgrade`、`--rollback`、`--prune`、`clo uninstall` 都还没有在真实服务器上跑过；重启服务器后的开机自启没有试；真实群没有跑过。
+
 ## 待定（决策点 D）
 
 | 编号 | 问题 | 依据 |

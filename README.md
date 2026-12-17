@@ -16,7 +16,7 @@
 
 **OpenClaw 已经删除。** 以前的版本把可洛跑在 OpenClaw Gateway 里。用户 2026-12-12 定了删掉它，现在只有项目自己的运行时（以前的文档里叫 own 运行时）：`clo start` 启动 `src/bot/main.mjs` 一个进程，不监听端口。最后一个带 OpenClaw 的提交标为 `openclaw-last`，要看以前的代码就到那个标签。`config.json` 里的 `runtime` 可以不写，写 `"own"` 也行，写 `"openclaw"` 会被拒绝，按提示改掉再 `clo apply`。以前跑过 OpenClaw 的目录里还留着它的数据，见“数据和隐私”。这个运行时是怎么做的，见 [docs/own-runtime.md](docs/own-runtime.md)。
 
-**服务器版（旧布局在测试群里跑过一次；新布局只做了离线测试）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24）上长期运行。2026-12-15 它在用户的一台 Debian 12 服务器上跑过一次（一次样本）：从发布安装、从开发目录 `clo move` 过去、装成用户服务、在测试群里 live，**真实群没有跑过**；同一天在那台服务器上用 `bin/clo upgrade` 从 `v1.0.0-rc1` 升到 `v1.0.0-rc2`、回滚到 rc1、又升回 rc2（两个版本的程序代码相同），现在那里运行的是 rc2。**那些都是旧布局**：一个版本一个 `clo-server-<版本>/` 目录，配置和状态也在里面。那一轮之后你定了换布局（2026-12-15）：程序、配置、状态分开放在 `~/.local/share/clo-qq`、`~/.config/clo-qq`、`~/.local/state/clo-qq`，一个 `current` 链接指向在用的版本，`clo upgrade` 改成切这个链接。**新布局已经写好，只做了离线测试（安装步骤另外在 CI 的容器里跑过），没有在任何真实服务器上跑过；第一个用它的发布是预发布 `v1.0.0-rc3`（2026-12-16），还没有装到任何真实服务器上；旧布局的那一次不算它的验证。** 用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本；仓库所有者 2026-12-15 推了 `v1.0.0-rc1` 和 `v1.0.0-rc2`（都是旧布局），2026-12-16 推了 `v1.0.0-rc3`（第一个新布局的发布），**现在有这三个预发布，还没有正式发布**，发布流程在 GitHub 上跑通过三次。经过和没做的见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”和下面“在 Linux 服务器上运行”。
+**服务器版（旧布局和新布局各在测试群里跑过一次）：** 用户定了要在 Linux 服务器（Debian 12，systemd 用户服务，系统的 Node 24）上长期运行。2026-12-15 它在用户的一台 Debian 12 服务器上跑过一次（一次样本）：从发布安装、从开发目录 `clo move` 过去、装成用户服务、在测试群里 live，**真实群没有跑过**；同一天在那台服务器上用 `bin/clo upgrade` 从 `v1.0.0-rc1` 升到 `v1.0.0-rc2`、回滚到 rc1、又升回 rc2（两个版本的程序代码相同），现在那里运行的是 rc2。**那些都是旧布局**：一个版本一个 `clo-server-<版本>/` 目录，配置和状态也在里面。那一轮之后你定了换布局（2026-12-15）：程序、配置、状态分开放在 `~/.local/share/clo-qq`、`~/.config/clo-qq`、`~/.local/state/clo-qq`，一个 `current` 链接指向在用的版本，`clo upgrade` 改成切这个链接。**新布局的第一个发布是预发布 `v1.0.0-rc3`（2026-12-16）；新布局在真实服务器上装过一次（2026-12-17，一次样本，只在测试群里）：用 `v1.0.0-rc3` 的安装脚本安装、`clo move` 导入、装成用户服务、live、连上 QQ，`clo doctor` 全部通过（文件核对两项也通过）；新布局下的 `clo upgrade`、`--rollback` 和 `clo uninstall` 还没有在真实服务器上跑过。** 用户 2026-12-11 说考虑把服务器版发布到 GitHub Release（由 GitHub Actions 构建），按这句话做了发布流程和安装脚本；仓库所有者 2026-12-15 推了 `v1.0.0-rc1` 和 `v1.0.0-rc2`（都是旧布局），2026-12-16 推了 `v1.0.0-rc3`（第一个新布局的发布），**现在有这三个预发布，还没有正式发布**，发布流程在 GitHub 上跑通过三次。经过和没做的见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”和下面“在 Linux 服务器上运行”。
 
 **模型接口：** 模型调用可以走 OpenRouter（默认），也可以用 `clo provider use` 换成直连 Anthropic API。直连 Anthropic 这条路先在离线测试（mock QQ、mock Anthropic）里跑过，**可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本，三条消息，见 `DECISIONS.md`），真实群没有跑过**；Anthropic 的付费探测跑通过一次（2026-12-03，一次样本，见 `DEPLOYMENT.md`）。怎么配、怎么换、钱怎么管，见下面“模型接口”。
 
@@ -84,9 +84,9 @@ bash scripts/setup.sh
 
 **Linux 上验证到哪一步：** 安装脚本和包装脚本先只用离线测试验证过（假的 Node 压缩包、假的 node、mock QQ、mock 模型）。2026-11-17 在用户的 Ubuntu 26.04 上以普通用户真的跑过一次安装脚本（那时还带 `--runtime`，也装了 OpenClaw），并在测试群里用这一版的运行时走过 Q3、Q4、Q6、Q7（OpenClaw 那时也走过 Q3、Q4，见 `DECISIONS.md`）；删除 OpenClaw 之后的安装脚本没有在真实机器上跑过。真实群验收没有做，Linux 部署也还不算支持。
 
-#### 在 Linux 服务器上运行（服务器版；新布局只做了离线测试）
+#### 在 Linux 服务器上运行（服务器版；新布局在测试群里跑过一次）
 
-**这一节写的是新布局，新布局只做了离线测试，没有在任何真实服务器上跑过。** 新布局是：程序、配置、状态分开放在家目录下三个固定的位置，一个 `current` 链接指向在用的版本，升级和回滚是切这个链接（你 2026-12-15 定的，见 `DECISIONS.md` 的“用户定的（2026-12-15，服务器版的新布局）”）。安装脚本的安装步骤另外在 CI 的 Debian 12 容器里跑过（没有 systemd 服务，没有连 QQ）。**新布局的第一个发布是预发布 `v1.0.0-rc3`（2026-12-16），还没有装到任何真实服务器上。** 发布页上更早的两个预发布 `v1.0.0-rc1`、`v1.0.0-rc2` 都是旧布局。
+**这一节写的是新布局。新布局在真实服务器上装过一次（2026-12-17，一次样本，只在测试群里）：用 `v1.0.0-rc3` 的安装脚本安装、`clo move` 导入、装成用户服务、live、连上 QQ，`clo doctor` 全部通过（文件核对两项也通过）；新布局下的 `clo upgrade`、`--rollback` 和 `clo uninstall` 还没有在真实服务器上跑过，见 `DECISIONS.md` 的“新布局第一次在真实服务器上运行（2026-12-17，`v1.0.0-rc3`）”。** 新布局是：程序、配置、状态分开放在家目录下三个固定的位置，一个 `current` 链接指向在用的版本，升级和回滚是切这个链接（你 2026-12-15 定的，见 `DECISIONS.md` 的“用户定的（2026-12-15，服务器版的新布局）”）。安装脚本的安装步骤另外在 CI 的 Debian 12 容器里跑过（没有 systemd 服务，没有连 QQ）。**新布局的第一个发布是预发布 `v1.0.0-rc3`（2026-12-16），在用户的服务器上装过一次（2026-12-17）。** 发布页上更早的两个预发布 `v1.0.0-rc1`、`v1.0.0-rc2` 都是旧布局。
 
 **在真实服务器上跑过的是旧布局，只有一次（2026-12-15，一次样本，只在测试群里）。** 旧布局是把一个版本解在一个 `clo-server-<版本>/` 目录里，`.env`、`config.json` 和 `.runtime/` 都在那个目录里。那一次用户从 `v1.0.0-rc1` 安装、`clo move` 导入、`bin/clo install --start` 装成用户服务、开了 linger、`bin/clo mode live`，在测试群里发了 `/clo notice`、试了新成员那一行、一次真实 @、暂停和恢复、重启和价格抓取的试运行，用户说“没太大问题”：`/clo notice` 两段都发出、型号名对、新成员那一行出现、那次 @ 带了“来源”行、暂停和恢复都生效、重启后没有重复回复；小问题是什么没有说（见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”）。同一天旧布局的 `bin/clo upgrade` 在那台服务器上跑过两次升级和一次回滚（rc1 升到 rc2，回滚，再升到 rc2，见 `DECISIONS.md` 的“`clo upgrade` 第一次在真实服务器上运行（2026-12-15，rc1 到 rc2）”）。**这些都不算新布局的验证**：新布局的安装、路径、`clo upgrade` 和 `clo move` 和那一次没有共用的真实运行。`clo uninstall`、开机自启在哪种布局下都没有在真实服务器上跑过。用户定的是 Debian 12、systemd 的用户级服务（`systemctl --user`）、系统自己的 Node 24、服务由你自己装，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
 
@@ -1036,7 +1036,7 @@ QQ 通道        src/clo-plugin/lib/channels/qq
 | [DECISIONS.md](DECISIONS.md) | 决定和理由，平台实测得到的事实 |
 | [docs/group-chat-design.md](docs/group-chat-design.md) | 群聊部分的设计（英文） |
 | [docs/own-runtime.md](docs/own-runtime.md) | 现在的运行时：怎么做的、和以前的 OpenClaw 路线有什么不同、测试 |
-| [docs/server-layout.md](docs/server-layout.md) | 服务器版的合同（英文），写的是新布局：程序、配置、状态各在哪里，安装脚本，`bin/clo`，`clo run` 的退出码，systemd 用户单元，装和卸，`clo move`，`clo upgrade`（切 `current` 链接、回滚、清理），发布流程。**新布局只做了离线测试，没有在真实服务器上跑过**；在一台真实服务器的测试群里跑过一次的是旧布局（2026-12-15，一次样本），真实群没有跑过 |
+| [docs/server-layout.md](docs/server-layout.md) | 服务器版的合同（英文），写的是新布局：程序、配置、状态各在哪里，安装脚本，`bin/clo`，`clo run` 的退出码，systemd 用户单元，装和卸，`clo move`，`clo upgrade`（切 `current` 链接、回滚、清理），发布流程。**新布局在一台真实服务器的测试群里装过一次（2026-12-17，一次样本），升级、回滚和卸载没有在真实服务器上跑过**；旧布局也在测试群里跑过一次（2026-12-15，一次样本），真实群都没有跑过 |
 | [docs/xdg-layout-design.md](docs/xdg-layout-design.md) | 新布局原来的设计稿，现在只剩一段指向上面那份合同和 `DECISIONS.md` 的说明 |
 | [docs/provider-contract.md](docs/provider-contract.md) | 模型接口层的合同（英文）：两种接口的请求、结算、暂停，以及还没确认的事实 |
 | [docs/cost-options.md](docs/cost-options.md) | 记下来、还没有实现的省钱办法，和排除的办法 |
