@@ -2,7 +2,7 @@
 // hold arithmetic. For Anthropic direct: the price book, its lock, and the model capability read.
 import { canonicalId, DECISION_OFF_EFFORT, modelRow, refusalOf, SELECTORS } from './providers/modelLines.js';
 import { ANTHROPIC_VERSION, MODEL_ID_RULES } from './providers/registry.js';
-import { SEARCH_LOCK_ID, SEARCH_PERPLEXITY, SEARCH_SONAR } from './providers/searchRegistry.js';
+import { SEARCH_LOCK_ID, SEARCH_PERPLEXITY, SEARCH_SONAR, searchFeeBilled } from './providers/searchRegistry.js';
 
 // A concrete row of one model line on OpenRouter, and the alias row OpenRouter keeps for the line's newest model.
 // Whether OpenRouter has an alias row for every line is unverified; without one the selector refuses.
@@ -471,15 +471,17 @@ export function searchPriceBookProblems(book) {
 // The Search API's lock from that book: { ok, errors, lock: { id, price: { requestUsd } }, price }. Nothing is written
 // here. --confirm-price is needed on the first lock and on any increase: every request is counted at this figure and
 // nothing reconciles it, so a rise has to be seen. A fall locks without it; it only over-counts until relocked.
-export function lockSearchFromPriceBook(book, { previous = null, confirmPrice = false } = {}) {
+// provider: a search provider billed at a fee from a book (perplexity-search, anthropic-web-search).
+export function lockSearchFromPriceBook(book, { previous = null, confirmPrice = false, provider = SEARCH_PERPLEXITY } = {}) {
   const errors = [];
   const err = (path, message) => { errors.push({ path, message }); };
   const problems = searchPriceBookProblems(book);
   for (const p of problems) err(`priceBook.${p.path}`, p.message);
-  const id = SEARCH_LOCK_ID[SEARCH_PERPLEXITY];
+  if (!searchFeeBilled(provider)) err('provider', 'not a search provider with a price book');
+  const id = SEARCH_LOCK_ID[provider];
   const price = problems.length === 0 ? { requestUsd: book.requestUsd } : null;
   if (price && !confirmPrice) {
-    if (!searchLockUsable(previous, id, SEARCH_PERPLEXITY)) err('price', 'a first lock needs --confirm-price');
+    if (!searchLockUsable(previous, id, provider)) err('price', 'a first lock needs --confirm-price');
     else if (price.requestUsd > previous.price.requestUsd) err('price', 'the book price is above the locked one; pass --confirm-price');
   }
   return errors.length ? { ok: false, errors, lock: null, price } : { ok: true, errors, lock: { id, price }, price };
@@ -490,7 +492,7 @@ export function lockSearchFromPriceBook(book, { previous = null, confirmPrice = 
 export function searchLockUsable(lock, model, provider = SEARCH_SONAR) {
   const p = lock?.price;
   const pos = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
-  if (provider === SEARCH_PERPLEXITY) return isObj(lock) && lock.id === model && isObj(p) && pos(p.requestUsd);
+  if (searchFeeBilled(provider)) return isObj(lock) && lock.id === model && isObj(p) && pos(p.requestUsd);
   if (provider !== SEARCH_SONAR) return false;
   return isObj(lock) && lock.id === model && isObj(p) && pos(p.inputPerM) && pos(p.outputPerM)
     && typeof p.requestUsd === 'number' && Number.isFinite(p.requestUsd) && p.requestUsd >= 0;

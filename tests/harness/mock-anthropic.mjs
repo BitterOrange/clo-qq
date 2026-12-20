@@ -14,9 +14,14 @@ const MESSAGES = /^\/v1\/messages$/;
 const MODEL_ROUTE = /^\/v1\/models\/([^/?#]+)$/;
 
 // The body fields the adapter may send (docs/provider-contract.md section 3.2).
-export const BODY_WHITELIST = Object.freeze(['model', 'max_tokens', 'system', 'messages', 'output_config', 'thinking']);
+export const BODY_WHITELIST = Object.freeze(['model', 'max_tokens', 'system', 'messages', 'output_config', 'thinking', 'tools']);
 // Never sent by this project. Each gets a 400 naming the field.
-const REFUSED_FIELDS = Object.freeze(['stream', 'fallbacks', 'speed', 'inference_geo', 'metadata', 'tools', 'tool_choice', 'temperature', 'top_p', 'top_k', 'service_tier']);
+const REFUSED_FIELDS = Object.freeze(['stream', 'fallbacks', 'speed', 'inference_geo', 'metadata', 'tool_choice', 'temperature', 'top_p', 'top_k', 'service_tier']);
+// The one tools field this project may send: the inline web search server tool (anthropic-web-search), alone, capped.
+// Anything else under tools is a 400 here.
+export const WEB_SEARCH_TOOL = 'web_search_20260318';
+const toolsOk = (tools) => Array.isArray(tools) && tools.length === 1 && tools[0]?.type === WEB_SEARCH_TOOL && tools[0].name === 'web_search'
+  && Number.isInteger(tools[0].max_uses) && tools[0].max_uses >= 1 && Object.keys(tools[0]).sort().join() === 'max_uses,name,type';
 
 // Markers a test can look for: they must never reach QQ, a log, the database or an Error.
 export const REQUEST_ID_MARKER = 'REQIDLEAKMARKER';
@@ -198,6 +203,8 @@ function refusalOf(req, body, n) {
   for (const f of REFUSED_FIELDS) {
     if (Object.hasOwn(body, f)) return { status: 400, body: errorBody('invalid_request_error', `mock: ${f} is never sent by this project`, n), why: f };
   }
+  if (Object.hasOwn(body, 'tools') && !toolsOk(body.tools)) return { status: 400, body: errorBody('invalid_request_error', 'mock: the only tool this project sends is web_search, alone, with max_uses', n), why: 'tools' };
+  if (Object.hasOwn(body, 'tools') && body.output_config?.format) return { status: 400, body: errorBody('invalid_request_error', 'mock: a decision never offers a tool', n), why: 'tools' };
   for (const f of Object.keys(body)) {
     if (!BODY_WHITELIST.includes(f)) return { status: 400, body: errorBody('invalid_request_error', `mock: ${f}: Extra inputs are not permitted`, n), why: f };
   }
@@ -294,11 +301,34 @@ export async function startMockAnthropic() {
         rec.reply = { status: 500, usage: null };
         return send(res, 500, errorBody('api_error', 'mock: the scripted usage cannot be translated', n));
       }
+      // webSearch: { queries: [...], cited: [urls], errorCode }: the server tool's blocks before the text, and its count
+      // in usage (a failed search is not billed). Only on a request that offered the tool.
+      const ws = step.webSearch;
+      if (ws && !Object.hasOwn(body, 'tools')) {
+        rec.rejected = 'bad_script';
+        rec.scriptError = 'webSearch on a request without the tool';
+        rec.reply = { status: 500, usage: null };
+        return send(res, 500, errorBody('api_error', 'mock: webSearch needs the tool offered', n));
+      }
       const content = [];
+      if (ws) {
+        (ws.queries ?? []).forEach((query, i) => {
+          const id = `srvtoolu_mock_${n}_${i}`;
+          content.push({ type: 'server_tool_use', id, name: 'web_search', input: { query } });
+          content.push({
+            type: 'web_search_tool_result', tool_use_id: id,
+            content: ws.errorCode ? { type: 'web_search_tool_result_error', error_code: ws.errorCode }
+              : (ws.cited ?? []).map((url) => ({ type: 'web_search_result', url, title: `mock ${THINKING_MARKER}`, encrypted_content: 'enc', page_age: null })),
+          });
+        });
+        if (usage) usage.server_tool_use = { web_search_requests: ws.errorCode ? 0 : (ws.queries ?? []).length };
+      }
       // A thinking block as Opus 5.5 returns one; its text must be dropped by the adapter.
       if (step.thinking) content.push({ type: 'thinking', thinking: `${step.thinking} ${THINKING_MARKER}`, signature: 'mock-signature' });
       const refusal = Boolean(step.refusal) || step.finishReason === 'content_filter' || step.stopReason === 'refusal';
-      if (typeof step.text === 'string' && step.text !== '') content.push({ type: 'text', text: step.text });
+      const citations = ws && !ws.errorCode && (ws.cited ?? []).length
+        ? { citations: ws.cited.map((url) => ({ type: 'web_search_result_location', url, title: `mock ${THINKING_MARKER}`, cited_text: THINKING_MARKER, encrypted_index: 'enc' })) } : {};
+      if (typeof step.text === 'string' && step.text !== '') content.push({ type: 'text', text: step.text, ...citations });
       else if (typeof step.text === 'string' && !refusal) content.push({ type: 'text', text: '' });
       if (step.toolCall) content.push({ type: 'tool_use', id: `toolu_mock_${n}`, name: step.toolCall.name, input: step.toolCall.arguments ?? {} });
       let stop = step.stopReason ?? (step.finishReason ? (STOP_OF[step.finishReason] ?? step.finishReason) : (step.toolCall ? 'tool_use' : 'end_turn'));
@@ -331,7 +361,7 @@ export async function startMockAnthropic() {
      * `fn(record, nthRequest)` for agent requests. A step may carry what a mock-openrouter step carries (`text`,
      * `toolCall`, `delayMs`, `usage` merged into the default or null for none, `error: { status, body }`, `refusal`,
      * `finishReason`) plus `stopReason`, `thinking`, `model` (the model the answer names), `geoUs`, `speedFast`,
-     * `geoMissing`, or one named error step from ERROR_STEPS set to true or to a leak string.
+     * `geoMissing`, `webSearch: { queries, cited, errorCode }` (on a request that offered the tool), or one named error step from ERROR_STEPS set to true or to a leak string.
      */
     setScript(fn) { script = fn; },
     /** Same step shape, for decision requests only. */

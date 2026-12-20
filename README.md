@@ -815,6 +815,13 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
   - **怎么换：** `clo search enable --provider perplexity-search --confirm --qq-platform-notified`，换回去用 `--provider openrouter-sonar`。换搜索接口和打开搜索一样算一次模型变更：live 下拒绝，清除每个群的“已告知”，D3 换成新组合的记录；还有预留中或未结算的搜索记录时拒绝，先 `clo budget accept-unsettled`。换过去之后，旧接口的搜索暂停和上一次读数会清掉。
   - **可以 live（你 2026-12-05 定的）：** 这个接口打开时 `clo mode live` 照常逐项检查，`search_rules` 通过；live 检查里 `search_key_limit` 换成 `search_hard_cap`：没有 `clo ack search-cap` 的声明、或声明绑的不是 `.env` 里现在这个 Key，就拒绝。`search_key`、`search_lock`、`search_process_key` 和 D3 也照常要；没告知的群不拒绝，只回 owner 命令和 `/clo notice`。你定的时候依据只有一次探测（2026-12-03，一次样本），第一次真实使用先只在测试群开。2026-12-09 在测试群里跑过一次（一次样本）：机器人自己的请求（每次 5 条）HTTP 200，回来 3 条结果，回答用到了资料，加了来源行；来源行在 QQ 里实际什么样你还没有说，搜索失败、无来源、余额用完、每天 10 次用完都没有遇到。换到这个接口仍然算一次模型变更，要你本人向平台报告、重新告知各群；这个组合没记录过 D3 的话还要重新 `clo ack d3`。
   - **付费探测（跑过一次，2026-12-03，一次样本）：** `scripts/perplexity-probe.sh`（Windows 上 `scripts\perplexity-probe.ps1`）。不带 `--approve` 只打印要发的请求体和上限，不读 `.env`、不联网；带 `--approve --max-usd <上限> --balance-attested` 时读专用的 `CLO_TEST_PERPLEXITY_API_KEY`，最多发 3 次固定的搜索（上限 $0.015），只连 `api.perplexity.ai`，不重试，结果只记字段名、个数、数字和分类。单独的探测 Key 隔不开花费，它花的也是那份预付余额。跑过一次（上限 $0.05，那一版每次要 3 条结果）：3 次都是 HTTP 200，各 3 条；响应只有 `id` 和 `results`，没有用量或费用字段；9 条结果都有标题、网址、摘录和页面更新日期，发布日期只有 5 条有；摘录 77 到 4487 字；本地计数 $0.015，你看到的控制台余额是 $19.99。结果见 `DECISIONS.md`。现在的版本每次要 5 条，和机器人一样，还没有跑过。再跑要你先同意金额。
+- **第三个搜索接口 `anthropic-web-search`（Claude 内联搜索；只做了离线测试，付费探测、测试群、真实群都没有跑过）：** 你 2026-12-20 定的，起因是判定模型常常没打开搜索。只能和直连 Anthropic 的对话接口一起用。
+  - **怎么搜：** 不再先买一次判定。打开了搜索的群里，@ 她、回复她和被判定为对她说话的点名，回答她的 Claude 模型的请求里带上 Anthropic 的搜索工具，由它自己决定搜不搜、搜什么（默认的动态过滤）。插话和危险路线不带。
+  - **钱：** 每次搜索 $0.01，搜到的内容另按主模型的输入价计，都记在 `CLO_ANTHROPIC_API_KEY` 的账单上，硬上限就是你声明的工作区月度上限（`clo ack hard-cap`）。不用另外的 Key。本机每次搜索先按 $0.01 加 2 万个输入 token 预留（2 万是估计的），回合结束按返回的搜索次数结算，没用到的退回。每次回答最多 2 次，每天默认和最多 20 次；`config.json` 里写了 `search.perDay`（模板写的是 10）的照写的算，要 20 次得改成 20 再 `clo apply`。
+  - **搜索词程序事前拦不住：** 模型自己写搜索词。回合结束后程序检查，像网址、代号、编号、群友名字的就告警 `search_query_flagged` 并暂停所有群的搜索（`clo budget clear-search-pause` 解除）；那一条回复已经发出去了。
+  - **来源行：** 回复实际引用了网页时，程序在末尾加“来源：站名”，最多 3 个，不带链接；没引用就不加。
+  - **怎么打开（都在 dry-run 下）：** `clo search lock --provider anthropic-web-search --confirm-price`（手抄的价格表，没有用真实请求核对过），`clo search enable --provider anthropic-web-search --confirm --qq-platform-notified`（算一次模型变更，清除每个群的告知），`clo ack d3` 为新组合记录 D3，再 `clo mode live`，每个群重新 `/clo notice`。
+  - **可以 live 这一条是开发时定的，你还没有确认。** 另外几项开发时的做法（`pause_turn` 不续、暂停是全局的、2 万 token 的预留）见 `DECISIONS.md` 的“开发时定的，用户还没有确认（2026-12-20，Claude 内联搜索）”。
 - **付费探测：** `scripts\search-probe.ps1`（Linux 上 `scripts/search-probe.sh`）。不带 `-Approve` 只打印计划，不读 `.env`、不联网；带上时读专用的 `CLO_TEST_API_KEY`，它的每日限额不能高于 `-MaxUsd`，发一次带搜索 schema 的判定和一次 Sonar，按工具里写死的价格上限算最坏 $0.0619。跑过三次（上限 $0.10）：第一次停在读目录，第二次 Sonar 返回 404（探测 Key 当时只允许 Anthropic 的模型），第三次（2026-12-02）跑通，实际 $0.00715。结果见 `DECISIONS.md`。再跑要你先同意金额。
 
 ### 在线条件和重启
@@ -863,7 +870,7 @@ Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度�
 
 **发给第三方的：** 准入群里的消息，部分会发给 OpenRouter 和模型提供方。判定和回答用配置里选的 Claude 型号（默认判定用 Haiku 5.5，回答用 Opus 5.5），服务方不一定是 Anthropic 本身。普通消息也可能要过一次判定，并带上近期发言；回答时带上近期群消息；回答过的内容之后还会再发给模型。发言人用代号，开了显示名开关的群，回答请求还带显示名。以前的版本里，OpenClaw Gateway 每次启动都会尝试连接 `clawhub.ai`（OpenClaw 的插件目录）；这一版没有 OpenClaw，按代码不再连那里，这一点没有用抓包确认过。直连 Anthropic 时，这些消息直接发给 Anthropic，不经过 OpenRouter，判定和回答都一样。
 
-**联网搜索（打开时）：** 检索词经 OpenRouter 发给 Perplexity，对话直连 Anthropic 时也一样。搜索接口是 `perplexity-search`（只在测试群里跑过一次）时，检索词直接发给 Perplexity，不经过 OpenRouter，那边不调用模型，返回的是网页的标题和摘录。打开了搜索的群里，@ 她和回复她的消息也会先发给判定模型一次（带近期发言），用来决定要不要搜。见上面“联网搜索”。
+**联网搜索（打开时）：** 检索词经 OpenRouter 发给 Perplexity，对话直连 Anthropic 时也一样。搜索接口是 `perplexity-search`（只在测试群里跑过一次）时，检索词直接发给 Perplexity，不经过 OpenRouter，那边不调用模型，返回的是网页的标题和摘录。打开了搜索的群里，@ 她和回复她的消息也会先发给判定模型一次（带近期发言），用来决定要不要搜。搜索接口是 `anthropic-web-search` 时不买这次判定：搜索词由回答她的模型自己写，经 Anthropic 发给它用的搜索服务（是哪家，Anthropic 没有公开）。见上面“联网搜索”。
 
 **告知群友：** 你在群里 @可洛 发 `/clo notice`，她发固定文字（[persona/group-notice-lines.zh.json](persona/group-notice-lines.zh.json)，草稿）；或者你按长草稿 [persona/group-notice.zh.md](persona/group-notice.zh.md) 自己告知。打开了搜索的群，告知要包括“联网搜索”那一条（`/clo notice` 按这个群的搜索状态自动选）。
 

@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { activeKindOf, createEffectiveReader, EFFECTIVE_RUNTIME_STALE_MESSAGE, effectiveRuntimeStale } from '../clo-plugin/lib/core/config.js';
 import { CHILD_KEY, DEFAULT_BASE, KEY_ENV } from '../clo-plugin/lib/core/providers/registry.js';
-import { SEARCH_CHILD_KEY, SEARCH_KEY_ENVS, SEARCH_KEY_TAG, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { SEARCH_CHILD_KEY, SEARCH_KEY_ENVS, SEARCH_KEY_TAG, SEARCH_SONAR, searchInline, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ensurePrivateDirs, openAppendPrivate } from '../clo-plugin/lib/core/private-fs.js';
 import { writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { DEFAULT_LOG_DAYS, LOG_LIMITS, rotateLog } from '../clo-plugin/lib/core/logRotate.js';
@@ -328,7 +328,8 @@ export function requireSecrets(cfg, secrets, { renamed = [] } = {}) {
     if (!secrets[KEY_ENV[kind]]) missing.push(KEY_ENV[kind]);
     // Search spends on its own Key, whose daily limit is its hard cap. The same Key as the chat would mix the two.
     // Only the Key of the search provider in use is asked for; the other provider's may be absent.
-    if (searchOnInConfig(cfg)) {
+    // The inline search (anthropic-web-search) has no Key of its own: it is billed on the chat Key.
+    if (searchOnInConfig(cfg) && !searchInline(searchProviderOf(cfg))) {
       const provider = searchProviderOf(cfg);
       const name = SEARCH_KEY_ENVS[provider];
       if (!name) throw new CliError('config.json 的 searchProvider 不是这个版本认识的搜索接口。');

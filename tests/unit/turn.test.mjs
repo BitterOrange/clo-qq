@@ -861,3 +861,88 @@ test('no fixed sentence, failure line or prompt file in the project carries the 
   for (const f of files) assert.equal(/CLO_SRC/iu.test(readFileSync(join(ROOT, f), 'utf8')), false, f);
   assert.equal(/CLO_SRC/iu.test(SOURCE_MARKER_NOTE), true, 'control: the pattern finds it where it is');
 });
+
+// ---- the inline search (anthropic-web-search, docs/search-contract.md "Inline search") ----
+
+const INLINE_NOTE = readFileSync(join(ROOT, 'persona', 'search-notes-inline.zh.md'), 'utf8').trim();
+const inlineMessage = (text, { requests = 1, cited = ['https://news.example.com/a'], stop = 'end_turn', query = 'F1 结果', error = null } = {}) => {
+  const base = anthropicMessage(text, { stop });
+  const citations = cited.map((url) => ({ type: 'web_search_result_location', url, title: `T ${SECRET}`, cited_text: SECRET, encrypted_index: SECRET }));
+  base.content = [
+    { type: 'text', text: '我查一下。' },
+    { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query } },
+    {
+      type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1',
+      content: error ? { type: 'web_search_tool_result_error', error_code: error } : [{ type: 'web_search_result', url: 'https://news.example.com/a', title: `T ${SECRET}`, encrypted_content: SECRET }],
+    },
+    { type: 'text', text, ...(citations.length ? { citations } : {}) },
+  ];
+  base.usage = { ...base.usage, server_tool_use: { web_search_requests: requests } };
+  return base;
+};
+
+test('inline search: the tool and its own notes go only on a turn the gate claimed searches for; nothing else changes', async () => {
+  const plain = kindRunner('anthropic');
+  await plain.dispatchTurn(turnOf());
+  assert.equal('tools' in plain.calls[0].body, false, 'control: no claims, no tool');
+  const r = kindRunner('anthropic', { respond: () => json(inlineMessage('北京明天晴。')) });
+  const out = await r.dispatchTurn(turnOf({ inlineSearch: { maxUses: 2 } }));
+  const body = r.calls[0].body;
+  assert.deepEqual(body.tools, [{ type: 'web_search_20260318', name: 'web_search', max_uses: 2 }]);
+  assert.equal('tool_choice' in body, false);
+  const system = adapterFor('anthropic').systemTextOf(body);
+  assert.ok(system.startsWith(SYSTEM), 'the cached prompt first, unchanged');
+  assert.ok(system.includes(INLINE_NOTE), 'the inline notes');
+  assert.equal(system.includes(NOTE), false, 'not the Sonar notes');
+  assert.equal(body.messages.at(-1).content.includes('"search"'), false, 'no material key: the model searches itself');
+  // The reply is the text after the search; the line names the cited site only.
+  assert.equal(r.collected[0][1].text, '北京明天晴。\n来源：example', 'the site name, as hostLabel gives it for Sonar too');
+  assert.deepEqual(out.inlineSearch, { used: 1, queries: ['F1 结果'], failed: 0, results: 1, cited: ['example'] });
+  const line = r.logs.find((l) => l.event === 'search_inline');
+  assert.deepEqual({ ...line, eventKey: undefined }, { event: 'search_inline', eventKey: undefined, calls: 1, requests: 1, failed: 0, errors: 0, results: 1, count: 1 });
+  assert.ok(r.logs.some((l) => l.event === 'turn_source' && l.state === 'used' && l.reason === 'citations'));
+  assert.equal(JSON.stringify(r.logs).includes('F1'), false, 'no query in the log');
+  assertClean(r, { ...out, inlineSearch: undefined }, 'inline');
+});
+
+test('inline search: no citation, no line; a failed search is counted; a turn that failed still returns its counts', async () => {
+  const none = kindRunner('anthropic', { respond: () => json(inlineMessage('这次没查到。', { cited: [], error: 'unavailable' })) });
+  const out = await none.dispatchTurn(turnOf({ inlineSearch: { maxUses: 1 } }));
+  assert.equal(none.collected[0][1].text, '这次没查到。', 'no line without a citation');
+  assert.deepEqual([out.inlineSearch.failed, out.inlineSearch.results, out.inlineSearch.cited], [1, 0, []]);
+  assert.ok(none.logs.some((l) => l.event === 'turn_source' && l.state === 'not_used'));
+  const paused = kindRunner('anthropic', { respond: () => json(inlineMessage('半句', { stop: 'pause_turn' })) });
+  const p = await paused.dispatchTurn(turnOf({ inlineSearch: { maxUses: 2 } }));
+  assert.equal(p.hostError, true, 'pause_turn is not resumed');
+  assert.equal(paused.collected.length, 0);
+  assert.equal(p.inlineSearch.used, 1, 'the search it made is still billed');
+  const server = kindRunner('anthropic', { respond: () => WIRE.anthropic.server() });
+  const s = await server.dispatchTurn(turnOf({ inlineSearch: { maxUses: 2 } }));
+  assert.equal(s.inlineSearch.used, null, 'an error with no usage: unknown, the claims stay counted');
+});
+
+test('inline search: notes missing means no tool and the turn goes on; not sent means no search used', async () => {
+  const eff = kindEffective('anthropic');
+  const calls = [];
+  const logs = [];
+  const collected = [];
+  const client = createChatClient({
+    adapter: adapterFor('anthropic'),
+    fetch: async (url, init) => { calls.push(JSON.parse(init.body)); return json(anthropicMessage('我答。')); },
+    getKey: () => FAKE_ANTHROPIC_KEY, getBaseUrl: () => eff.apiProvider.baseUrl, retryDelayMs: 0,
+  });
+  const dispatchTurn = createTurnRunner({
+    client, getEffective: () => eff, readSystemPrompt: () => SYSTEM, getExit: () => ({ collect: (...a) => collected.push(a) }),
+    log: (event, data) => logs.push({ event, ...data }), readSearchNote: () => { throw new Error('gone'); },
+  });
+  const out = await dispatchTurn(turnOf({ inlineSearch: { maxUses: 2 } }));
+  assert.equal('tools' in calls[0], false, 'no tool without its notes');
+  assert.equal(collected[0][1].text, '我答。');
+  assert.equal(out.inlineSearch, undefined, 'nothing offered, so nothing to settle but the claims (the gate releases them)');
+  assert.ok(logs.some((l) => l.event === 'search_note_missing'));
+  const refused = () => new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' }) });
+  const r = kindRunner('anthropic', { respond: async () => { throw refused(); } });
+  const ns = await r.dispatchTurn(turnOf({ inlineSearch: { maxUses: 2 } }));
+  assert.equal(ns.started, false);
+  assert.equal(ns.inlineSearch.used, 0);
+});

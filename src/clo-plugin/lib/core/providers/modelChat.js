@@ -66,10 +66,12 @@ export function createChatClient({ adapter, fetch = globalThis.fetch, getKey, ge
     let headers;
     let payload;
     let requestedModel;
+    let requested = null;
     try {
       ({ url, headers } = adapter.request(key, baseUrl));
       payload = JSON.stringify(body);
       requestedModel = adapter.requestedModel(body);
+      requested = typeof adapter.requestInfo === 'function' ? adapter.requestInfo(body) : null;
     } catch {
       return result('not_sent', 'unavailable');
     }
@@ -134,7 +136,7 @@ export function createChatClient({ adapter, fetch = globalThis.fetch, getKey, ge
         // The request was handled: whatever the adapter makes of the answer, it is never sent again.
         try {
           if (!res.ok || error) return adapter.parseError(res.status, parsed);
-          return adapter.classify(res.status, parsed, requestedModel);
+          return adapter.classify(res.status, parsed, requestedModel, requested);
         } catch {
           return result('error', 'bad_body', { status: res.status });
         }

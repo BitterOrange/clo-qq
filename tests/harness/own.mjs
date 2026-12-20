@@ -78,7 +78,10 @@ const PERPLEXITY = 'perplexity-search';
 export const PERPLEXITY_SEARCH_LOCK = Object.freeze({ id: 'perplexity-search-api', price: Object.freeze({ requestUsd: 0.005 }) });
 // The cap declaration as `clo ack search-cap perplexity-search` records it. A mock amount.
 export const SEARCH_CAP_ACK = Object.freeze({ kind: 'prepaid_balance', usd: 20, prepaidNoReload: true, at: '2000-01-01T00:00:00.000Z' });
-const searchProviderOfOption = (search) => (search === true ? SONAR : search === SONAR || search === PERPLEXITY ? search : null);
+// The inline search (anthropic-web-search): the Anthropic chat mock answers it in the turn itself. Mock fee.
+const INLINE = 'anthropic-web-search';
+export const INLINE_SEARCH_LOCK = Object.freeze({ id: INLINE, price: Object.freeze({ requestUsd: 0.01 }) });
+const searchProviderOfOption = (search) => (search === true ? SONAR : [SONAR, PERPLEXITY, INLINE].includes(search) ? search : null);
 
 // Decision D2's pair, as `clo ack hard-cap` records it.
 export const D2_ACK = Object.freeze({ kind: 'workspace_monthly', usd: 20, prepaidNoReload: true, at: '2000-01-01T00:00:00.000Z' });
@@ -279,10 +282,12 @@ function searchConfig(cfg, searchMock, groups, provider = SONAR, capAck = SEARCH
   cfg.acks.search = { provider, at: D2_ACK.at };
   if (provider === PERPLEXITY) {
     if (capAck) cfg.acks.searchCap = { [PERPLEXITY]: { ...capAck } };
-  } else {
+  } else if (provider !== INLINE) {
     cfg.budget.searchKeyDailyLimitUsd = SEARCH_KEY_DAILY_LIMIT_USD;
   }
-  cfg.search = { ...cfg.search, baseUrl: searchMock.base };
+  // The inline search goes to the chat provider's base: it has none of its own.
+  if (provider === INLINE) cfg.search = { ...cfg.search, perDay: 20 };
+  else cfg.search = { ...cfg.search, baseUrl: searchMock.base };
   for (const [id, g] of Object.entries(groups)) cfg.qq.groups[id].search = g.search ?? true;
 }
 
@@ -332,6 +337,8 @@ const portOf = (base) => Number(new URL(base).port);
  * API (tests/harness/mock-perplexity.mjs), on either chat kind. Then:
  *   searchCapAck: the cap declaration written to config.json (default SEARCH_CAP_ACK; null for none);
  *   searchCapKey: the Key the declaration is bound to (default the Key the bot gets; null for no binding).
+ * search: 'anthropic-web-search' (anthropic only) runs the inline search: stack.search is the chat mock itself, which
+ * answers a turn that offers the tool with a step's webSearch.
  */
 export async function startOwnStack({
   label, groups = { [GROUP_A]: {} }, mode = 'live', config = {}, effective = {}, script, decision, env = {}, ready = true, start = true, waitReady = true, editPrompt, entry,
@@ -357,6 +364,9 @@ export async function startOwnStack({
   if (searchProvider === PERPLEXITY) {
     const { startMockPerplexity } = await import('./mock-perplexity.mjs');
     searchMock = await startMockPerplexity();
+  } else if (searchProvider === INLINE) {
+    if (kind !== 'anthropic') throw new Error('the inline search is for an anthropic stack');
+    searchMock = model;
   } else if (searchProvider) {
     if (kind === 'openrouter') searchMock = model;
     else {
@@ -375,7 +385,7 @@ export async function startOwnStack({
   for (const d of [paths.cloDir, paths.logsDir, paths.gatewayCwd, join(paths.runtime, 'pids')]) mkdirSync(d, { recursive: true });
   const cfg = businessConfig({ qq, model, port, groups, mode, over: config, kind, hardCapAck, searchMock, searchProvider, searchCapAck, ids });
   writeFileSync(paths.configJson, `${JSON.stringify(cfg, null, 2)}\n`);
-  const built = buildEffective(cfg, { paths, modelsLock, searchLock: searchProvider === PERPLEXITY ? PERPLEXITY_SEARCH_LOCK : searchProvider ? SEARCH_LOCK : null, env: { CLO_TEST_ROOT: tmp } });
+  const built = buildEffective(cfg, { paths, modelsLock, searchLock: searchProvider === PERPLEXITY ? PERPLEXITY_SEARCH_LOCK : searchProvider === INLINE ? INLINE_SEARCH_LOCK : searchProvider ? SEARCH_LOCK : null, env: { CLO_TEST_ROOT: tmp } });
   const eff = deepMerge(deepMerge(built, E2E_RELAXED), effective);
   const writeEffective = (next) => writeAtomic(paths.effectiveJson, JSON.stringify(next, null, 2));
   writeEffective(eff);
@@ -394,6 +404,7 @@ export async function startOwnStack({
         const ledger = createLedger({ store, getEffective: () => eff, fetch: async () => { throw new Error('no network here'); }, getKey: () => null, runtime: 'own' });
         ledger.attestHardCap('anthropic', hardCapKey, 'test-setup');
       }
+      if (searchProvider === INLINE) store.setControl('search_enabled', INLINE, 'test-setup');
       if (searchProvider === PERPLEXITY) {
         // What `clo search enable --provider perplexity-search` and `clo ack search-cap` leave in clo.db.
         store.setControl('search_enabled', PERPLEXITY, 'test-setup');

@@ -22,8 +22,10 @@ export const SOURCE_LINE_PREFIX = '来源：';
 // persona folder. Not part of the shared persona files, so a turn without search sends the system prompt it always did
 // (and so did the OpenClaw runtime, before it was removed).
 export const SEARCH_NOTE_FILE = 'search-notes.zh.md';
-export function readSearchNote(eff) {
-  const text = readFileSync(join(dirname(eff.paths.decisionPromptFile), SEARCH_NOTE_FILE), 'utf8').trim();
+// anthropic-web-search: the notes of a turn that offers the web_search tool. Same place, same rule.
+export const SEARCH_INLINE_NOTE_FILE = 'search-notes-inline.zh.md';
+export function readSearchNote(eff, { inline = false } = {}) {
+  const text = readFileSync(join(dirname(eff.paths.decisionPromptFile), inline ? SEARCH_INLINE_NOTE_FILE : SEARCH_NOTE_FILE), 'utf8').trim();
   if (!text) throw new Error('search notes are empty');
   return text;
 }
@@ -46,12 +48,13 @@ const MIN_NAME_CHARS = 2;
  * what the answer needs (docs/search-contract.md section 5).
  * -> { ok: true, query } | { ok: false, reason }
  */
-export function cleanQuery(raw, { maxChars = SEARCH_CEILINGS.queryMaxChars, policy, rawIds = [], secrets = [], displayNames = [] } = {}) {
+// lengthCheck: false for the after-the-fact check of an inline search's queries (gate.js), which flags shapes only.
+export function cleanQuery(raw, { maxChars = SEARCH_CEILINGS.queryMaxChars, policy, rawIds = [], secrets = [], displayNames = [], lengthCheck = true } = {}) {
   if (typeof raw !== 'string') return { ok: false, reason: 'empty' };
   const query = raw.normalize('NFKC').replace(CONTROL, ' ').replace(/\s+/gu, ' ').trim();
   if (!query) return { ok: false, reason: 'empty' };
   const limit = Math.min(Number.isInteger(maxChars) && maxChars > 0 ? maxChars : SEARCH_CEILINGS.queryMaxChars, SEARCH_CEILINGS.queryMaxChars);
-  if ([...query].length > limit) return { ok: false, reason: 'long' };
+  if (lengthCheck && [...query].length > limit) return { ok: false, reason: 'long' };
   if (findUrls(query).length > 0) return { ok: false, reason: 'url' };
   if (MENTION.test(query)) return { ok: false, reason: 'mention' };
   if (SPEAKER_CODE.test(query)) return { ok: false, reason: 'speaker' };

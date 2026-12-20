@@ -126,6 +126,13 @@
         "source": "https://docs.perplexity.ai/docs/getting-started/pricing",
         "unverified": [],
         "requestUsd": 0.005
+      },
+      "anthropic-web-search": {
+        "$comment": "Entered by hand; the Messages API returns no price. USD for one web search run by Anthropic's server-side web_search tool (the web search tool page lists $10 per 1,000 searches, plus standard token costs for search-generated content; a search that fails with an error is not billed). The result tokens are not in this figure: they count as the turn's input tokens, at the primary model's price. Not checked with a real request. A figure not found in the source goes in unverified, and nothing listed there can be locked. Not a lock: `models.locks.searchAnthropic` is written only by the console (clo search lock --provider anthropic-web-search).",
+        "checkedOn": "2026-12-20",
+        "source": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool",
+        "unverified": [],
+        "requestUsd": 0.01
       }
     }
   }

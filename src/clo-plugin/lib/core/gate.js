@@ -10,9 +10,9 @@ import { refShape } from './log.js';
 import { groupNoticed, noticeVariantOf } from './notice.js';
 import { settleDearer, settleMicros } from './providers/cost.js';
 import { HARD_CAP_PAUSE, hardCapPauseKey, PRICE_ALERT, PRICE_PAUSE, providerOfEffective } from './providers/registry.js';
-import { groupSearchOn } from './providers/searchRegistry.js';
+import { groupSearchOn, SEARCH_INLINE, searchInline, searchOfEffective } from './providers/searchRegistry.js';
 import { CRISIS_ELIGIBLE, evaluateOrdinary, extractUrls, pickRepresentative, selectNameRecords } from './rules.js';
-import { searchRequestOf } from './search.js';
+import { cleanQuery, searchRequestOf } from './search.js';
 import { createGroupQueues } from './window.js';
 
 const HOUR = 3600000;
@@ -46,6 +46,12 @@ const DECISION_TIERS = { ordinary: 'interject', name: 'named', crisis_route: 'ad
 // The hard-cap pause sits in a control of its own, but a turn it refuses ends as any paid pause does.
 const pausedRefusal = (reason) => reason === 'paid_paused' || reason === HARD_CAP_PAUSE;
 const NO_OUTPUT = new Set(['host_error', 'required_no_text', 'aborted', 'no_reply']);
+// The classes whose turns may offer the inline search (anthropic-web-search): a real @, a reply to her, a name judged to
+// be addressed to her. Never an interjection or the crisis route.
+const INLINE_SEARCH_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
+// What the after-the-fact check of an inline search's queries flags: the shapes the gate would have kept on this
+// machine had it written the query itself (search.js cleanQuery). Length and local rules are not flagged.
+const FLAGGED_QUERY = new Set(['url', 'mention', 'speaker', 'digits', 'name', 'leak']);
 // Endings where a running turn's reply is lost to a stop: an abort, a pause, the deadline, or the exit refusing it.
 // Send errors raise alerts of their own, and content refusals keep their own rules.
 const REPLY_LOST = new Set(['aborted', 'paused', 'deadline', 'exit_refused']);
@@ -464,16 +470,34 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // retryHoldId: the hold of the client's one connect retry, if it took one (reserveRetryHold). A retry goes only after
   // the first request provably never left, which is the proof a turn that did not start is released on, so the first
   // hold is released and the retry's hold is settled from what the retry reports, as the one hold would be.
-  function settleReply(turn, holdId, result, eff, fin, retryHoldId = null) {
+  function settleReply(turn, holdId, result, eff, fin, retryHoldId = null, inlineIds = []) {
     if (retryHoldId) {
       ledger.release(holdId);
       holdId = retryHoldId;
     }
     if (result.started === false) {
       ledger.release(holdId);
+      if (inlineIds.length > 0) tryQuietly(() => ledger.settleInlineSearch({ ids: inlineIds, used: 0, eventKey: turn.eventKey }));
       return;
     }
     const known = replyCost(result.usage, eff);
+    // anthropic-web-search: the turn's searches first. Their fees, and what the turn's tokens cost above the reply's own
+    // hold (the result tokens), go on the search rows; the reply's row keeps the rest. Unknown counts stay at the holds.
+    if (inlineIds.length > 0) {
+      const used = result.inlineSearch ? result.inlineSearch.used : null;
+      let overflow = 0;
+      if (known) {
+        const held = ledger.heldMicrosOf(holdId);
+        overflow = Number.isInteger(held) ? Math.max(0, known.micros - held) : 0;
+      }
+      let leftover = overflow;
+      try {
+        leftover = ledger.settleInlineSearch({ ids: inlineIds, used, overflowMicros: overflow, eventKey: turn.eventKey }).leftoverMicros;
+      } catch {
+        log('ledger_error', { reason: 'search_settle' });
+      }
+      if (known && overflow > 0) known.micros = known.micros - overflow + leftover;
+    }
     if (known) {
       ledger.settle(holdId, { actualMicros: known.micros, source: known.source, model: result.usage.model });
       priceUnexpected(known.flags);
@@ -491,7 +515,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   async function runTurn(rec, turn, holdId, eff) {
     const started = now();
     // The signal belongs to the gate: /stop, gate.stop() and the turn's deadline abort it.
-    const flight = { aborted: false, replyBeforeStop: false, turnId: turn.turnId, rec, cls: turn.cls, droppedOnStop: false, controller: new AbortController(), retryHoldId: null, retryRefusal: null };
+    const flight = { aborted: false, replyBeforeStop: false, turnId: turn.turnId, rec, cls: turn.cls, droppedOnStop: false, controller: new AbortController(), retryHoldId: null, retryRefusal: null, inlineIds: [] };
     if (!flights.has(rec.groupKey)) flights.set(rec.groupKey, new Set());
     flights.get(rec.groupKey).add(flight);
     context.touch(rec.groupKey, started);
@@ -522,6 +546,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         await runSearch(rec, turn, flight);
         if (!flight.aborted) refusal = refusalNow(rec, turn.cls);
       }
+      if (!refusal) flight.inlineIds = claimInline(rec, turn);
       if (!refusal) {
         exit.beginTurn(turn);
         try {
@@ -548,6 +573,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       flights.get(rec.groupKey)?.delete(flight);
     }
     if (refusal) return endAfterSearch(rec, turn, holdId, refusal);
+    if (flight.inlineIds.length > 0) noteInline(rec, result?.inlineSearch);
     // The first request never left and its retry was refused its own hold: the turn ends as a refused first hold ends it.
     const retryRefused = hostRefused && flight.retryRefusal ? flight.retryRefusal : null;
     if (retryRefused) fin = { state: retryRefused.state, reason: retryRefused.reason };
@@ -555,7 +581,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     rec.spoke = fin?.state === 'completed' || wentOut(rec.eventKey);
     rec.contentDropped = fin?.state === 'policy_dropped' || fin?.reason === 'platform_violation';
     crashpoint('before_settle');
-    settleReply(turn, holdId, result ?? { started: true, usage: null }, eff, fin, flight.retryHoldId ?? null);
+    settleReply(turn, holdId, result ?? { started: true, usage: null }, eff, fin, flight.retryHoldId ?? null, flight.inlineIds);
     const state = TERMINAL.has(fin?.state) ? fin.state : 'failed';
     const reason = fin?.reason ?? (TERMINAL.has(fin?.state) ? fin.state : 'exit_refused');
     store.transition(rec.eventKey, ['dispatching', 'delivering'], state, { reason });
@@ -689,6 +715,62 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     turn.searchSources = out.sources;
     // Which provider gave the material: on perplexity-search the source line waits for the model's marker (search.js).
     if (typeof out.provider === 'string') turn.searchProvider = out.provider;
+  }
+
+  // anthropic-web-search (docs/search-contract.md, "Inline search"): the searches a turn may make, claimed before the
+  // primary call, each through claimSearch (the per-answer and day counts, the search pauses, the search tier and its
+  // hold), so the request offers the tool capped at what was claimed. None claimed: no tool, and the turn is answered
+  // without one. Only in a group with search on, in live, for a real @, a reply to her or an addressed name, not for a
+  // line that hit a local rule and never for the crisis route. -> the claims' ids
+  function claimInline(rec, turn) {
+    const eff = getEffective();
+    const search = searchOfEffective(eff);
+    if (!search || !searchInline(search.provider) || eff.mode !== 'live' || !groupSearchOn(eff, turn.groupId)) return [];
+    if (!INLINE_SEARCH_CLASSES.has(turn.cls) || rec.prerule === true || isCrisis(rec) || !rec.evt.hasUserText) return [];
+    const ids = [];
+    let reason = null;
+    for (let i = 0; i < search.perAnswer; i += 1) {
+      let c;
+      try {
+        c = ledger.claimSearch({ eventKey: rec.eventKey });
+      } catch {
+        c = { ok: false, reason: 'error' };
+      }
+      if (!c.ok) {
+        reason = c.reason;
+        break;
+      }
+      ids.push(c.id);
+    }
+    log('search_inline_claim', { eventKey: rec.eventKey, groupKey: rec.groupKey, count: ids.length, reason });
+    if (ids.length > 0) turn.inlineSearch = { maxUses: ids.length };
+    return ids;
+  }
+
+  // After an inline search: the search service's health, and the queries checked after the fact for the shapes the
+  // gate would have kept on this machine. A flagged query alerts and pauses search for every group until the owner
+  // clears it (clo budget clear-search-pause): the program cannot stop the model's query before it leaves.
+  function noteInline(rec, inline) {
+    if (!inline) return;
+    tryQuietly(() => {
+      if (inline.failed > 0) ledger.noteSearchError({ provider: SEARCH_INLINE });
+      else if (inline.results > 0) ledger.noteSearchOk();
+    });
+    const eff = getEffective();
+    const { evt } = rec;
+    const rawIds = [evt.conversationId, evt.senderId, evt.messageId, eff?.qq?.appId].filter(Boolean);
+    const displayNames = [...(context?.displayNames(rec.groupKey) ?? []), rec.displayName].filter(Boolean);
+    const reasons = new Set();
+    for (const q of Array.isArray(inline.queries) ? inline.queries : []) {
+      const c = cleanQuery(q, { policy, rawIds, displayNames, lengthCheck: false });
+      if (!c.ok && FLAGGED_QUERY.has(c.reason)) reasons.add(c.reason);
+    }
+    if (reasons.size === 0) return;
+    tryQuietly(() => {
+      store.addAlert('search_query_flagged', { reason: [...reasons].sort().join(' ') });
+      ledger.pauseSearch('query_flagged', 'gate');
+    });
+    log('search_query_flagged', { eventKey: rec.eventKey, groupKey: rec.groupKey, reason: [...reasons].sort().join(' ') });
   }
 
   // The gate's deadline aborts the run, and
@@ -967,6 +1049,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // search tier is read with both in it.
   function searchable(rec, eff, cls) {
     if (!searchStep || !eff || eff.mode !== 'live' || !groupSearchOn(eff, rec.evt.conversationId)) return false;
+    // The inline search buys no decision: the primary model decides inside its own turn.
+    if (searchInline(searchOfEffective(eff)?.provider)) return false;
     if (isCrisis(rec) || !rec.evt.hasUserText) return false;
     let extraMicros;
     try {

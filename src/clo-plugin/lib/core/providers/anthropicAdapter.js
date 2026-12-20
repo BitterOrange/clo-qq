@@ -1,10 +1,22 @@
 // The Anthropic Messages API, as an adapter for modelChat.js. Raw HTTP, no SDK. Pure: no fetch, no cost, no pause.
 // The request carries only whitelisted fields: never stream, fallbacks, beta headers, speed, inference_geo, metadata,
-// tools, tool_choice or sampling parameters. Provider text never leaves: error messages, request ids, stop details,
+// tool_choice or sampling parameters, and no tools but one: Anthropic's server-side web_search, on a turn the gate has
+// claimed inline searches for (search provider anthropic-web-search; user's decision, 2026-12-20). Provider text never leaves: error messages, request ids, stop details,
 // thinking text and tool bodies stay here; only short scalars come out. docs/provider-contract.md section 3.2.
 // Facts marked unverified there are assumptions until the paid probe has seen the real API.
 import { DECISION_OFF_EFFORT, modelRow } from './modelLines.js';
 import { ANTHROPIC_VERSION, blocksText, MODEL_ID_RULES, noteBlocks } from './registry.js';
+import { hostLabel } from './searchAdapter.js';
+import { SEARCH_INLINE_TOOL } from './searchRegistry.js';
+
+// The server tools an inline search may bring into a response: web_search itself, and the code execution that runs it
+// with dynamic filtering (web_search_20260209 and later). Any other server tool, or any client tool, fails the turn.
+const INLINE_SERVER_TOOLS = new Set(['web_search', 'code_execution', 'bash_code_execution', 'text_editor_code_execution']);
+const INLINE_RESULT_BLOCKS = new Set(['web_search_tool_result', 'code_execution_tool_result', 'bash_code_execution_tool_result', 'text_editor_code_execution_tool_result']);
+// At most this many cited source names leave the adapter.
+const MAX_CITED = 3;
+// The error codes a web search result can carry that say the search service failed (the rest are about the request).
+const SEARCH_FAILURE_CODES = new Set(['unavailable', 'too_many_requests']);
 
 const MAX_STRING = 128;
 // Matched on error.message, which itself never leaves this module. Unverified wording.
@@ -81,24 +93,71 @@ function parseError(status, parsed) {
   });
 }
 
-const FINISH = { end_turn: 'stop', max_tokens: 'length', refusal: 'refusal', tool_use: 'tool_use' };
+const FINISH = { end_turn: 'stop', max_tokens: 'length', refusal: 'refusal', tool_use: 'tool_use', pause_turn: 'pause_turn' };
+
+const isServerTool = (b) => b?.type === 'server_tool_use';
+const isServerResult = (b) => typeof b?.type === 'string' && (INLINE_RESULT_BLOCKS.has(b.type) || b.type.endsWith('_tool_result'));
+
+// What an inline search did in one response: the searches it reports (usage.server_tool_use.web_search_requests, or
+// null when that cannot be read), the queries it sent (kept in memory for the gate's after-the-fact check, never
+// logged), the error codes of failed searches, whether any search came back, and the names of the sources the reply
+// cites, each once, at most MAX_CITED, by host label (never a URL or a title). Null when the request offered no search
+// and nothing of one is in the response.
+function webSearchOf(body, content, offered) {
+  const raw = body?.usage?.server_tool_use?.web_search_requests;
+  const reported = isCount(raw) && Number.isInteger(raw) ? raw : null;
+  const calls = content.filter((b) => isServerTool(b) && b.name === 'web_search');
+  if (!offered && calls.length === 0 && reported === null) return null;
+  const queries = calls.map((b) => (isObj(b.input) && typeof b.input.query === 'string' ? b.input.query : null)).filter((q) => q !== null);
+  const errors = [];
+  let results = 0;
+  for (const b of content) {
+    if (b?.type !== 'web_search_tool_result') continue;
+    if (Array.isArray(b.content)) results += 1;
+    else if (isObj(b.content) && typeof b.content.error_code === 'string') errors.push(shortString(b.content.error_code) ?? 'other');
+  }
+  const cited = [];
+  const seen = new Set();
+  for (const b of content) {
+    if (b?.type !== 'text' || !Array.isArray(b.citations)) continue;
+    for (const c of b.citations) {
+      if (c?.type !== 'web_search_result_location') continue;
+      const name = hostLabel(c.url);
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      if (cited.length < MAX_CITED) cited.push(name);
+    }
+  }
+  return { requests: reported, calls: calls.length, queries, errors, failed: errors.filter((e) => SEARCH_FAILURE_CODES.has(e)).length, results, cited };
+}
 
 // A 2xx. Text blocks are joined in order; thinking and redacted_thinking blocks, and any other block, are dropped.
-// stop_details is never read.
-function classify(status, body, requestedModel) {
+// With a web search in the response, only the text after its last server tool block is the reply: what comes before
+// is the model saying it will search. stop_details is never read. requested: the adapter's requestInfo of the body.
+function classify(status, body, requestedModel, requested = null) {
   if (body === null) return result('error', 'bad_body', { status, info: infoOf(status) });
   if (isObj(body) && body.type === 'error') return parseError(status, body);
-  const out = { status, message: null, finishReason: null, usage: null, info: null };
+  const out = { status, message: null, finishReason: null, usage: null, info: null, webSearch: null };
   if (!isObj(body)) return { ...out, kind: 'error', reason: 'no_choice' };
   out.usage = mapUsage(body.usage, body.model);
   const stop = body.stop_reason;
   out.finishReason = Object.hasOwn(FINISH, stop) ? FINISH[stop] : shortString(stop);
   if (!Array.isArray(body.content)) return { ...out, kind: 'error', reason: 'no_choice' };
-  const texts = body.content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text);
+  const offered = requested?.webSearch === true;
+  out.webSearch = webSearchOf(body, body.content, offered);
+  let lastServer = -1;
+  body.content.forEach((b, i) => {
+    if (isServerTool(b) || isServerResult(b)) lastServer = i;
+  });
+  const texts = body.content.filter((b, i) => i > lastServer && b?.type === 'text' && typeof b.text === 'string').map((b) => b.text);
   const toolCalls = body.content.filter((b) => b?.type === 'tool_use').length;
-  out.message = { content: texts.length > 0 ? texts.join('') : null, refusal: stop === 'refusal', toolCalls };
+  // A server tool the request did not offer, or one an inline search never brings, is a tool call like any other.
+  const strayServer = body.content.filter((b) => isServerTool(b) && (!offered || !INLINE_SERVER_TOOLS.has(b.name))).length;
+  out.message = { content: texts.length > 0 ? texts.join('') : null, refusal: stop === 'refusal', toolCalls: toolCalls + strayServer };
   if (stop === 'refusal') return { ...out, kind: 'refusal', reason: 'refusal' };
-  if (toolCalls > 0 || stop === 'tool_use') return { ...out, kind: 'error', reason: 'tool_calls' };
+  if (toolCalls > 0 || strayServer > 0 || stop === 'tool_use') return { ...out, kind: 'error', reason: 'tool_calls' };
+  // pause_turn (the server's own loop stopped before the turn ended) falls in here: it is not resumed, and the turn
+  // fails with its search counts kept (dev choice, 2026-12-20).
   if (stop !== 'end_turn' && stop !== 'max_tokens') return { ...out, kind: 'error', reason: 'finish_reason' };
   // Unverified: that body.model echoes the bare id that was asked for.
   if (requestedModel && body.model !== requestedModel) return { ...out, kind: 'error', reason: 'model_mismatch' };
@@ -129,17 +188,28 @@ export const anthropicAdapter = Object.freeze({
   // Opus 5.5 it cannot be turned off), so effort is the control. One cache breakpoint, at the end of the system block,
   // with the default five-minute lifetime.
   // systemNote: a turn's search notes, as a second block after the cache breakpoint (see the OpenRouter adapter).
-  turnBody({ model, effort, maxTokens, system, user, systemNote }) {
+  // webSearch: { maxUses } on a turn with inline searches claimed: the one tool, web_search, capped at that many. Its
+  // version runs dynamic filtering (code execution on Anthropic's side), the default the user chose (2026-12-20).
+  turnBody({ model, effort, maxTokens, system, user, systemNote, webSearch }) {
     const row = checkCommon({ model, maxTokens, system, user });
     if (!row.primaryEfforts.includes(effort)) throw new TypeError('anthropic: primary effort');
-    return {
+    const body = {
       model,
       max_tokens: maxTokens,
       system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }, ...noteBlocks(systemNote)],
       messages: [{ role: 'user', content: user }],
       output_config: { effort },
     };
+    if (webSearch !== undefined && webSearch !== null) {
+      const maxUses = webSearch?.maxUses;
+      if (!Number.isInteger(maxUses) || maxUses < 1) throw new TypeError('anthropic: web search max uses');
+      body.tools = [{ type: SEARCH_INLINE_TOOL, name: 'web_search', max_uses: maxUses }];
+    }
+    return body;
   },
+
+  // What the classifier needs to know of the request: whether it offered the web search tool.
+  requestInfo: (body) => ({ webSearch: Array.isArray(body?.tools) && body.tools.some((t) => t?.name === 'web_search') }),
 
   // The decision call. On a model that can turn thinking off, effort 'none' only, sent as that model's thinking-off
   // type (disabled, or between_tools on Sonnet 5.5) at a low effort, so thinking cannot use up the small max_tokens.

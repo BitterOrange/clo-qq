@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { activeKindOf, buildEffective, ConfigError, createEffectiveReader, LAYOUT_XDG, liveConfigProblems, localRulesFileOf, loadBusinessConfig, lockFitProblems, providerOfConfig, providerOfEffective, resolvePaths, runtimeOf, shownPath, validateBusinessConfig } from '../clo-plugin/lib/core/config.js';
 import { ACTIVE_PROVIDER_CONTROL, providerRecord } from '../clo-plugin/lib/core/providers/registry.js';
-import { SEARCH_CAPS, SEARCH_ENABLED_CONTROL, SEARCH_LOCK_ID, SEARCH_LOCK_KEYS, SEARCH_MODEL, SEARCH_OFF, SEARCH_PERPLEXITY, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { SEARCH_CAPS, SEARCH_ENABLED_CONTROL, SEARCH_LOCK_ID, SEARCH_LOCK_KEYS, SEARCH_MODEL, SEARCH_INLINE, SEARCH_OFF, SEARCH_PERPLEXITY, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { createLedger } from '../clo-plugin/lib/core/ledger.js';
 import { createLog } from '../clo-plugin/lib/core/log.js';
 import { ensurePrivateDirs, tryNarrowMode } from '../clo-plugin/lib/core/private-fs.js';
@@ -175,7 +175,7 @@ export function readModelsLock(paths, kind = 'openrouter') {
 // The hand-entered price book of a kind whose API returns no price: models.priceBooks.<kind>, or null. The Search API's
 // book sits beside the chat kinds', under its search provider's name.
 export function readPriceBook(paths, kind) {
-  if (kind !== 'anthropic' && kind !== SEARCH_PERPLEXITY) return null;
+  if (kind !== 'anthropic' && kind !== SEARCH_PERPLEXITY && kind !== SEARCH_INLINE) return null;
   return readVersionsLock(paths)?.models?.priceBooks?.[kind] ?? null;
 }
 

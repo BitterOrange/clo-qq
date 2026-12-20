@@ -149,7 +149,7 @@ export function collectStatus(ctx) {
     ? {
       on: true, provider: search.provider, perDay: search.perDay, priceLocked: Boolean(search.price), keyDailyLimitUsd: effective.budget?.searchKeyDailyLimitUsd ?? null,
       groupsOn: Object.values(effective.qq?.groups ?? {}).filter((g) => g.search === true).length,
-      attested, capUsd: attested && searchCapAckProblems(search.hardCap).length === 0 ? search.hardCap.usd : null, capPaused: null,
+      attested, inline: searchCapsOf(search.provider)?.inline === true, capUsd: attested && searchCapAckProblems(search.hardCap).length === 0 ? search.hardCap.usd : null, capPaused: null,
     }
     : { on: false };
   // From the snapshot, which reads it for the provider the console turned on (search_enabled).
@@ -271,8 +271,10 @@ export function formatStatus(s) {
         lines.push(`搜索硬上限未核实：${sr.provider} 的搜索已暂停（${sr.capPaused}），回答照常，只是不搜索。声明的硬上限和进程用的搜索 Key 对不上，或声明不完整。只有在 dry-run、进程停止时重新 clo ack search-cap ${sr.provider} 才解除。`);
       }
     } else {
-      const key = sr.on ? `；搜索 Key 日限额（配置）$${sr.keyDailyLimitUsd}，只有它能拒绝请求` : '';
-      lines.push(`搜索：${sr.on ? `打开（${sr.groupsOn} 个群）` : '关闭'}；今日 ${count}，花费 ${us(d.spendToday.search ?? 0)}${b ? `（当天总花费到 $${b.searchUsd} 停）` : ''}；搜索暂停：${d.searchPaused ?? '否'}${price}${key}`);
+      const key = !sr.on ? '' : sr.inline
+        ? '；Claude 内联搜索，没有单独的 Key，花费记在对话 Key 上，归 Anthropic 工作区月度上限管'
+        : `；搜索 Key 日限额（配置）$${sr.keyDailyLimitUsd}，只有它能拒绝请求`;
+      lines.push(`搜索：${sr.on ? `打开（${sr.inline ? `${sr.provider}，` : ''}${sr.groupsOn} 个群）` : '关闭'}；今日 ${count}，花费 ${us(d.spendToday.search ?? 0)}${b ? `（当天总花费到 $${b.searchUsd} 停）` : ''}；搜索暂停：${d.searchPaused ?? '否'}${price}${key}`);
     }
   }
   // ref_key is null both when ref_idx is missing and when it is not a string. Only exit_post's refState tells them apart.

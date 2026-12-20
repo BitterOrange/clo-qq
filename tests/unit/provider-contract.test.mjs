@@ -108,10 +108,16 @@ test('adapterFor gives the one adapter of each kind and refuses any other', () =
   }
 });
 
-test('the adapters are pure: they import the registry (and the Anthropic one the model table) only and never name fetch', () => {
+test('the adapters are pure: they import the registry (and the Anthropic one the model table and, for its inline search, the search registry and adapter) only and never name fetch', () => {
   // Comments may say "no fetch"; the code may not.
   const codeOf = (file) => readFileSync(join(ROOT, 'src', 'clo-plugin', 'lib', 'core', 'providers', file), 'utf8').replace(/\/\/.*$/gm, '');
-  const allowed = { 'openrouterAdapter.js': ['./registry.js'], 'anthropicAdapter.js': ['./modelLines.js', './registry.js'], 'modelLines.js': [] };
+  const allowed = {
+    'openrouterAdapter.js': ['./registry.js'],
+    'anthropicAdapter.js': ['./modelLines.js', './registry.js', './searchAdapter.js', './searchRegistry.js'],
+    'modelLines.js': [],
+    'searchAdapter.js': ['./openrouterAdapter.js', './searchRegistry.js'],
+    'searchRegistry.js': [],
+  };
   for (const [file, want] of Object.entries(allowed)) {
     const code = codeOf(file);
     const imports = [...code.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);

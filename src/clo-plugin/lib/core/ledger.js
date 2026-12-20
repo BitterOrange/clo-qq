@@ -6,11 +6,11 @@ import {
   PROVIDER_KINDS, hardCapControlKey, hardCapPauseKey, providerOfEffective,
 } from './providers/registry.js';
 import { pauseRank } from './store.js';
-import { GEO_US_MULTIPLIER, searchHoldMicros } from './providers/cost.js';
+import { GEO_US_MULTIPLIER, inlineFeeMicros, searchHoldMicros } from './providers/cost.js';
 import {
   SEARCH_CAP_CODES, SEARCH_CAP_PAUSE, SEARCH_CAPS, SEARCH_HOLD_INPUT_TOKENS, SEARCH_LAST_PROVIDER, SEARCH_LOCK_ID, SEARCH_OWNER_CLEARS,
   SEARCH_PAUSE_KEY, SEARCH_PAUSE_REASONS, SEARCH_ROW_PROVIDER, SEARCH_TIER, searchCapControlKey, searchCapPauseKey,
-  searchCapsOf, searchDayCounter, searchEventCounter, searchOfEffective, searchPauseRank, searchRulesRecorded, searchStartCheck,
+  searchCapsOf, searchDayCounter, searchEventCounter, searchInline, searchOfEffective, searchPauseRank, searchRulesRecorded, searchStartCheck,
 } from './providers/searchRegistry.js';
 
 const KEY_TIMEOUT_MS = 8000;
@@ -254,15 +254,17 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     if (!eff) throw new Error('ledger: no effective config');
     // One search call at its worst: held prompt, the output cap and the per-call fee (docs/search-contract.md 7). On a
     // provider billed per request, the locked price of one request.
-    if (kind === 'search') {
-      const search = searchOfEffective(eff);
-      if (!search) throw new Error('ledger: search is off');
-      return searchHoldMicros(search, { inputTokens: SEARCH_HOLD_INPUT_TOKENS });
-    }
-    const { primary, decision } = eff.models;
     // Anthropic may serve a call from the US only, which settles at x1.1 and is accepted. The hold carries the
     // multiplier, so a settlement at that rate never exceeds what was reserved.
     const geo = (micros) => (provider(eff)?.kind === 'anthropic' ? Math.ceil(micros * GEO_US_MULTIPLIER) : micros);
+    if (kind === 'search') {
+      const search = searchOfEffective(eff);
+      if (!search) throw new Error('ledger: search is off');
+      // anthropic-web-search: the fee and the result tokens at the primary's input price, which the US rate can raise.
+      if (searchInline(search.provider)) return geo(searchHoldMicros(search, { primaryPrice: eff.models?.primary?.price }));
+      return searchHoldMicros(search, { inputTokens: SEARCH_HOLD_INPUT_TOKENS });
+    }
+    const { primary, decision } = eff.models;
     if (kind === 'decision' || kind === 'search_decision') {
       if (!decision.price) throw new Error('ledger: decision price is not locked');
       const input = kind === 'decision' ? DECISION_INPUT_TOKENS : SEARCH_DECISION_INPUT_TOKENS;
@@ -851,6 +853,55 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     });
   }
 
+  // anthropic-web-search: the search rows of one turn, once its response is in (docs/search-contract.md, "Inline
+  // search"). ids: the claims made for the turn (claimSearch), in order. used: the searches the response reports, or
+  // null when it reported none that can be read: then every row stays counted at its hold until something settles it.
+  // overflowMicros: what the turn's tokens cost above the reply's own hold (the result tokens), put on the used rows
+  // above their fee, each up to its hold, and the rest on the last used row. With no used row it is returned, for the
+  // reply's row. A row settled above its hold is an alert (search_cost_above_hold), not a pause. Unused claims are released and give their day count back. A
+  // count above the claims (a search the tool's max_uses did not stop) is recorded at the fee and counted, and alerts.
+  // -> { leftoverMicros, extra }
+  function settleInlineSearch({ ids = [], used = null, overflowMicros = 0, eventKey = null } = {}) {
+    const rows = ids.filter((id) => typeof id === 'string' && id);
+    if (used === null || !Number.isInteger(used) || used < 0) {
+      for (const id of rows) markUnsettled(id);
+      return { leftoverMicros: Math.max(0, overflowMicros), extra: 0 };
+    }
+    const at = now();
+    const eff = getEffective();
+    const fee = inlineFeeMicros(searchOfEffective(eff)?.price);
+    let left = Math.max(0, Number.isInteger(overflowMicros) ? overflowMicros : 0);
+    return store.tx(() => {
+      const usedRows = rows.slice(0, used);
+      for (const [i, id] of usedRows.entries()) {
+        const row = q("SELECT held_micros AS held FROM reservations WHERE id=? AND status IN ('held','unsettled')").get(id);
+        if (!row) continue;
+        const base = fee ?? row.held;
+        // The last used row takes all that is left: the day total stays exact, and a guess that was too low shows.
+        const room = i === usedRows.length - 1 ? left : Math.min(left, Math.max(0, row.held - base));
+        left -= room;
+        // Above the hold: recorded as it cost and alerted, never paused for. The result tokens are a guess here
+        // (SEARCH_INLINE_RESULT_TOKENS), and the turn has already run.
+        settle(id, { actualMicros: base + room, source: 'computed', model: SEARCH_LOCK_ID[searchOfEffective(eff)?.provider] ?? null });
+        if (base + room > row.held) store.addAlert('search_cost_above_hold', { actualMicros: base + room, heldMicros: row.held });
+      }
+      const unused = rows.slice(used);
+      let given = 0;
+      for (const id of unused) if (release(id)) given += 1;
+      if (given > 0) {
+        q('UPDATE counters SET value=MAX(value-?, 0) WHERE key=?').run(given, searchDayCounter(shanghaiDay(at)));
+        if (eventKey) q('UPDATE counters SET value=MAX(value-?, 0) WHERE key=?').run(given, searchEventCounter(eventKey));
+      }
+      const extra = Math.max(0, used - rows.length);
+      for (let i = 0; i < extra; i += 1) {
+        insertSettledRow({ tier: SEARCH_TIER, category: 'search', actualMicros: fee ?? 0, source: 'computed', model: SEARCH_LOCK_ID[searchOfEffective(eff)?.provider] ?? null, eventKey, providerValue: SEARCH_ROW_PROVIDER });
+        store.bumpCounter(searchDayCounter(shanghaiDay(at)), searchDayExpiry(at));
+      }
+      if (extra > 0) store.addAlert('search_over_max_uses', { count: extra });
+      return { leftoverMicros: usedRows.length > 0 ? 0 : left, extra };
+    });
+  }
+
   function noteSearchOk() {
     store.tx(() => {
       q('DELETE FROM counters WHERE key=?').run(SEARCH_STREAK_KEY);
@@ -1118,6 +1169,9 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     readKey: () => readKey(),
     // The search Key's /key figures, for `clo mode live`. Throws when it cannot be read or has no usage_daily.
     readSearchKey: () => readSearchKey(getEffective()),
+    settleInlineSearch,
+    // A row's hold, or null.
+    heldMicrosOf: (id) => q('SELECT held_micros AS held FROM reservations WHERE id=?').get(id)?.held ?? null,
     reconcile,
     pausePaid,
 

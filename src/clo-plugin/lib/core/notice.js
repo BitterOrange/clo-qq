@@ -7,7 +7,13 @@ import { providerOfEffective } from './providers/registry.js';
 import { groupSearchOn, searchOfEffective } from './providers/searchRegistry.js';
 
 export const NOTICE_CHATS = Object.freeze(['openrouter', 'anthropic']);
-export const NOTICE_SEARCHES = Object.freeze(['none', 'openrouter-sonar', 'perplexity-search']);
+export const NOTICE_SEARCHES = Object.freeze(['none', 'openrouter-sonar', 'perplexity-search', 'anthropic-web-search']);
+// The search providers each chat provider can have: the inline search exists only on the Anthropic chat provider.
+const NOTICE_SEARCHES_OF = Object.freeze({
+  openrouter: Object.freeze(['none', 'openrouter-sonar', 'perplexity-search']),
+  anthropic: NOTICE_SEARCHES,
+});
+export const noticeSearchesOf = (chat) => NOTICE_SEARCHES_OF[chat] ?? [];
 export const NOTICE_MAX_PARTS = 4;
 // The one fixed ack when no part of the notice went out. Fixed text: no reason, code or figure reaches the group.
 export const NOTICE_FAILED_ACK = '告知没有发出，原因见本机 clo status。';
@@ -22,7 +28,7 @@ export function noticeVariantOf(eff, groupId) {
   const chat = providerOfEffective(eff)?.kind ?? null;
   if (!NOTICE_CHATS.includes(chat)) return null;
   const search = groupSearchOn(eff, groupId) ? searchOfEffective(eff).provider : 'none';
-  if (!NOTICE_SEARCHES.includes(search)) return null;
+  if (!noticeSearchesOf(chat).includes(search)) return null;
   return { chat, search, models: { primary: canonicalId(eff?.models?.primary?.id), decision: canonicalId(eff?.models?.decision?.id) } };
 }
 
@@ -73,7 +79,7 @@ export function loadNoticeLines(file) {
   if (!variants || typeof variants !== 'object') throw new Error('notice lines: variants missing');
   const out = {};
   for (const chat of NOTICE_CHATS) {
-    for (const search of NOTICE_SEARCHES) {
+    for (const search of noticeSearchesOf(chat)) {
       const key = `${chat}.${search}`;
       const parts = variants[key];
       if (!Array.isArray(parts) || parts.length < 1 || parts.length > NOTICE_MAX_PARTS) throw new Error(`notice lines: ${key} needs 1 to ${NOTICE_MAX_PARTS} parts`);

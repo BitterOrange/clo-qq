@@ -8,11 +8,11 @@ import { checkSentinels, loadPolicy, sha256Hex } from '../clo-plugin/lib/core/co
 import { shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { createLedger, SEARCH_LAST_READ } from '../clo-plugin/lib/core/ledger.js';
 import { anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromCatalog, lockSearchFromPriceBook, resolveSelector, searchLockUsable, validateModels } from '../clo-plugin/lib/core/models.js';
-import { searchHoldMicros } from '../clo-plugin/lib/core/providers/cost.js';
+import { GEO_US_MULTIPLIER, searchHoldMicros } from '../clo-plugin/lib/core/providers/cost.js';
 import {
   SEARCH_CAP_CODES, SEARCH_CAP_PAUSE, SEARCH_CAPS, SEARCH_CHILD_KEY, SEARCH_DEFAULTS, SEARCH_ENABLED_CONTROL, SEARCH_HOLD_INPUT_TOKENS, SEARCH_KEY_CONTROL, SEARCH_KEY_ENVS,
-  SEARCH_LAST_PROVIDER, SEARCH_LOCK_ID, SEARCH_OFF, SEARCH_PAUSE_KEY, SEARCH_PERPLEXITY, SEARCH_PROBE_KEY_ENV, SEARCH_SONAR,
-  searchCapAckProblems, searchCapAckRefusal, searchCapControlKey, searchCapPauseKey, searchCapsOf, searchDayCounter, searchLastProviderOf,
+  SEARCH_INLINE, SEARCH_LAST_PROVIDER, SEARCH_LOCK_ID, SEARCH_OFF, SEARCH_PAUSE_KEY, SEARCH_PERPLEXITY, SEARCH_PROBE_KEY_ENV, SEARCH_SONAR,
+  searchCapAckProblems, searchCapAckRefusal, searchCapControlKey, searchCapPauseKey, searchCapsOf, searchDayCounter, searchDefaultOf, searchFeeBilled, searchInline, searchLastProviderOf, SEARCH_INLINE_RESULT_TOKENS,
   searchOnInConfig, searchProviderOf, searchRulesRecorded,
 } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCapControlKey, KEY_ENV, liveStartCheck, providerRecord, providerRulesRecorded } from '../clo-plugin/lib/core/providers/registry.js';
@@ -67,7 +67,8 @@ const USAGE = `用法：clo <命令>
   provider list | show | add anthropic
            use <接口> --confirm [--qq-platform-notified]   换模型接口，算一次模型变更
   search show [--provider <搜索接口>] | lock [--provider <搜索接口>] [--confirm-price]
-              查看搜索状态；锁定搜索的价格（只在 own 运行时用）。搜索接口：openrouter-sonar（默认）、perplexity-search
+              查看搜索状态；锁定搜索的价格（只在 own 运行时用）。搜索接口：openrouter-sonar（默认）、perplexity-search、
+              anthropic-web-search（Claude 内联搜索，只配直连 Anthropic）
          enable [--provider <搜索接口>] --confirm [--qq-platform-notified]   打开搜索或换搜索接口，算一次模型变更
          disable   关掉搜索
   ack identity | q0 | d3 <决定> | terminal
@@ -254,9 +255,12 @@ const searchAttested = (provider) => searchCapsOf(provider)?.hardCap === 'attest
 const ALL_KEY_ENVS = Object.freeze([...new Set([...Object.values(KEY_ENV), ...Object.values(SEARCH_KEY_ENVS), 'CLO_TEST_API_KEY', 'CLO_TEST_ANTHROPIC_API_KEY', ...Object.values(SEARCH_PROBE_KEY_ENV)])]);
 
 // What one search is held at on this provider and lock, as the ledger computes it; null when it cannot be priced.
-function searchHoldOf(provider, lock, maxTokens) {
+// primaryPrice: the locked primary model's price, which an inline search's hold needs (its result tokens are input).
+// The inline search is billed on the Anthropic chat request, so its hold carries the US-only rate as the ledger's does.
+function searchHoldOf(provider, lock, maxTokens, primaryPrice = null) {
   try {
-    return searchHoldMicros({ provider, price: lock?.price, maxTokens: maxTokens ?? SEARCH_DEFAULTS.maxTokens }, { inputTokens: SEARCH_HOLD_INPUT_TOKENS });
+    const micros = searchHoldMicros({ provider, price: lock?.price, maxTokens: maxTokens ?? SEARCH_DEFAULTS.maxTokens }, { inputTokens: SEARCH_HOLD_INPUT_TOKENS, primaryPrice });
+    return searchInline(provider) ? Math.ceil(micros * GEO_US_MULTIPLIER) : micros;
   } catch {
     return null;
   }
@@ -272,7 +276,15 @@ async function gatherSearchFacts(ctx, cfg, store, facts, secrets, searchRules) {
   const eff = readEffective(ctx);
   facts.searchAckMatches = cfg.acks?.search?.provider === provider && store.getControl(SEARCH_ENABLED_CONTROL) === provider;
   facts.searchLocked = searchLockUsable(lock, SEARCH_LOCK_ID[provider], provider);
-  facts.searchHoldMicros = facts.searchLocked ? searchHoldOf(provider, lock, eff?.search?.maxTokens) : null;
+  facts.searchHoldMicros = facts.searchLocked ? searchHoldOf(provider, lock, eff?.search?.maxTokens, eff?.models?.primary?.price) : null;
+  if (searchInline(provider)) {
+    // No Key of its own and nothing to read: it is billed on the chat Key, under the chat provider's hard cap.
+    facts.searchKeyOk = true;
+    facts.searchProcessKeyMatches = true;
+    facts.searchKey = null;
+    facts.searchKeyRead = 'unsupported';
+    return;
+  }
   const keyName = SEARCH_KEY_ENVS[provider];
   const key = (keyName && secrets[keyName]) || null;
   facts.searchKeyOk = Boolean(key) && sharedSecretNames(secrets, keyName).length === 0;
@@ -837,7 +849,10 @@ function cmdBudget(ctx, { positional }) {
       const searchSpent = s.byTier.search ?? 0;
       if (sr || searchPaused !== null || searchSpent > 0) {
         const count = store.peekCounter(searchDayCounter(shanghaiDay(ctx.now())));
-        if (attested) {
+        if (searchInline(sr?.provider)) {
+          ctx.out(`搜索（${sr.provider}，内联）：今日 ${count}/${sr.perDay} 次，搜索花费（本地估算，含搜到的内容的 token） ${usd(searchSpent)}${b ? ` / 全部到 $${b.searchUsd} 停` : ''}。搜索暂停：${searchPaused ?? '否'}`);
+          ctx.out('硬上限：和对话一样，是你声明的 Anthropic 工作区月度上限。搜索没有单独的 Key 和限额，读不到用量，花费只是本地估算。');
+        } else if (attested) {
           const price = sr.price?.requestUsd;
           ctx.out(`搜索（${sr.provider}）：今日 ${count}/${sr.perDay} 次，搜索花费（本地计数） ${usd(searchSpent)}${b ? ` / 全部到 $${b.searchUsd} 停` : ''}。搜索暂停：${searchPaused ?? (capPaused ? `${SEARCH_CAP_PAUSE}（${capPaused}）` : '否')}`);
           const cap = searchCapAckProblems(sr.hardCap).length === 0 ? `你声明的预付余额 $${sr.hardCap.usd}（声明时的数，不是现在的余额）` : '还没有声明（clo ack search-cap）';
@@ -875,6 +890,7 @@ function cmdBudget(ctx, { positional }) {
       const why = {
         cost_above_hold: '先核对搜索模型的锁定价格（clo search lock），预留比实际少的话还会再暂停。',
         credits: '充值之后解除才有用：余额还是空的话，下一次搜索会再暂停，而且那次请求按已收费计。充值后要按新的余额重新 clo ack search-cap。打开了自动充值，这个声明就不成立了，余额不再是上限：关掉自动充值再声明，否则不要用这个搜索接口。',
+        query_flagged: '内联搜索的检索词里出现过像编号、网址或群友名字的东西（clo status 的告警只记种类，不记检索词）。解除之前先想清楚要不要继续让主模型自己写检索词；不放心就 clo search disable。',
         key_rejected: '先确认 .env 里的搜索 Key 没有被删除或停用；余额用完也可能表现为 401（没有核实过）。换了 Key 要先停进程，再重新 clo ack search-cap。',
       }[reason] ?? '下一次搜索失败会重新计数。';
       ctx.out(`已解除搜索暂停 ${reason}。${why}${capNote}`);
@@ -1186,9 +1202,9 @@ async function lockSearch(ctx, cfg, flags) {
   const previous = readSearchLock(ctx.paths, provider);
   const confirmPrice = Boolean(flags['--confirm-price']);
   const on = searchProviderOf(cfg) === provider;
-  if (searchCapsOf(provider).billing === 'per_request') {
+  if (searchFeeBilled(provider)) {
     const book = readPriceBook(ctx.paths, provider);
-    const r = lockSearchFromPriceBook(book, { previous, confirmPrice });
+    const r = lockSearchFromPriceBook(book, { previous, confirmPrice, provider });
     if (!r.ok) {
       const seen = r.price ? `\n价格表里的价格（${provider}）：每次请求 $${r.price.requestUsd}，核对日期 ${book.checkedOn}。对照服务方的价格页核对过再加 --confirm-price。` : '';
       throw new CliError(`锁定没有通过：\n${r.errors.map((e) => `  ${e.path}: ${e.message}`).join('\n')}${seen}`);
@@ -1197,8 +1213,14 @@ async function lockSearch(ctx, cfg, flags) {
     writeSearchLock(ctx, r.lock, provider);
     if (on) apply(ctx, cfg);
     ctx.log('cli_search_lock', { model: r.lock.id });
-    ctx.out(`已锁定搜索接口 ${provider} 的价格：每次请求 $${r.lock.price.requestUsd}。价格取自 versions.lock.json 里手抄的价格表（核对日期 ${book.checkedOn}），接口本身不返回价格，也没有用真实请求核对过。`);
-    ctx.out(`单次搜索预留：${usd(searchHoldOf(provider, r.lock))}。每次请求都按这个价格在本地计数，没有读数可以对账。`);
+    if (searchInline(provider)) {
+      ctx.out(`已锁定搜索接口 ${provider} 的价格：每次搜索 $${r.lock.price.requestUsd}，另加搜到的内容按主模型的输入价计的 token。价格取自 versions.lock.json 里手抄的价格表（核对日期 ${book.checkedOn}），接口本身不返回价格，也没有用真实请求核对过。`);
+      const hold = searchHoldOf(provider, r.lock, null, readEffective(ctx)?.models?.primary?.price);
+      ctx.out(`单次搜索预留：${hold === null ? '主模型的价格还没锁定，算不出来' : usd(hold)}（每次搜索的价格，加 ${SEARCH_INLINE_RESULT_TOKENS} 个输入 token 的结果，这个数是估计的）。花费记在对话 Key 的账单上，归 Anthropic 工作区的月度上限管。`);
+    } else {
+      ctx.out(`已锁定搜索接口 ${provider} 的价格：每次请求 $${r.lock.price.requestUsd}。价格取自 versions.lock.json 里手抄的价格表（核对日期 ${book.checkedOn}），接口本身不返回价格，也没有用真实请求核对过。`);
+      ctx.out(`单次搜索预留：${usd(searchHoldOf(provider, r.lock))}。每次请求都按这个价格在本地计数，没有读数可以对账。`);
+    }
     if (!on) ctx.out(searchOnInConfig(cfg) ? `现在打开的是另一个搜索接口（${searchProviderOf(cfg)}），这只记下了价格。` : '搜索现在没有打开，这只记下了价格。');
     return 0;
   }
@@ -1223,13 +1245,20 @@ async function lockSearch(ctx, cfg, flags) {
 }
 
 // Who receives the search queries: what the group notice has to name (decision D5: whatever the chat provider is).
-const SEARCH_RECIPIENTS = { [SEARCH_SONAR]: 'OpenRouter 和 Perplexity', [SEARCH_PERPLEXITY]: 'Perplexity（直连，不经过 OpenRouter）' };
+const SEARCH_RECIPIENTS = {
+  [SEARCH_SONAR]: 'OpenRouter 和 Perplexity', [SEARCH_PERPLEXITY]: 'Perplexity（直连，不经过 OpenRouter）',
+  [SEARCH_INLINE]: 'Anthropic 和它用的搜索服务（是哪家，Anthropic 没有公开）',
+};
 // What a search provider is, in a line of output.
-const searchLabel = (provider) => (searchCapsOf(provider)?.billing === 'per_request' ? `${provider}，Perplexity Search API，对方不调用模型` : `${provider}，模型 ${searchModelName(provider)}`);
+const searchLabel = (provider) => {
+  if (searchInline(provider)) return `${provider}，Claude 内联搜索（主模型自己决定搜不搜，由 Anthropic 执行）`;
+  return searchCapsOf(provider)?.billing === 'per_request' ? `${provider}，Perplexity Search API，对方不调用模型` : `${provider}，模型 ${searchModelName(provider)}`;
+};
 // Said only for a provider whose rules this build has not recorded. Both providers are recorded now.
 const searchRulesNote = (provider) => `搜索接口 ${provider} 进入 live 的项目规则在这个版本里没有记录，它打开时 clo mode live 会拒绝（search_rules）。`;
 // What is and is not known of a provider that may go live: said beside its other lines, so nobody reads "may go live" as "has run".
 const SEARCH_STATUS_NOTE = {
+  [SEARCH_INLINE]: '这个搜索接口可以进入 live（开发时定的，2026-12-20，用户还没有确认），clo mode live 照常逐项检查。它只做了离线测试：付费探测、测试群、真实群都没有跑过。',
   [SEARCH_PERPLEXITY]: '这个搜索接口可以进入 live（用户定的，2026-12-05），clo mode live 照常逐项检查。可洛进程只在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；付费探测只跑过一次（2026-12-03，一次样本）。',
 };
 
@@ -1257,9 +1286,13 @@ function searchShow(ctx, cfg, flags) {
   ctx.out(`搜索：${on ? `开（${searchLabel(configured)}）` : '关'}${recorded === configured ? '' : `。注意：这套安装记录的是 ${recorded}，和 config.json 不一致，apply 和 start 会拒绝`}`);
   if (provider !== configured && on) ctx.out(`下面是 ${provider} 的情况，它现在没在用。`);
   const perRequest = searchCapsOf(provider).billing === 'per_request';
+  const inline = searchInline(provider);
   const lock = readSearchLock(ctx.paths, provider);
   if (!searchLockUsable(lock, SEARCH_LOCK_ID[provider], provider)) {
-    ctx.out(`价格：还没锁定（clo search lock${perRequest ? ` --provider ${provider}` : ''}）。没有锁定价格时不会搜索。`);
+    ctx.out(`价格：还没锁定（clo search lock${provider === SEARCH_SONAR ? '' : ` --provider ${provider}`}）。没有锁定价格时不会搜索。`);
+  } else if (inline) {
+    const hold = searchHoldOf(provider, lock, null, readEffective(ctx)?.models?.primary?.price);
+    ctx.out(`价格：已锁定，每次搜索 $${lock.price.requestUsd}（手抄的价格表，没有用真实请求核对过），搜到的内容另按主模型的输入价计。单次预留 ${hold === null ? '算不出来（主模型价格没锁定）' : usd(hold)}。`);
   } else if (perRequest) {
     ctx.out(`价格：已锁定，每次请求 $${lock.price.requestUsd}（手抄的价格表，没有用真实请求核对过）。单次预留 ${usd(searchHoldOf(provider, lock))}。`);
   } else {
@@ -1269,7 +1302,10 @@ function searchShow(ctx, cfg, flags) {
   const secrets = parseEnvFile(ctx.paths.envFile, ALL_KEY_ENVS);
   const key = secrets[keyName];
   const shared = sharedSecretNames(secrets, keyName);
-  if (provider === SEARCH_SONAR) {
+  if (inline) {
+    ctx.out('搜索 Key：不用。搜索在对话请求里，由 Anthropic 执行，花费记在对话 Key（CLO_ANTHROPIC_API_KEY）的账单上，硬上限就是你声明的 Anthropic 工作区月度上限（clo ack hard-cap）。');
+    ctx.out('搜不搜、搜什么由主模型自己决定。搜索词程序事前拦不住：事后检查，发现像编号、网址、群友名字的就告警并暂停搜索（clo budget clear-search-pause 解除）。');
+  } else if (provider === SEARCH_SONAR) {
     ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? `已填，但和 ${shared.join('、')} 是同一个，不能用` : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}。`);
     const limit = cfg.budget?.searchKeyDailyLimitUsd;
     ctx.out(`搜索 Key 日限额：${limit === undefined ? '还没写（budget.searchKeyDailyLimitUsd）。金额由你定：先在 OpenRouter 上给这个 Key 设每日限额，再把同一个数写进 config.json' : `$${limit}，要和 OpenRouter 上的一样。这是搜索唯一的硬上限`}。`);
@@ -1277,10 +1313,12 @@ function searchShow(ctx, cfg, flags) {
     ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? `已填，但和 ${shared.join('、')} 是同一个，不能用` : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}，只在这个搜索接口打开时交给它。`);
     searchCapShow(ctx, cfg, provider, key);
   }
-  ctx.out(`次数：每次回答最多 ${cfg.search?.perAnswer ?? SEARCH_DEFAULTS.perAnswer} 次，每天（上海日）最多 ${cfg.search?.perDay ?? SEARCH_DEFAULTS.perDay} 次。插话不搜索。`);
+  ctx.out(`次数：每次回答最多 ${cfg.search?.perAnswer ?? searchDefaultOf(provider, 'perAnswer')} 次，每天（上海日）最多 ${cfg.search?.perDay ?? searchDefaultOf(provider, 'perDay')} 次。插话不搜索。`);
   const groups = Object.values(cfg.qq?.groups ?? {});
   if (groups.length) ctx.out(`各群开关：${groups.map((g) => `${g.label} ${g.search === true ? '开' : '关'}`).join('，')}${on ? '' : '（全局关着，都不起作用）'}`);
-  ctx.out(`检索词发给 ${SEARCH_RECIPIENTS[provider]}，对话接口是哪一种都一样。${perRequest ? '对方不调用模型，返回的是网页的标题和摘录；它们作为不可信资料交给主模型。' : ''}`);
+  ctx.out(inline
+    ? `检索词发给 ${SEARCH_RECIPIENTS[provider]}。只能和直连 Anthropic 的对话接口一起用。`
+    : `检索词发给 ${SEARCH_RECIPIENTS[provider]}，对话接口是哪一种都一样。${perRequest ? '对方不调用模型，返回的是网页的标题和摘录；它们作为不可信资料交给主模型。' : ''}`);
   if (!searchRulesRecorded(provider)) ctx.out(searchRulesNote(provider));
   else if (SEARCH_STATUS_NOTE[provider]) ctx.out(SEARCH_STATUS_NOTE[provider]);
   return 0;
@@ -1303,7 +1341,13 @@ function enableSearch(ctx, cfg, flags) {
     return 0;
   }
   const perRequest = searchCapsOf(provider).billing === 'per_request';
+  const inline = searchInline(provider);
+  const chatKind = searchCapsOf(provider).chatKind;
+  if (chatKind && providerOfConfig(cfg)?.kind !== chatKind) {
+    throw new CliError(`搜索接口 ${provider} 只能和直连 Anthropic 的对话接口一起用（它是对话请求里的工具）。先 clo provider use 换到 Anthropic，再打开它。`);
+  }
   if (!flags['--confirm']) {
+    if (inline && !switching) throw new CliError(`打开搜索算一次模型变更：主模型的请求里多了 Anthropic 的联网搜索工具，搜不搜由主模型自己决定，检索词会发给 ${SEARCH_RECIPIENTS[provider]}，程序事前拦不住检索词（事后检查，发现编号、网址、名字就暂停搜索）。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`);
     if (switching) throw new CliError(`换搜索接口算一次模型变更：搜索从 ${current} 换到 ${provider}，检索词改发给 ${SEARCH_RECIPIENTS[provider]}。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`);
     throw new CliError(perRequest
       ? `打开搜索算一次模型变更：多了一个接收方，检索词会发给 ${SEARCH_RECIPIENTS[provider]}，对方不调用模型。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`
@@ -1314,14 +1358,14 @@ function enableSearch(ctx, cfg, flags) {
   const proc = processState(ctx);
   if (proc.running) throw new CliError(`${proc.why}。进程运行时不能${what}：搜索 Key 只在启动时交给进程。先 ${stopHint(ctx, readPidRecord(ctx.paths))}。`);
   if (!searchLockUsable(readSearchLock(ctx.paths, provider), SEARCH_LOCK_ID[provider], provider)) {
-    throw new CliError(perRequest ? `搜索接口 ${provider} 的价格还没锁定。先 clo search lock --provider ${provider} --confirm-price。` : '搜索模型的价格还没锁定。先 clo search lock --confirm-price。');
+    throw new CliError(provider !== SEARCH_SONAR ? `搜索接口 ${provider} 的价格还没锁定。先 clo search lock --provider ${provider} --confirm-price。` : '搜索模型的价格还没锁定。先 clo search lock --confirm-price。');
   }
   if (searchCapsOf(provider).hardCap === 'key_daily_limit' && cfg.budget?.searchKeyDailyLimitUsd === undefined) {
     throw new CliError('config.json 还没写 budget.searchKeyDailyLimitUsd。金额由你定：先在 OpenRouter 上给搜索 Key 设每日限额（每天重置），再把同一个数写进 budget.searchKeyDailyLimitUsd。这个限额是搜索唯一的硬上限。');
   }
   const qqPlatformNotified = Boolean(flags['--qq-platform-notified']);
   if (cfg.qq?.enabled && !qqPlatformNotified) {
-    throw new CliError(switching || perRequest
+    throw new CliError(switching || perRequest || inline
       ? `启用 QQ 时${what}算一次模型变更：先由你本人向平台报告模型信息的变更（QQ 协议 §4.2，搜索接口和接收方变了），再加 --qq-platform-notified。`
       : '启用 QQ 时打开搜索算一次模型变更：先由你本人向平台报告模型信息的变更（QQ 协议 §4.2，多了搜索模型），再加 --qq-platform-notified。');
   }

@@ -1,20 +1,24 @@
 // The web search this build knows: pure, frozen data and readers. No I/O, no config import.
 // docs/search-contract.md is the contract. The gate calls the one search provider
 // config.json names, directly, with that provider's own Key, before the primary model, and the primary model still
-// gets no tools. Two providers: OpenRouter's Sonar (a model that answers with sources) and Perplexity's Search API
-// (ranked results, no model on their side). Never both at once, and no failover between them.
+// gets no tools. Two providers work that way: OpenRouter's Sonar (a model that answers with sources) and Perplexity's
+// Search API (ranked results, no model on their side). The third, anthropic-web-search, is different: no gate call and
+// no Key of its own. On a direct Anthropic chat provider the primary model's own request carries Anthropic's server-side
+// web_search tool, and the model decides whether to search (user's decision, 2026-12-20). Never two at once, and no
+// failover between them.
 
 // searchProvider in config.json. 'none' is the default.
 export const SEARCH_OFF = 'none';
 export const SEARCH_SONAR = 'openrouter-sonar';
 export const SEARCH_PERPLEXITY = 'perplexity-search';
-export const SEARCH_PROVIDERS = Object.freeze([SEARCH_OFF, SEARCH_SONAR, SEARCH_PERPLEXITY]);
+export const SEARCH_INLINE = 'anthropic-web-search';
+export const SEARCH_PROVIDERS = Object.freeze([SEARCH_OFF, SEARCH_SONAR, SEARCH_PERPLEXITY, SEARCH_INLINE]);
 // The one model each search provider calls. Not configurable: a different model is a model change. The Search API
 // calls no model, so it has no entry.
 export const SEARCH_MODEL = Object.freeze({ [SEARCH_SONAR]: 'perplexity/sonar-pro' });
 // What each provider's lock and its reservation rows are named by. For Sonar it is the model id; the Search API has no
 // model, so its rows carry this fixed name, which is also how the ledger tells the two providers' rows apart.
-export const SEARCH_LOCK_ID = Object.freeze({ [SEARCH_SONAR]: 'perplexity/sonar-pro', [SEARCH_PERPLEXITY]: 'perplexity-search-api' });
+export const SEARCH_LOCK_ID = Object.freeze({ [SEARCH_SONAR]: 'perplexity/sonar-pro', [SEARCH_PERPLEXITY]: 'perplexity-search-api', [SEARCH_INLINE]: 'anthropic-web-search' });
 // Where a provider is sent when config.json gives no base of its own. Sonar has none here: it goes to the OpenRouter
 // base the chat side uses. The Search API never falls back to that one.
 export const SEARCH_DEFAULT_BASE = Object.freeze({ [SEARCH_PERPLEXITY]: 'https://api.perplexity.ai' });
@@ -23,12 +27,22 @@ export const SEARCH_MAX_RESULTS = 5;
 // keyReadable: the Key's day figure and limit can be read with the Key itself (OpenRouter /key).
 // hardCap: what stops spend on the provider's side. 'key_daily_limit' is read from the Key; 'attested' rests on the
 //   owner's `clo ack search-cap`, a prepaid balance with auto-reload off, which no program read can check.
-// billing: 'usage' settles at the reported cost or the tokens; 'per_request' at one fixed price per handled request.
+//   'chat' is the chat provider's own cap: the search is billed on the chat Key, so the hard cap the owner declared for
+//   the Anthropic workspace (clo ack hard-cap) covers it, and nothing else is declared.
+// billing: 'usage' settles at the reported cost or the tokens; 'per_request' at one fixed price per handled request;
+//   'inline' at the locked fee per search the chat response reports, the result tokens being part of the reply's own.
+// inline: the search runs inside the primary turn (no search client, no search Key, no gate call).
+// chatKind: the chat provider kind the search provider needs; null for any.
 export const SEARCH_CAPS = Object.freeze({
-  [SEARCH_SONAR]: Object.freeze({ keyReadable: true, hardCap: 'key_daily_limit', billing: 'usage' }),
-  [SEARCH_PERPLEXITY]: Object.freeze({ keyReadable: false, hardCap: 'attested', billing: 'per_request' }),
+  [SEARCH_SONAR]: Object.freeze({ keyReadable: true, hardCap: 'key_daily_limit', billing: 'usage', inline: false, chatKind: null }),
+  [SEARCH_PERPLEXITY]: Object.freeze({ keyReadable: false, hardCap: 'attested', billing: 'per_request', inline: false, chatKind: null }),
+  [SEARCH_INLINE]: Object.freeze({ keyReadable: false, hardCap: 'chat', billing: 'inline', inline: true, chatKind: 'anthropic' }),
 });
 export const searchCapsOf = (provider) => SEARCH_CAPS[provider] ?? null;
+// Whether a provider searches inside the primary turn (anthropic-web-search).
+export const searchInline = (provider) => searchCapsOf(provider)?.inline === true;
+// Whether a provider is billed at a fixed fee per search, taken from a hand-entered price book (no model of its own).
+export const searchFeeBilled = (provider) => ['per_request', 'inline'].includes(searchCapsOf(provider)?.billing);
 
 // The .env name of each provider's search Key, and the one name the Key in use has in the bot's environment.
 // Only the Key of the provider config.json names is handed over, with the tag beside it
@@ -44,6 +58,15 @@ export const SEARCH_PROBE_KEY_ENV = Object.freeze({ [SEARCH_PERPLEXITY]: 'CLO_TE
 // ceilings bound what one call can cost and how long it can hold a reply back.
 export const SEARCH_CEILINGS = Object.freeze({ perAnswer: 2, perDay: 10, maxTokens: 1000, resultMaxChars: 3000, queryMaxChars: 80, searchMs: 30000 });
 export const SEARCH_DEFAULTS = Object.freeze({ perAnswer: 2, perDay: 10, maxTokens: 600, resultMaxChars: 1500, queryMaxChars: 80, searchMs: 20000 });
+// anthropic-web-search: 20 a day, ceiling and default (user's decision, 2026-12-20). The other providers keep 10.
+const PER_DAY_CEILING = Object.freeze({ [SEARCH_INLINE]: 20 });
+export const searchCeilingOf = (provider, field) => (field === 'perDay' && Object.hasOwn(PER_DAY_CEILING, provider) ? PER_DAY_CEILING[provider] : SEARCH_CEILINGS[field]);
+export const searchDefaultOf = (provider, field) => (field === 'perDay' && Object.hasOwn(PER_DAY_CEILING, provider) ? PER_DAY_CEILING[provider] : SEARCH_DEFAULTS[field]);
+// anthropic-web-search: the tool sent, and the input tokens one search's results are held at. Results count as input
+// tokens and nothing caps them on Anthropic's side, so this is a guess (dev choice, 2026-12-20): a turn whose input
+// comes out above its holds settles at what it cost and alerts (search_cost_above_hold), and only the owner lifts that.
+export const SEARCH_INLINE_TOOL = 'web_search_20260318';
+export const SEARCH_INLINE_RESULT_TOKENS = 20000;
 // The fields the optional search block of config.json may hold. Each is a positive integer up to its ceiling, except
 // baseUrl, which only test mode may set, on loopback.
 export const SEARCH_BLOCK_LIMITS = Object.freeze(['perAnswer', 'perDay', 'maxTokens', 'resultMaxChars', 'queryMaxChars']);
@@ -58,7 +81,9 @@ export const SEARCH_BLOCK_FIELDS = Object.freeze([...SEARCH_BLOCK_LIMITS, 'baseU
 // search_lock, search_process_key, D3, notices) still applies. A provider added later starts at false: while its
 // value is false, search on it can be turned on in dry-run and offline only, and `clo mode live` refuses
 // (search_rules); tests exercise that side through an injected value, never through the environment.
-export const SEARCH_RULES_RECORDED = Object.freeze({ [SEARCH_SONAR]: true, [SEARCH_PERPLEXITY]: true });
+// anthropic-web-search: true since 2026-12-20 (dev choice, the user has not confirmed it): the user asked for it to be
+// built in one go and then tried in the test group, with no paid probe first ("开始吧，一次完成"). Offline tests only.
+export const SEARCH_RULES_RECORDED = Object.freeze({ [SEARCH_SONAR]: true, [SEARCH_PERPLEXITY]: true, [SEARCH_INLINE]: true });
 export const searchRulesRecorded = (provider = SEARCH_SONAR) => Object.hasOwn(SEARCH_RULES_RECORDED, provider) && SEARCH_RULES_RECORDED[provider] === true;
 
 // clo.db controls. The first is written only by `clo search enable` and `clo search disable`: the search provider the
@@ -94,7 +119,7 @@ export const SEARCH_ROW_PROVIDER = 'search';
 export const SEARCH_TIER = 'search';
 // Where versions.lock.json keeps each search provider's lock: models.locks.<key>, beside the chat kinds' locks.
 export const SEARCH_LOCK_KEY = 'search';
-export const SEARCH_LOCK_KEYS = Object.freeze({ [SEARCH_SONAR]: SEARCH_LOCK_KEY, [SEARCH_PERPLEXITY]: 'searchPerplexity' });
+export const SEARCH_LOCK_KEYS = Object.freeze({ [SEARCH_SONAR]: SEARCH_LOCK_KEY, [SEARCH_PERPLEXITY]: 'searchPerplexity', [SEARCH_INLINE]: 'searchAnthropic' });
 // The prompt tokens one search call is held at. What we send is a fixed instruction and one query of at most 80 code
 // points, a few hundred tokens; the rest is room for retrieved content, in case Sonar counts it as prompt tokens
 // (unverified). A settlement above the hold pauses search (cost_above_hold), so a wrong guess shows.
@@ -110,11 +135,13 @@ export const SEARCH_PAUSE_KEY = 'search_paused';
 //   cost_above_hold  a call settled above its hold: the hold is wrong; only the owner lifts it
 //   credits          a provider whose Key cannot be read answered 402: the prepaid balance is out; only the owner lifts it
 //   key_rejected     a provider whose Key cannot be read answered 401 or 403; only the owner lifts it
+//   query_flagged    an inline search's query had a shape the gate keeps on this machine (an id, a URL, a name);
+//                    only the owner lifts it
 // The last two admit no trial: nothing but a person can top up or replace a Key, and each try is counted as billed.
 // A lower rank never replaces a higher one; an equal rank replaces.
-export const SEARCH_PAUSE_RANK = Object.freeze({ cost_above_hold: 3, credits: 3, key_rejected: 3, key_limit: 2, residual: 2, key_read_failed: 1, fail: 1 });
+export const SEARCH_PAUSE_RANK = Object.freeze({ cost_above_hold: 3, credits: 3, key_rejected: 3, query_flagged: 3, key_limit: 2, residual: 2, key_read_failed: 1, fail: 1 });
 export const SEARCH_PAUSE_REASONS = Object.freeze(Object.keys(SEARCH_PAUSE_RANK));
-export const SEARCH_OWNER_CLEARS = Object.freeze(['cost_above_hold', 'fail', 'credits', 'key_rejected']);
+export const SEARCH_OWNER_CLEARS = Object.freeze(['cost_above_hold', 'fail', 'credits', 'key_rejected', 'query_flagged']);
 export const searchPauseRank = (reason) => SEARCH_PAUSE_RANK[reason] ?? 1;
 
 // ---- The attested cap of a provider whose Key cannot be read (docs/search-contract.md, "Second provider") ----

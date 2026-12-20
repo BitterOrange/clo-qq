@@ -296,3 +296,82 @@ test('through the transport: the exact bytes and headers go out, 529 and 429 are
   assert.equal(JSON.stringify(logs).includes(SECRET), false);
   assert.equal(JSON.stringify([ok, retried]).includes(FAKE_ANTHROPIC_KEY), false, 'the Key never comes back in a Result');
 });
+
+// ---- The inline search (search provider anthropic-web-search) ----
+
+const searchTurn = (maxUses = 2) => turn({ webSearch: { maxUses } });
+const req = (body) => A.requestInfo(body);
+const serverUse = (id, query) => ({ type: 'server_tool_use', id, name: 'web_search', input: { query } });
+const searchResult = (id, results = [{ type: 'web_search_result', url: 'https://news.mocknews.com/a', title: `T ${SECRET}`, encrypted_content: 'sig-ENC', page_age: null }]) => ({ type: 'web_search_tool_result', tool_use_id: id, content: results });
+const cited = (text, url) => ({ type: 'text', text, citations: [{ type: 'web_search_result_location', url, title: `T ${SECRET}`, cited_text: `${SECRET} cited`, encrypted_index: 'sig-IDX' }] });
+const withSearch = (content, over = {}) => message({ content, usage: { ...message().usage, server_tool_use: { web_search_requests: content.filter((b) => b.type === 'server_tool_use' && b.name === 'web_search').length } }, ...over });
+
+test('turn body with the inline search: one tool, web_search at the pinned version, capped; no other tool field', () => {
+  const body = searchTurn(2);
+  assert.deepEqual(body.tools, [{ type: 'web_search_20260318', name: 'web_search', max_uses: 2 }]);
+  assert.equal(Object.hasOwn(body, 'tool_choice'), false);
+  assert.deepEqual(req(body), { webSearch: true });
+  // Control: the body without it is the body it always was.
+  assert.equal(Object.hasOwn(turn(), 'tools'), false);
+  assert.deepEqual(req(turn()), { webSearch: false });
+  for (const bad of [0, -1, 1.5, '2', null]) assert.throws(() => turn({ webSearch: { maxUses: bad } }), /web search/, String(bad));
+});
+
+test('a response with a search: the reply is the text after the last server block, the count from usage, cited names only, nothing secret leaves', () => {
+  const body = withSearch([
+    { type: 'text', text: '我查一下。' },
+    serverUse('srvtoolu_1', 'F1 比赛 结果'),
+    searchResult('srvtoolu_1'),
+    cited('冠军是某车手。', 'https://news.mocknews.com/a'),
+    cited('另一来源。', 'https://www.example.org/b'),
+  ]);
+  const r = A.classify(200, body, OPUS, req(searchTurn()));
+  checkResult(r);
+  assert.equal(r.kind, 'ok');
+  assert.equal(r.message.content, '冠军是某车手。另一来源。', 'the preamble before the search is not the reply');
+  assert.equal(r.message.toolCalls, 0);
+  assert.deepEqual(r.webSearch, { requests: 1, calls: 1, queries: ['F1 比赛 结果'], errors: [], failed: 0, results: 1, cited: ['mocknews', 'example'] });
+  // The query is kept for the gate's check, never anything else of the provider's.
+  assert.deepEqual(leaks({ ...r, webSearch: { ...r.webSearch, queries: [] } }), []);
+  assert.equal(JSON.stringify(r).includes('https://'), false, 'no URL leaves');
+});
+
+test('search errors are counted by code, the service failures apart; dynamic filtering blocks pass; a stray server tool fails the turn', () => {
+  const failing = withSearch([
+    serverUse('srvtoolu_1', 'q1'),
+    { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: { type: 'web_search_tool_result_error', error_code: 'unavailable' } },
+    serverUse('srvtoolu_2', 'q2'),
+    { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_2', content: { type: 'web_search_tool_result_error', error_code: 'max_uses_exceeded' } },
+    { type: 'text', text: '这次联网失败了。' },
+  ]);
+  const r = A.classify(200, failing, OPUS, req(searchTurn()));
+  assert.equal(r.kind, 'ok');
+  assert.deepEqual([r.webSearch.errors, r.webSearch.failed, r.webSearch.results], [['unavailable', 'max_uses_exceeded'], 1, 0]);
+  // Dynamic filtering: code execution runs the search on Anthropic's side.
+  const filtered = withSearch([
+    { type: 'server_tool_use', id: 'srvtoolu_c', name: 'code_execution', input: { code: 'x' } },
+    { ...serverUse('srvtoolu_1', 'q'), caller: { type: 'code_execution_20260120', tool_id: 'srvtoolu_c' } },
+    searchResult('srvtoolu_1'),
+    { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_c', content: { type: 'code_execution_result', stdout: SECRET } },
+    { type: 'text', text: '答案。' },
+  ]);
+  const f = A.classify(200, filtered, OPUS, req(searchTurn()));
+  assert.deepEqual([f.kind, f.message.content, f.webSearch.calls], ['ok', '答案。', 1]);
+  assert.equal(JSON.stringify({ ...f, webSearch: null }).includes(SECRET), false);
+  // A server tool an inline search never brings, or any server tool on a request that offered none.
+  const stray = withSearch([{ type: 'server_tool_use', id: 'srvtoolu_x', name: 'web_fetch', input: { url: 'https://x' } }, { type: 'text', text: 'x' }]);
+  assert.deepEqual([A.classify(200, stray, OPUS, req(searchTurn())).kind, A.classify(200, stray, OPUS, req(searchTurn())).reason], ['error', 'tool_calls']);
+  const unasked = withSearch([serverUse('srvtoolu_1', 'q'), searchResult('srvtoolu_1'), { type: 'text', text: 'x' }]);
+  assert.equal(A.classify(200, unasked, OPUS, req(turn())).reason, 'tool_calls', 'no tool was offered');
+  assert.equal(A.classify(200, unasked, OPUS, req(searchTurn())).kind, 'ok', 'control: offered, the same response is fine');
+});
+
+test('pause_turn fails the turn with its count kept; no usage count reads as unknown; a turn without the tool has no search record', () => {
+  const paused = withSearch([serverUse('srvtoolu_1', 'q'), searchResult('srvtoolu_1')], { stop_reason: 'pause_turn' });
+  const p = A.classify(200, paused, OPUS, req(searchTurn()));
+  assert.deepEqual([p.kind, p.reason, p.webSearch.requests], ['error', 'finish_reason', 1]);
+  const noCount = message({ content: [serverUse('srvtoolu_1', 'q'), searchResult('srvtoolu_1'), { type: 'text', text: 'x' }] });
+  assert.equal(A.classify(200, noCount, OPUS, req(searchTurn())).webSearch.requests, null);
+  assert.equal(A.classify(200, message(), OPUS, req(turn())).webSearch, null);
+  assert.equal(A.classify(200, message(), OPUS, req(searchTurn())).webSearch.requests, null, 'offered, unused, no count field: unknown');
+});

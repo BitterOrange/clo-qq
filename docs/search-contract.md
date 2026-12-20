@@ -4,7 +4,7 @@
 
 This is the implementation contract for web search. The user's decisions are in `DECISIONS.md` ("用户定的（2026-11-17，搜索）" and, for the second provider, "用户定的（2026-12-03，直连 Anthropic 和 Perplexity）"), the rules in `CLAUDE.md` section 6.
 
-There are two search providers, and at most one is in use. Sections 1 to 10 describe `openrouter-sonar`, the one that has run. Section 11 describes `perplexity-search`, which calls Perplexity's Search API directly: it was built offline and the bot used it once, in the test group on 2026-12-09 (one sample, `DECISIONS.md`, "平台实测得到的事实"); since 2026-12-05 the user allows it in live (`DECISIONS.md`, "用户定的（2026-12-05，perplexity-search 可以 live）"). Its probe tool ran once (2026-12-03, one sample, section 11.5). Where section 11 says nothing, the two behave the same. Where this file and the code disagree, the code and `DECISIONS.md` win, and this file is corrected.
+There are two search providers, and at most one is in use. Sections 1 to 10 describe `openrouter-sonar`, the one that has run. Section 11 describes `perplexity-search`, which calls Perplexity's Search API directly: it was built offline and the bot used it once, in the test group on 2026-12-09 (one sample, `DECISIONS.md`, "平台实测得到的事实"); since 2026-12-05 the user allows it in live (`DECISIONS.md`, "用户定的（2026-12-05，perplexity-search 可以 live）"). Its probe tool ran once (2026-12-03, one sample, section 11.5). Where section 11 says nothing, the two behave the same. Section 12 describes `anthropic-web-search`, Claude's inline search on the direct Anthropic chat provider (the user's decision of 2026-12-20), built and tested offline only. Where this file and the code disagree, the code and `DECISIONS.md` win, and this file is corrected.
 
 ## 0. Status
 
@@ -319,3 +319,49 @@ Decided by the user on 2026-12-03 (`DECISIONS.md`, row "来源行（`perplexity-
 - **Empty and silent.** A reply that is only the marker is an empty reply (a failed turn, as today). A silent token followed by the marker stays silent.
 - **Logs.** `turn_source` with `state` (`used` or `not_used`) and `reason` (`marker` or `no_marker`), on every `perplexity-search` turn and on any turn where a marker was stripped. Never the text.
 - **Trade-off.** A model that forgets the marker leaves out a line that should have been there: this fails toward fewer source lines. The program cannot tell whether the reply really used the material; the marker is the model's word for it.
+
+## 12. Third provider: `anthropic-web-search`, Claude's inline search (built and tested offline only)
+
+Decided by the user on 2026-12-20 (`DECISIONS.md`, "用户定的（2026-12-20，Claude 内联搜索）"); the choices made during the build are in "开发时定的，用户还没有确认（2026-12-20，Claude 内联搜索）". **No paid probe has run, and the bot has not run it in a test group or a real group.** The mock Anthropic API (`tests/harness/mock-anthropic.mjs`) answers it from the shapes in Anthropic's documentation of the web search tool; none of those shapes has been checked against a real response.
+
+### 12.1 What changes
+
+- **The primary model decides.** No search decision is bought. The gate claims the searches a turn may make before the turn (section 12.3) and the turn runner offers Anthropic's server tool in the primary request: `tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: <claims> }]`. No `allowed_callers`, so dynamic filtering is on (the user's choice). No `tool_choice`. The search runs on Anthropic's side; it touches nothing on this machine and cannot post to QQ.
+- **Which turns.** A real @, a reply to Clo and a name mention judged as addressed to her, in a group whose search switch is on, in live, with the chat provider `anthropic`. Never an interjection, the crisis route, or a turn a local rule hit (`refusal`). Without its notes (`persona/search-notes-inline.zh.md`) the tool is not offered and the claims go back.
+- **Only on the direct Anthropic chat provider.** Config validation refuses it with any other `activeProvider`; `clo search enable` refuses it too. It has no base, Key or limit of its own: `search.baseUrl` is refused, the effective `search.baseUrl` is the chat provider's, and nothing is handed to the bot under `CLO_SEARCH_KEY`.
+- **Any other tool still fails the turn.** A `tool_use` block, or a server tool the request did not offer or that the inline search never brings (anything but `web_search` and the code-execution tools of dynamic filtering), is counted as a tool call: kind `error`, reason `tool_calls`.
+
+### 12.2 The response
+
+- **The reply** is the text blocks after the last server-tool block (`server_tool_use`, `web_search_tool_result` and the code-execution result blocks), joined. What the model wrote before or between searches is not sent.
+- **The count** is `usage.server_tool_use.web_search_requests`. No such field means the count is unknown (`null`), never zero.
+- **Errors.** A `web_search_tool_result` whose content is an error object gives its `error_code`. `unavailable` and `too_many_requests` count as a search failure (`ledger.noteSearchError`, the same streak pause as the other providers); the rest are counted only.
+- **Sources.** The `web_search_result_location` citations on the reply's text blocks, as `hostLabel` names their URLs (the same naming as Sonar), deduplicated, at most 3. Titles and cited text are never kept.
+- **`pause_turn`** is not resumed: kind `error`, reason `finish_reason`; the turn fails and its searches are still billed.
+- **Logs** carry counts only: `search_inline` (calls, requests, failed, errors, results, cited count). Never a query, a result, a title or a source name.
+
+### 12.3 Money
+
+- **Price.** `versions.lock.json` `models.priceBooks["anthropic-web-search"]`: $0.01 per search, hand-copied from the documentation; `clo search lock --provider anthropic-web-search --confirm-price` locks it into `models.locks.searchAnthropic`. Search results are billed as input tokens of the primary model, on the chat Key.
+- **The hold** of one search row: the fee plus 20000 input tokens at the primary model's locked input price, times the US-only rate (1.1). 20000 is a guess, not a documented figure.
+- **Claims.** Before the turn the gate calls `claimSearch` up to `perAnswer` times (each claim checks the pauses, the day count and the search tier, as on the other providers); `max_uses` is the number claimed. None claimed: no tool, the answer goes on.
+- **Settlement** (`ledger.settleInlineSearch`) after the response: used rows settle at the fee plus their share of what the turn cost above the reply's own hold (each up to its hold, the last used row takes the rest; above the hold alerts `search_cost_above_hold`, no pause); unused rows are released and their day count given back; an unknown count leaves every row counted at its hold (unsettled), never free; a count above the claims is recorded at the fee, counted and alerts `search_over_max_uses`.
+- **Hard cap.** The Anthropic workspace's monthly cap the owner declared (`clo ack hard-cap`). `search_hard_cap` and `search_key_limit` are not asked; `search_key` and `search_process_key` pass with no Key; `search_ack`, `search_lock` and `search_rules` stay.
+- **Limits.** `perAnswer` 2 as before; `perDay` defaults to 20 on this provider, and 20 is its ceiling (the user's choice). A config with `search.perDay` written keeps its own figure.
+
+### 12.4 Queries, checked after the fact
+
+The model writes its own queries, so the program cannot stop one before it is sent. After the turn the gate runs each query through `cleanQuery` without the length check (URLs, @-mentions, speaker codes, long digit runs, display names, secrets and raw IDs). A query flagged on any of these raises `search_query_flagged` (reasons only) and pauses search for every group (`search_paused = query_flagged`; the owner clears it with `clo budget clear-search-pause`). The reply itself has already gone out.
+
+### 12.5 Notice, D3 and turning it on
+
+The notice variant `anthropic.anthropic-web-search` (`persona/group-notice-lines.zh.json`, a draft) says the queries are written by the model and go through Anthropic to a search service Anthropic does not name, and that the program checks them only afterwards. Turning it on is a model change like the other providers: `clo search enable --provider anthropic-web-search --confirm --qq-platform-notified` in dry-run clears every group's notice, and D3 has to be recorded for the new set. `SEARCH_RULES_RECORDED['anthropic-web-search']` is true as a dev choice the user has not confirmed (`DECISIONS.md`).
+
+### 12.6 Tests
+
+- `tests/unit/anthropic-adapter.test.mjs`: the body with the tool, the text after the last server block, the count, the cited names, the error codes, a stray server tool, `pause_turn`, an unknown count.
+- `tests/unit/turn.test.mjs`: the tool and its notes only on a claimed turn, the source line from citations, the counts returned on a failed turn, no tool without the notes.
+- `tests/unit/gate-search-inline.test.mjs`: claims per turn class, settlement, release on a turn that never started, the after-the-fact query check and its pause.
+- `tests/unit/cli-search-inline.test.mjs`: the price lock and its hold, enable refused on OpenRouter chat and accepted on Anthropic, `search show`, the perDay ceiling, the live checks.
+- `tests/unit/gate-notice.test.mjs`: the notice variant on Anthropic only.
+- `tests/e2e-own/search-inline.test.mjs`: the real bot with mock QQ and the mock Anthropic API: the tool on the wire, no decision bought, the source line, one row settled and one released, a group with search off, a flagged query pausing search.

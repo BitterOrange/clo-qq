@@ -9,7 +9,7 @@ import { movedOutAt, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
 import { extractPolicySection } from '../clo-plugin/lib/core/render.js';
 import { CHILD_KEY, MODEL_ID_RULES } from '../clo-plugin/lib/core/providers/registry.js';
 import { modelRow } from '../clo-plugin/lib/core/providers/modelLines.js';
-import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_SONAR, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { SEARCH_CHILD_KEY, SEARCH_KEY_TAG, SEARCH_SONAR, searchInline, searchOfEffective, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
 import { effectivePrices, PRICE_FETCHED_KEY, PRICE_LAST_KEY, readFetchedRow, readLastRun } from '../clo-plugin/lib/core/prices.js';
 import { d3InForce } from '../clo-plugin/lib/core/d3Records.js';
@@ -173,9 +173,11 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
     const provider = searchProviderOf(cfg);
     const child = ownEnvForCheck(paths, env, { kind: kind ?? 'openrouter', search: provider });
     const has = Object.hasOwn(child, SEARCH_CHILD_KEY);
-    if (on && !has) return `搜索打开了，可洛进程的环境里却没有 ${SEARCH_CHILD_KEY} 这个名字，搜索 Key 传不过去`;
-    if (!on && (has || Object.hasOwn(child, SEARCH_KEY_TAG))) return `搜索没有打开，可洛进程的环境里却有 ${SEARCH_CHILD_KEY} 或 ${SEARCH_KEY_TAG}`;
-    if (on && child[SEARCH_KEY_TAG] !== provider) return `可洛进程环境里的 ${SEARCH_KEY_TAG} 不是 config.json 的搜索接口（${provider}），搜索 Key 不会被使用`;
+    // The inline search has no Key of its own: the bot's environment carries none for it.
+    const keyed = on && !searchInline(provider);
+    if (keyed && !has) return `搜索打开了，可洛进程的环境里却没有 ${SEARCH_CHILD_KEY} 这个名字，搜索 Key 传不过去`;
+    if (!keyed && (has || Object.hasOwn(child, SEARCH_KEY_TAG))) return `${on ? `搜索接口 ${provider} 不用单独的 Key` : '搜索没有打开'}，可洛进程的环境里却有 ${SEARCH_CHILD_KEY} 或 ${SEARCH_KEY_TAG}`;
+    if (keyed && child[SEARCH_KEY_TAG] !== provider) return `可洛进程环境里的 ${SEARCH_KEY_TAG} 不是 config.json 的搜索接口（${provider}），搜索 Key 不会被使用`;
     const search = searchOfEffective(readJson(paths.effectiveJson));
     if ((search !== null) !== on) return 'effective.json 的搜索设置与 config.json 不一致，运行 clo apply';
     if (on && search.provider !== provider) return 'effective.json 的搜索接口与 config.json 不一致，运行 clo apply';

@@ -17,7 +17,8 @@ import {
 } from './providers/registry.js';
 import {
   SEARCH_BLOCK_FIELDS, SEARCH_BLOCK_LIMITS, SEARCH_CEILINGS, SEARCH_DEFAULT_BASE, SEARCH_DEFAULTS, SEARCH_LOCK_ID, SEARCH_MODEL, SEARCH_OFF,
-  SEARCH_PROVIDERS, searchCapAckProblems, searchCapsOf, searchOnInConfig, searchProviderOf, searchRulesRecorded,
+  SEARCH_PROVIDERS, searchCapAckProblems, searchCapsOf, searchCeilingOf, searchDefaultOf, searchInline, searchOnInConfig, searchProviderOf,
+  searchRulesRecorded,
 } from './providers/searchRegistry.js';
 
 export { providerOfConfig, providerOfEffective };
@@ -518,9 +519,12 @@ function validateSearch(cfg, err, testMode) {
         if (!SEARCH_BLOCK_FIELDS.includes(f)) err(`search.${f}`, `unknown field; allowed: ${SEARCH_BLOCK_FIELDS.join(', ')}`);
       }
       for (const f of SEARCH_BLOCK_LIMITS) {
-        if (block[f] !== undefined && !(isPosInt(block[f]) && block[f] <= SEARCH_CEILINGS[f])) err(`search.${f}`, `must be an integer from 1 to ${SEARCH_CEILINGS[f]}`);
+        const ceiling = searchCeilingOf(provider, f);
+        if (block[f] !== undefined && !(isPosInt(block[f]) && block[f] <= ceiling)) err(`search.${f}`, `must be an integer from 1 to ${ceiling}`);
       }
-      if (block.baseUrl !== undefined && block.baseUrl !== ownBase && !(testMode && isLoopbackUrl(block.baseUrl))) {
+      // The inline search goes where the chat request goes: it has no base of its own.
+      if (searchInline(provider) && block.baseUrl !== undefined) err('search.baseUrl', `not used by ${provider}: it searches inside the chat request`);
+      else if (block.baseUrl !== undefined && block.baseUrl !== ownBase && !(testMode && isLoopbackUrl(block.baseUrl))) {
         err('search.baseUrl', ownBase ? `must be ${ownBase}; a loopback address only in test mode` : 'allowed only in test mode, on loopback');
       }
     }
@@ -541,6 +545,12 @@ function validateSearch(cfg, err, testMode) {
   // Only `clo search enable` writes both, so search turned on by editing searchProvider is refused here.
   const ack = cfg.acks?.search;
   if (!(isObj(ack) && ack.provider === provider && isStr(ack.at))) err('acks.search', 'must name searchProvider; turn search on with clo search enable');
+  // The inline search is a tool of the chat request: only the chat kind that has it, and no Key or limit of its own.
+  const chatKind = searchCapsOf(provider)?.chatKind;
+  if (chatKind) {
+    if (activeKindOf(cfg) !== chatKind) err('searchProvider', `${provider} needs the ${chatKind} chat provider (activeProvider)`);
+    return;
+  }
   if (attestedSearch(provider)) {
     // A test must never reach the real host: in test mode the mock's address has to be named.
     if (testMode && !isLoopbackUrl(isObj(block) ? block.baseUrl : undefined)) err('search.baseUrl', 'required in test mode, on loopback');
@@ -780,7 +790,7 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
   if (searchOnInConfig(cfg)) {
     effective.search = searchOf(cfg, searchLock);
     // Only where the search Key has a limit to compare with. A provider on an attested cap has none.
-    if (!attestedSearch(searchProviderOf(cfg))) effective.budget.searchKeyDailyLimitUsd = b.searchKeyDailyLimitUsd;
+    if (searchCapsOf(searchProviderOf(cfg))?.hardCap === 'key_daily_limit') effective.budget.searchKeyDailyLimitUsd = b.searchKeyDailyLimitUsd;
     for (const [id, g] of Object.entries(cfg.qq.groups)) groups[id].search = g.search === true;
   }
   return effective;
@@ -793,6 +803,15 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
 function searchOf(cfg, searchLock) {
   const block = isObj(cfg.search) ? cfg.search : {};
   const provider = searchProviderOf(cfg);
+  if (searchInline(provider)) {
+    // The base is the chat provider's: the only place an inline search can go, recorded so the recipients record and
+    // the D3 set name the host the search terms reach.
+    const baseUrl = providerOfConfig(cfg)?.baseUrl;
+    if (!isStr(baseUrl)) throw new ConfigError('invalid config: the chat provider has no base for the inline search');
+    const out = { provider, model: null, baseUrl, perAnswer: block.perAnswer ?? searchDefaultOf(provider, 'perAnswer'), perDay: block.perDay ?? searchDefaultOf(provider, 'perDay') };
+    out.price = searchLockUsable(searchLock, SEARCH_LOCK_ID[provider], provider) ? { requestUsd: searchLock.price.requestUsd } : null;
+    return out;
+  }
   if (SEARCH_MODEL[provider] === undefined) {
     const baseUrl = block.baseUrl ?? searchOwnBase(provider);
     if (!isStr(baseUrl)) throw new ConfigError('invalid config: search.baseUrl');
@@ -893,6 +912,13 @@ function searchShapeOk(e) {
   const s = e.search;
   if (s === undefined) return true;
   if (!isObj(s) || !SEARCH_PROVIDERS.includes(s.provider) || s.provider === SEARCH_OFF || runtimeOf(e) !== 'own') return false;
+  // The inline search goes nowhere of its own: only on the chat kind it belongs to, at that provider's base.
+  const chatKind = searchCapsOf(s.provider)?.chatKind;
+  if (chatKind) {
+    const id = SEARCH_LOCK_ID[s.provider];
+    return isObj(e.apiProvider) && e.apiProvider.kind === chatKind && s.model === null && s.baseUrl === e.apiProvider.baseUrl
+      && (s.price === undefined || s.price === null || searchLockUsable({ id, price: s.price }, id, s.provider));
+  }
   const ownBase = searchOwnBase(s.provider);
   if (ownBase) {
     const id = SEARCH_LOCK_ID[s.provider];
@@ -1028,7 +1054,10 @@ export function livePreconditions(cfg, facts = {}, { rulesRecorded = providerRul
     check('search_lock', facts.searchLocked === true);
     check('search_key', facts.searchKeyOk === true);
     const searchProvider = searchProviderOf(cfg);
-    if (attestedSearch(searchProvider)) {
+    if (searchCapsOf(searchProvider)?.hardCap === 'chat') {
+      // Billed on the chat Key: the chat provider's own hard cap (hard_cap above) is search's cap too, and there is no
+      // search Key to check.
+    } else if (attestedSearch(searchProvider)) {
       // The provider's own stop rests on the owner's word, bound to one Key: a prepaid balance that cannot refill.
       const ack = cfg.acks?.searchCap?.[searchProvider];
       const covers = isNum(searchHold) && isPos(ack?.usd) && usdToMicros(ack.usd) >= searchHold;

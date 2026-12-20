@@ -31,10 +31,12 @@ export function errorInfo(status, limitSource = null, over = {}) {
 export function checkResult(r) {
   const problems = [];
   if (!r || typeof r !== 'object') return ['not an object'];
-  // servedBy is the one optional key: a short upstream name on a response that names it.
-  const keys = Object.keys(r).filter((k) => k !== 'servedBy').sort();
+  // servedBy is optional: a short upstream name on a response that names it. webSearch is optional too: the Anthropic
+  // adapter's counts of its inline web search (null when none was offered or used).
+  const keys = Object.keys(r).filter((k) => k !== 'servedBy' && k !== 'webSearch').sort();
   if (JSON.stringify(keys) !== JSON.stringify([...RESULT_KEYS].sort())) problems.push(`keys ${keys.join(',')}`);
   if ('servedBy' in r && !(typeof r.servedBy === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(r.servedBy))) problems.push('servedBy');
+  if ('webSearch' in r && r.webSearch !== null && typeof r.webSearch !== 'object') problems.push('webSearch');
   if (!RESULT_KINDS.includes(r.kind)) problems.push(`kind ${r.kind}`);
   else if (!RESULT_REASONS[r.kind].includes(r.reason)) problems.push(`reason ${r.reason} for ${r.kind}`);
   if (r.info !== null) {

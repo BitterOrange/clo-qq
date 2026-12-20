@@ -1203,7 +1203,7 @@ test('perplexity-search is described as offline only, live allowed since 2026-12
   assert.deepEqual([keyName, probeKey], ['CLO_SEARCH_PERPLEXITY_API_KEY', 'CLO_TEST_PERPLEXITY_API_KEY'], 'the names the user chose');
   // What the docs say is what the code has.
   assert.equal(SEARCH_RULES_RECORDED[PX], true, 'the docs say live is allowed since 2026-12-05');
-  assert.deepEqual(SEARCH_CAPS[PX], { keyReadable: false, hardCap: 'attested', billing: 'per_request' }, 'the docs say no Key read and an attested cap');
+  assert.deepEqual(SEARCH_CAPS[PX], { keyReadable: false, hardCap: 'attested', billing: 'per_request', inline: false, chatKind: null }, 'the docs say no Key read and an attested cap');
   const book = JSON.parse(read('versions.lock.json')).models.priceBooks[PX];
   assert.deepEqual({ usd: book.requestUsd, unverified: book.unverified, on: book.checkedOn }, { usd: 0.005, unverified: [], on: '2026-12-03' });
   assert.equal(probe.PRICE_MICROS, 5000);

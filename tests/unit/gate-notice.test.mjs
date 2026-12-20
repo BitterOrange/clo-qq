@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { commandRoute, noticePendingAck, parseCommand } from '../../src/clo-plugin/lib/core/commands.js';
 import { NOTICE_REMIND_MS } from '../../src/clo-plugin/lib/core/gate.js';
-import { fillNotice, loadNoticeLines, NOTICE_CHATS, NOTICE_MAX_PARTS, NOTICE_SEARCHES, noticeCovers, noticeVariantOf } from '../../src/clo-plugin/lib/core/notice.js';
+import { fillNotice, loadNoticeLines, NOTICE_CHATS, NOTICE_MAX_PARTS, NOTICE_SEARCHES, noticeCovers, noticeSearchesOf, noticeVariantOf } from '../../src/clo-plugin/lib/core/notice.js';
 import { anthropicEffective, GROUP_A, GROUP_B, loadRealPolicy, makeEffective, makeHarness, MEMBER, MEMBER2, OWNER, perplexityEffective, ROOT, searchEffective, tempDir } from '../fixtures/inbound.mjs';
 
 const NOTICE_FILE = join(ROOT, 'persona', 'group-notice-lines.zh.json');
@@ -82,7 +82,7 @@ test('every notice variant, filled for several model pairs, passes the real cont
   const NEW = '本机的记录只有编号（含收到过提示的成员的加密编号）、判定和费用，不存消息正文和显示名。';
   let n = 0;
   for (const chat of NOTICE_CHATS) {
-    for (const search of NOTICE_SEARCHES) {
+    for (const search of noticeSearchesOf(chat)) {
       const raw = lines.variants[`${chat}.${search}`];
       n += 1;
       assert.ok(raw.length >= 1 && raw.length <= NOTICE_MAX_PARTS, `${chat}.${search}`);
@@ -109,12 +109,17 @@ test('every notice variant, filled for several model pairs, passes the real cont
         if (search === 'none') assert.doesNotMatch(whole, /联网搜索/);
         if (search === 'openrouter-sonar') assert.match(whole, /经 OpenRouter 发给 Perplexity/);
         if (search === 'perplexity-search') assert.match(whole, /直接发给 Perplexity 的搜索接口/);
+        if (search === 'anthropic-web-search') {
+          assert.match(whole, /经 Anthropic 发给它用的搜索服务（是哪家，Anthropic 没有公开）/);
+          assert.doesNotMatch(whole, /Perplexity/, 'the inline search names no service it cannot vouch for');
+        }
         assert.doesNotMatch(whole, /备案/, 'never claims a filing');
         assert.doesNotMatch(whole, /\d{3,}/, 'no phone number');
       }
     }
   }
-  assert.equal(n, 6);
+  assert.equal(n, 7, 'three search variants on OpenRouter, four on Anthropic (the inline search is Anthropic only)');
+  assert.deepEqual(NOTICE_SEARCHES.filter((s) => !noticeSearchesOf('openrouter').includes(s)), ['anthropic-web-search']);
   assert.equal(policy.check(lines.memberLine).hit, false);
   assert.match(lines.memberLine, /AI/);
   assert.match(readFileSync(NOTICE_FILE, 'utf8'), /草稿/, 'marked as a draft until the owner has seen it');

@@ -62,10 +62,13 @@ function searchMaterial(search) {
 
 // note: the search notes, for a turn that carries search material only. Left out, the body is what it always was.
 // Exported so the Anthropic probe sends the body the bot builds, not a copy of it.
-export function turnBodyFor(adapter, eff, system, turn, note = null) {
+// webSearch: { maxUses } on a turn with inline searches claimed (anthropic-web-search); only the Anthropic adapter
+// takes it.
+export function turnBodyFor(adapter, eff, system, turn, note = null, webSearch = null) {
   const { primary } = eff.models;
   return adapter.turnBody({
     model: primary.id, effort: primary.effort, maxTokens: primary.maxTokens, system, user: renderUserMessage(turn), ...(note ? { systemNote: note } : {}),
+    ...(webSearch ? { webSearch } : {}),
   });
 }
 const turnBodyOf = turnBodyFor;
@@ -75,7 +78,19 @@ export function buildTurnRequest(eff, system, turn) {
   return turnBodyOf(openrouterAdapter, eff, system, turn);
 }
 
-const failed = (usage) => ({ started: true, hostError: true, aborted: false, usage });
+const failed = (usage, inline = undefined) => ({ started: true, hostError: true, aborted: false, usage, ...(inline ? { inlineSearch: inline } : {}) });
+
+// What the gate settles a turn's inline searches by (anthropic-web-search). used: the searches billed, null when that
+// cannot be read (the claims then stay counted at their holds). queries: what the model searched for, for the gate's
+// after-the-fact check only; never logged. failed: searches the search service failed. cited: source names.
+function inlineOf(r, offered) {
+  if (!offered) return undefined;
+  const w = r?.webSearch ?? null;
+  if (r?.kind === 'not_sent') return { used: 0, queries: [], failed: 0, results: 0, cited: [] };
+  if (!w) return { used: r?.usage ? 0 : null, queries: [], failed: 0, results: 0, cited: [] };
+  const used = w.requests ?? (w.calls === 0 && r.usage ? 0 : null);
+  return { used, queries: w.queries, failed: w.failed, results: w.results, cited: w.cited };
+}
 
 // readSearchNote(eff): the search notes; by default persona/search-notes.zh.md beside the decision prompt.
 export function createTurnRunner({ client, getEffective, readSystemPrompt, getExit, log = () => {}, now = Date.now, ledger = null, addAlert = null, beforeRetry = null, readSearchNote = readNoteFile }) {
@@ -140,7 +155,18 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     // system prompt, so the turn goes on as one without search: no material, no source line.
     let shown = turn;
     let note = null;
-    if (turn.search) {
+    // anthropic-web-search: the turn offers the web_search tool, with its own notes. Without them the tool is not
+    // offered: the turn goes on as one without search, and the gate gives the claims back.
+    let webSearch = null;
+    if (Number.isInteger(turn.inlineSearch?.maxUses) && turn.inlineSearch.maxUses > 0) {
+      try {
+        note = readSearchNote(eff, { inline: true });
+      } catch {
+        note = null;
+      }
+      if (!note) log('search_note_missing', { eventKey });
+      else webSearch = { maxUses: turn.inlineSearch.maxUses };
+    } else if (turn.search) {
       try {
         note = readSearchNote(eff);
       } catch {
@@ -160,7 +186,7 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     let check;
     try {
       system = readSystemPrompt();
-      body = turnBodyOf(adapter, eff, system, shown, note);
+      body = turnBodyOf(adapter, eff, system, shown, note, webSearch);
       check = checkSentinels(adapter.systemTextOf(body), eff.contentPolicy.version);
     } catch {
       check = { ok: false, reason: 'unreadable' };
@@ -216,59 +242,72 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
       });
     }
 
+    const inline = inlineOf(r, webSearch !== null);
+    if (inline && r.webSearch) {
+      // Counts only: never a query, a result or a source name.
+      log('search_inline', {
+        eventKey, calls: r.webSearch.calls, requests: r.webSearch.requests, failed: r.webSearch.failed, errors: r.webSearch.errors.length,
+        results: r.webSearch.results, count: r.webSearch.cited.length,
+      });
+    }
     if (r.kind === 'not_sent') {
       // Nothing left this machine, so the hold can go back. A connection that keeps failing still counts as a failure.
       if (r.reason !== 'unavailable') providerError({ httpStatus: null, limitSource: null });
-      return { started: false, reason: r.reason === 'unavailable' ? 'unavailable' : 'not_sent' };
+      return { started: false, reason: r.reason === 'unavailable' ? 'unavailable' : 'not_sent', ...(inline ? { inlineSearch: inline } : {}) };
     }
     // Only the caller's signal is an abort: a stop or a shutdown, after which nothing is posted for this turn.
-    if (r.kind === 'aborted') return { started: true, hostError: false, aborted: true, usage };
+    if (r.kind === 'aborted') return { started: true, hostError: false, aborted: true, usage, ...(inline ? { inlineSearch: inline } : {}) };
 
     switch (r.reason) {
       case 'http':
       case 'moderation':
       case 'provider_error':
         providerError({ httpStatus: r.status ?? null, limitSource: r.info?.limitSource ?? null });
-        return failed(usage);
+        return failed(usage, inline);
       case 'timeout':
         // This call's own deadline: a failed turn, so a required one still gets the failure line in the time kept for
         // it. The provider is blamed only when it had the whole turnSeconds; a cut made early to keep the passive
         // window says nothing about it.
         if (abortAt >= turnLimitAt) providerError({ httpStatus: null, limitSource: null });
-        return failed(usage);
+        return failed(usage, inline);
       case 'bad_body':
       case 'no_choice':
       case 'finish_error':
       case 'network':
         providerError({ httpStatus: r.status ?? null, limitSource: null });
-        return failed(usage);
+        return failed(usage, inline);
       case 'model_mismatch':
         // No silent swap to another model: nothing it wrote is used.
         alert('model_mismatch', {});
         providerError({ httpStatus: r.status ?? null, limitSource: null });
-        return failed(usage);
+        return failed(usage, inline);
       default:
         break;
     }
     // The provider answered. A refusal, a tool call or another odd ending is the model's, not a provider failure.
     providerOk();
-    if (r.kind !== 'ok') return failed(usage);
+    if (r.kind !== 'ok') return failed(usage, inline);
 
     const content = r.message?.content;
     // Empty text may be a refusal too.
-    if (typeof content !== 'string' || !content.trim()) return failed(usage);
+    if (typeof content !== 'string' || !content.trim()) return failed(usage, inline);
     // The source marker comes out first, on every turn and every provider, so it reaches neither the exit nor QQ; what
     // decides the source line is replyForExit's (search.js). A reply that was the marker alone is an empty reply.
-    const reply = replyForExit(content, shown);
-    if (reply.marker || shown.searchProvider === SEARCH_PERPLEXITY) {
+    // An inline search's sources are the ones the reply cites, as the response's citations name them: the line goes on
+    // when the reply cites at least one (decision of 2026-12-20, names only).
+    const exitTurn = inline ? { ...shown, search: { status: inline.cited.length > 0 ? 'ok' : 'none', items: [] }, searchSources: inline.cited } : shown;
+    const reply = replyForExit(content, exitTurn);
+    if (inline) {
+      log('turn_source', { eventKey, state: reply.sourceLine ? 'used' : 'not_used', reason: 'citations' });
+    } else if (reply.marker || shown.searchProvider === SEARCH_PERPLEXITY) {
       // Whether the source line went on, and whether the marker was there: in the log's own keys, never the text.
       log('turn_source', { eventKey, state: reply.sourceLine ? 'used' : 'not_used', reason: reply.marker ? 'marker' : 'no_marker' });
     }
-    if (!reply.body.trim()) return failed(usage);
-    if (SILENT.test(reply.body.trim())) return { started: true, hostError: false, aborted: false, usage };
+    if (!reply.body.trim()) return failed(usage, inline);
+    if (SILENT.test(reply.body.trim())) return { started: true, hostError: false, aborted: false, usage, ...(inline ? { inlineSearch: inline } : {}) };
     if (r.finishReason === 'length') log('turn_length', { eventKey, reason: 'length' });
     // With material, the program's source line goes on the end (decision D2), and the exit checks the whole text.
     getExit().collect(turn.turnId, { text: reply.text, isError: false }, { kind: 'final' });
-    return { started: true, hostError: false, aborted: false, usage };
+    return { started: true, hostError: false, aborted: false, usage, ...(inline ? { inlineSearch: inline } : {}) };
   };
 }

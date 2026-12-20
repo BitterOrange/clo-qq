@@ -4,7 +4,7 @@
 // How a line is read from the terminal: terminal.mjs.
 import { activeKindOf } from '../clo-plugin/lib/core/config.js';
 import { displayNameOf, isSelector, SELECTORS } from '../clo-plugin/lib/core/providers/modelLines.js';
-import { SEARCH_PERPLEXITY, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { SEARCH_INLINE, SEARCH_PERPLEXITY, SEARCH_SONAR, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { D3_NEEDS_LOCK, d3InForce, d3RecordFor, d3SetText, recordD3In } from '../clo-plugin/lib/core/d3Records.js';
 import { readConfig, readModelsLock, settleD3Config, writeConfig } from './common.mjs';
 
@@ -31,6 +31,7 @@ const CHAT_ROUTE = {
 const SEARCH_ROUTE = {
   [SEARCH_SONAR]: '；联网搜索用 Perplexity 的 Sonar 模型，经 OpenRouter',
   [SEARCH_PERPLEXITY]: '；联网搜索直连 Perplexity 的搜索接口，那边不调用模型',
+  [SEARCH_INLINE]: '；联网搜索是主模型请求里 Anthropic 的搜索工具，检索词经 Anthropic 发给它用的搜索服务（是哪家没有公开）',
 };
 
 // The id a role runs on: on Anthropic the entry's id; on OpenRouter the locked id when the lock is for what the config

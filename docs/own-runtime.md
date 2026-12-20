@@ -169,6 +169,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 | `search-stack.test.mjs` | 新增：搜索打开时（两种对话接口）可洛进程照常启动和回复，用搜索 Key 在搜索地址读 Key；判定说不搜时不搜 | 没有 |
 | `search.test.mjs` | 新增：真实 @ 的搜索（成功带来源名、没有网址；未准入的群不搜；超时和没有来源如实说；本地拒绝什么都不发；判定失败照常回答；网页文字不能触发任何动作；对话在 Anthropic、搜索在 OpenRouter）。都是 mock，不说明真实 Sonar 的行为 | 没有 |
 | `search-perplexity.test.mjs` | 新增：第二个搜索接口 `perplexity-search`（只有 mock，这个测试里可洛进程不连真实接口）。2026-12-05 起它在 live 里搜索：用 `clo start` 自己的入口，mock 收到一次请求体逐字节正确的 `POST /search`，摘录进了主回合，来源行经出口发出，记录按 $0.005 结算；对话接口是 Anthropic 时也一样。Key 和声明对不上、或没有声明时不搜索：mock 收不到任何请求，@ 照常回答，暂停记在这个接口的硬上限下面。另有一个只在测试模式生效的入口把“规则已记录”注入成 false，在真实进程里演示 `search_rules` 的拒绝（mock 收不到请求，@ 照常回答，暂停记成 `search_rules`），同一个问题在 Sonar 上会搜索，作对照。来源标记：回复带标记时发出来源行、标记不到 QQ；不带标记时没有来源行；搜索失败时模型写了标记也只删掉，不加来源行；Sonar 对照照旧加来源行 | 没有 |
+| `search-inline.test.mjs` | 新增：第三个搜索接口 `anthropic-web-search`（Claude 内联搜索，只有 mock Anthropic，这个测试里可洛进程不连真实接口）。live 下真实 @ 的主回合带 `web_search`（`max_uses` 2），不买搜索判定，不交搜索 Key；回复按引用到的站名加来源行；用到的一次结算，没用到的预留退回；关了搜索的群不带工具。模型用的搜索词像网址时：回复照常发出，事后告警并暂停搜索，下一个 @ 不带工具 | 没有 |
 
 删除前的 `tests/e2e/` 里有、这里没有对应文件的两个：`host-log-dir.test.mjs`（只检查 OpenClaw 宿主的文件日志放在 `.runtime/logs/host`、不写 `/tmp/openclaw`；own 运行时不启动宿主，没有这个日志）；`q5-probe.test.mjs`（own 模式在 `tests/unit/q5-probe.test.mjs` 里，不启动进程）。
 

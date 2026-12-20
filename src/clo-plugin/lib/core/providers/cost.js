@@ -4,7 +4,7 @@
 // settleMicros: a reply on OpenRouter (runtime 'own') settles at the reported cost, prices the tokens only when none was
 // reported, and compares the two for an alert; a caller that names no runtime (the decision call) keeps usageMicros.
 
-import { searchCapsOf } from './searchRegistry.js';
+import { SEARCH_INLINE_RESULT_TOKENS, searchCapsOf } from './searchRegistry.js';
 
 // Inference served from the US only, and fast mode. Both are priced here and never requested. US-only is accepted and
 // only noted; fast mode is flagged when seen.
@@ -215,11 +215,22 @@ export function searchRequestMicros(r, price) {
   return micros === null ? null : { micros, source: 'computed' };
 }
 
+// The fee of one inline search at the locked price, in micro-USD, or null when the price is not locked.
+export const inlineFeeMicros = (price) => requestRate(price);
+
 // What one search call is held at before it is sent. search: the effective file's search block, whose provider says
 // how it is billed. Per request: the locked
 // price, which is also all a handled request can settle at. Else the token worst case. Throws when the price is not
 // locked: a hold must never read it as 0.
-export function searchHoldMicros(search, { inputTokens } = {}) {
+// anthropic-web-search: the locked fee plus SEARCH_INLINE_RESULT_TOKENS of input at the primary model's input price
+// (primaryPrice; the result tokens are billed as the reply's input), so the turn's holds cover what its searches bring in.
+export function searchHoldMicros(search, { inputTokens, primaryPrice } = {}) {
+  if (searchCapsOf(search?.provider)?.billing === 'inline') {
+    const fee = requestRate(search.price);
+    const inputPerM = rate(primaryPrice?.inputPerM);
+    if (fee === null || inputPerM === null) throw new Error('searchHoldMicros: search or primary price is not locked');
+    return ceilMicros(fee + SEARCH_INLINE_RESULT_TOKENS * inputPerM);
+  }
   if (searchCapsOf(search?.provider)?.billing === 'per_request') {
     const micros = requestRate(search.price);
     if (micros === null) throw new Error('searchHoldMicros: search price is not locked');
