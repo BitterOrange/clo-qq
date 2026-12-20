@@ -93,6 +93,12 @@ function inlineOf(r, offered) {
 }
 
 // readSearchNote(eff): the search notes; by default persona/search-notes.zh.md beside the decision prompt.
+// [label](http...) -> label, for the inline search's replies only. A link with an empty label is left whole for the exit.
+const MD_WEB_LINK = /!?\[([^\]\n]+)\]\(\s*https?:\/\/[^)\s]+(?:\s+"[^"\n]*")?\s*\)/gu;
+export function unlinked(text) {
+  return String(text).replace(MD_WEB_LINK, (_m, label) => label);
+}
+
 export function createTurnRunner({ client, getEffective, readSystemPrompt, getExit, log = () => {}, now = Date.now, ledger = null, addAlert = null, beforeRetry = null, readSearchNote = readNoteFile }) {
   const alert = (kind, data) => {
     try {
@@ -296,7 +302,10 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     // An inline search's sources are the ones the reply cites, as the response's citations name them: the line goes on
     // when the reply cites at least one (decision of 2026-12-20, names only).
     const exitTurn = inline ? { ...shown, search: { status: inline.cited.length > 0 ? 'ok' : 'none', items: [] }, searchSources: inline.cited } : shown;
-    const reply = replyForExit(content, exitTurn);
+    // On a turn that offered the inline search, a Markdown link the model wrote keeps its label and loses its address
+    // (2026-12-21: links to the pages it read showed up as "名称 [链接已移除]"). The source line names the sites. A bare
+    // URL is left for the exit, which removes it as before.
+    const reply = replyForExit(inline ? unlinked(content) : content, exitTurn);
     if (inline) {
       log('turn_source', { eventKey, state: reply.sourceLine ? 'used' : 'not_used', reason: 'citations' });
     } else if (reply.marker || shown.searchProvider === SEARCH_PERPLEXITY) {

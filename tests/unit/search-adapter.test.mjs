@@ -251,3 +251,26 @@ test('the mock: search requests are told apart by model, and each Key reads its 
     await mock.stop();
   }
 });
+
+test('site names: the last part of a title, host-like words out; a headline, a long part or link characters give nothing', async () => {
+  const { siteNameOf, sourceOf, SITE_NAME_MAX } = await import('../../src/clo-plugin/lib/core/providers/searchAdapter.js');
+  const cases = [
+    ['東京都の天気 - 日本気象協会 tenki.jp', '日本気象協会'],
+    ['東京（東京）の天気 - Yahoo!天気・災害', 'Yahoo!天気・災害'],
+    ['Stocks fall as yields rise | Reuters', 'Reuters'],
+    ['美股收盘_新浪财经_新浪网', '新浪网'],
+    ['S&P 500 (^GSPC) Stock Price, News, Quote & History - Yahoo Finance', 'Yahoo Finance'],
+    ['东京天气', null],
+    ['Home - example.com', null],
+    ['a - <@123>', null],
+    ['x - [点这里](https://evil.example)', null],
+    [`x - ${'长'.repeat(SITE_NAME_MAX + 1)}`, null],
+    [`x - ${'长'.repeat(SITE_NAME_MAX)}`, '长'.repeat(SITE_NAME_MAX)],
+    ['x - ---', null],
+    [null, null],
+  ];
+  for (const [title, want] of cases) assert.equal(siteNameOf(title), want, String(title));
+  assert.deepEqual(sourceOf('東京の天気 - 日本気象協会 tenki.jp', 'https://tenki.jp/forecast/3/16/'), { key: 'tenki', name: '日本気象協会' });
+  assert.deepEqual(sourceOf('东京天气', 'https://www.weather.com.cn/x'), { key: 'weather', name: 'weather' }, 'no site name: the host label');
+  assert.equal(sourceOf('x - Reuters', 'ftp://reuters.com/a'), null, 'no usable host: no source');
+});

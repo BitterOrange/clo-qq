@@ -5,10 +5,10 @@
 // turn reads as untrusted material in the place Sonar's answer has on the other provider.
 // What leaves it: the kept results' titles and snippets as one text cut to a limit, one source name per kept result,
 // the HTTP status and two short error scalars. Provider error text never leaves, URLs never leave (a source is named by
-// its host's main label, as on the Sonar adapter), and the response id never leaves.
+// its site name from the title, else its host's main label, as on the Sonar adapter), and the response id never leaves.
 // Built from the documentation; the one probe run (2026-12-03, max_results 3, one sample) saw the same shape: id and
 // results only, every result with title, url, snippet and last_updated, date on some. The bot's own request has not run.
-import { hostLabel, textOf } from './searchAdapter.js';
+import { hostLabel, siteNameOf, textOf } from './searchAdapter.js';
 import { SEARCH_CEILINGS, SEARCH_DEFAULT_BASE, SEARCH_DEFAULTS, SEARCH_MAX_RESULTS, SEARCH_PERPLEXITY } from './searchRegistry.js';
 
 export const PERPLEXITY_BASE = SEARCH_DEFAULT_BASE[SEARCH_PERPLEXITY];
@@ -81,7 +81,7 @@ function keptOf(results) {
     const snippet = textOf(r.snippet, SEARCH_CEILINGS.resultMaxChars);
     if (snippet === null) continue;
     seen.add(name);
-    kept.push({ name, title: oneLine(r.title), day: dayOf(r), snippet });
+    kept.push({ name: siteNameOf(r.title) ?? name, title: oneLine(r.title), day: dayOf(r), snippet });
   }
   return kept;
 }

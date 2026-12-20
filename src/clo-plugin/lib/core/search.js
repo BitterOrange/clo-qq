@@ -107,7 +107,8 @@ export function overallStatus(items) {
 /** The line the program appends to a reply that had material (decision D2), or null. Names only, never a URL. */
 export function sourceLine(turn) {
   if (turn?.search?.status !== 'ok') return null;
-  const names = Array.isArray(turn.searchSources) ? turn.searchSources.filter((n) => typeof n === 'string' && n) : [];
+  // Two hosts can carry one site's name (2026-12-21: names come from titles), so each name is written once.
+  const names = [...new Set(Array.isArray(turn.searchSources) ? turn.searchSources.filter((n) => typeof n === 'string' && n) : [])];
   if (names.length === 0) return null;
   return `${SOURCE_LINE_PREFIX}${names.slice(0, SOURCE_LINE_MAX).join('、')}`;
 }

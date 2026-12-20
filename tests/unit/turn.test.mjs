@@ -10,7 +10,7 @@ import { adapterFor } from '../../src/clo-plugin/lib/core/providers/index.js';
 import { createChatClient } from '../../src/clo-plugin/lib/core/providers/modelChat.js';
 import { renderWorkspace } from '../../src/clo-plugin/lib/core/render.js';
 import { SOURCE_MARKER, SOURCE_MARKER_NOTE } from '../../src/clo-plugin/lib/core/search.js';
-import { buildTurnRequest, createTurnRunner, renderUserMessage } from '../../src/clo-plugin/lib/core/turn.js';
+import { buildTurnRequest, createTurnRunner, renderUserMessage, unlinked } from '../../src/clo-plugin/lib/core/turn.js';
 import { sanitizeData } from '../../src/clo-plugin/lib/core/log.js';
 import { join } from 'node:path';
 import { anthropicEffective, atEvent, fakeExit, GROUP_A, makeEffective, makeHarness, MEMBER, ROOT, seamStack } from '../fixtures/inbound.mjs';
@@ -952,4 +952,11 @@ test('inline search: notes missing means no tool and the turn goes on; not sent 
   const ns = await r.dispatchTurn(turnOf({ inlineSearch: { maxUses: 2 } }));
   assert.equal(ns.started, false);
   assert.equal(ns.inlineSearch.used, 0);
+});
+
+test('unlinked: a Markdown web link keeps its label only; bare URLs, other brackets and empty labels are left for the exit', () => {
+  assert.equal(unlinked('据[日本气象协会](https://tenki.jp/a "t")和[Yahoo!天気]( https://weather.yahoo.co.jp/w )。'), '据日本气象协会和Yahoo!天気。');
+  assert.equal(unlinked('见 https://tenki.jp/a'), '见 https://tenki.jp/a');
+  assert.equal(unlinked('[](https://tenki.jp/a)'), '[](https://tenki.jp/a)');
+  assert.equal(unlinked('数组 a[1](x) 和 [注](见下)'), '数组 a[1](x) 和 [注](见下)');
 });

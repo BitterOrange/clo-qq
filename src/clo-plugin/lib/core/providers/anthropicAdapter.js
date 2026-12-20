@@ -6,7 +6,7 @@
 // Facts marked unverified there are assumptions until the paid probe has seen the real API.
 import { DECISION_OFF_EFFORT, modelRow } from './modelLines.js';
 import { ANTHROPIC_VERSION, blocksText, MODEL_ID_RULES, noteBlocks } from './registry.js';
-import { hostLabel } from './searchAdapter.js';
+import { hostLabel, siteNameOf, sourceOf, SITE_NAME_MAX } from './searchAdapter.js';
 import { SEARCH_INLINE_TOOL } from './searchRegistry.js';
 
 // The server tools an inline search may bring into a response: web_search itself, and the code execution that runs it
@@ -103,7 +103,7 @@ const isServerResult = (b) => typeof b?.type === 'string' && (INLINE_RESULT_BLOC
 // logged), the error codes of failed searches, whether any search came back, and the names of the sources the reply
 // cites, each once, at most MAX_CITED, by host label (never a URL or a title). Null when the request offered no search
 // and nothing of one is in the response.
-function webSearchOf(body, content, offered) {
+function webSearchOf(body, content, offered, replyText = '') {
   const raw = body?.usage?.server_tool_use?.web_search_requests;
   const reported = isCount(raw) && Number.isInteger(raw) ? raw : null;
   const calls = content.filter((b) => isServerTool(b) && b.name === 'web_search');
@@ -118,17 +118,67 @@ function webSearchOf(body, content, offered) {
   }
   const cited = [];
   const seen = new Set();
+  const add = (src) => {
+    if (!src || seen.has(src.key)) return;
+    seen.add(src.key);
+    if (cited.length < MAX_CITED) cited.push(src.name);
+  };
   for (const b of content) {
     if (b?.type !== 'text' || !Array.isArray(b.citations)) continue;
     for (const c of b.citations) {
-      if (c?.type !== 'web_search_result_location') continue;
-      const name = hostLabel(c.url);
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      if (cited.length < MAX_CITED) cited.push(name);
+      if (c?.type === 'web_search_result_location') add(sourceOf(c.title, c.url));
     }
   }
+  // With dynamic filtering the results reach the model through its code's output, and the reply may come back with no
+  // citations, its sources written as Markdown links instead (seen once on the real API, 2026-12-21). Such a link counts
+  // only when its host is one this response's tool results returned: a site the search did not give is never named.
+  if (offered) for (const src of linkedSources(replyText, returnedOf(content))) add(src);
   return { requests: reported, calls: calls.length, queries, errors, failed: errors.filter((e) => SEARCH_FAILURE_CODES.has(e)).length, results, cited, shape: shapeOf(content) };
+}
+
+// The sites this response's tool results returned, by host label, with the title each first came with (null when the
+// result carried none): web_search results' url and title, and every URL in a code execution result's output, where
+// dynamic filtering puts what the model's code printed. Read only here; nothing of it leaves but the names.
+const URL_IN_TEXT = /https?:\/\/[^\s"'<>()\[\]{}`]+/giu;
+function returnedOf(content) {
+  const out = new Map();
+  const put = (url, title = null) => {
+    const key = hostLabel(url);
+    if (key && !out.has(key)) out.set(key, typeof title === 'string' ? title : null);
+    else if (key && out.get(key) === null && typeof title === 'string') out.set(key, title);
+  };
+  for (const b of content) {
+    if (!isServerResult(b)) continue;
+    if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
+      for (const r of b.content) if (isObj(r) && typeof r.url === 'string') put(r.url, r.title);
+      continue;
+    }
+    const c = b.content;
+    for (const field of ['stdout', 'content']) {
+      const v = isObj(c) ? c[field] : null;
+      if (typeof v === 'string') for (const m of v.matchAll(URL_IN_TEXT)) put(m[0]);
+    }
+  }
+  return out;
+}
+
+// The sources a reply links in Markdown, [label](url), whose host is among returned: named by the label when it is a
+// short plain name (the model's own words), else by the result's title, else by the host label.
+const MD_LINK_IN_REPLY = /\[([^\]\n]{1,80})\]\((https?:\/\/[^)\s]+)\)/gu;
+function linkedSources(text, returned) {
+  const out = [];
+  if (typeof text !== 'string' || returned.size === 0) return out;
+  for (const m of text.matchAll(MD_LINK_IN_REPLY)) {
+    const key = hostLabel(m[2]);
+    if (!key || !returned.has(key)) continue;
+    out.push({ key, name: plainLabel(m[1]) ?? siteNameOf(returned.get(key)) ?? key });
+  }
+  return out;
+}
+function plainLabel(label) {
+  const l = String(label).replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/gu, ' ').trim();
+  if (!l || [...l].length > SITE_NAME_MAX || /[a-z0-9-]\.[a-z]{2,}/i.test(l) || /[\/\\<>@\[\]{}()`*#=]/u.test(l) || !/[\p{L}\p{N}]/u.test(l)) return null;
+  return l;
 }
 
 // The structure of a response with a search, for the log: one token per block, in order, never any text. t text
@@ -174,12 +224,12 @@ function classify(status, body, requestedModel, requested = null) {
   out.finishReason = Object.hasOwn(FINISH, stop) ? FINISH[stop] : shortString(stop);
   if (!Array.isArray(body.content)) return { ...out, kind: 'error', reason: 'no_choice' };
   const offered = requested?.webSearch === true;
-  out.webSearch = webSearchOf(body, body.content, offered);
   let lastServer = -1;
   body.content.forEach((b, i) => {
     if (isServerTool(b) || isServerResult(b)) lastServer = i;
   });
   const texts = body.content.filter((b, i) => i > lastServer && b?.type === 'text' && typeof b.text === 'string').map((b) => b.text);
+  out.webSearch = webSearchOf(body, body.content, offered, texts.join(''));
   const toolCalls = body.content.filter((b) => b?.type === 'tool_use').length;
   // A server tool the request did not offer, or one an inline search never brings, is a tool call like any other.
   const strayServer = body.content.filter((b) => isServerTool(b) && (!offered || !INLINE_SERVER_TOOLS.has(b.name))).length;

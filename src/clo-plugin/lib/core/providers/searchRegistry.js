@@ -58,10 +58,13 @@ export const SEARCH_PROBE_KEY_ENV = Object.freeze({ [SEARCH_PERPLEXITY]: 'CLO_TE
 // ceilings bound what one call can cost and how long it can hold a reply back.
 export const SEARCH_CEILINGS = Object.freeze({ perAnswer: 2, perDay: 10, maxTokens: 1000, resultMaxChars: 3000, queryMaxChars: 80, searchMs: 30000 });
 export const SEARCH_DEFAULTS = Object.freeze({ perAnswer: 2, perDay: 10, maxTokens: 600, resultMaxChars: 1500, queryMaxChars: 80, searchMs: 20000 });
-// anthropic-web-search: 20 a day, ceiling and default (user's decision, 2026-12-20). The other providers keep 10.
-const PER_DAY_CEILING = Object.freeze({ [SEARCH_INLINE]: 20 });
-export const searchCeilingOf = (provider, field) => (field === 'perDay' && Object.hasOwn(PER_DAY_CEILING, provider) ? PER_DAY_CEILING[provider] : SEARCH_CEILINGS[field]);
-export const searchDefaultOf = (provider, field) => (field === 'perDay' && Object.hasOwn(PER_DAY_CEILING, provider) ? PER_DAY_CEILING[provider] : SEARCH_DEFAULTS[field]);
+// anthropic-web-search: 20 a day, ceiling and default (user's decision, 2026-12-20), and 5 per answer, ceiling and
+// default (user's decision, 2026-12-21: with dynamic filtering the model's code may send several searches at once, and
+// at 2 a question on several stock indices failed). The other providers keep 2 and 10.
+const OWN_CEILINGS = Object.freeze({ [SEARCH_INLINE]: Object.freeze({ perDay: 20, perAnswer: 5 }) });
+const ownOf = (provider, field) => (Object.hasOwn(OWN_CEILINGS, provider) && Object.hasOwn(OWN_CEILINGS[provider], field) ? OWN_CEILINGS[provider][field] : null);
+export const searchCeilingOf = (provider, field) => ownOf(provider, field) ?? SEARCH_CEILINGS[field];
+export const searchDefaultOf = (provider, field) => ownOf(provider, field) ?? SEARCH_DEFAULTS[field];
 // anthropic-web-search: the tool sent, and the input tokens one search's results are held at. Results count as input
 // tokens and nothing caps them on Anthropic's side, so this is a guess (dev choice, 2026-12-20): a turn whose input
 // comes out above its holds settles at what it cost and alerts (search_cost_above_hold), and only the owner lifts that.

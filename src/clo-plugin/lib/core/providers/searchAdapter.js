@@ -2,9 +2,10 @@
 // shape. Pure: no fetch, no cost, no pause. docs/search-contract.md section 4 is the contract.
 // What leaves it: the answer text cut to a limit, up to MAX_SOURCES source names, usage, the HTTP status and the same
 // short error scalars the chat adapter gives. Provider error text never leaves, and URLs never leave: a source is named
-// by its host's main label, which carries no dot, so it cannot read as a URL either. Titles are never used: they are
-// free web text that no model judges before the program posts the source line (CLAUDE.md 8.4 leaves political
-// content to the model alone), while a host label is a bare [a-z0-9-] word.
+// by its site name, the last part of its title with host-like words taken out (siteNameOf), or else by its host's main
+// label, which carries no dot. Until 2026-12-21 titles were never read, as free web text that no model judges before
+// the program posts the source line (CLAUDE.md 8.4 leaves political content to the model alone); the user chose site
+// names then, so a short part of a title now goes out, through the exit's checks like the rest of the reply.
 // The field names of the citations are unverified (section 9): all three shapes seen in documentation are read.
 import { mapUsage, openrouterAdapter } from './openrouterAdapter.js';
 import { SEARCH_CEILINGS, SEARCH_DEFAULTS, SEARCH_SONAR } from './searchRegistry.js';
@@ -39,6 +40,34 @@ export function hostLabel(url) {
   return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label) && !label.startsWith('xn--') ? label : null;
 }
 
+// The site's display name, read from a page title, for the source line (user's decision, 2026-12-21: names as people
+// write them, not the bare host word). Most titles end with the site's name after a separator ("東京の天気 - 日本気象
+// 協会 tenki.jp", "... | Reuters", "..._新浪财经"): that last part is the name, with any word that reads as a host or
+// carries link or tag characters taken out. A title with no separator is the page's headline, not a name, so it gives
+// nothing; neither does a name longer than SITE_NAME_MAX code points. The caller then names the source by its host label.
+// The title is free web text: what is kept is short, one line, and goes through the exit's checks with the whole reply.
+export const SITE_NAME_MAX = 20;
+const SITE_SEPARATOR = /\s+[-–—|｜·:：]\s+|\s*[|｜]\s*|\s*_\s*|\s+[-–—]\s*$/u;
+const HOSTISH = /[a-z0-9-]\.[a-z]{2,}/i;
+const LINKISH = /[\/\\<>@\[\]{}()`*#=]|:\/\//u;
+export function siteNameOf(title) {
+  if (typeof title !== 'string') return null;
+  const clean = title.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/gu, ' ').trim();
+  const parts = clean.split(SITE_SEPARATOR).map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  const name = parts[parts.length - 1].split(' ').filter((w) => !HOSTISH.test(w) && !LINKISH.test(w)).join(' ').trim();
+  if (!name || [...name].length > SITE_NAME_MAX || !/[\p{L}\p{N}]/u.test(name)) return null;
+  return name;
+}
+
+// A source as the line names it: key, the host label, so one site is named once; name, the site name from the title
+// when there is one, else the host label. Null when the URL has no usable host.
+export function sourceOf(title, url) {
+  const key = hostLabel(url);
+  if (!key) return null;
+  return { key, name: siteNameOf(title) ?? key };
+}
+
 // Every citation the body carries, in its order, as { title, url }. Unknown shapes are skipped.
 function citationsOf(body, message) {
   const out = [];
@@ -56,18 +85,16 @@ function citationsOf(body, message) {
   return out;
 }
 
-// Source names, each once, at most MAX_SOURCES: the host label of each citation's URL. A citation with no usable host
-// is dropped; its title is not read.
+// Source names, each site once, at most MAX_SOURCES: the site name from each citation's title, else its host label. A
+// citation with no usable host is dropped.
 export function sourceNames(body, message) {
   const names = [];
   const seen = new Set();
   for (const c of citationsOf(body, message)) {
-    const name = hostLabel(c.url);
-    if (!name) continue;
-    const key = name.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    names.push({ name });
+    const src = sourceOf(c.title, c.url);
+    if (!src || seen.has(src.key)) continue;
+    seen.add(src.key);
+    names.push({ name: src.name });
     if (names.length >= MAX_SOURCES) break;
   }
   return names;

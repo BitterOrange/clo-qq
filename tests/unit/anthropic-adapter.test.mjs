@@ -392,3 +392,29 @@ test('the shape of a search response: block types, tool names, list sizes, error
   const long = A.classify(200, message({ content: Array.from({ length: 80 }, () => ({ type: 'text', text: 'x' })) }), OPUS, req(searchTurn()));
   assert.ok(long.webSearch.shape.length <= 120 && long.webSearch.shape.endsWith('...'), 'cut to the log limit');
 });
+
+test('sources by site name: a citation by its title\'s site part; with dynamic filtering, a Markdown link only to a host the results returned', () => {
+  // A citation: the site part of its title, not the host word.
+  const body = withSearch([serverUse('srvtoolu_1', '东京 天气'), searchResult('srvtoolu_1'),
+    { type: 'text', text: '多云。', citations: [{ type: 'web_search_result_location', url: 'https://tenki.jp/f/1', title: '東京の天気 - 日本気象協会 tenki.jp', cited_text: 'x', encrypted_index: 'i' }] }]);
+  assert.deepEqual(A.classify(200, body, OPUS, req(searchTurn())).webSearch.cited, ['日本気象協会']);
+  // Dynamic filtering: the results come through the code's output, the reply links its sources and cites nothing.
+  const filtered = (stdout, reply) => message({
+    content: [
+      { type: 'server_tool_use', id: 'srvtoolu_c', name: 'code_execution', input: { code: 'r = web_search("东京 天气")' } },
+      { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_c', content: { type: 'code_execution_result', stdout, stderr: '', return_code: 0 } },
+      { type: 'text', text: reply },
+    ],
+    usage: { ...message().usage, server_tool_use: { web_search_requests: 1 } },
+  });
+  const out = 'https://tenki.jp/forecast/3/16/ 東京の天気\nhttps://weather.yahoo.co.jp/w/1 天気';
+  const r = A.classify(200, filtered(out, '最低 1℃，[日本气象协会](https://tenki.jp/forecast/3/16/) 说有雪；[Yahoo!天気](https://weather.yahoo.co.jp/w/1) 说明天晴；[某站](https://not-returned.example/x) 另说。'), OPUS, req(searchTurn()));
+  assert.equal(r.kind, 'ok');
+  assert.deepEqual(r.webSearch.cited, ['日本气象协会', 'Yahoo!天気'], 'only hosts the results returned, by the label the model wrote');
+  // A label that is itself an address is not a name: the host word stands in.
+  assert.deepEqual(A.classify(200, filtered(out, '见 [tenki.jp](https://tenki.jp/a)。'), OPUS, req(searchTurn())).webSearch.cited, ['tenki']);
+  // Control: the same reply on a request that offered no search names nothing.
+  assert.deepEqual(A.classify(200, filtered(out, '[日本气象协会](https://tenki.jp/forecast/3/16/)'), OPUS, req(turn())).webSearch?.cited ?? [], []);
+  // Control: no URL in the output, no source.
+  assert.deepEqual(A.classify(200, filtered('no urls here', '[日本气象协会](https://tenki.jp/a)'), OPUS, req(searchTurn())).webSearch.cited, []);
+});
