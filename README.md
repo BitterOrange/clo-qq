@@ -821,7 +821,7 @@ live 之后手改 `config.json` 再 `clo apply`：新群没有 owner、或确认
   - **搜索词程序事前拦不住：** 模型自己写搜索词。回合结束后程序检查，像网址、代号、编号、群友名字的就告警 `search_query_flagged` 并暂停所有群的搜索（`clo budget clear-search-pause` 解除）；那一条回复已经发出去了。
   - **来源行：** 回复实际引用了网页时，程序在末尾加“来源：站名”，最多 3 个，不带链接；没引用就不加。
   - **怎么打开（都在 dry-run 下）：** `clo search lock --provider anthropic-web-search --confirm-price`（手抄的价格表，没有用真实请求核对过），`clo search enable --provider anthropic-web-search --confirm --qq-platform-notified`（算一次模型变更，清除每个群的告知），`clo ack d3` 为新组合记录 D3，再 `clo mode live`，每个群重新 `/clo notice`。
-  - **可以 live 这一条是开发时定的，你还没有确认。** 另外几项开发时的做法（`pause_turn` 不续、暂停是全局的、2 万 token 的预留）见 `DECISIONS.md` 的“开发时定的，用户还没有确认（2026-12-20，Claude 内联搜索）”。
+  - **可以 live、`pause_turn` 不续、命中时暂停所有群的搜索，这三条开发时定的做法你 2026-12-20 确认了。** 还没确认的（2 万 token 的预留等）见 `DECISIONS.md` 的“开发时定的，用户还没有确认（2026-12-20，Claude 内联搜索）”。
 - **付费探测：** `scripts\search-probe.ps1`（Linux 上 `scripts/search-probe.sh`）。不带 `-Approve` 只打印计划，不读 `.env`、不联网；带上时读专用的 `CLO_TEST_API_KEY`，它的每日限额不能高于 `-MaxUsd`，发一次带搜索 schema 的判定和一次 Sonar，按工具里写死的价格上限算最坏 $0.0619。跑过三次（上限 $0.10）：第一次停在读目录，第二次 Sonar 返回 404（探测 Key 当时只允许 Anthropic 的模型），第三次（2026-12-02）跑通，实际 $0.00715。结果见 `DECISIONS.md`。再跑要你先同意金额。
 
 ### 在线条件和重启

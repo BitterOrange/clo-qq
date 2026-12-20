@@ -81,8 +81,8 @@ export const SEARCH_BLOCK_FIELDS = Object.freeze([...SEARCH_BLOCK_LIMITS, 'baseU
 // search_lock, search_process_key, D3, notices) still applies. A provider added later starts at false: while its
 // value is false, search on it can be turned on in dry-run and offline only, and `clo mode live` refuses
 // (search_rules); tests exercise that side through an injected value, never through the environment.
-// anthropic-web-search: true since 2026-12-20 (dev choice, the user has not confirmed it): the user asked for it to be
-// built in one go and then tried in the test group, with no paid probe first ("开始吧，一次完成"). Offline tests only.
+// anthropic-web-search: true since 2026-12-20, set during the build and confirmed by the user the same day ("保留这几项"),
+// with no paid probe first. Offline tests only.
 export const SEARCH_RULES_RECORDED = Object.freeze({ [SEARCH_SONAR]: true, [SEARCH_PERPLEXITY]: true, [SEARCH_INLINE]: true });
 export const searchRulesRecorded = (provider = SEARCH_SONAR) => Object.hasOwn(SEARCH_RULES_RECORDED, provider) && SEARCH_RULES_RECORDED[provider] === true;
 

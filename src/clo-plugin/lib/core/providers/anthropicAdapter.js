@@ -157,7 +157,7 @@ function classify(status, body, requestedModel, requested = null) {
   if (stop === 'refusal') return { ...out, kind: 'refusal', reason: 'refusal' };
   if (toolCalls > 0 || strayServer > 0 || stop === 'tool_use') return { ...out, kind: 'error', reason: 'tool_calls' };
   // pause_turn (the server's own loop stopped before the turn ended) falls in here: it is not resumed, and the turn
-  // fails with its search counts kept (dev choice, 2026-12-20).
+  // fails with its search counts kept (the user confirmed it, 2026-12-20).
   if (stop !== 'end_turn' && stop !== 'max_tokens') return { ...out, kind: 'error', reason: 'finish_reason' };
   // Unverified: that body.model echoes the bare id that was asked for.
   if (requestedModel && body.model !== requestedModel) return { ...out, kind: 'error', reason: 'model_mismatch' };

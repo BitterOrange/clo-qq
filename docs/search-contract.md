@@ -322,7 +322,7 @@ Decided by the user on 2026-12-03 (`DECISIONS.md`, row "来源行（`perplexity-
 
 ## 12. Third provider: `anthropic-web-search`, Claude's inline search (built and tested offline only)
 
-Decided by the user on 2026-12-20 (`DECISIONS.md`, "用户定的（2026-12-20，Claude 内联搜索）"); the choices made during the build are in "开发时定的，用户还没有确认（2026-12-20，Claude 内联搜索）". **No paid probe has run, and the bot has not run it in a test group or a real group.** The mock Anthropic API (`tests/harness/mock-anthropic.mjs`) answers it from the shapes in Anthropic's documentation of the web search tool; none of those shapes has been checked against a real response.
+Decided by the user on 2026-12-20 (`DECISIONS.md`, "用户定的（2026-12-20，Claude 内联搜索）"); the choices made during the build are in "开发时定的（2026-12-20，Claude 内联搜索）"; the user confirmed three of them the same day (live allowed, `pause_turn` not resumed, the global pause on a flagged query). **No paid probe has run, and the bot has not run it in a test group or a real group.** The mock Anthropic API (`tests/harness/mock-anthropic.mjs`) answers it from the shapes in Anthropic's documentation of the web search tool; none of those shapes has been checked against a real response.
 
 ### 12.1 What changes
 
@@ -337,7 +337,7 @@ Decided by the user on 2026-12-20 (`DECISIONS.md`, "用户定的（2026-12-20，
 - **The count** is `usage.server_tool_use.web_search_requests`. No such field means the count is unknown (`null`), never zero.
 - **Errors.** A `web_search_tool_result` whose content is an error object gives its `error_code`. `unavailable` and `too_many_requests` count as a search failure (`ledger.noteSearchError`, the same streak pause as the other providers); the rest are counted only.
 - **Sources.** The `web_search_result_location` citations on the reply's text blocks, as `hostLabel` names their URLs (the same naming as Sonar), deduplicated, at most 3. Titles and cited text are never kept.
-- **`pause_turn`** is not resumed: kind `error`, reason `finish_reason`; the turn fails and its searches are still billed.
+- **`pause_turn`** is not resumed: kind `error`, reason `finish_reason`; the turn fails and its searches are still billed (confirmed by the user on 2026-12-20).
 - **Logs** carry counts only: `search_inline` (calls, requests, failed, errors, results, cited count). Never a query, a result, a title or a source name.
 
 ### 12.3 Money
@@ -355,7 +355,7 @@ The model writes its own queries, so the program cannot stop one before it is se
 
 ### 12.5 Notice, D3 and turning it on
 
-The notice variant `anthropic.anthropic-web-search` (`persona/group-notice-lines.zh.json`, a draft) says the queries are written by the model and go through Anthropic to a search service Anthropic does not name, and that the program checks them only afterwards. Turning it on is a model change like the other providers: `clo search enable --provider anthropic-web-search --confirm --qq-platform-notified` in dry-run clears every group's notice, and D3 has to be recorded for the new set. `SEARCH_RULES_RECORDED['anthropic-web-search']` is true as a dev choice the user has not confirmed (`DECISIONS.md`).
+The notice variant `anthropic.anthropic-web-search` (`persona/group-notice-lines.zh.json`, a draft) says the queries are written by the model and go through Anthropic to a search service Anthropic does not name, and that the program checks them only afterwards. Turning it on is a model change like the other providers: `clo search enable --provider anthropic-web-search --confirm --qq-platform-notified` in dry-run clears every group's notice, and D3 has to be recorded for the new set. `SEARCH_RULES_RECORDED['anthropic-web-search']` is true: set during the build and confirmed by the user on 2026-12-20 (`DECISIONS.md`).
 
 ### 12.6 Tests
 

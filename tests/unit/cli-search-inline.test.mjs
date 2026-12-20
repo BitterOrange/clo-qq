@@ -103,7 +103,7 @@ test('search enable --provider anthropic-web-search: refused on OpenRouter chat;
   writeFileSync(join(r, 'config.json'), JSON.stringify(raised, null, 2));
   assert.deepEqual(search.price, { requestUsd: 0.01 });
   assert.match(ok.out, /Anthropic 和它用的搜索服务（是哪家，Anthropic 没有公开）/);
-  assert.match(ok.out, /开发时定的，2026-12-20，用户还没有确认/);
+  assert.match(ok.out, /可以进入 live（用户确认了，2026-12-20）/);
   assert.match(ok.out, /已清除每个群的“已告知”/);
   // show: no Key, the chat Key's bill and the workspace cap, the after-the-fact query check, 20 a day.
   const show = await clo(r, ['search', 'show']);
@@ -127,8 +127,8 @@ test('search enable --provider anthropic-web-search: refused on OpenRouter chat;
   assert.match(apply.err, /searchProvider/);
 });
 
-test('live on the inline search: its rules are recorded (dev choice), no search Key or cap fact is asked, the chat hard cap stands', () => {
-  assert.equal(SEARCH_RULES_RECORDED[IN], true, 'dev choice of 2026-12-20, not yet confirmed by the user');
+test('live on the inline search: its rules are recorded (confirmed by the user), no search Key or cap fact is asked, the chat hard cap stands', () => {
+  assert.equal(SEARCH_RULES_RECORDED[IN], true, 'set during the build, confirmed by the user on 2026-12-20');
   const cfg = withProviders(enabledConfig(), { active: 'anthropic' });
   cfg.searchProvider = IN;
   cfg.acks = { ...cfg.acks, search: { provider: IN, at: '2000-01-01T00:00:00.000Z' } };
