@@ -98,7 +98,7 @@ test('a full turn through store, ledger and log leaves no canary at rest', async
 });
 
 test('the log whitelist is exactly the design list, and long values cannot carry a body', () => {
-  assert.deepEqual([...LOG_KEYS].sort(), ['eventKey', 'groupKey', 'cls', 'state', 'reason', 'ruleId', 'path', 'count', 'closeCode', 'code', 'httpStatus', 'qqCode', 'durationMs', 'model', 'tier', 'heldMicros', 'actualMicros', 'source', 'seq', 'part', 'attempt', 'generation', 'kind', 'status', 'error_type', 'provider_name', 'provider_code', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'refState', 'refKey', 'refLen', 'refPrefix', 'field', 'oldRate', 'newRate'].sort());
+  assert.deepEqual([...LOG_KEYS].sort(), ['eventKey', 'groupKey', 'cls', 'state', 'reason', 'ruleId', 'path', 'count', 'closeCode', 'code', 'httpStatus', 'qqCode', 'durationMs', 'model', 'tier', 'heldMicros', 'actualMicros', 'source', 'seq', 'part', 'attempt', 'generation', 'kind', 'status', 'error_type', 'provider_name', 'provider_code', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'refState', 'refKey', 'refLen', 'refPrefix', 'field', 'oldRate', 'newRate', 'calls', 'requests', 'failed', 'errors', 'results', 'shape'].sort());
   const file = join(dir, 'long.jsonl');
   const log = createLog(file, { gen: 'g1', now: () => 5 });
   log('e', { reason: 'x'.repeat(129), code: 7, part: { nested: true } });

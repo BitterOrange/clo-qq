@@ -128,7 +128,37 @@ function webSearchOf(body, content, offered) {
       if (cited.length < MAX_CITED) cited.push(name);
     }
   }
-  return { requests: reported, calls: calls.length, queries, errors, failed: errors.filter((e) => SEARCH_FAILURE_CODES.has(e)).length, results, cited };
+  return { requests: reported, calls: calls.length, queries, errors, failed: errors.filter((e) => SEARCH_FAILURE_CODES.has(e)).length, results, cited, shape: shapeOf(content) };
+}
+
+// The structure of a response with a search, for the log: one token per block, in order, never any text. t text
+// (t+cN with N citations), th thinking, s:<tool> a server tool call (by its name, if it is one an inline search brings),
+// r:<type> a server tool result (its type without "_tool_result"), with #<n> for a list of n items, !<code> for an
+// error code and =<n> for a return code. Cut to the log's value limit. Added after the first real runs (2026-12-20):
+// the response of dynamic filtering is unverified.
+const SHAPE_MAX = 120;
+function shapeOf(content) {
+  const tokens = content.map((b) => {
+    const type = typeof b?.type === 'string' ? b.type : '?';
+    if (type === 'text') return Array.isArray(b.citations) && b.citations.length > 0 ? `t+c${b.citations.length}` : 't';
+    if (type === 'thinking' || type === 'redacted_thinking') return 'th';
+    if (type === 'server_tool_use') return `s:${INLINE_SERVER_TOOLS.has(b.name) ? b.name : 'other'}`;
+    if (isServerResult(b)) {
+      let t = `r:${(shortString(type) ?? 'other').replace(/_tool_result$/, '')}`;
+      const c = b.content;
+      if (isObj(c)) {
+        const code = shortString(c.error_code);
+        if (code) t += `!${code}`;
+        if (Number.isInteger(c.return_code)) t += `=${c.return_code}`;
+      } else if (Array.isArray(c)) {
+        t += `#${c.length}`;
+      }
+      return t;
+    }
+    return (shortString(type) ?? 'other').slice(0, 24);
+  });
+  const all = tokens.join(',');
+  return all.length <= SHAPE_MAX ? all : `${all.slice(0, SHAPE_MAX - 3)}...`;
 }
 
 // A 2xx. Text blocks are joined in order; thinking and redacted_thinking blocks, and any other block, are dropped.

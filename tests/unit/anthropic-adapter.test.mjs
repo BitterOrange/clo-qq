@@ -330,7 +330,7 @@ test('a response with a search: the reply is the text after the last server bloc
   assert.equal(r.kind, 'ok');
   assert.equal(r.message.content, '冠军是某车手。另一来源。', 'the preamble before the search is not the reply');
   assert.equal(r.message.toolCalls, 0);
-  assert.deepEqual(r.webSearch, { requests: 1, calls: 1, queries: ['F1 比赛 结果'], errors: [], failed: 0, results: 1, cited: ['mocknews', 'example'] });
+  assert.deepEqual(r.webSearch, { requests: 1, calls: 1, queries: ['F1 比赛 结果'], errors: [], failed: 0, results: 1, cited: ['mocknews', 'example'], shape: 't,s:web_search,r:web_search#1,t+c1,t+c1' });
   // The query is kept for the gate's check, never anything else of the provider's.
   assert.deepEqual(leaks({ ...r, webSearch: { ...r.webSearch, queries: [] } }), []);
   assert.equal(JSON.stringify(r).includes('https://'), false, 'no URL leaves');
@@ -374,4 +374,21 @@ test('pause_turn fails the turn with its count kept; no usage count reads as unk
   assert.equal(A.classify(200, noCount, OPUS, req(searchTurn())).webSearch.requests, null);
   assert.equal(A.classify(200, message(), OPUS, req(turn())).webSearch, null);
   assert.equal(A.classify(200, message(), OPUS, req(searchTurn())).webSearch.requests, null, 'offered, unused, no count field: unknown');
+});
+
+test('the shape of a search response: block types, tool names, list sizes, error and return codes; never text, URLs or queries', () => {
+  const content = [
+    { type: 'text', text: '我查一下。' },
+    { type: 'server_tool_use', id: 'srvtoolu_1', name: 'code_execution', input: { code: 'SECRET_CODE' } },
+    { type: 'server_tool_use', id: 'srvtoolu_2', name: 'web_search', input: { query: 'SECRET_QUERY' }, caller: { type: 'code_execution_20260120', tool_id: 'srvtoolu_1' } },
+    { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_2', content: { type: 'web_search_tool_result_error', error_code: 'unavailable' } },
+    { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_1', content: { type: 'code_execution_result', stdout: 'SECRET_OUT', stderr: '', return_code: 1 } },
+    { type: 'server_tool_use', id: 'srvtoolu_3', name: 'weird_tool', input: {} },
+    { type: 'text', text: '没查到。' },
+  ];
+  const r = A.classify(200, message({ content, usage: { ...message().usage, server_tool_use: { web_search_requests: 0 } } }), OPUS, req(searchTurn()));
+  assert.equal(r.webSearch.shape, 't,s:code_execution,s:web_search,r:web_search!unavailable,r:code_execution=1,s:other,t');
+  for (const secret of ['SECRET_CODE', 'SECRET_QUERY', 'SECRET_OUT', '我查一下', '没查到']) assert.equal(r.webSearch.shape.includes(secret), false, secret);
+  const long = A.classify(200, message({ content: Array.from({ length: 80 }, () => ({ type: 'text', text: 'x' })) }), OPUS, req(searchTurn()));
+  assert.ok(long.webSearch.shape.length <= 120 && long.webSearch.shape.endsWith('...'), 'cut to the log limit');
 });

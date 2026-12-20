@@ -216,7 +216,7 @@ Crash points: `after_claim`, `deciding`, `approved`, `dispatching`, `before_post
 export function createLog(path)   // (event, data) => void. Appends JSONL
 ```
 
-Only these data keys pass; anything else is dropped silently and counted in `droppedKeys`: `eventKey groupKey cls state reason ruleId path count closeCode code httpStatus qqCode durationMs model tier heldMicros actualMicros source seq part attempt generation kind`, plus the provider whitelist `status error_type provider_name provider_code`. The `event` name and `pid`, `t`, `gen` are always written. The log never holds text, raw IDs, usernames, `flagged_input`, `raw` or `message`.
+Only these data keys pass; anything else is dropped silently and counted in `droppedKeys`: `eventKey groupKey cls state reason ruleId path count closeCode code httpStatus qqCode durationMs model tier heldMicros actualMicros source seq part attempt generation kind`, plus the provider whitelist `status error_type provider_name provider_code`. The `event` name and `pid`, `t`, `gen` are always written. The log never holds text, raw IDs, usernames, `flagged_input`, `raw` or `message`. The inline search (`search_inline`) adds `calls requests failed errors results shape`: counts, and `shape`, the response's block types, tool names, list sizes and error or return codes, never text, URLs or queries (added 2026-12-20, after the first real runs logged only the count).
 
 ### 3.3 config.js
 

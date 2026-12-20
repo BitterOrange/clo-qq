@@ -247,7 +247,7 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
       // Counts only: never a query, a result or a source name.
       log('search_inline', {
         eventKey, calls: r.webSearch.calls, requests: r.webSearch.requests, failed: r.webSearch.failed, errors: r.webSearch.errors.length,
-        results: r.webSearch.results, count: r.webSearch.cited.length,
+        results: r.webSearch.results, count: r.webSearch.cited.length, shape: r.webSearch.shape,
       });
     }
     if (r.kind === 'not_sent') {

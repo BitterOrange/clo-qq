@@ -11,6 +11,7 @@ import { createChatClient } from '../../src/clo-plugin/lib/core/providers/modelC
 import { renderWorkspace } from '../../src/clo-plugin/lib/core/render.js';
 import { SOURCE_MARKER, SOURCE_MARKER_NOTE } from '../../src/clo-plugin/lib/core/search.js';
 import { buildTurnRequest, createTurnRunner, renderUserMessage } from '../../src/clo-plugin/lib/core/turn.js';
+import { sanitizeData } from '../../src/clo-plugin/lib/core/log.js';
 import { join } from 'node:path';
 import { anthropicEffective, atEvent, fakeExit, GROUP_A, makeEffective, makeHarness, MEMBER, ROOT, seamStack } from '../fixtures/inbound.mjs';
 import { createFakeAdapter, createFakeClient, okResult } from '../fixtures/fake-adapter.mjs';
@@ -899,7 +900,13 @@ test('inline search: the tool and its own notes go only on a turn the gate claim
   assert.equal(r.collected[0][1].text, '北京明天晴。\n来源：example', 'the site name, as hostLabel gives it for Sonar too');
   assert.deepEqual(out.inlineSearch, { used: 1, queries: ['F1 结果'], failed: 0, results: 1, cited: ['example'] });
   const line = r.logs.find((l) => l.event === 'search_inline');
-  assert.deepEqual({ ...line, eventKey: undefined }, { event: 'search_inline', eventKey: undefined, calls: 1, requests: 1, failed: 0, errors: 0, results: 1, count: 1 });
+  assert.deepEqual({ ...line, eventKey: undefined }, { event: 'search_inline', eventKey: undefined, calls: 1, requests: 1, failed: 0, errors: 0, results: 1, count: 1, shape: 't,s:web_search,r:web_search#1,t+c1' });
+  // Through the real log allowlist every field survives: the first real runs logged only the count (2026-12-20).
+  const { event: _e, ...data } = line;
+  const { kept, dropped } = sanitizeData(data);
+  assert.equal(dropped, 0, 'no field of search_inline is dropped by LOG_KEYS');
+  assert.deepEqual(Object.keys(kept).sort(), Object.keys(data).sort());
+  assert.equal(sanitizeData({ calls: 1, notAKey: 1 }).dropped, 1, 'control: a key outside the list is dropped');
   assert.ok(r.logs.some((l) => l.event === 'turn_source' && l.state === 'used' && l.reason === 'citations'));
   assert.equal(JSON.stringify(r.logs).includes('F1'), false, 'no query in the log');
   assertClean(r, { ...out, inlineSearch: undefined }, 'inline');

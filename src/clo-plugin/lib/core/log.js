@@ -13,6 +13,8 @@ export const LOG_KEYS = new Set([
   'refState', 'refKey', 'refLen', 'refPrefix',
   // The price fetcher's price_changed alert: which rate, and its old and new USD per million tokens.
   'field', 'oldRate', 'newRate',
+  // The inline search's counts (search_inline) and the structure of its response: block types only, never text.
+  'calls', 'requests', 'failed', 'errors', 'results', 'shape',
 ]);
 
 const MAX_VALUE_CHARS = 128;
