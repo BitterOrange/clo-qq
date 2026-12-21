@@ -459,18 +459,16 @@ test('the group switch turned off during the search stops the next call, and the
   await off.h.close();
 });
 
-test('a real @ buys no search decision when the decision and reply holds would leave the search tier no room', async () => {
+test('a real @ buys no search decision once the day has reached the search line; below it, it buys (2026-12-21)', async () => {
   const h = searchHarness({ decide: async () => needs(['新闻']) });
   const { ledger } = h;
-  const room = ledger.holdMicros('search_decision') + ledger.holdMicros('reply_required') + ledger.holdMicros('search');
-  // Just enough for all three: it buys and searches.
-  h.eff.current.budget.searchUsd = room / 1e6;
+  // Control: one micro above what is spent, the day is below the line, so it buys and searches.
+  h.eff.current.budget.searchUsd = (ledger.spent().effectiveMicros + 1) / 1e6;
   await h.sendAndFlush(h.at({ text: '可洛，新闻？' }));
   assert.equal(h.decideCalls.length, 1, 'control');
   assert.equal(h.searchCalls.length, 1);
-  // Set the tier so that a search hold alone fits what is spent, but not with the decision and reply in front of it.
-  const spent = ledger.spent().effectiveMicros;
-  h.eff.current.budget.searchUsd = (spent + ledger.holdMicros('search') + 1) / 1e6;
+  // At the line: no decision bought, and the @ is still answered.
+  h.eff.current.budget.searchUsd = ledger.spent().effectiveMicros / 1e6;
   const e = await h.sendAndFlush(h.at({ text: '可洛，新闻？' }));
   assert.equal(h.state(e), 'completed:sent', 'the @ is answered');
   assert.equal(h.decideCalls.length, 1, 'no decision bought for a search the claim would refuse');

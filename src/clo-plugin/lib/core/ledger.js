@@ -6,6 +6,7 @@ import {
   PROVIDER_KINDS, hardCapControlKey, hardCapPauseKey, providerOfEffective,
 } from './providers/registry.js';
 import { pauseRank } from './store.js';
+import { budgetLinesOf, budgetMonthOf, monthlyOn, resetDayOf } from './budgetLines.js';
 import { GEO_US_MULTIPLIER, inlineFeeMicros, searchHoldMicros } from './providers/cost.js';
 import {
   SEARCH_CAP_CODES, SEARCH_CAP_PAUSE, SEARCH_CAPS, SEARCH_HOLD_INPUT_TOKENS, SEARCH_LAST_PROVIDER, SEARCH_LOCK_ID, SEARCH_OWNER_CLEARS,
@@ -167,6 +168,32 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     };
   }
 
+  // The month's local spend on the days before today (budgetLines.js), only with budget.monthlyUsd. Local rows only: a
+  // day's Key figure is read for that day alone, and a month of them is not kept.
+  function monthSpentBefore(budget, at) {
+    const day = shanghaiDay(at);
+    const { start } = budgetMonthOf(day, resetDayOf(budget));
+    return q(`SELECT COALESCE(SUM(CASE status WHEN 'settled' THEN actual_micros WHEN 'released' THEN 0 ELSE held_micros END), 0) AS m
+              FROM reservations WHERE local_day>=? AND local_day<?`).get(start, day).m;
+  }
+
+  // Today's lines in micro-USD (budgetLines.js). eff: the effective file already read by the caller.
+  function linesOf(eff, at = now()) {
+    const budget = eff?.budget;
+    const day = shanghaiDay(at);
+    return budgetLinesOf(budget, { day, monthSpentBeforeMicros: monthlyOn(budget) ? monthSpentBefore(budget, at) : 0 });
+  }
+
+  // What this event's own rows of today hold: a turn is let through on what was spent before it (user's decision,
+  // 2026-12-21), so its own decision, reply and search holds do not stop it. tier: only rows of that tier.
+  function ownMicros(eventKey, day, tier = null) {
+    if (typeof eventKey !== 'string' || !eventKey) return 0;
+    const where = tier === null ? '' : ' AND tier=?';
+    const args = tier === null ? [day, eventKey] : [day, eventKey, tier];
+    return q(`SELECT COALESCE(SUM(CASE status WHEN 'settled' THEN actual_micros WHEN 'released' THEN 0 ELSE held_micros END), 0) AS m
+              FROM reservations WHERE local_day=? AND event_key=?${where}`).get(...args).m;
+  }
+
   // What the probe has left at a moment. Not a positive number means there is no live probe.
   function probeLeftAt(at) {
     const raw = store.getControl(CREDITS_PROBE);
@@ -221,22 +248,29 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       if (store.getControl('paid_paused') !== null) return { ok: false, reason: 'paid_paused' };
       const at = now();
       const s = spent(at);
-      const b = eff.budget;
-      const after = s.effectiveMicros + heldMicros;
+      const lines = linesOf(eff, at);
+      // Let through while what was spent before this turn is below the line (user's decision, 2026-12-21): the hold is
+      // still taken and counted for the next turn, so a day can end above its line by about one turn. Before, a hold
+      // had to fit under the line, and the last hold's worth of every day could never be used.
+      // A connect retry (category *_retry) is a second call of the same turn: its first hold counts against it, so a
+      // retry goes only while the day with that hold is still below the line.
+      const day = shanghaiDay(at);
+      const retry = typeof category === 'string' && category.endsWith('_retry');
+      const before = s.effectiveMicros - (retry ? 0 : ownMicros(eventKey, day));
       if (tier === 'interject') {
-        if (s.byTier.interject + heldMicros > usdToMicros(b.interjectUsd)) return { ok: false, reason: 'tier' };
-        if (after > usdToMicros(b.searchUsd)) return { ok: false, reason: 'total' };
+        if (s.byTier.interject - (retry ? 0 : ownMicros(eventKey, day, 'interject')) >= lines.interject) return { ok: false, reason: 'tier' };
+        if (before >= lines.search) return { ok: false, reason: 'total' };
       } else if (tier === 'named') {
-        if (after > usdToMicros(b.namedUsd)) return { ok: false, reason: 'total' };
+        if (before >= lines.named) return { ok: false, reason: 'total' };
       } else if (tier === 'addressed') {
-        if (after > usdToMicros(b.addressedUsd)) return { ok: false, reason: 'total' };
+        if (before >= lines.addressed) return { ok: false, reason: 'total' };
       } else if (tier === SEARCH_TIER) {
         if (!searchOfEffective(eff)) return { ok: false, reason: 'search_off' };
         if (!searchAdmitted) {
           const blocked = searchBlockReason(eff);
           if (blocked !== null) return { ok: false, reason: blocked === SEARCH_CAP_PAUSE ? SEARCH_CAP_PAUSE : 'search_paused' };
         }
-        if (after > usdToMicros(b.searchUsd)) return { ok: false, reason: 'total' };
+        if (before >= lines.search) return { ok: false, reason: 'total' };
       } else {
         return { ok: false, reason: 'tier' };
       }
@@ -799,7 +833,10 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       }
       if (searchCapPauseOf(search) !== null || searchCapProblem(eff, search) !== null) return SEARCH_CAP_PAUSE;
       if (store.peekCounter(searchDayCounter(shanghaiDay(at))) >= search.perDay) return 'day_cap';
-      return spent(at).effectiveMicros + extraMicros + holdMicros('search') <= usdToMicros(eff.budget.searchUsd) ? null : 'budget';
+      // What the claim will find: the day's spend before this turn below the search line. extraMicros, this turn's
+      // own holds to come, no longer count (user's decision, 2026-12-21); the claim checks again.
+      holdMicros('search');
+      return spent(at).effectiveMicros < linesOf(eff, at).search ? null : 'budget';
     } catch {
       return 'error';
     }
@@ -1118,7 +1155,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       countToday: store.peekCounter(searchDayCounter(shanghaiDay(at))),
       perDay: search?.perDay ?? null,
       spentMicros: store.spendByTier(shanghaiDay(at)).search ?? 0,
-      searchUsd: eff?.budget?.searchUsd ?? null,
+      searchUsd: eff?.budget ? linesOf(eff, at).search / 1e6 : null,
       keyDailyLimitUsd: eff?.budget?.searchKeyDailyLimitUsd ?? null,
       priceLocked: Boolean(search?.price),
     };
@@ -1166,6 +1203,8 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     markUnsettled,
     applyLateUsage,
     spent,
+    // Today's lines (budgetLines.js), in micro-USD, from the effective file now.
+    lines: (at = now()) => linesOf(getEffective(), at),
     readKey: () => readKey(),
     // The search Key's /key figures, for `clo mode live`. Throws when it cannot be read or has no usage_daily.
     readSearchKey: () => readSearchKey(getEffective()),

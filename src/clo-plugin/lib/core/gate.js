@@ -1,7 +1,7 @@
 // Inbound gate: everything between normalize and the model turn, in the order of design section 5.1.
 // Non-admitted traffic leaves before any write or buffer. Writes commit before the effect they allow.
 import { randomUUID } from 'node:crypto';
-import { commandAck, commandRoute, listedCommand, noticePendingAck, pairAck, pairCodeIn, runLocalCommand } from './commands.js';
+import { commandAck, commandRoute, leftPct, listedCommand, noticePendingAck, pairAck, pairCodeIn, runLocalCommand, usageText } from './commands.js';
 import { createContextBuffer } from './context.js';
 import { namePattern, routeDecision, shapeCurrentText } from './decision.js';
 import { checkDisplayName, speakerLabel } from './displayName.js';
@@ -64,6 +64,9 @@ const STORED_REASON = { prerule: 'rule', noise: 'rule', flood: 'rule' };
 const storedReason = (reason) => STORED_REASON[reason] ?? reason;
 // Reasons a message in danger can leave its own path for the crisis route, which pays and counts apart.
 const CRISIS_FALLBACK = new Set(['budget', 'decision_cap']);
+// /clo usage from a member: once per person per 10 minutes, 6 per group per clock hour (dev choice, 2026-12-21).
+const USAGE_SENDER_MS = 10 * 60000;
+const USAGE_GROUP_PER_HOUR = 6;
 // Classes that get the one-line notice on a member's first reply (decision of 2026-12-14). Never an interjection.
 const MEMBER_LINE_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
 // Lines addressed to her: in a group not yet told, these raise an alert for the owner.
@@ -407,8 +410,57 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     return end(rec, 'received', 'completed', 'cmd_owner');
   }
 
+  // ---- /clo usage ----
+
+  // Anyone in a listed group may ask it (user's decision, 2026-12-21). A member's is answered only where a member's
+  // message would be (live, not paused, group told), once per USAGE_SENDER_MS per person and USAGE_GROUP_PER_HOUR per
+  // group per clock hour; past either it is skipped in silence. A fixed-shape line through the exit: no model, no hold.
+  function usageLine(eff, rec) {
+    const at = now();
+    const s = ledger.spent(at);
+    const L = ledger.lines(at);
+    const total = s.effectiveMicros;
+    let search = null;
+    if (groupSearchOn(eff, rec.evt.conversationId)) {
+      const sr = ledger.searchSnapshot(at);
+      search = { left: Math.max(0, sr.perDay - sr.countToday), perDay: sr.perDay, spent: total >= L.search };
+    }
+    return usageText({
+      addressed: leftPct(L.addressed, total),
+      named: leftPct(L.named, total),
+      interject: Math.min(leftPct(L.interject, s.byTier.interject), leftPct(L.search, total)),
+      month: L.monthly !== undefined ? leftPct(L.monthly, L.monthSpentBefore + total) : null,
+      search,
+    });
+  }
+
+  async function runUsage(rec, eff, group) {
+    const owner = group.ownerMemberIds?.includes(rec.evt.senderId) === true;
+    if (eff.mode !== 'live') return end(rec, 'received', 'dry_run', 'would_cmd');
+    if (!owner) {
+      const p = store.pauseState(rec.groupKey);
+      if (p.global || p.group || p.terminal) return end(rec, 'received', 'paused', 'paused');
+      if (!noticedNow(rec, eff, group)) return end(rec, 'received', 'skipped', 'notice_pending');
+      const at = now();
+      if (!store.bumpCounter(`usage_sender:${rec.groupKey}:${rec.senderKey}`, at + USAGE_SENDER_MS, 1).ok) return end(rec, 'received', 'skipped', 'usage_limited');
+      const hour = hourBucket(at);
+      if (!store.bumpCounter(`usage_group:${rec.groupKey}:${hour}`, (hour + 1) * 3600000, USAGE_GROUP_PER_HOUR).ok) return end(rec, 'received', 'skipped', 'usage_limited');
+    }
+    if (!exit) return end(rec, 'received', 'failed', 'exit_refused');
+    let text;
+    try {
+      text = usageLine(eff, rec);
+    } catch {
+      return end(rec, 'received', 'failed', 'usage_unreadable');
+    }
+    const ack = await exit.commandAck(refOf(rec), text);
+    log('command_ack', { eventKey: rec.eventKey, reason: ack?.reason ?? null });
+    return end(rec, 'received', 'completed', owner ? 'cmd_owner' : 'cmd_usage');
+  }
+
   async function handleCommand(rec, cmd, eff, group) {
     store.setClass(rec.eventKey, 'command');
+    if (commandRoute(cmd) === 'usage') return runUsage(rec, eff, group);
     if (!group.ownerMemberIds?.includes(rec.evt.senderId)) return end(rec, 'received', 'ignored', 'cmd_non_owner');
     if (eff.mode !== 'live') return end(rec, 'received', 'dry_run', 'would_cmd');
     const route = commandRoute(cmd);

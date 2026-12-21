@@ -23,6 +23,10 @@ export const OWNER_ID = 'FAKEOWNEROPENID000BBB';
 export const baseConfig = (over = {}) => {
   const cfg = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
   cfg.openrouter = { baseUrl: 'http://127.0.0.1:9/api/v1' };
+  // The example's monthly budget makes the day's lines depend on today's date. These tests check the fixed lines;
+  // tests/unit/budget-month.test.mjs checks the monthly ones at a fixed time.
+  delete cfg.budget.monthlyUsd;
+  delete cfg.budget.monthResetDay;
   return Object.assign(cfg, over);
 };
 

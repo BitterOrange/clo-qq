@@ -525,7 +525,7 @@ test('budget, status and show say the spend is a local count that cannot be reco
   // Before the declaration.
   let budget = await clo(r, ['budget', 'show']);
   assert.equal(budget.code, 0, budget.err);
-  assert.match(budget.out, /搜索（perplexity-search）：今日 0\/10 次，搜索花费（本地计数） \$0\.0000 \/ 全部到 \$2\.1 停。搜索暂停：否/);
+  assert.match(budget.out, /搜索（perplexity-search）：今日 0\/20 次，搜索花费（本地计数） \$0\.0000 \/ 全部到 \$2\.10 停。搜索暂停：否/);
   assert.match(budget.out, /硬上限：还没有声明（clo ack search-cap）/);
   assert.equal((await clo(r, ACK_PX)).code, 0);
   budget = await clo(r, ['budget', 'show']);
@@ -533,7 +533,7 @@ test('budget, status and show say the spend is a local count that cannot be reco
   assert.doesNotMatch(budget.out, /undefined|搜索 Key 日限额|最近一次读到的当日用量/, 'no Key-limit or last-read line, and nothing unset printed');
   assert.match(budget.out, /现在用的搜索接口：perplexity-search/);
   let status = await clo(r, ['status']);
-  assert.match(status.out, /搜索：打开（perplexity-search，0 个群）；今日 0\/10 次，搜索花费（本地计数） \$0\.0000.*搜索暂停：否；硬上限：你声明的预付余额 \$20（声明时的数，不是现在的余额）。这个接口没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，按手抄的锁定价计，没法对账，出错时最多可能把余额花完/);
+  assert.match(status.out, /搜索：打开（perplexity-search，0 个群）；今日 0\/20 次，搜索花费（本地计数） \$0\.0000.*搜索暂停：否；硬上限：你声明的预付余额 \$20（声明时的数，不是现在的余额）。这个接口没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，按手抄的锁定价计，没法对账，出错时最多可能把余额花完/);
   assert.doesNotMatch(status.out, /undefined|搜索 Key 日限额/);
   const json = JSON.parse((await clo(r, ['status', '--json'])).out);
   assert.deepEqual([json.search.provider, json.search.attested, json.search.capUsd, json.search.capPaused], [PX, true, 20, null]);
@@ -545,7 +545,7 @@ test('budget, status and show say the spend is a local count that cannot be reco
     assert.equal(c.ok, true, JSON.stringify(c));
     ledger.settleSearch(c.id, { actualMicros: 5000, source: 'computed' });
   });
-  assert.match((await clo(r, ['budget', 'show'])).out, /今日 1\/10 次，搜索花费（本地计数） \$0\.0050/);
+  assert.match((await clo(r, ['budget', 'show'])).out, /今日 1\/20 次，搜索花费（本地计数） \$0\.0050/);
   assert.deepEqual(searchRows(r).map((x) => x.model), ['perplexity-search-api']);
 
   // credits and key_rejected: only the owner clears them, with what to check first.

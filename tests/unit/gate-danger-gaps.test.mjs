@@ -8,7 +8,7 @@ import { ApiError } from '@tencent-connect/qqbot-nodejs';
 import '../harness/net-guard.mjs';
 import { createExit } from '../../src/clo-plugin/lib/channels/qq/exit.js';
 import { openStore } from '../../src/clo-plugin/lib/core/store.js';
-import { decisionOf, deferred, GROUP_A, makeEffective, makeHarness, MEMBER, MEMBER2, OWNER, ROOT, USAGE } from '../fixtures/inbound.mjs';
+import { decisionOf, deferred, GROUP_A, makeEffective, makeHarness, MEMBER, MEMBER2, OWNER, ROOT, T0, USAGE } from '../fixtures/inbound.mjs';
 
 const LINES = JSON.parse(readFileSync(join(ROOT, 'persona', 'policy-lines.zh.json'), 'utf8'));
 const FAILED = LINES.modelFailed;
@@ -247,16 +247,20 @@ test('a name line off the list the model called danger past the caps counts as d
 
 // ---- after the model confirmed danger ----
 
-// Room for the decision, not for the reply's hold.
+// Another turn's spend, landing while the decision runs, that brings the day to the line.
+const fillDay = (h, tier, micros) => h.store.q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, status, run_gen, created_at)
+  VALUES (?, ?, ?, ?, 'reply', ?, 'held', 'other', ?)`).run(`fill${micros}${tier}`, '2026-11-03', '2026-11-03', tier, micros, T0);
+
+// Room for the decision, not for the reply: a turn goes ahead while the day is below the line (2026-12-21), so the
+// reply is refused only because other spend reached the line while the decision ran.
 function overRateNoReplyRoom(limits = {}) {
-  const probe = makeHarness();
-  open.push(probe);
-  const decisionUsd = probe.ledger.holdMicros('decision') / 1e6;
-  assert.ok(probe.ledger.holdMicros('reply_required') > 3 * probe.ledger.holdMicros('decision'));
-  return stack({
-    effective: makeEffective({ budget: { addressedUsd: decisionUsd * 2 }, limits: { ...makeEffective().limits, perSenderAddressedPerHour: 0, ...limits } }),
-    decide: async () => decisionOf({ crisis: true, action: 'reply' }),
+  const lineUsd = 0.05;
+  let h = null;
+  h = stack({
+    effective: makeEffective({ budget: { addressedUsd: lineUsd }, limits: { ...makeEffective().limits, perSenderAddressedPerHour: 0, ...limits } }),
+    decide: async () => { fillDay(h, 'addressed', lineUsd * 1e6); return decisionOf({ crisis: true, action: 'reply' }); },
   });
+  return h;
 }
 
 test('the model confirmed danger and the reply hold is refused: the line goes out and the operator hears', async () => {
@@ -284,9 +288,10 @@ test('a hold refused for someone not in danger raises nothing', async () => {
 });
 
 test('a name line off the list the model called danger past the caps: a refused hold still raises it', async () => {
-  const h = stack({
+  let h = null;
+  h = stack({
     effective: makeEffective({ budget: { namedUsd: 0.05 }, limits: { ...makeEffective().limits, crisisRoutePerSenderPerHour: 0 } }),
-    decide: async () => decisionOf({ crisis: true, action: 'reply' }),
+    decide: async () => { fillDay(h, 'named', 50000); return decisionOf({ crisis: true, action: 'reply' }); },
   });
   const e = await h.sendAndFlush(h.event({ text: NAME_A, senderId: MEMBER }));
   assert.equal(h.state(e), 'skipped:budget');

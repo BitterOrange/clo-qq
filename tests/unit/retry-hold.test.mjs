@@ -77,9 +77,10 @@ async function chatStack(kind, { respond } = {}) {
   const run = createOwnDispatch({ makeRunner: createTurnRunner, client, getEffective: () => h.eff.current, readSystemPrompt: () => system, getExit: () => h.exit, log: h.log, now: h.now, store: h.store, ledger: h.ledger });
   h.script = (turn, opts) => run(turn, opts);
   h.hold = h.ledger.holdMicros('reply_required');
-  // The addressed tier with room for n holds and a half.
+  // The addressed tier with room for n holds: a hold is let through while the day spent before it is below the line
+  // (user's decision, 2026-12-21), so a line of n - 0.5 holds lets n through and refuses the next.
   h.room = (n) => {
-    h.eff.current.budget.addressedUsd = ((n + 0.5) * h.hold) / 1e6;
+    h.eff.current.budget.addressedUsd = ((n - 0.5) * h.hold) / 1e6;
   };
   return { h, state };
 }
@@ -144,8 +145,8 @@ for (const kind of KINDS) {
       assert.deepEqual(rows(h, evt).map((r) => [r.category, r.status]), [['reply', 'released']], 'no retry row; the first hold back, nothing left');
       assert.equal(h.ledger.spent().effectiveMicros, 0);
       assert.deepEqual(h.logs.filter((l) => l.event === 'retry_hold').map((l) => [l.state, l.reason]), [['refused', 'budget']]);
-      // The same turn refused its first hold ends the same way.
-      h.eff.current.budget.addressedUsd = (0.5 * h.hold) / 1e6;
+      // The same turn refused its first hold ends the same way: a line of 0 has no room at all.
+      h.eff.current.budget.addressedUsd = 0;
       h.nextTurn();
       const first = await h.sendAndFlush(h.at({ conversationId: GROUP_A, senderId: MEMBER, text: '再问一次' }));
       assert.equal(h.state(first), 'skipped:budget');
@@ -196,7 +197,7 @@ for (const kind of KINDS) {
         return WIRE[kind]();
       };
       try {
-        h.room(room - 0.5);
+        h.room(room);
         const budget = Math.round(h.eff.current.budget.addressedUsd * 1e6);
         const a = await h.send(h.at({ conversationId: GROUP_A, senderId: MEMBER }));
         const b = await h.send(h.at({ conversationId: GROUP_B, senderId: MEMBER2 }));
@@ -206,10 +207,11 @@ for (const kind of KINDS) {
         const retryRows = h.store.q("SELECT status FROM reservations WHERE category='reply_retry'").all();
         assert.equal(retryRows.length, retries, `room for ${room} holds: ${retries} retr${retries === 1 ? 'y' : 'ies'}`);
         assert.equal(state.fetched, 2 + retries);
-        assert.ok(peak <= budget, `never more held than the tier allows (${peak} > ${budget})`);
+        // A hold goes while the day before it is below the line, so the day may end above it by one hold, never more.
+        assert.ok(peak <= budget + h.hold, `never more than one hold past the line (${peak} > ${budget} + ${h.hold})`);
         const states = [h.state(a), h.state(b)].sort();
         assert.deepEqual(states, retries === 1 ? ['completed:sent', 'skipped:budget'] : ['completed:sent', 'completed:sent']);
-        assert.ok(h.ledger.spent().effectiveMicros <= budget);
+        assert.ok(h.ledger.spent().effectiveMicros <= budget + h.hold);
       } finally {
         await h.close();
       }
@@ -296,7 +298,8 @@ for (const provider of Object.keys(SEARCH_BLOCKS)) {
       if (n === 1) throw refused();
       return SEARCH_ANSWERS[provider]();
     });
-    tight.eff.budget.searchUsd = (1.5 * tight.hold) / 1e6;
+    // The first hold goes (0 is below the line), the retry does not (one hold is not).
+    tight.eff.budget.searchUsd = (0.5 * tight.hold) / 1e6;
     const refusedOut = await tight.search('E1');
     assert.equal(tight.fetched, 1, 'no retry without its own hold');
     assert.equal(refusedOut.status, 'failed');

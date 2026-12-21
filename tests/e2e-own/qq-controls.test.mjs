@@ -85,10 +85,10 @@ describe('budget', () => {
       assert.equal((await s.waitRow(ok)).state, 'completed', 'positive control: within budget, answered');
       assert.equal(s.postBodies().at(-1).content, NORMAL);
 
-      // The next hold needs $0.36 on top of what is spent; spend the rest as a settled row.
+      // A turn goes ahead while the day is below the line (2026-12-21), so bring the day to the line with a settled row.
       await s.writeStore((store) => {
         store.q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, actual_micros, status, run_gen, created_at, settled_at)
-                 VALUES ('spent-in-test', strftime('%Y-%m-%d', 'now', '+8 hours'), strftime('%Y-%m-%d', 'now'), 'addressed', 'reply', 400000, 400000, 'settled', 'test', ?, ?)`).run(Date.now(), Date.now());
+                 VALUES ('spent-in-test', strftime('%Y-%m-%d', 'now', '+8 hours'), strftime('%Y-%m-%d', 'now'), 'addressed', 'reply', 500000, 500000, 'settled', 'test', ?, ?)`).run(Date.now(), Date.now());
       });
       const requests = s.model.agentRequests().length;
       const posts = s.messagePosts().length;

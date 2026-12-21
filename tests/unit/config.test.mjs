@@ -285,7 +285,6 @@ test('live preconditions: each code fails on its own', () => {
     policy: [null, (f) => { f.policyOk = false; }],
     numbers: [(c) => { c.contentPolicy.crisis.localNumbers = '110'; c.contentPolicy.crisis.numbersVerifiedOn = 'a date'; }],
     key_limit: [(c) => { c.budget.keyDailyLimitUsd = 1.6; }],
-    daily_hold: [null, (f) => { f.requiredHoldMicros = 2500001; }],
     doctor: [null, (f) => { f.doctorOk = false; }],
     base_urls: [(c) => { c.qq.apiBaseUrl = 'http://127.0.0.1:9'; }],
     no_paid_pause: [null, (f) => { f.paidPaused = 'residual'; }],
@@ -358,19 +357,14 @@ test('key_limit: a config that declares no limit has nothing to compare', () => 
   assert.deepEqual(livePreconditions(cfg, goodFacts()).failed, []);
 });
 
-test('daily_hold: the daily budget must cover one required hold, once that hold is known', () => {
-  for (const requiredHoldMicros of [undefined, null, 1, 2500000]) {
+test('no daily_hold check (decision of 2026-12-21): a turn goes ahead while the day is below the line, so a hold above the daily budget refuses nothing', () => {
+  for (const requiredHoldMicros of [undefined, 1, 2500000, 2500001, 99000000]) {
     assert.deepEqual(livePreconditions(goodCfg(), { ...goodFacts(), requiredHoldMicros }).failed, [], String(requiredHoldMicros));
   }
-  for (const requiredHoldMicros of [2500001, Number.NaN, Number.POSITIVE_INFINITY, '1']) {
-    assert.deepEqual(livePreconditions(goodCfg(), { ...goodFacts(), requiredHoldMicros }).failed, ['daily_hold'], String(requiredHoldMicros));
-  }
-});
-
-test('daily_hold: compared in whole micros, since 2.01 * 1e6 falls just short of 2010000', () => {
-  const key = { limitMicros: 2010000, limitReset: 'daily' };
-  assert.deepEqual(livePreconditions(atUsd(2.01), { ...goodFacts(), key, requiredHoldMicros: 2010000 }).failed, []);
-  assert.deepEqual(livePreconditions(atUsd(2.01), { ...goodFacts(), key, requiredHoldMicros: 2010001 }).failed, ['daily_hold']);
+  // Control in the same run: the budget check still speaks.
+  const zero = goodCfg();
+  zero.budget = { dailyUsd: 0, interjectUsd: 0, searchUsd: 0, namedUsd: 0, addressedUsd: 0 };
+  assert.deepEqual(livePreconditions(zero, { ...goodFacts(), requiredHoldMicros: 2500001 }).failed, ['budget']);
 });
 
 test('a hand edit while live: the budget and the content policy count as config problems', () => {

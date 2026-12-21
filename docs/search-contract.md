@@ -37,11 +37,11 @@ There are two search providers, and at most one is in use. Sections 1 to 10 desc
 | `acks.search` | `{ provider, at }`, with `provider` equal to `searchProvider`. Required while search is on. Written by `clo search enable` (section 8), so turning search on by editing `searchProvider` alone is refused |
 | `budget.searchKeyDailyLimitUsd` | Positive. Required while search is on `openrouter-sonar`: the search Key's daily limit as set on OpenRouter. No default, and the project ships no value. Not required on `perplexity-search`, which has no such limit |
 | `acks.searchCap[provider]` (optional) | Only for `perplexity-search`: the owner's declared cap, written by `clo ack search-cap` (section 11) |
-| `search` (optional) | `perAnswer` (1–2, default 2), `perDay` (1–10, default 10), `maxTokens` (≤ 1000, default 600), `resultMaxChars` (≤ 3000, default 1500), `queryMaxChars` (≤ 80, default 80); `baseUrl` only in test mode, on loopback. Unknown fields are refused. The model is not configurable |
+| `search` (optional) | `perAnswer` (1–2, default 2), `perDay` (a positive integer with no ceiling, default 20; user's decision, 2026-12-21), `maxTokens` (≤ 1000, default 600), `resultMaxChars` (≤ 3000, default 1500), `queryMaxChars` (≤ 80, default 80); `baseUrl` only in test mode, on loopback. Unknown fields are refused. The model is not configurable |
 | `timeouts.searchMs` (optional) | 1–30000, default 20000, per search call |
 | `qq.groups[id].search` (optional) | Boolean, off when left out. Set while search is off globally, it only warns |
 
-The per-answer and per-day caps come from `CLAUDE.md` section 6; config can lower them, never raise them.
+The per-answer cap comes from `CLAUDE.md` section 6; config can lower it, never raise it. The per-day count has no ceiling since 2026-12-21 (user's words: no hard-coded ceiling, the config decides, default 20); spend stays bounded by the `searchUsd` line and the provider's hard cap. The search tier, like every tier, admits a call while the day's spend before it is below its line (`docs/group-chat-design.md` section 4.5).
 
 `effective.json`: with search off, nothing about search is written, so every file written with search off is byte-identical to before. With search on:
 
@@ -347,7 +347,7 @@ Decided by the user on 2026-12-20 (`DECISIONS.md`, "用户定的（2026-12-20，
 - **Claims.** Before the turn the gate calls `claimSearch` up to `perAnswer` times (each claim checks the pauses, the day count and the search tier, as on the other providers); `max_uses` is the number claimed. None claimed: no tool, the answer goes on.
 - **Settlement** (`ledger.settleInlineSearch`) after the response: used rows settle at the fee plus their share of what the turn cost above the reply's own hold (each up to its hold, the last used row takes the rest; above the hold alerts `search_cost_above_hold`, no pause); unused rows are released and their day count given back; an unknown count leaves every row counted at its hold (unsettled), never free; a count above the claims is recorded at the fee, counted and alerts `search_over_max_uses`.
 - **Hard cap.** The Anthropic workspace's monthly cap the owner declared (`clo ack hard-cap`). `search_hard_cap` and `search_key_limit` are not asked; `search_key` and `search_process_key` pass with no Key; `search_ack`, `search_lock` and `search_rules` stay.
-- **Limits.** `perAnswer` defaults to 5 on this provider, and 5 is its ceiling (the user's choice, 2026-12-21: with dynamic filtering the model's code may send several searches at once, and at 2 a question on several stock indices failed in a real run); before that it was 2 as on the other providers; `perDay` defaults to 20 on this provider, and 20 is its ceiling (the user's choice). A config with `search.perDay` written keeps its own figure.
+- **Limits.** `perAnswer` defaults to 5 on this provider, and 5 is its ceiling (the user's choice, 2026-12-21: with dynamic filtering the model's code may send several searches at once, and at 2 a question on several stock indices failed in a real run); before that it was 2 as on the other providers; `perDay` defaults to 20, with no ceiling (user's decision, 2026-12-21, as on the other providers). A config with `search.perAnswer` or `search.perDay` written keeps its own figure.
 
 ### 12.4 Queries, checked after the fact
 
@@ -362,6 +362,6 @@ The notice variant `anthropic.anthropic-web-search` (`persona/group-notice-lines
 - `tests/unit/anthropic-adapter.test.mjs`: the body with the tool, the text after the last server block, the count, the cited names, the error codes, a stray server tool, `pause_turn`, an unknown count.
 - `tests/unit/turn.test.mjs`: the tool and its notes only on a claimed turn, the source line from citations, the counts returned on a failed turn, no tool without the notes.
 - `tests/unit/gate-search-inline.test.mjs`: claims per turn class, settlement, release on a turn that never started, the after-the-fact query check and its pause.
-- `tests/unit/cli-search-inline.test.mjs`: the price lock and its hold, enable refused on OpenRouter chat and accepted on Anthropic, `search show`, the perDay ceiling, the live checks.
+- `tests/unit/cli-search-inline.test.mjs`: the price lock and its hold, enable refused on OpenRouter chat and accepted on Anthropic, `search show`, perDay with no ceiling, the live checks.
 - `tests/unit/gate-notice.test.mjs`: the notice variant on Anthropic only.
 - `tests/e2e-own/search-inline.test.mjs`: the real bot with mock QQ and the mock Anthropic API: the tool on the wire, no decision bought, the source line, one row settled and one released, a group with search off, a flagged query pausing search.

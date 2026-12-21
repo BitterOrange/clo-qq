@@ -129,8 +129,9 @@ test('search: two processes making 12 claims get exactly the 10 a day, one row a
 });
 
 test('search: a hold the budget refuses rolls its count back in each process, so the count matches the rows', { timeout: 60000 }, async () => {
-  // Room for 7 holds of $0.026 under the search line, fewer than the 10 a day the count would allow.
-  const { results, db } = await race('search', 6, join(dir, 'search-budget.db'), { searchUsd: 0.19 });
+  // Room for 7 holds of $0.026 (a hold goes while the spend before it, 6 x 0.026 = 0.156, is below the line; the 8th
+  // would start at 0.182), fewer than the 10 a day the count would allow.
+  const { results, db } = await race('search', 6, join(dir, 'search-budget.db'), { searchUsd: 0.17 });
   const [a, b] = results;
   assert.equal(a.won + b.won, 7);
   assert.equal((a.refused.total ?? 0) + (b.refused.total ?? 0), 5, 'refused by the budget, not by the count');

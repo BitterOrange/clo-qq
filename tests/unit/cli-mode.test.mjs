@@ -781,21 +781,23 @@ test('a hand-edited live that mode live refuses goes back to dry-run, so apply w
   assert.equal((await clo(r, ['apply'])).code, 0);
 });
 
-test('a daily budget below one required reply is refused, using the same hold as the ledger', async () => {
+test('a daily budget below one required reply is no refusal any more: a turn goes ahead while the day is below the line (decision of 2026-12-21)', async () => {
   const r = root('dailyhold');
   const provider = fakeProvider();
   await readyForLive(r, provider);
   const holdUsd = withDb(r, (store) => createLedger({ store, getEffective: () => effectiveOf(r), fetch: provider.fetch, getKey: () => null, log: () => {}, now: Date.now }).holdMicros('reply_required')) / 1e6;
+  assert.ok(holdUsd > 0.01, 'positive control: a real hold');
   const setDaily = (x) => editConfig(r, (c) => { Object.assign(c.budget, { dailyUsd: x, addressedUsd: x, namedUsd: x, searchUsd: x, interjectUsd: x }); });
 
-  setDaily(holdUsd - 0.000001);
-  const low = await clo(r, ['mode', 'live'], { fetch: provider.fetch });
-  assert.equal(low.code, 1);
-  assert.deepEqual(failedCodes(low.out), ['daily_hold']);
-  assert.match(low.out, /daily_hold：[^\n]*dailyUsd/, 'the hint is not empty');
+  // Control in the same run: no budget at all is still refused.
+  setDaily(0);
+  const none = await clo(r, ['mode', 'live'], { fetch: provider.fetch });
+  assert.equal(none.code, 1);
+  assert.deepEqual(failedCodes(none.out), ['budget']);
 
-  setDaily(holdUsd);
+  setDaily(Math.round(holdUsd * 50) / 100);
   const exact = await clo(r, ['mode', 'live'], { fetch: provider.fetch });
+  assert.doesNotMatch(exact.out, /daily_hold|永远得不到额度/);
   assert.equal(exact.code, 0, `${exact.out}${exact.err}`);
 });
 
@@ -1153,28 +1155,20 @@ test('mode live works under own with no host config at all, and refuses when its
   assert.match((await clo(r, ['status'])).out, /可洛进程：没有 PID 文件/);
 });
 
-test('under own the daily budget is checked against the hold the ledger computes for that runtime', async () => {
+test('under own a daily budget of half a hold goes live (no daily_hold since 2026-12-21)', async () => {
   const r = root('owndailyhold');
   const provider = fakeProvider();
   await readyForLive(r, provider);
   editConfig(r, (c) => { c.runtime = 'own'; });
   const env = ownEntryEnv(r);
   assert.equal((await clo(r, ['apply'], { env })).code, 0);
-  assert.equal(effectiveOf(r).runtime, 'own', 'positive control: the hold below is the own one');
+  assert.equal(effectiveOf(r).runtime, 'own');
   const holdUsd = holdOf(r, provider);
-  assert.ok(holdUsd > 0.000001, 'positive control: a real hold, so the two figures below differ');
-  const setDaily = (x) => setBudget(r, x);
-
-  setDaily(holdUsd - 0.000001);
-  const low = await clo(r, ['mode', 'live'], { fetch: provider.fetch, env });
-  assert.equal(low.code, 1);
-  assert.deepEqual(failedCodes(low.out), ['daily_hold']);
-  assert.match(low.out, /永远得不到额度/, 'positive control for the text checked below');
-  // At the own hold, which is below the host one: the bot reserves only this much, so clo mode live lets it through.
-  setDaily(holdUsd);
-  const exact = await clo(r, ['mode', 'live'], { fetch: provider.fetch, env });
-  assert.equal(exact.code, 0, `${exact.out}${exact.err}`);
-  assert.doesNotMatch(exact.out, /永远得不到额度/, 'no budget warning at the own hold');
+  assert.ok(holdUsd > 0.01, 'positive control: a real hold');
+  setBudget(r, Math.round(holdUsd * 50) / 100);
+  const half = await clo(r, ['mode', 'live'], { fetch: provider.fetch, env });
+  assert.equal(half.code, 0, `${half.out}${half.err}`);
+  assert.doesNotMatch(half.out, /daily_hold|永远得不到额度/);
 });
 
 // --- A provider whose Key cannot be read: Anthropic, on the own runtime. Mock only; nothing leaves loopback. ---

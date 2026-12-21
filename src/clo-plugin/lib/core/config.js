@@ -1,4 +1,5 @@
 // Paths, business config validation, the effective reader and live preconditions.
+import { MONTH_RESET_DAY_DEFAULT } from './budgetLines.js';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -344,6 +345,12 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
 
   if (!tiersValid(cfg.budget)) err('budget', 'needs interjectUsd <= searchUsd <= namedUsd <= addressedUsd = dailyUsd, all non-negative');
   if (cfg.budget?.keyDailyLimitUsd !== undefined && !isNonNeg(cfg.budget.keyDailyLimitUsd)) err('budget.keyDailyLimitUsd', 'must be non-negative');
+  // A month's budget (budgetLines.js, user's decision, 2026-12-21): today's line from what is left of it. The month's
+  // spend is read from the reservations, which retention.reservationDays (above 30) keeps for longer than a month.
+  if (cfg.budget?.monthlyUsd !== undefined && !isPos(cfg.budget.monthlyUsd)) err('budget.monthlyUsd', 'must be a positive number');
+  if (cfg.budget?.monthResetDay !== undefined && !(Number.isInteger(cfg.budget.monthResetDay) && cfg.budget.monthResetDay >= 1 && cfg.budget.monthResetDay <= 31)) {
+    err('budget.monthResetDay', 'must be an integer from 1 to 31');
+  }
   // Left out, models.js uses its own default ceiling.
   if (cfg.budget?.maxOutputUsdPerMtok !== undefined && !isPos(cfg.budget.maxOutputUsdPerMtok)) err('budget.maxOutputUsdPerMtok', 'must be a positive number');
   for (const f of BUDGET_WAITS) {
@@ -520,7 +527,7 @@ function validateSearch(cfg, err, testMode) {
       }
       for (const f of SEARCH_BLOCK_LIMITS) {
         const ceiling = searchCeilingOf(provider, f);
-        if (block[f] !== undefined && !(isPosInt(block[f]) && block[f] <= ceiling)) err(`search.${f}`, `must be an integer from 1 to ${ceiling}`);
+        if (block[f] !== undefined && !(isPosInt(block[f]) && block[f] <= ceiling)) err(`search.${f}`, Number.isFinite(ceiling) ? `must be an integer from 1 to ${ceiling}` : 'must be a positive integer');
       }
       // The inline search goes where the chat request goes: it has no base of its own.
       if (searchInline(provider) && block.baseUrl !== undefined) err('search.baseUrl', `not used by ${provider}: it searches inside the chat request`);
@@ -736,6 +743,8 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       namedUsd: b.namedUsd,
       addressedUsd: b.addressedUsd,
       keyDailyLimitUsd: b.keyDailyLimitUsd ?? null,
+      // Only when written, so every effective file without a month's budget stays as it was.
+      ...(b.monthlyUsd !== undefined ? { monthlyUsd: b.monthlyUsd, monthResetDay: b.monthResetDay ?? MONTH_RESET_DAY_DEFAULT } : {}),
       residualMinUsd: 0.25,
       residualPct: 0.15,
       providerFailStreakPause: 3,
@@ -1018,8 +1027,8 @@ export function livePreconditions(cfg, facts = {}, { rulesRecorded = providerRul
   const keyDaily = isObj(key) && isNum(key.limitMicros) && key.limitReset === 'daily';
 
   check('budget', !inConfig.includes('budget'));
-  // Below one hold, the ledger refuses every reply, and that only shows once someone asks.
-  check('daily_hold', hold === undefined || hold === null || (isNum(hold) && isNum(budget?.dailyUsd) && usdToMicros(budget.dailyUsd) >= hold));
+  // No daily_hold check any more: a turn is let through while the day's spend is below its line, whatever its hold
+  // (user's decision, 2026-12-21), so a hold above the daily budget no longer refuses every reply.
   check('targets', !inConfig.includes('targets'));
   check('dm_closed', Array.isArray(qq.allowedDmUserIds) && qq.allowedDmUserIds.length === 0);
   if (provider?.caps.keyReadable === true) {

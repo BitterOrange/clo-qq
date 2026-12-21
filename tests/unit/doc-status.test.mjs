@@ -308,7 +308,10 @@ test('what happens when the money runs out matches the exit', () => {
   assert.ok(README.includes(`每个钟点（整点到整点）最多 ${cap} 条（\`failline_rate\`）`), 'the cap on failure lines');
   assert.ok(DEPLOYMENT.includes(`每个钟点最多 ${cap} 条（\`failline_rate\`）`));
   assertGone(README, ['插话和点名静默。'], 'README');
-  assert.match(README, /点名看走到哪一步.*回复的预留不够时，发一句固定的失败句/);
+  // Since 2026-12-21 a turn goes ahead while the day is below the line, so the line goes out only when other spend
+  // reached it while the decision ran.
+  assert.match(README, /点名看走到哪一步.*别的回合把当天花费推到了线上时，发一句固定的失败句/);
+  assertGone(README, ['回复的预留不够时，发一句固定的失败句'], 'README');
 });
 
 test('the interjection row has both lines the ledger applies', () => {
@@ -1119,7 +1122,7 @@ test('CLAUDE.md section 6 and DECISIONS.md record the decided search path, own r
   for (const item of ['用户定的（2026-11-17）', '`docs/search-contract.md`', '以前的 OpenClaw 运行时没有搜索', `\`${SEARCH_MODEL['openrouter-sonar']}\``, `\`${SEARCH_KEY_ENV}\``, '搜索不是模型工具', '主模型的请求里仍然没有工具', '对话直连 Anthropic', '`--qq-platform-notified`', '`qq.groups[id].search`', '插话这一版不搜', '“来源：…”', '核实到哪一步', '用户定的（2026-12-02，搜索）', '2026-12-03 在一个测试群里试过一次', '真实群没有跑过']) {
     assert.ok(plan.includes(item), `the search plan has ${item}`);
   }
-  for (const item of ['每次回答最多 2 次搜索调用，每天最多 10 次', '“这个我不查”', '由主模型说', '过出口内容策略', '挡不住语义上不必要的词']) assert.ok(behaviour.includes(item), `search behaviour has ${item}`);
+  for (const item of ['每次回答最多 2 次搜索调用', '每天的次数按 `search.perDay`，默认 20，没有程序写死的上限', '“这个我不查”', '由主模型说', '过出口内容策略', '挡不住语义上不必要的词']) assert.ok(behaviour.includes(item), `search behaviour has ${item}`);
   // The old path is gone from the rules; a planted copy would be caught.
   const oldPath = ['`web_search` → `@openclaw/perplexity-plugin`', '这一版必须是 `none`', 'web_search（之后才启用）', '之后只加所需的搜索'];
   assert.throws(() => assertGone(`${CLAUDE}\n启用时只走一种路径：\`web_search\` → \`@openclaw/perplexity-plugin\`。`, oldPath, 'planted'), /still says/);

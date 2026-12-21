@@ -136,8 +136,8 @@ test('at most perAnswer calls per answer and perDay a day; a refused claim leave
 });
 
 test('a hold the budget refuses rolls the counts back; with room the same claim takes them', () => {
-  // Enough for one hold but not two: the search line is the whole day's spend.
-  const h = setup({ budget: { searchUsd: (HOLD * 1.5) / 1e6 } });
+  // Room for one hold but not two: a hold goes while the whole day's spend before it is below the search line.
+  const h = setup({ budget: { searchUsd: (HOLD * 0.5) / 1e6 } });
   assert.equal(h.ledger.claimSearch({ eventKey: 'E1' }).ok, true);
   assert.equal(dayCount(h.store), 1);
   assert.deepEqual(h.ledger.claimSearch({ eventKey: 'E2' }), { ok: false, reason: 'total' });

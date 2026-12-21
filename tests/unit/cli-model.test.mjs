@@ -195,13 +195,14 @@ test('test mode refuses a real endpoint before fetch is ever called', async () =
   assert.equal(called, 0);
 });
 
-test('a budget too small for one required turn is called out', async () => {
+test('a budget below one required turn is no warning any more: a turn goes ahead while the day is below the line (2026-12-21)', async () => {
   const cfg = baseConfig();
   Object.assign(cfg.budget, { dailyUsd: 0.2, interjectUsd: 0.1, searchUsd: 0.1, namedUsd: 0.2, addressedUsd: 0.2 });
   const r = root('tinybudget', cfg);
   const res = await clo(r, ['model', 'refresh'], { fetch: fakeProvider().fetch });
-  assert.equal(res.code, 0);
-  assert.match(res.out, /永远得不到额度/);
+  assert.equal(res.code, 0, `${res.out}${res.err}`);
+  assert.ok(res.out.length > 0, 'positive control: refresh printed its result');
+  assert.doesNotMatch(res.out, /永远得不到额度/);
 });
 
 test('set-primary to the same selector counts as a change when it resolves to a new model', async () => {

@@ -89,16 +89,20 @@ test('search enable --provider anthropic-web-search: refused on OpenRouter chat;
   assert.ok(Object.values(cfg.qq.groups).every((g) => g.noticeGiven === false), 'every group has to be told again');
   assert.equal(withDb(r, (store) => store.getControl('search_enabled')), IN);
   const search = effectiveOf(r).search;
-  // The config's own perDay stands (the example writes 10); 20 is this provider's default and its ceiling.
-  assert.deepEqual([search.provider, search.model, search.baseUrl, search.perAnswer, search.perDay], [IN, null, 'http://127.0.0.1:9', 2, cfg.search?.perDay ?? 20]);
+  // The config's own perDay stands (the example writes 20). There is no ceiling on it (user's decision, 2026-12-21).
+  assert.deepEqual([search.provider, search.model, search.baseUrl, search.perAnswer, search.perDay], [IN, null, 'http://127.0.0.1:9', cfg.search?.perAnswer ?? 5, cfg.search?.perDay ?? 20]);
   const raised = configOf(r);
-  raised.search = { ...raised.search, perDay: 20 };
+  raised.search = { ...raised.search, perDay: 40 };
   writeFileSync(join(r, 'config.json'), JSON.stringify(raised, null, 2));
-  assert.equal((await clo(r, ['apply'])).code, 0, '20 a day is allowed on this provider');
-  assert.equal(effectiveOf(r).search.perDay, 20);
-  raised.search.perDay = 21;
+  assert.equal((await clo(r, ['apply'])).code, 0, '40 a day is allowed: the config decides');
+  assert.equal(effectiveOf(r).search.perDay, 40);
+  raised.search.perDay = 0;
   writeFileSync(join(r, 'config.json'), JSON.stringify(raised, null, 2));
-  assert.equal((await clo(r, ['apply'])).code, 1, 'above its ceiling is refused');
+  assert.equal((await clo(r, ['apply'])).code, 1, 'control: 0 is no count and is refused');
+  delete raised.search.perDay;
+  writeFileSync(join(r, 'config.json'), JSON.stringify(raised, null, 2));
+  assert.equal((await clo(r, ['apply'])).code, 0);
+  assert.equal(effectiveOf(r).search.perDay, 20, 'unset, it is 20');
   raised.search.perDay = 20;
   writeFileSync(join(r, 'config.json'), JSON.stringify(raised, null, 2));
   // 5 searches per answer on this provider (user's decision, 2026-12-21); 6 is refused, as 3 is on Sonar.
@@ -131,7 +135,7 @@ test('search enable --provider anthropic-web-search: refused on OpenRouter chat;
   sonarCfg.searchProvider = 'openrouter-sonar';
   sonarCfg.budget.searchKeyDailyLimitUsd = 0.5;
   sonarCfg.acks.search = { provider: 'openrouter-sonar', at: '2000-01-01T00:00:00.000Z' };
-  assert.ok((await import('../../src/clo-plugin/lib/core/config.js')).validateBusinessConfig(sonarCfg, { env: {} }).errors.some((e) => e.path === 'search.perDay'), 'control: 20 is above Sonar\'s ceiling of 10');
+  assert.equal((await import('../../src/clo-plugin/lib/core/config.js')).validateBusinessConfig({ ...sonarCfg, search: { ...sonarCfg.search, perAnswer: 2, perDay: 30 } }, { env: {} }).errors.some((e) => e.path === 'search.perDay'), false, 'no ceiling on Sonar\'s calls a day either');
   assert.ok((await import('../../src/clo-plugin/lib/core/config.js')).validateBusinessConfig({ ...sonarCfg, search: { ...sonarCfg.search, perDay: 10, perAnswer: 5 } }, { env: {} }).errors.some((e) => e.path === 'search.perAnswer'), 'control: 5 per answer is above Sonar\'s ceiling of 2');
   assert.match(show.out, /只做了离线测试：付费探测、测试群、真实群都没有跑过/);
   // A switch of the chat provider back to OpenRouter with this search on is refused by the config check.

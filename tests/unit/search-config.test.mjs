@@ -77,19 +77,22 @@ test('searchProvider names only what this build knows', () => {
   assert.ok(errorsOf(missing).includes('searchProvider'), 'left out');
 });
 
-test('the limits can be lowered, never raised: at most 2 calls per answer and 10 a day', () => {
+test('the limits can be lowered, never raised: at most 2 calls per answer; the calls a day are whatever the config says (decision of 2026-12-21)', () => {
   const low = searchOn();
   low.search = { perAnswer: 1, perDay: 3, maxTokens: 300, resultMaxChars: 800, queryMaxChars: 40 };
   low.timeouts.searchMs = 10000;
   assert.deepEqual(errorsOf(low), [], 'control: lower values pass');
   const atCeiling = searchOn();
-  atCeiling.search = Object.fromEntries(['perAnswer', 'perDay', 'maxTokens', 'resultMaxChars', 'queryMaxChars'].map((f) => [f, SEARCH_CEILINGS[f]]));
+  atCeiling.search = Object.fromEntries(['perAnswer', 'maxTokens', 'resultMaxChars', 'queryMaxChars'].map((f) => [f, SEARCH_CEILINGS[f]]));
+  atCeiling.search.perDay = 500;
   atCeiling.timeouts.searchMs = SEARCH_CEILINGS.searchMs;
-  assert.deepEqual(errorsOf(atCeiling), [], 'control: the ceilings themselves pass');
+  assert.deepEqual(errorsOf(atCeiling), [], 'control: the ceilings themselves pass, and a large perDay too');
   assert.equal(SEARCH_CEILINGS.perAnswer, 2);
-  assert.equal(SEARCH_CEILINGS.perDay, 10);
+  assert.equal(SEARCH_CEILINGS.perDay, Infinity, 'no ceiling on the calls a day');
+  assert.equal(SEARCH_DEFAULTS.perDay, 20);
   for (const f of ['perAnswer', 'perDay', 'maxTokens', 'resultMaxChars', 'queryMaxChars']) {
-    for (const bad of [SEARCH_CEILINGS[f] + 1, 0, -1, 1.5, '2', null]) {
+    const over = f === 'perDay' ? [] : [SEARCH_CEILINGS[f] + 1];
+    for (const bad of [...over, 0, -1, 1.5, '2', null]) {
       const cfg = searchOn();
       cfg.search = { [f]: bad };
       assert.deepEqual(errorsOf(cfg), [`search.${f}`], `${f}=${bad}`);
@@ -163,7 +166,7 @@ test('effective: on, the block has the one model, the defaults, the Key limit an
   const e = buildEffective(cfg, { paths, env: {}, now: () => 0 });
   assert.deepEqual(e.search, {
     provider: 'openrouter-sonar', model: SEARCH_MODEL['openrouter-sonar'], baseUrl: OPENROUTER_BASE_URL,
-    perAnswer: 2, perDay: 10, maxTokens: SEARCH_DEFAULTS.maxTokens, resultMaxChars: SEARCH_DEFAULTS.resultMaxChars, queryMaxChars: 80, searchMs: SEARCH_DEFAULTS.searchMs,
+    perAnswer: 2, perDay: 20, maxTokens: SEARCH_DEFAULTS.maxTokens, resultMaxChars: SEARCH_DEFAULTS.resultMaxChars, queryMaxChars: 80, searchMs: SEARCH_DEFAULTS.searchMs,
     price: null,
   });
   assert.equal(e.search.model, 'perplexity/sonar-pro');
@@ -500,7 +503,7 @@ test('effective on perplexity-search: no model, its own base, no maxTokens, one 
   cfg.qq.groups[GROUP].search = true;
   const e = buildEffective(cfg, { paths, env: {}, now: () => 0, searchLock: LOCK });
   assert.deepEqual(e.search, {
-    provider: PX, model: null, baseUrl: PX_HOST, perAnswer: 2, perDay: 10, resultMaxChars: SEARCH_DEFAULTS.resultMaxChars, queryMaxChars: 80,
+    provider: PX, model: null, baseUrl: PX_HOST, perAnswer: 2, perDay: 20, resultMaxChars: SEARCH_DEFAULTS.resultMaxChars, queryMaxChars: 80,
     searchMs: SEARCH_DEFAULTS.searchMs, price: { requestUsd: 0.005 }, hardCap: { ...CAP },
   });
   assert.equal('searchKeyDailyLimitUsd' in e.budget, false);
@@ -533,7 +536,7 @@ test('the Sonar effective file is what it was before the second provider (golden
   cfg.qq.groups[GROUP].search = true;
   const LOCK = { id: 'perplexity/sonar-pro', price: { inputPerM: 3, outputPerM: 15, requestUsd: 0.005 } };
   const e = buildEffective(cfg, { paths, env: {}, now: () => 0, searchLock: LOCK });
-  assert.equal(JSON.stringify(e.search), '{"provider":"openrouter-sonar","model":"perplexity/sonar-pro","baseUrl":"https://openrouter.ai/api/v1","perAnswer":2,"perDay":10,"maxTokens":600,"resultMaxChars":1500,"queryMaxChars":80,"searchMs":20000,"price":{"inputPerM":3,"outputPerM":15,"requestUsd":0.005}}');
+  assert.equal(JSON.stringify(e.search), '{"provider":"openrouter-sonar","model":"perplexity/sonar-pro","baseUrl":"https://openrouter.ai/api/v1","perAnswer":2,"perDay":20,"maxTokens":600,"resultMaxChars":1500,"queryMaxChars":80,"searchMs":20000,"price":{"inputPerM":3,"outputPerM":15,"requestUsd":0.005}}');
   assert.equal('hardCap' in e.search, false);
   assert.equal(e.budget.searchKeyDailyLimitUsd, 0.5);
   // Positive control: the other provider's block differs.

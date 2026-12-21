@@ -293,6 +293,9 @@ function searchConfig(cfg, searchMock, groups, provider = SONAR, capAck = SEARCH
 
 function businessConfig({ qq, model, port, groups, mode, over, kind, hardCapAck, searchMock, searchProvider, searchCapAck, ids }) {
   const cfg = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
+  // Fixed daily lines, so no test depends on the date (the monthly budget has its own tests).
+  delete cfg.budget.monthlyUsd;
+  delete cfg.budget.monthResetDay;
   cfg.runtime = 'own';
   cfg.mode = mode;
   // Never the default port: the own runtime listens on none, and this keeps a test from naming the live one.

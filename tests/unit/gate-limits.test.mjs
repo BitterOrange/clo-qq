@@ -492,7 +492,15 @@ test('pause set while a decision runs: paused, reply hold never made, claim rele
 
 test('budget: the required class gets one fixed line, interjection stays silent', async () => {
   const h = makeHarness();
-  exhaust(h, 'addressed', 2300000);
+  // A turn goes ahead while the day is below the line (2026-12-21): just below it, the @ is answered (control) ...
+  exhaust(h, 'addressed', 2499999);
+  const below = await h.sendAndFlush(h.at());
+  assert.equal(h.state(below), 'completed:sent', 'control: below the line the @ is answered, whatever its hold');
+  h.store.q("DELETE FROM reservations WHERE event_key IS NULL OR event_key<>'x'").run();
+  h.exit.fixed.length = 0;
+  h.dispatched.length = 0;
+  // ... and at the line it is refused.
+  exhaust(h, 'addressed', 2500000);
   const at = await h.sendAndFlush(h.at());
   assert.equal(h.state(at), 'skipped:budget');
   assert.equal(h.exit.fixed.length, 1);
@@ -522,7 +530,9 @@ test('tiers: a spent interject tier cannot silence a real @', async () => {
 
 test('decision spent, then reply budget refused at G14: decision stays settled, claim released', async () => {
   const eff = makeEffective({ budget: { interjectUsd: 0.1, searchUsd: 2.1 } });
-  const h = makeHarness({ effective: eff });
+  // Another turn's spend lands while the decision runs and fills the interject tier: the reply hold is refused.
+  let h = null;
+  h = makeHarness({ effective: eff, decide: async () => { exhaust(h, 'interject', 100000); return decisionOf(); } });
   const e = await h.sendAndFlush(h.event({ text: '有人知道怎么退货吗' }));
   assert.equal(h.state(e), 'skipped:budget');
   const rows = h.reservations(e);

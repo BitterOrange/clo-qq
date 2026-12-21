@@ -1,10 +1,10 @@
 {
   "mode": "dry-run",
-  "budget": { "dailyUsd": 2.5, "interjectUsd": 0.75, "searchUsd": 2.10, "namedUsd": 2.25, "addressedUsd": 2.5, "keyDailyLimitUsd": 1.6 },
+  "budget": { "monthlyUsd": 90, "monthResetDay": 1, "dailyUsd": 2.5, "interjectUsd": 0.75, "searchUsd": 2.10, "namedUsd": 2.25, "addressedUsd": 2.5, "keyDailyLimitUsd": 1.6 },
   "claudeModel": { "id": "opus-latest", "effort": "low", "maxTokens": 3000, "contextTokens": 24000 },
   "decisionModel": { "id": "anthropic/claude-haiku-5.5", "effort": "none", "maxTokens": 200 },
   "searchProvider": "none",
-  "search": { "perAnswer": 2, "perDay": 10, "maxTokens": 600, "resultMaxChars": 1500, "queryMaxChars": 80 },
+  "search": { "perDay": 20, "maxTokens": 600, "resultMaxChars": 1500, "queryMaxChars": 80 },
   "timeouts": { "decisionMs": 8000, "turnSeconds": 90, "searchMs": 20000 },
   "prices": { "fetchCron": "default" },
   "names": ["可洛", "可洛小姐", "Clo"],

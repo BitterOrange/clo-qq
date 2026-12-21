@@ -34,7 +34,7 @@ test('inline search in live: the @ turn offers the tool, the reply names the cit
   });
   stacks.push(s);
   assert.equal(s.eff.mode, 'live');
-  assert.deepEqual([s.eff.search.provider, s.eff.search.model, s.eff.search.perAnswer, s.eff.search.perDay], [IN, null, 2, 20]);
+  assert.deepEqual([s.eff.search.provider, s.eff.search.model, s.eff.search.perAnswer, s.eff.search.perDay], [IN, null, 5, 20], 'the example writes no perAnswer, so this provider\'s 5 applies');
   assert.equal(s.eff.search.baseUrl, s.eff.apiProvider.baseUrl, 'the chat provider\'s own base');
   assert.equal(s.env.CLO_SEARCH_KEY, undefined, 'no search Key is handed over');
   assert.equal(s.env.CLO_PROVIDER_API_KEY, FAKE_ANTHROPIC_KEY);
@@ -43,15 +43,15 @@ test('inline search in live: the @ turn offers the tool, the reply names the cit
   assert.equal(r.row.state, 'completed');
   const turns = s.agentRequests();
   assert.equal(turns.length, 1);
-  assert.deepEqual(turns[0].body.tools, [{ type: WEB_SEARCH_TOOL, name: 'web_search', max_uses: 2 }]);
+  assert.deepEqual(turns[0].body.tools, [{ type: WEB_SEARCH_TOOL, name: 'web_search', max_uses: 5 }]);
   assert.equal(s.model.decisionRequests().length, 0, 'no search decision is bought: the model decides');
   assert.equal(s.model.rejected().length, 0);
   const post = s.postBodies().at(-1).content;
   assert.equal(post, '可洛的回复。\n来源：example');
   assert.equal(post.includes(THINKING_MARKER), false, 'no result title or cited text reaches QQ');
   const rows = s.reservations(r.id).filter((x) => x.provider === 'search');
-  assert.equal(rows.length, 2, 'two claims for one answer');
-  assert.deepEqual(rows.map((x) => x.status).sort(), ['released', 'settled'], 'one used, one given back');
+  assert.equal(rows.length, 5, 'five claims for one answer');
+  assert.deepEqual(rows.map((x) => x.status).sort(), ['released', 'released', 'released', 'released', 'settled'], 'one used, four given back');
   assert.equal(s.control('search_paused'), null);
   assert.equal(s.logs().includes(QUERY), false, 'the query is in no log');
   assert.equal(s.logs().includes(FAKE_ANTHROPIC_KEY), false);

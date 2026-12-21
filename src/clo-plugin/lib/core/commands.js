@@ -1,5 +1,7 @@
 // Owner commands, group scope only. Parsing is pure. Ack strings are fixed text and carry no state
-// beyond mode and pause: no cost, token, model or session key ever reaches a group from here.
+// beyond mode and pause: no cost, token, model or session key ever reaches a group from here. The one exception is
+// /clo usage (user's decision, 2026-12-21): anyone in a listed group may ask it, and it shows what is left of today's
+// budget as percentages and the searches left as a count, never an amount of money.
 const KNOWN = new Set(['clo', 'status', 'new', 'reset', 'stop']);
 
 const ACKS = {
@@ -21,8 +23,25 @@ const MODE_LABEL = { live: '正常运行', 'dry-run': '试运行' };
 
 // The fixed ack of /new, /reset or /stop.
 export const commandAck = (command) => ACKS[command];
-// Every acknowledgement text, for the check that an owner's rule cannot stop one (src/cli/policy-rules.mjs).
-export const allCommandAcks = () => Object.values(ACKS);
+// Every acknowledgement text, for the check that an owner's rule cannot stop one (src/cli/policy-rules.mjs). The usage
+// line is built from numbers, so a sample of each of its shapes stands for it.
+export const allCommandAcks = () => [
+  ...Object.values(ACKS),
+  usageText({ addressed: 62, named: 50, interject: 0, month: 70, search: { left: 8, perDay: 20, spent: false } }),
+  usageText({ addressed: 0, named: 0, interject: 0, month: null, search: { left: 0, perDay: 20, spent: true } }),
+];
+
+// The /clo usage line: what is left of today's lines, in whole percent, and of today's searches. month: what is left of
+// the month's budget in percent, or null without one. search: null with search off for the group.
+export function usageText({ addressed, named, interject, month = null, search = null }) {
+  const parts = [`今日额度剩余：@（全部）${addressed}%，点名 ${named}%，插话 ${interject}%`];
+  if (search) parts.push(search.spent ? `搜索今天的额度已用完（次数还剩 ${search.left}/${search.perDay}）` : `搜索还剩 ${search.left}/${search.perDay} 次`);
+  if (month !== null) parts.push(`本月预算剩余 ${month}%`);
+  return `${parts.join('；')}。`;
+}
+
+// Whole percent of a line still unspent, 0 to 100. A line of 0 has nothing left.
+export const leftPct = (line, used) => (line > 0 ? Math.max(0, Math.min(100, Math.floor(((line - used) * 100) / line))) : 0);
 
 // Invisible characters and full-width forms cannot hide a command from the owner check.
 export function parseCommand(text) {
@@ -37,6 +56,7 @@ export function parseCommand(text) {
 
 // 'local' changes or reads pause state here. 'gate' is /new, /reset and /stop, which the gate carries out itself.
 // 'notice' is /clo notice: the gate sends the fixed group notice through the exit.
+// 'usage' is /clo usage: anyone in a listed group may ask it (gate.js runUsage).
 // 'pair' is /clo pair <code> (clo group pair): from a group not on the list the gate hands the code to the store; in a
 // listed group an owner's gets a fixed ack only.
 export function commandRoute(cmd) {
@@ -47,6 +67,7 @@ export function commandRoute(cmd) {
   if (extra !== undefined) return 'unknown';
   if (verb === 'status') return arg === undefined ? 'local' : 'unknown';
   if (verb === 'notice') return arg === undefined ? 'notice' : 'unknown';
+  if (verb === 'usage') return arg === undefined ? 'usage' : 'unknown';
   if (verb === 'pair') return arg === undefined ? 'unknown' : 'pair';
   if (verb === 'pause') return arg === undefined || arg === 'all' ? 'local' : 'unknown';
   if (verb === 'resume') return arg === undefined || arg === 'all' || arg === 'interject' ? 'local' : 'unknown';

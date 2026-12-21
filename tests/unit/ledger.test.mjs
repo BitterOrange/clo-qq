@@ -25,7 +25,9 @@ function setup(over = {}, { runtime } = {}) {
   return { store, ledger, clock, eff };
 }
 const row = (store, id) => store.q('SELECT * FROM reservations WHERE id=?').get(id);
-const reserve = (ledger, tier, usd, extra = {}) => ledger.reserve({ tier, category: 'reply', heldMicros: usdToMicros(usd), eventKey: 'E', ...extra });
+// Each call its own event: a turn's own holds do not count against it (user's decision, 2026-12-21).
+let ev = 0;
+const reserve = (ledger, tier, usd, extra = {}) => ledger.reserve({ tier, category: 'reply', heldMicros: usdToMicros(usd), eventKey: `E${++ev}`, ...extra });
 
 test('the decision hold covers the largest input the request can carry, with the real prompt', () => {
   const { ledger, store } = setup();
@@ -160,7 +162,7 @@ test('spent reports tiers for the Shanghai day and rolls over at its midnight', 
 
 test('applyLateUsage settles an unsettled row, adds to a settled one, and never drops money', () => {
   const { ledger, store } = setup();
-  const id = reserve(ledger, 'addressed', 0.3).id;
+  const id = reserve(ledger, 'addressed', 0.3, { eventKey: 'E' }).id;
   ledger.markUnsettled(id);
   assert.deepEqual(ledger.applyLateUsage('E', { actualMicros: 12345, source: 'model.usage', model: 'm' }), { status: 'settled', id });
   assert.equal(row(store, id).actual_micros, 12345);

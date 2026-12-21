@@ -7,6 +7,8 @@ import { SEARCH_CAP_PAUSE, searchCapAckProblems, searchCapsOf } from '../clo-plu
 import { isQuietHours, shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutAt } from '../clo-plugin/lib/core/moved.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
+import { createLedger } from '../clo-plugin/lib/core/ledger.js';
+import { budgetLinesOf } from '../clo-plugin/lib/core/budgetLines.js';
 import { botNoticeCovers, d3SetsOf, maskId, readConfig, readEffective } from './common.mjs';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
 import { upgradeStatusLines } from './upgrade.mjs';
@@ -123,6 +125,14 @@ export function collectStatus(ctx) {
         noticeSent: botNoticeCovers(store, effective, id), owners: owned[id]?.length ?? 0,
       }));
       report.day = shanghaiDay(at);
+      // Today's lines as the ledger draws them (budgetLines.js): with a month's budget they follow what is left of it.
+      if (effective?.budget) {
+        try {
+          report.lines = createLedger({ store, getEffective: () => effective, fetch: null, getKey: () => null, now, setTimer: () => null, clearTimer: () => {} }).lines(at);
+        } catch {
+          report.lines = null;
+        }
+      }
       // On the Anthropic kind: which prices the bot counts with, and how the price fetcher last went.
       report.prices = priceStatusOf(store, effective, at);
     } finally {
@@ -255,8 +265,14 @@ export function formatStatus(s) {
   if (d.terminalClose) lines.push(`平台关闭连接：关闭码 ${d.terminalClose}。已停止，不重连。原因不做推断；处理后用 clo ack terminal 解除。`);
   if (d.discoveryUntil && Number(d.discoveryUntil) > s.at) lines.push(`ID 采集：开启中，到 ${clock(Number(d.discoveryUntil))}`);
   const us = (m) => `$${(m / 1e6).toFixed(4)}`;
-  const b = s.budget;
-  lines.push(`今日花费（上海日）：插话 ${us(d.spendToday.interject)}${b ? `/$${b.interjectUsd}` : ''}，点名 ${us(d.spendToday.named)}${b ? `/$${b.namedUsd}` : ''}，@ ${us(d.spendToday.addressed)}${b ? `/$${b.addressedUsd}` : ''}，未归属 ${us(d.spendToday.none)}`);
+  // Today's lines: the ledger's (s.lines), or the configured ones when it could not be read.
+  const b = s.budget ? budgetLinesOf(s.budget) : null;
+  const L = s.lines ?? b;
+  const line = (k) => (L ? `$${(L[k] / 1e6).toFixed(2)}` : '');
+  if (L?.monthly !== undefined) {
+    lines.push(`月度预算：$${(L.monthly / 1e6).toFixed(2)}，本期 ${L.start} 起，${L.next} 重置；今天之前本期已花 ${us(L.monthSpentBefore)}，还剩 ${L.daysLeft} 天（含今天）；今日额度 ${line('daily')}（剩下的平均分到剩下的天，今天定了就不变）`);
+  }
+  lines.push(`今日花费（上海日）：插话 ${us(d.spendToday.interject)}${L ? `/${line('interject')}` : ''}，点名 ${us(d.spendToday.named)}${L ? `（全部到 ${line('named')} 停）` : ''}，@ ${us(d.spendToday.addressed)}${L ? `（全部到 ${line('addressed')} 停）` : ''}，未归属 ${us(d.spendToday.none)}。当天已花的没到线就放行，最后一个回合可能越线一点，月度预算下之后几天会扣回来`);
   // Search: shown while it is on, and while anything of it is left (a pause, today's spend).
   const sr = s.search ?? { on: false };
   if (sr.on || d.searchPaused || (d.spendToday.search ?? 0) > 0) {
@@ -264,7 +280,7 @@ export function formatStatus(s) {
     const price = sr.on && !sr.priceLocked ? '；价格还没锁定（clo search lock），不会搜索' : '';
     if (sr.on && sr.attested) {
       const cap = sr.capUsd === null ? '硬上限还没有声明（clo ack search-cap）' : `硬上限：你声明的预付余额 $${sr.capUsd}（声明时的数，不是现在的余额）`;
-      lines.push(`搜索：打开（${sr.provider}，${sr.groupsOn} 个群）；今日 ${count}，搜索花费（本地计数） ${us(d.spendToday.search ?? 0)}${b ? `（当天总花费到 $${b.searchUsd} 停）` : ''}；搜索暂停：${d.searchPaused ?? (sr.capPaused ? SEARCH_CAP_PAUSE : '否')}${price}；${cap}。这个接口没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，按手抄的锁定价计，没法对账，出错时最多可能把余额花完`);
+      lines.push(`搜索：打开（${sr.provider}，${sr.groupsOn} 个群）；今日 ${count}，搜索花费（本地计数） ${us(d.spendToday.search ?? 0)}${L ? `（当天总花费到 ${line('search')} 停）` : ''}；搜索暂停：${d.searchPaused ?? (sr.capPaused ? SEARCH_CAP_PAUSE : '否')}${price}；${cap}。这个接口没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，按手抄的锁定价计，没法对账，出错时最多可能把余额花完`);
       if (sr.capPaused === 'search_rules') {
         lines.push(`搜索在 live 下暂停：${sr.provider} 的搜索已暂停（${sr.capPaused}），回答照常，只是不搜索。这个搜索接口进入 live 的项目规则在这个版本里没有记录；声明本身没有问题，重新声明也不会让它在 live 里搜索。要 live 里搜索，换回 openrouter-sonar。`);
       } else if (sr.capPaused) {
@@ -274,7 +290,7 @@ export function formatStatus(s) {
       const key = !sr.on ? '' : sr.inline
         ? '；Claude 内联搜索，没有单独的 Key，花费记在对话 Key 上，归 Anthropic 工作区月度上限管'
         : `；搜索 Key 日限额（配置）$${sr.keyDailyLimitUsd}，只有它能拒绝请求`;
-      lines.push(`搜索：${sr.on ? `打开（${sr.inline ? `${sr.provider}，` : ''}${sr.groupsOn} 个群）` : '关闭'}；今日 ${count}，花费 ${us(d.spendToday.search ?? 0)}${b ? `（当天总花费到 $${b.searchUsd} 停）` : ''}；搜索暂停：${d.searchPaused ?? '否'}${price}${key}`);
+      lines.push(`搜索：${sr.on ? `打开（${sr.inline ? `${sr.provider}，` : ''}${sr.groupsOn} 个群）` : '关闭'}；今日 ${count}，花费 ${us(d.spendToday.search ?? 0)}${L ? `（当天总花费到 ${line('search')} 停）` : ''}；搜索暂停：${d.searchPaused ?? '否'}${price}${key}`);
     }
   }
   // ref_key is null both when ref_idx is missing and when it is not a string. Only exit_post's refState tells them apart.

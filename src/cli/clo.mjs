@@ -1,4 +1,5 @@
 // Console for the project. scripts\clo.ps1 passes its arguments here.
+import { cmdConfig } from './config.mjs';
 import { randomBytes, randomInt } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -43,6 +44,8 @@ import { D3_NEEDS_LOCK, d3InForce, d3SetText, d3Settle, d3SettleLines, d3View, f
 const USAGE = `用法：clo <命令>
   setup                              安装向导：在终端里一步步做第一次设置，停在 dry-run
   apply                              按 config.json 重新生成运行配置
+  config show [<项>]                 列出每一项设置：现在的值、是配置写的还是默认值、说明
+         set <项> <值> | unset <项>   改一项（或删掉它用默认值），先留 config.json.bak，检查整份配置后自动 apply
   mode show|dry-run|live             查看或切换模式；live 会先检查全部前置条件
   pause [--group <群>|--all]         暂停（不写参数等于 --all）
   resume [--group <群>|--all|--interject]
@@ -160,7 +163,6 @@ function cmdApply(ctx) {
 
 const LIVE_HINTS = {
   budget: '预算必须大于 0，且层级顺序正确',
-  daily_hold: '日预算（budget.dailyUsd）不够一次必答回复的预留，@ 永远得不到额度。调高日预算，或调小 claudeModel 的 contextTokens、maxTokens',
   targets: '至少一个群，且每个群都有 owner（clo group add、clo owner add）',
   dm_closed: 'allowedDmUserIds 必须为空',
   key_readable: '读取这个 Key 的信息失败（D3 没有记录时不会去读），或这个 Key 没有每日限额（limit 不能为空，limit_reset 必须是 daily）',
@@ -826,10 +828,17 @@ function cmdBudget(ctx, { positional }) {
     if (sub === 'show') {
       const s = ledger.spent(ctx.now());
       const b = effective?.budget;
-      // The provider figure is the chat Key's. Search rows are charged to the search Key, so they are named apart.
-      const searchPart = (s.byTier.search ?? 0) > 0 ? `，其中搜索 ${usd(s.byTier.search)} 记在搜索 Key 上` : '';
-      ctx.out(`今日（上海日）有效花费：${usd(s.effectiveMicros)}（本地 ${usd(s.localMicros)}${searchPart}，供应商${searchPart ? '（对话 Key）' : ''} ${readable ? usd(s.providerMicros) : '读不到'}）`);
-      ctx.out(`分层：插话 ${usd(s.byTier.interject)}${b ? ` / $${b.interjectUsd}` : ''}，点名 ${usd(s.byTier.named)}${b ? ` / 全部到 $${b.namedUsd} 停` : ''}，@ ${usd(s.byTier.addressed)}${b ? ` / 全部到 $${b.addressedUsd} 停` : ''}`);
+      const L = b ? ledger.lines(ctx.now()) : null;
+      const line = (k) => `$${(L[k] / 1e6).toFixed(2)}`;
+      // The provider figure is the chat Key's. Search rows on a provider with a Key of its own are charged to that Key,
+      // so they are named apart; the inline search has none and is charged to the chat Key.
+      const inlineSearch = searchInline(effective?.search?.provider);
+      const searchPart = (s.byTier.search ?? 0) > 0 ? `，其中搜索 ${usd(s.byTier.search)}${inlineSearch ? '（内联搜索，记在对话 Key 上）' : ' 记在搜索 Key 上'}` : '';
+      ctx.out(`今日（上海日）有效花费：${usd(s.effectiveMicros)}（本地 ${usd(s.localMicros)}${searchPart}，供应商${searchPart && !inlineSearch ? '（对话 Key）' : ''} ${readable ? usd(s.providerMicros) : '读不到'}）`);
+      if (L?.monthly !== undefined) {
+        ctx.out(`月度预算：${line('monthly')}，本期 ${L.start} 起，${L.next} 重置；今天之前本期已花 ${usd(L.monthSpentBefore)}，还剩 ${L.daysLeft} 天（含今天）；今日额度 ${line('daily')}`);
+      }
+      ctx.out(`分层：插话 ${usd(s.byTier.interject)}${L ? ` / ${line('interject')}` : ''}，点名 ${usd(s.byTier.named)}${L ? ` / 全部到 ${line('named')} 停` : ''}，@ ${usd(s.byTier.addressed)}${L ? ` / 全部到 ${line('addressed')} 停` : ''}。当天已花的没到线就放行`);
       ctx.out(`未结算：${s.unsettled} 笔，${usd(s.unsettledMicros)}。付费暂停：${store.getControl('paid_paused') ?? '否'}`);
       if (readable) {
         if (b?.keyDailyLimitUsd !== null && b?.keyDailyLimitUsd !== undefined) ctx.out(`配置写的 Key 日限额：$${b.keyDailyLimitUsd}。要和 OpenRouter 上的限额一样，不一样时 clo mode live 拒绝。`);
@@ -850,17 +859,17 @@ function cmdBudget(ctx, { positional }) {
       if (sr || searchPaused !== null || searchSpent > 0) {
         const count = store.peekCounter(searchDayCounter(shanghaiDay(ctx.now())));
         if (searchInline(sr?.provider)) {
-          ctx.out(`搜索（${sr.provider}，内联）：今日 ${count}/${sr.perDay} 次，搜索花费（本地估算，含搜到的内容的 token） ${usd(searchSpent)}${b ? ` / 全部到 $${b.searchUsd} 停` : ''}。搜索暂停：${searchPaused ?? '否'}`);
+          ctx.out(`搜索（${sr.provider}，内联）：今日 ${count}/${sr.perDay} 次，搜索花费（本地估算，含搜到的内容的 token） ${usd(searchSpent)}${L ? ` / 全部到 ${line('search')} 停` : ''}。搜索暂停：${searchPaused ?? '否'}`);
           ctx.out('硬上限：和对话一样，是你声明的 Anthropic 工作区月度上限。搜索没有单独的 Key 和限额，读不到用量，花费只是本地估算。');
         } else if (attested) {
           const price = sr.price?.requestUsd;
-          ctx.out(`搜索（${sr.provider}）：今日 ${count}/${sr.perDay} 次，搜索花费（本地计数） ${usd(searchSpent)}${b ? ` / 全部到 $${b.searchUsd} 停` : ''}。搜索暂停：${searchPaused ?? (capPaused ? `${SEARCH_CAP_PAUSE}（${capPaused}）` : '否')}`);
+          ctx.out(`搜索（${sr.provider}）：今日 ${count}/${sr.perDay} 次，搜索花费（本地计数） ${usd(searchSpent)}${L ? ` / 全部到 ${line('search')} 停` : ''}。搜索暂停：${searchPaused ?? (capPaused ? `${SEARCH_CAP_PAUSE}（${capPaused}）` : '否')}`);
           const cap = searchCapAckProblems(sr.hardCap).length === 0 ? `你声明的预付余额 $${sr.hardCap.usd}（声明时的数，不是现在的余额）` : '还没有声明（clo ack search-cap）';
           const counted = typeof price === 'number' ? `每次按手抄的锁定价 $${price} 计，Perplexity 改价的话会少算，直到重新核对价格表` : '价格还没锁定，不会搜索';
           ctx.out(`硬上限：${cap}。Perplexity 没有按 Key 的限额，也读不到用量：搜索花费只是本地计数，没法对账；${counted}；出错时最多可能把余额花完。`);
           if (capPaused) ctx.out(searchCapPauseText(sr.provider, capPaused));
         } else {
-          ctx.out(`搜索：今日 ${count}${sr ? `/${sr.perDay}` : ''} 次，花费 ${usd(searchSpent)}${b ? ` / 全部到 $${b.searchUsd} 停` : ''}。搜索暂停：${searchPaused ?? '否'}`);
+          ctx.out(`搜索：今日 ${count}${sr ? `/${sr.perDay}` : ''} 次，花费 ${usd(searchSpent)}${L ? ` / 全部到 ${line('search')} 停` : ''}。搜索暂停：${searchPaused ?? '否'}`);
           const lastRead = searchLastRead(store);
           if (lastRead) ctx.out(`搜索 Key 最近一次读到的当日用量（UTC 日 ${lastRead.day}）：${usd(lastRead.providerMicros)}，本地同一天的搜索记录 ${usd(lastRead.localMicros)}。OpenRouter 的用量会滞后。`);
           if (sr) ctx.out(`配置写的搜索 Key 日限额：$${b?.searchKeyDailyLimitUsd}。这是搜索唯一的硬上限，由 OpenRouter 执行；本地只按 UTC 日粗略对照这个 Key 的当日用量，不逐笔对账。`);
@@ -1013,12 +1022,6 @@ function raisedPrice(oldLock, lock) {
 
 const samePrice = (a, b) => PRICE_KEYS.every((k) => a.price[k] === b.price[k]);
 
-function budgetWarning(ctx, cfg, effective) {
-  // With the fetched Anthropic prices, when there are any: the bot holds at those.
-  const worst = requiredHoldMicros(effective ? readPricedEffective(ctx) ?? effective : effective);
-  if (worst !== null && worst > cfg.budget.addressedUsd * 1e6) ctx.out(`提醒：一次必答回合预留 ${usd(worst)}，超过日预算 $${cfg.budget.addressedUsd}，这样 @ 永远得不到额度。`);
-}
-
 // The model names the group notice and the D3 text show for a lock ("Opus 5.5|Haiku 5.5"); an id the names do not
 // cover stands for itself.
 const shownPair = (lock) => ['primary', 'decision'].map((r) => displayNameOf(lock?.[r]?.id) ?? String(lock?.[r]?.id ?? '')).join('|');
@@ -1091,8 +1094,7 @@ function commitModels(ctx, nextIn, catalog, flags, { changed: named, slot = null
   writeConfig(ctx, next);
   writeModelsLock(ctx, lock, { qqPlatformNotified, changed });
   if (shownChanged) clearBotNotices(ctx);
-  const { effective } = apply(ctx, next);
-  budgetWarning(ctx, next, effective);
+  apply(ctx, next);
   ctx.log('cli_model', { model: lock.primary.id, count: changed ? 1 : 0 });
   ctx.out(`已锁定：主模型 ${lock.primary.id}，判定模型 ${lock.decision.id}。`);
   if (changed && next.qq?.enabled) ctx.out('已记录：你确认向平台报告了这次模型变更（QQ 协议 §4.2）。');
@@ -1170,8 +1172,7 @@ function lockFromBook(ctx, cfg, flags) {
   if (shownChanged || (d3 && JSON.stringify(d3.acks) !== JSON.stringify(cfg.acks ?? {}))) writeConfig(ctx, next);
   writeModelsLock(ctx, lock, { kind, qqPlatformNotified, changed });
   if (shownChanged) clearBotNotices(ctx);
-  const { effective } = apply(ctx, next);
-  if (active) budgetWarning(ctx, next, effective);
+  apply(ctx, next);
   ctx.log('cli_model', { model: lock.primary.id, count: changed ? 1 : 0, kind });
   ctx.out(`已锁定接口 ${name}：主模型 ${lock.primary.id}，判定模型 ${lock.decision.id}。价格取自 versions.lock.json 的价格表（核对日期 ${book.checkedOn}），接口本身不返回价格，费用按这份价格在本地计算。`);
   if (droppedFetched) ctx.out('之前从价格页抓到的价格已清掉：下一次抓取成功之前，按这次锁定的价格算钱。');
@@ -2121,6 +2122,7 @@ const cmdSetupWith = (ctx, args) => cmdSetup(ctx, args, {
 const COMMANDS = {
   setup: cmdSetupWith,
   apply: cmdApply,
+  config: (ctx, args) => cmdConfig(ctx, args, { saveAndApply }),
   mode: cmdMode,
   pause: cmdPause,
   resume: cmdResume,

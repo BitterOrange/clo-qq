@@ -54,14 +54,16 @@ export const SEARCH_KEY_TAG = 'CLO_SEARCH_KEY_PROVIDER';
 // The paid probes' own Keys. Never passed to the bot.
 export const SEARCH_PROBE_KEY_ENV = Object.freeze({ [SEARCH_PERPLEXITY]: 'CLO_TEST_PERPLEXITY_API_KEY' });
 
-// CLAUDE.md section 6: at most 2 calls per answer and 10 per day. Config may lower these, never raise them. The other
+// CLAUDE.md section 6: at most 2 calls per answer. Config may lower that, never raise it. A day's calls have no ceiling:
+// config.json's search.perDay decides, 20 when not written (user's decision, 2026-12-21; it was 10, and 20 on
+// anthropic-web-search). The budget's search line and each provider's own hard cap still bound what they cost. The other
 // ceilings bound what one call can cost and how long it can hold a reply back.
-export const SEARCH_CEILINGS = Object.freeze({ perAnswer: 2, perDay: 10, maxTokens: 1000, resultMaxChars: 3000, queryMaxChars: 80, searchMs: 30000 });
-export const SEARCH_DEFAULTS = Object.freeze({ perAnswer: 2, perDay: 10, maxTokens: 600, resultMaxChars: 1500, queryMaxChars: 80, searchMs: 20000 });
-// anthropic-web-search: 20 a day, ceiling and default (user's decision, 2026-12-20), and 5 per answer, ceiling and
-// default (user's decision, 2026-12-21: with dynamic filtering the model's code may send several searches at once, and
-// at 2 a question on several stock indices failed). The other providers keep 2 and 10.
-const OWN_CEILINGS = Object.freeze({ [SEARCH_INLINE]: Object.freeze({ perDay: 20, perAnswer: 5 }) });
+export const SEARCH_CEILINGS = Object.freeze({ perAnswer: 2, perDay: Infinity, maxTokens: 1000, resultMaxChars: 3000, queryMaxChars: 80, searchMs: 30000 });
+export const SEARCH_DEFAULTS = Object.freeze({ perAnswer: 2, perDay: 20, maxTokens: 600, resultMaxChars: 1500, queryMaxChars: 80, searchMs: 20000 });
+// anthropic-web-search: 5 per answer, ceiling and default (user's decision, 2026-12-21: with dynamic filtering the
+// model's code may send several searches at once, and at 2 a question on several stock indices failed). The other
+// providers keep 2.
+const OWN_CEILINGS = Object.freeze({ [SEARCH_INLINE]: Object.freeze({ perAnswer: 5 }) });
 const ownOf = (provider, field) => (Object.hasOwn(OWN_CEILINGS, provider) && Object.hasOwn(OWN_CEILINGS[provider], field) ? OWN_CEILINGS[provider][field] : null);
 export const searchCeilingOf = (provider, field) => ownOf(provider, field) ?? SEARCH_CEILINGS[field];
 export const searchDefaultOf = (provider, field) => ownOf(provider, field) ?? SEARCH_DEFAULTS[field];

@@ -172,7 +172,7 @@ Normalize rules, all from observed shapes:
             perSenderAddressedPerHour: 10, crisisRoutePerGroupPerDay: 3, crisisRoutePerSenderPerHour: 2,
             failureLinePerGroupPerHour: 2, floodPerWindow: 10, minTextChars: 2,
             sendAccountPerMin: 12, sendAccountPerHour: 120, sendGroupPerMin: 4 },
-  budget: { dailyUsd, interjectUsd, searchUsd, namedUsd, addressedUsd,
+  budget: { dailyUsd, interjectUsd, searchUsd, namedUsd, addressedUsd, monthlyUsd?, monthResetDay?, // the month pair only when monthlyUsd is written
             keyDailyLimitUsd, residualMinUsd: 0.25, residualPct: 0.15,
             providerFailStreakPause: 3,
             decisionRetryMs?, creditsRetryMs?, unsettledClearMs?, unsettledClearReads? }, // optional; left out, the ledger's defaults apply
@@ -512,9 +512,13 @@ On Anthropic each chat hold is multiplied by 1.1 (the US-only rate). *(Host (del
 
 | Tier | Allowed if |
 |---|---|
-| `interject` | `byTier.interject + hold ≤ interjectUsd` and `effective + hold ≤ searchUsd` |
-| `named` | `effective + hold ≤ namedUsd` |
-| `addressed` | `effective + hold ≤ addressedUsd` (equal to `dailyUsd`) |
+| `interject` | `byTier.interject − own < line.interject` and `before < line.search` |
+| `named` | `before < line.named` |
+| `addressed` | `before < line.addressed` (equal to the day's line) |
+
+**Admit below the line (user's decision, 2026-12-21):** a turn may start while the day's spend before it is below its line; its own hold does not count. `before = effective − own`, where `own` is what rows of the same `eventKey` and Shanghai day already hold or settled (a decision bought for this event, an earlier hold of this turn). A category ending in `_retry` subtracts nothing, so a connect retry counts its first hold. The hold is still reserved at worst case and settled as before; it no longer decides admission, so the last turn of a day may cross the line by about one hold. The `daily_hold` live check went with the old rule.
+
+**Lines** (`core/budgetLines.js`): without `budget.monthlyUsd` they are the configured `interjectUsd`, `searchUsd`, `namedUsd`, `addressedUsd`. With it (user's decision, 2026-12-21; the example writes 90 and `monthResetDay` 1), the day's line is `floor((monthlyUsd − spent in this budget month before today) / days left in it, today included)`, fixed for the day, and each tier scales by `tierUsd / dailyUsd`. The budget month starts on `monthResetDay` (Shanghai day, 1–31; a day the month lacks maps to its last day). The month's spend is a sum over `reservations` for `local_day >= start AND < today`, so `retention.reservationDays` must exceed 30 (already required). There is no daily cap: a heavy day leaves less for the rest of the month.
 
 `effective = max(local settled + held + unsettled for the Shanghai day, provider figure for the same period)`. `paid_paused` refuses every tier. Validator requires `interjectUsd ≤ searchUsd ≤ namedUsd ≤ addressedUsd = dailyUsd`. `searchUsd` is also interjection's global stop, so the plan's stop order holds; on the own runtime with search on it is the search tier's line as well (`docs/search-contract.md` section 7).
 
@@ -644,6 +648,7 @@ Owner means sender is in `group.ownerMemberIds`, exact case. `qq.owner.dm` is no
 |---|---|---|
 | `/clo status`, `/status` | Local | Fixed one line: mode, this group paused or not, told or not. No cost, token, model, session key |
 | `/clo notice`, standalone only | In the gate: `exit.sendNotice(ref, variant)` with the variant `{chat, search, models}` in use for this group (`core/notice.js`; `models` holds the model-table ids of the primary and decision models, or null for an id the table does not know). The fixed parts of `persona/group-notice-lines.zh.json` go as passive replies to the owner's message, never through the model. Each variant carries `{primary}` and `{decision}` once each; the exit fills in the display names (`fillNotice`, "Opus 5.5") before the length and policy checks, and an unknown model fails `unknown_model` with the fixed ack and alert `notice_unknown_model`, so no placeholder reaches QQ (developer's choice of 2026-12-15, offline-tested only). Every part must be confirmed sent before control `notice_sent:<groupKey>` = `{chat, search, models, at}` is written; then the group is told. Not pausable, like an ack. Sending it again re-marks. Owner decisions of 2026-12-11 and 2026-12-14; offline-tested only | The notice parts. When no part went out for a local reason (content rule, rate, unreadable file), one fixed ack `告知没有发出，原因见本机 clo status。` and an alert (`notice_policy`, `notice_rate`, `notice_unreadable`, `notice_too_long`, `notice_unknown_model`); when QQ refused the first part with an error code (40034006, a group code, a passive-window code) nothing more, as in section 6.3; after an uncertain or partial send nothing more, alerts `send_uncertain` or `notice_incomplete`. Event `completed:cmd_notice`, else `failed:notice_<reason>` |
+| `/clo usage`, standalone only, **any member** (user's decision, 2026-12-21; the one exception to owner-only commands) | In the gate, before the owner check. dry-run ends `dry_run:would_cmd`. For a member: paused → `paused:paused`; group not told → `skipped:notice_pending`; one per sender per 10 minutes and 6 per group per hour, else `skipped:usage_limited` (developer's choice). The owner skips these counters | `exit.commandAck` with `usageText`: percent left today for @ (all), name, interjection (the lower of its own tier and the search line), searches left `a/b` when search is on, and the month's percent left when `monthlyUsd` is set. No amounts, no model. Event `completed:cmd_usage` (member) or `completed:cmd_owner` |
 | `/clo pause`, `/clo resume` | Local, this group. `all` for global. `resume interject` clears the latch | Fixed ack |
 | `/new`, `/reset`, standalone only | In the gate, never forwarded: clears the group's memory ring. Bypasses the queue | Fixed ack |
 | `/stop`, standalone only | In the gate, never forwarded. Bypasses the queue and aborts the group's running turns through their signal. Messages older than it that have not started (real @, reply-to-bot, name, window representative) end `skipped:owner_stop` and spend nothing, because the gate refuses any turn no newer than `/stop`. Crisis-list messages still go on and get the failure line. An interjection route stops even with crisis words unless the model flagged crisis, and also when its timestamp is no newer than `/stop`'s. A reply waiting for send room stops too, unless written for a person in danger. A member's `/stop` has no effect | Same. The aborted turn finishes `failed:aborted` and an ordinary turn sends no fixed line. A running required turn for a person in danger (user decision, 2026-11-06): if no part of it went out, the gate posts `modelFailed` once through `sendFixed(..., { exemptFromCap: true })`, which skips the `failline` cap and spends no slot, and is still subject to pause, the passive window and send rate (it waits for room once, inside the window). Either way it raises alert `crisis_refused` with reason `owner_stop`, after the line attempt settles, with `state` `line_sent` or `line_refused` when a line was due. If a part already went out there is no line and the alert has no `state`. No other caller passes `exemptFromCap`. The stop time is kept in control `owner_stop:<groupKey>`, so after a restart a message strictly older than it counts as older than `/stop`, and one in the same second does not |
@@ -797,7 +802,6 @@ The gate reads mode per message from `effective.json`. No restart needed. `clo m
 | Code | Condition |
 |---|---|
 | `budget` | `dailyUsd > 0` and tier ordering valid |
-| `daily_hold` | `dailyUsd` covers one required-reply hold, when the CLI supplies `requiredHoldMicros`. Below that the ledger refuses every reply |
 | `targets` | `allowedGroupIds` non-empty, every group has an owner |
 | `dm_closed` | `allowedDmUserIds` empty |
 | `key_readable` | `GET /key` works, `limit` non-null, `limit_reset:'daily'` |

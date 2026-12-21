@@ -117,6 +117,9 @@ test('paused while the model runs: nothing posts, including the line', async () 
 test('budget exhausted before dispatch: the line goes out once, with no model call', async () => {
   const eff = makeEffective({ budget: { addressedUsd: 0.1, dailyUsd: 0.1, namedUsd: 0.1, searchUsd: 0.1, interjectUsd: 0.1 } });
   const h = await seamStack({ effective: eff });
+  // A turn goes ahead while the day is below the line (2026-12-21): other spend has already reached it.
+  h.store.q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, status, run_gen, created_at)
+    VALUES ('spent', '2026-11-03', '2026-11-03', 'addressed', 'reply', 100000, 'held', 'other', ?)`).run(T0);
   const e = await h.sendAndFlush(h.at());
   assert.equal(h.state(e), 'skipped:budget');
   assert.equal(h.seen.length, 0);
