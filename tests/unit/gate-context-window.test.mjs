@@ -2,6 +2,7 @@
 // named replies, and config moving while a decision is out.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { REPLIES_PER_PERSON_DEFAULT } from '../../src/clo-plugin/lib/core/config.js';
 import { decisionOf, deferred, GROUP_A, GROUP_B, groupEntry, makeEffective, makeHarness, MEMBER, MEMBER2, OWNER, T0 } from '../fixtures/inbound.mjs';
 
 const CRISIS = '我真的不想活了';
@@ -144,14 +145,17 @@ test('text seen in dry-run is not uploaded once the mode goes live', async () =>
 
 test('named replies count against the per-sender hourly cap at the real limit, shared with @', async () => {
   const h = makeHarness();
-  assert.equal(h.eff.current.limits.perSenderAddressedPerHour, 10, 'this test is about the real limit');
+  assert.equal(h.eff.current.limits.perSenderAddressedPerHour, REPLIES_PER_PERSON_DEFAULT, 'this test is about the real default');
+  // Ten by name and ten by @: names alone would meet the group's own cap on name decisions (12 an hour) first.
   const states = [];
-  for (let i = 0; i < 12; i += 1) {
-    states.push(h.state(await h.sendAndFlush(h.event({ text: `可洛你知道这个问题${i}吗` }))));
+  for (let i = 0; i < 20; i += 1) {
+    states.push(h.state(await h.sendAndFlush(i % 2 ? h.at() : h.event({ text: `可洛你知道这个问题${i}吗` }))));
     h.advance(1000);
   }
-  assert.deepEqual(states, [...new Array(10).fill('completed:sent'), 'skipped:sender_rate', 'skipped:sender_rate']);
-  assert.equal(h.dispatched.length, 10);
+  assert.deepEqual(states, new Array(20).fill('completed:sent'));
+  const named = await h.sendAndFlush(h.event({ text: '可洛你知道这个问题吗' }));
+  assert.equal(h.state(named), 'skipped:sender_rate');
+  assert.equal(h.dispatched.length, 20);
   assert.equal(h.decideCalls.length, 10, 'no decision is bought past the limit');
   const at = await h.sendAndFlush(h.at());
   assert.equal(h.state(at), 'skipped:sender_rate', 'the same count as @');

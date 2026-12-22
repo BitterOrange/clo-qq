@@ -8,7 +8,7 @@ import { DECISION_INPUT_TOKENS, usdToMicros } from './ledger.js';
 import { searchLockUsable } from './models.js';
 import { DEFAULT_LOG_DAYS } from './logRotate.js';
 import { parseCron } from './cron.js';
-import { IMAGE_HOST_SUFFIXES, isQqMediaHost } from './images.js';
+import { IMAGE_HOST_SUFFIXES, isQqMediaHost, PICTURES_PER_PERSON_DEFAULT } from './images.js';
 import { MOVED_OUT_FILE } from './moved.js';
 import { LOCAL_RULES_FILE } from './localRules.js';
 import { d3InForce, d3RecordsProblems } from './d3Records.js';
@@ -479,6 +479,7 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   validateProviders(cfg, err, testMode, (path, message) => { warnings.push({ path, message }); });
   validatePrices(cfg, err, testMode);
   validateImages(cfg, err);
+  validateLimits(cfg, err);
   // The READY username clo ack identity saw, kept so clo upgrade can compare it with the one after the upgrade.
   if (cfg.acks?.identityConfirmedUsername !== undefined && typeof cfg.acks.identityConfirmedUsername !== 'string') err('acks.identityConfirmedUsername', 'must be a string; set it with clo ack identity');
   // The D3 decisions kept per recipient set (d3Records.js).
@@ -486,6 +487,23 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   // acks.d3For, written by a development version of this range, is accepted and dropped at the next D3 write.
 
   return { ok: errors.length === 0, errors, warnings };
+}
+
+// limits: what one person gets in a clock hour, both optional (user's decision, 2026-12-22). A block of its own, not under
+// images: a version from before it ignores the block, so clo upgrade --rollback still reads the file.
+export const REPLIES_PER_PERSON_DEFAULT = 20;
+const LIMITS_FIELDS = ['repliesPerPersonPerHour', 'picturesPerPersonPerHour'];
+function validateLimits(cfg, err) {
+  const l = cfg.limits;
+  if (l === undefined) return;
+  if (!isObj(l)) {
+    err('limits', 'must be an object');
+    return;
+  }
+  for (const [k, v] of Object.entries(l)) {
+    if (!LIMITS_FIELDS.includes(k)) err(`limits.${k}`, `unknown field; allowed: ${LIMITS_FIELDS.join(', ')}`);
+    else if (!isPosInt(v)) err(`limits.${k}`, 'must be a positive integer');
+  }
 }
 
 // images.hosts: more QQ media hosts to read pictures from, exact names under QQ's own suffixes only (imageFetch.js).
@@ -746,7 +764,8 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       nameDecisionsPerGroupPerHour: 12,
       decisionsPerGroupPerHour: 60,
       decisionsPerDay: 300,
-      perSenderAddressedPerHour: 10,
+      perSenderAddressedPerHour: cfg.limits?.repliesPerPersonPerHour ?? REPLIES_PER_PERSON_DEFAULT,
+      picturesPerSenderPerHour: cfg.limits?.picturesPerPersonPerHour ?? PICTURES_PER_PERSON_DEFAULT,
       crisisRoutePerGroupPerDay: 3,
       crisisRoutePerSenderPerHour: 2,
       failureLinePerGroupPerHour: 2,

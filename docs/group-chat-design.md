@@ -172,7 +172,8 @@ Normalize rules, all from observed shapes:
   window: { windowMs: 4000, maxPending: 20, maxConcurrentTurns: 2, staleMs: 120000,
             futureSkewMs: 300000, dispatchDeadlineMs: 180000 },
   limits: { nameWindowMax: 3, nameDecisionsPerGroupPerHour: 12, decisionsPerGroupPerHour: 60, decisionsPerDay: 300,
-            perSenderAddressedPerHour: 10, crisisRoutePerGroupPerDay: 3, crisisRoutePerSenderPerHour: 2,
+            perSenderAddressedPerHour: 20, picturesPerSenderPerHour: 10, // config limits.*, these are the defaults (2026-12-22)
+            crisisRoutePerGroupPerDay: 3, crisisRoutePerSenderPerHour: 2,
             failureLinePerGroupPerHour: 2, floodPerWindow: 10, minTextChars: 2,
             sendAccountPerMin: 12, sendAccountPerHour: 120, sendGroupPerMin: 4 },
   budget: { dailyUsd, interjectUsd, searchUsd, namedUsd, addressedUsd, monthlyUsd?, monthResetDay?, // the month pair only when monthlyUsd is written
@@ -736,7 +737,7 @@ Per group, off by default (`qq.groups[id].images`; `clo group set --images`). Us
 
 - **Which turns:** `at`, `reply_bot`, and `name` judged to be addressed to her. Never an interjection, a crisis route or a line that hit a local rule. The decision model never sees a picture.
 - **Order in `runFlight`:** reserve, read the pictures, check pause, mode, admission and the switch again, claim searches, call the model. A `/stop` or a shutdown during the read ends the turn as `failed:aborted` and releases the hold.
-- **Reading (`channels/qq/imageFetch.js`):** GET over https to exact host names, no redirect, no token or Key; at most 2 per turn and 10 s in all; 7 MB each on Anthropic, 3.5 MB on OpenRouter; 8000 px a side; the format is taken from the first bytes. Statuses: `ok`, `too_big`, `too_long`, `unsupported`, `failed`, `over` (past the two, or left out by the input bound); the gate adds `limited` (5 picture turns per person per hour) and `off`. In test mode only loopback is read.
+- **Reading (`channels/qq/imageFetch.js`):** GET over https to exact host names, no redirect, no token or Key; at most 2 per turn and 10 s in all; 7 MB each on Anthropic, 3.5 MB on OpenRouter; 8000 px a side; the format is taken from the first bytes. Statuses: `ok`, `too_big`, `too_long`, `unsupported`, `failed`, `over` (past the two, or left out by the input bound); the gate adds `limited` (`limits.picturesPerSenderPerHour` picture turns per person per clock hour, default 10) and `off`. In test mode only loopback is read.
 - **Request (`turn.js`, both adapters):** base64 pictures before the message text, never an address. The message JSON gets `images: [{ from, by?, status }]`. `persona/image-notes.zh.md` joins the search notes in the second system block. A turn without pictures in a group with the switch off sends the bytes it always did. Each picture counts 4784 tokens toward `contextTokens`; one that does not fit is left out, the last first. The gate drops the pictures when the turn ends.
 - **A picture sent just before, on its own:** only who and when is kept, 2 minutes, in memory. The turn carries `{ from: 'earlier', status: 'not_read' }` and she asks for a quote. A picture read with its own message is forgotten here, so a follow-up is not told it was unread. A quote with no picture to read logs `image_read` with state `none`.
 - **Refused requests:** 400, 413 or 422 on a request with pictures, with no usage and no limit named, settles at 0 and is no strike toward `provider_fail`. When the error names a picture (two Anthropic error codes; on OpenRouter no error does, so every one is unclear there), that person's pictures are `off` for the day; when it does not, three in a day turn pictures off for everyone until the next day. Alerts `image_rejected` and `image_paused`.

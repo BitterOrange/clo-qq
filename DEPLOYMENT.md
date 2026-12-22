@@ -409,7 +409,7 @@ scripts/perplexity-probe.sh --approve --max-usd 0.015 --balance-attested   # 金
 | 模型接口 | OpenRouter（默认）或直连 Anthropic，用 `clo provider use` 换，换一次算一次模型变更。直连 Anthropic 先离线测过，可洛本身在测试群里接过一次真实 Anthropic（2026-12-09，一次样本），真实群没有跑过；在那之前真实 Anthropic 只有付费探测工具连过（2026-12-03、2026-12-04，各一次样本）。离线 e2e 里 `provider-anthropic.test.mjs` 总是走 mock Anthropic，其余和接口有关的文件设 `CLO_TEST_PROVIDER=anthropic` 时也走它 |
 | 会话库、`clawhub.ai`、按成员删除 | 这一版没有 OpenClaw：按代码不写会话库，也不访问 `clawhub.ai`，离线测试里也没看到；**没有用真实运行或抓包确认过**。以前的版本留下的会话库可能还在磁盘上，程序不删，doctor 列出来（`openclaw_leftovers`），确认没有 Gateway 在跑之后由用户自己删。按成员删除仍做不到。告知草稿和 README 按这个写法改了（用户 2026-12-12 定的，R5） |
 | 付费探测 | 按 2026-11-06 的新计划：两个回合，第 2 回合放得下才发，最坏 $0.095486，最多 2 次模型调用，读 `CLO_TEST_API_KEY`，`scripts\q5-probe.ps1`。在真实 OpenRouter 上跑过两次：2026-11-07 合计 $0.0338，2026-11-17 在 Ubuntu 上合计 $0.0316，两回合都完成。见上面“付费探测工具” |
-| 看图 | 每群 `clo group set <群> --images on`，默认关，打开后要重新告知。只做了离线测试，真实 QQ 和真实模型都没有试过。见 README 的“看图” |
+| 看图 | 每群 `clo group set <群> --images on`，默认关，打开后要重新告知。在测试群里试过一次（2026-12-23，每种一次样本），真实群没有打开过。见 README 的“看图” |
 | 联网搜索 | OpenClaw 上没有。`clo search enable` 打开（算一次模型变更），每群 `clo group set <群> --search on`。只在一个测试群里试过一次（2026-12-03：4 条消息里 3 次搜索，都成功，来源行正常），真实群没有跑过，其余只离线测过。付费探测跑通过一次（2026-12-02，一次样本，探测工具直接发请求，不经过可洛进程、QQ 和账本），实际 $0.00715；探测工具 `scripts\search-probe.ps1` 按工具里的价格上限最坏 $0.0619。搜索打开时 `clo mode live` 照常逐项检查。见 README 的“联网搜索” |
 | 第二个搜索接口 | `perplexity-search`：直连 Perplexity 的 Search API，用 `clo search enable --provider perplexity-search` 换（算一次模型变更）。**可以 live（用户 2026-12-05 定的），可洛进程在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；付费探测跑过一次（2026-12-03，一次样本）。** 硬上限靠 `clo ack search-cap` 声明的预付余额，搜索花费只是本地计数，没法对账。`openrouter-sonar` 留着作回退 |
 | `/stop` 同一秒的消息 | 跳过，不调模型，不发失败句，不预留（带危险词的除外）。见“还没解决，要部署者决定”里 `/stop` 那一条 |

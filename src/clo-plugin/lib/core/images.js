@@ -7,6 +7,9 @@ import { dirname, join } from 'node:path';
 export const IMAGE_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
 // The most tokens one picture takes on every model this build knows (the providers' published figure, not measured).
 export const IMAGE_TOKENS = 4784;
+// Turns with pictures per person per clock hour when limits.picturesPerPersonPerHour is not written (user's decision,
+// 2026-12-22); past it the message is answered with the pictures unread.
+export const PICTURES_PER_PERSON_DEFAULT = 10;
 
 // The hosts pictures are read from: exact names, from Tencent's own source. No real event has shown them yet, so the
 // owner can add to them (images.hosts), and only names under QQ's own suffixes.

@@ -6,7 +6,7 @@ import { createContextBuffer } from './context.js';
 import { namePattern, routeDecision, shapeCurrentText } from './decision.js';
 import { checkDisplayName, speakerLabel } from './displayName.js';
 import { crashpoint, hourBucket, isQuietHours, shanghaiDay } from './ids.js';
-import { groupImagesOn, IMAGE_CLASSES } from './images.js';
+import { groupImagesOn, IMAGE_CLASSES, PICTURES_PER_PERSON_DEFAULT } from './images.js';
 import { refShape } from './log.js';
 import { groupNoticed, noticeVariantOf } from './notice.js';
 import { settleDearer, settleMicros } from './providers/cost.js';
@@ -70,9 +70,6 @@ const USAGE_SENDER_MS = 10 * 60000;
 const USAGE_GROUP_PER_HOUR = 6;
 // Classes that get the one-line notice on a member's first reply (decision of 2026-12-14). Never an interjection.
 const MEMBER_LINE_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
-// Turns with pictures: at most this many per person per clock hour (dev choice, 2026-12-22); past it the message is
-// answered with the pictures unread.
-const IMAGE_TURNS_PER_SENDER_HOUR = 5;
 // Requests turned away with pictures in them and no word that a picture was the cause: at this many in a day no more
 // pictures are read until the next day.
 const IMAGE_UNCLEAR_PER_DAY = 3;
@@ -850,7 +847,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     try {
       const at = now();
       if (store.peekCounter(imageBadKey(rec)) > 0 || store.peekCounter(imageUnclearKey()) >= IMAGE_UNCLEAR_PER_DAY) refused = 'off';
-      else if (!store.bumpCounter(`image_sender:${rec.senderKey}:${hourBucket(at)}`, hourExpiry(at), IMAGE_TURNS_PER_SENDER_HOUR).ok) refused = 'limited';
+      else if (!store.bumpCounter(`image_sender:${rec.senderKey}:${hourBucket(at)}`, hourExpiry(at), getEffective()?.limits?.picturesPerSenderPerHour ?? PICTURES_PER_PERSON_DEFAULT).ok) refused = 'limited';
     } catch {
       refused = 'off';
     }

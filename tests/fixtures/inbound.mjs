@@ -61,7 +61,7 @@ export function makeEffective(over = {}) {
     window: { windowMs: 4000, maxPending: 20, maxConcurrentTurns: 2, staleMs: 120000, futureSkewMs: 300000, dispatchDeadlineMs: 180000 },
     limits: {
       nameWindowMax: 3, nameDecisionsPerGroupPerHour: 12, decisionsPerGroupPerHour: 60, decisionsPerDay: 300,
-      perSenderAddressedPerHour: 10, crisisRoutePerGroupPerDay: 3, crisisRoutePerSenderPerHour: 2,
+      perSenderAddressedPerHour: 20, picturesPerSenderPerHour: 10, crisisRoutePerGroupPerDay: 3, crisisRoutePerSenderPerHour: 2,
       failureLinePerGroupPerHour: 2, floodPerWindow: 10, minTextChars: 2,
       sendAccountPerMin: 12, sendAccountPerHour: 120, sendGroupPerMin: 4,
     },

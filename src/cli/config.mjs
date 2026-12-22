@@ -5,6 +5,8 @@
 import { chmodSync, copyFileSync, existsSync } from 'node:fs';
 import { MONTH_RESET_DAY_DEFAULT } from '../clo-plugin/lib/core/budgetLines.js';
 import { searchDefaultOf, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { REPLIES_PER_PERSON_DEFAULT } from '../clo-plugin/lib/core/config.js';
+import { PICTURES_PER_PERSON_DEFAULT } from '../clo-plugin/lib/core/images.js';
 import { DEFAULT_LOG_DAYS } from '../clo-plugin/lib/core/logRotate.js';
 import { CliError, readConfig } from './common.mjs';
 
@@ -40,6 +42,8 @@ const FIELDS = [
   { path: 'timeouts.turnSeconds', type: 'int', def: null, desc: '一次回复的超时（秒）' },
   { path: 'timeouts.searchMs', type: 'int', def: '20000', desc: '一次搜索的超时（毫秒，最多 30000）' },
   { path: 'prices.fetchCron', type: 'string', def: 'default（每天上海时间 4 点的某一分）', desc: '直连 Anthropic 时多久读一次价格页：default、""（关掉）或五段 cron（上海时间）' },
+  { path: 'limits.repliesPerPersonPerHour', type: 'int', def: `${REPLIES_PER_PERSON_DEFAULT}`, desc: '每人每个钟点最多回答几次：真实 @、回复她、叫她名字合起来算，看图的回答也算在内。按整点重新算，超过后静默。叫名字另有每群每小时 12 次判定的限制' },
+  { path: 'limits.picturesPerPersonPerHour', type: 'int', def: `${PICTURES_PER_PERSON_DEFAULT}`, desc: '每人每个钟点最多几次回答会看图（每次最多 2 张）。按整点重新算，超过后只答文字。高于 repliesPerPersonPerHour 的部分用不到' },
   { path: 'images.hosts', type: 'json', def: '[]', desc: '看图时另外允许下载图片的 QQ 域名，JSON 数组，只能是 .qq.com、.qq.com.cn、.qpic.cn 结尾的完整域名。日志里 image_read 的 host 不在内置表里时才要加；每群的开关是 clo group set --images' },
   { path: 'names', type: 'json', def: null, desc: '点名词，JSON 数组，比如 ["可洛","可洛小姐","Clo"]；每群另有开关（clo group set --name-mention）' },
   { path: 'interject.cooldownMinutes', type: 'int', def: null, desc: '每群插话之后冷却几分钟' },

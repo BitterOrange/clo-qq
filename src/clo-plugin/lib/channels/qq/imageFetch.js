@@ -137,7 +137,7 @@ async function readOne(image, { fetch, hosts, testMode, maxBytes, signal }) {
   if (bytes === null) return out('too_big', 'bytes');
   const head = readImageHeader(bytes);
   if (!head) return out('unsupported', 'format');
-  if (head.width > IMAGE_MAX_SIDE || head.height > IMAGE_MAX_SIDE) return out('too_long', 'side');
+  if (head.width > IMAGE_MAX_SIDE || head.height > IMAGE_MAX_SIDE) return out('too_long', 'side', { bytes: bytes.length });
   return out('ok', null, { mediaType: head.mediaType, data: bytes.toString('base64'), bytes: bytes.length });
 }
 

@@ -105,3 +105,19 @@ test('unset: back to the default; a required key cannot be unset', async () => {
   assert.match(required.err, /必填项/);
   assert.equal(readFileSync(join(r, 'config.json'), 'utf8'), before);
 });
+
+test('the hourly limits per person: shown with their defaults, set, refused when bad, and unset again', async () => {
+  const r = root('cfg-limits');
+  const show = await clo(r, ['config', 'show', 'limits']);
+  assert.match(show.out, /limits\.repliesPerPersonPerHour = 未写，默认 20/);
+  assert.match(show.out, /limits\.picturesPerPersonPerHour = 未写，默认 10/);
+  assert.equal((await clo(r, ['config', 'set', 'limits.picturesPerPersonPerHour', '15'])).code, 0, 'a block the file does not have yet');
+  assert.equal((await clo(r, ['config', 'set', 'limits.repliesPerPersonPerHour', '30'])).code, 0);
+  assert.deepEqual(configOf(r).limits, { picturesPerPersonPerHour: 15, repliesPerPersonPerHour: 30 });
+  assert.equal(effectiveOf(r).limits.picturesPerSenderPerHour, 15);
+  assert.equal(effectiveOf(r).limits.perSenderAddressedPerHour, 30);
+  assert.equal((await clo(r, ['config', 'set', 'limits.repliesPerPersonPerHour', '0'])).code, 1);
+  assert.equal(configOf(r).limits.repliesPerPersonPerHour, 30, 'unchanged');
+  assert.equal((await clo(r, ['config', 'unset', 'limits.repliesPerPersonPerHour'])).code, 0);
+  assert.equal(effectiveOf(r).limits.perSenderAddressedPerHour, 20);
+});

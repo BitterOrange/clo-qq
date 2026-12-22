@@ -113,10 +113,21 @@ test('a pause or the switch going off during the read: no paid call, or no pictu
   await off.close();
 });
 
-test('five picture turns per person an hour; past them the words are answered', async () => {
+test('ten picture turns per person an hour unless the config says otherwise; past them the words are answered', async () => {
   const h = stack();
-  for (let i = 0; i < 6; i += 1) await h.sendAndFlush(h.at(withPicture()));
-  assert.deepEqual(h.seen.map((s) => s.images[0].status), ['ok', 'ok', 'ok', 'ok', 'ok', 'limited']);
+  for (let i = 0; i < 11; i += 1) await h.sendAndFlush(h.at(withPicture()));
+  assert.deepEqual(h.seen.map((s) => s.images[0].status), [...Array(10).fill('ok'), 'limited']);
+  // An effective file from before the setting: the same default, for a person who has used none.
+  const { picturesPerSenderPerHour: _, ...older } = h.eff.current.limits;
+  const now = h.eff.current;
+  h.eff.current = { ...now, limits: older };
+  await h.sendAndFlush(h.at(withPicture()));
+  assert.equal(h.seen.at(-1).images[0].status, 'limited');
+  // Raised or lowered, it holds from the next message on.
+  h.eff.current = { ...now, limits: { ...now.limits, picturesPerSenderPerHour: 12 } };
+  await h.sendAndFlush(h.at(withPicture()));
+  assert.equal(h.seen.at(-1).images[0].status, 'ok');
+  h.eff.current = now;
   await h.sendAndFlush(h.at(withPicture(own, { senderId: MEMBER2 })));
   assert.equal(h.seen.at(-1).images[0].status, 'ok', 'another person has their own');
   await h.close();

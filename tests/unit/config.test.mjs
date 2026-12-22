@@ -608,3 +608,25 @@ test('pictures: a boolean per group; images.hosts only takes exact names under Q
   cfg.qq.groups[id].images = 'on';
   assert.equal(errorsOf(cfg).length, 1);
 });
+
+test('limits: what one person gets in an hour; optional, positive integers, nothing else in the block', () => {
+  const cfg = sample();
+  delete cfg.limits;
+  const of = (c) => {
+    const { perSenderAddressedPerHour, picturesPerSenderPerHour } = buildEffective(c, { paths, modelsLock: null }).limits;
+    return [perSenderAddressedPerHour, picturesPerSenderPerHour];
+  };
+  assert.deepEqual(of(cfg), [20, 10], 'the defaults');
+  cfg.limits = { repliesPerPersonPerHour: 3 };
+  assert.deepEqual(errorsOf(cfg), []);
+  assert.deepEqual(of(cfg), [3, 10]);
+  cfg.limits = { repliesPerPersonPerHour: 500, picturesPerPersonPerHour: 1 };
+  assert.deepEqual(errorsOf(cfg), [], 'no ceiling');
+  assert.deepEqual(of(cfg), [500, 1]);
+  for (const v of [0, -1, 1.5, '10', null]) {
+    assert.deepEqual(errorsOf({ ...cfg, limits: { picturesPerPersonPerHour: v } }), ['limits.picturesPerPersonPerHour'], String(v));
+    assert.deepEqual(errorsOf({ ...cfg, limits: { repliesPerPersonPerHour: v } }), ['limits.repliesPerPersonPerHour'], String(v));
+  }
+  assert.deepEqual(errorsOf({ ...cfg, limits: { perHour: 1 } }), ['limits.perHour']);
+  assert.deepEqual(errorsOf({ ...cfg, limits: [] }), ['limits']);
+});
