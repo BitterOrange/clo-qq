@@ -29,6 +29,9 @@ const PLAN_ADDENDUM = [
 const PLAN_FIXED_LINES = {
   policyDropped: '这条回复被本机的内容规则拦下了，我没有发出。如果你正处在危险中，请直接联系当地急救或报警电话。',
   modelFailed: '我这会儿答不了这条消息。如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。',
+  // The owner's words of 2026-12-22.
+  quotaDay: '我今天的用量额度用完了，这条先答不了。北京时间零点会重新计算，之后再来问我吧。\n如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。',
+  quotaOut: '我的用量额度用完了，这条暂时答不了。等额度恢复，再来问我吧。\n如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。',
 };
 const section = (a, b) => CLAUDE.slice(CLAUDE.indexOf(a), CLAUDE.indexOf(b));
 const effective = {
@@ -146,9 +149,9 @@ test('decision prompt: crisis is reported on its own, about current only, and ch
 
 test('fixed lines are the plan lines, verbatim, with no reminder lines', () => {
   const lines = JSON.parse(read('persona/policy-lines.zh.json'));
-  assert.deepEqual(Object.keys(lines).sort(), ['modelFailed', 'policyDropped']);
-  assert.equal(lines.policyDropped, PLAN_FIXED_LINES.policyDropped);
-  assert.equal(lines.modelFailed, PLAN_FIXED_LINES.modelFailed);
+  assert.deepEqual(lines, PLAN_FIXED_LINES);
+  const help = '如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。';
+  for (const k of ['modelFailed', 'quotaDay', 'quotaOut']) assert.ok(lines[k].endsWith(help), `${k} keeps the sentence for a person in danger`);
 });
 
 test('the group notice says what is read and who receives it, and never pretends to be sent by the bot', () => {

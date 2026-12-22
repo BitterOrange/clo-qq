@@ -2,8 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import { shanghaiDay, shanghaiDayStart, utcDay } from './ids.js';
 import {
-  ANTHROPIC_LIMIT_SOURCES, HARD_CAP_PAUSE, LIVE_CODES, OPENROUTER_LIMIT_SOURCES, OWNER_CLEARED_PROVIDER_PAUSES,
-  PROVIDER_KINDS, hardCapControlKey, hardCapPauseKey, providerOfEffective,
+  HARD_CAP_PAUSE, LIVE_CODES, limitPauseOf, OPENROUTER_LIMIT_SOURCES, OWNER_CLEARED_PROVIDER_PAUSES,
+  PROVIDER_KINDS, QUOTA_PAUSES, hardCapControlKey, hardCapPauseKey, providerOfEffective,
 } from './providers/registry.js';
 import { pauseRank } from './store.js';
 import { budgetLinesOf, budgetMonthOf, monthlyOn, resetDayOf } from './budgetLines.js';
@@ -28,8 +28,6 @@ const DECISION_STREAK_KEY = 'decision_fail_streak';
 const DECISION_BREAKER = 'decision_paused';
 const DECISION_RETRY_MS = 10 * 60000;
 const LIMIT_SOURCES = new Set(OPENROUTER_LIMIT_SOURCES);
-// They pause under their own names, and only while an Anthropic Key is the one spending.
-const ANTHROPIC_LIMITS = new Set(ANTHROPIC_LIMIT_SOURCES);
 // No Key read can lift these: usage_unavailable waits for a person to look, and credits for a person to top up.
 const OWNER_CLEARS = new Set(['usage_unavailable', 'openrouter_credits']);
 // A provider whose Key cannot be read has nothing that could lift its pauses but the owner (decisions D3 to D5).
@@ -227,6 +225,9 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     });
   }
 
+  // The day's spend before this event's own rows. reserve and quotaOut read it the same way.
+  const spentBefore = (s, eventKey, day) => s.effectiveMicros - ownMicros(eventKey, day);
+
   // provider: only 'search', and only with the search tier, which always takes it. Every other row carries the kind
   // spending now. A search row needs search on, no search pause, and the whole day's spend within searchUsd.
   function reserve(args) {
@@ -256,7 +257,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       // retry goes only while the day with that hold is still below the line.
       const day = shanghaiDay(at);
       const retry = typeof category === 'string' && category.endsWith('_retry');
-      const before = s.effectiveMicros - (retry ? 0 : ownMicros(eventKey, day));
+      const before = retry ? s.effectiveMicros : spentBefore(s, eventKey, day);
       if (tier === 'interject') {
         if (s.byTier.interject - (retry ? 0 : ownMicros(eventKey, day, 'interject')) >= lines.interject) return { ok: false, reason: 'tier' };
         if (before >= lines.search) return { ok: false, reason: 'total' };
@@ -1175,28 +1176,37 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   // p: the provider spending now, resolved once by the caller. With none named (an unreadable file)
   // no limit pause is taken under either kind's names: the error still counts in the streak.
   function pauseOnLimit(httpStatus, limitSource, p) {
-    if (!p) return false;
-    if (p.kind === 'anthropic') {
-      if (ANTHROPIC_LIMITS.has(limitSource)) {
-        pausePaid(limitSource);
-        return true;
-      }
-      if (httpStatus !== 402) return false;
-      pausePaid('anthropic_credits');
-      return true;
-    }
-    if (httpStatus !== 402 && httpStatus !== 403) return false;
-    if (LIMIT_SOURCES.has(limitSource)) {
-      pausePaid(limitSource);
-      return true;
-    }
-    if (httpStatus !== 402) return false;
-    pausePaid('openrouter_credits');
+    const pause = p ? limitPauseOf(p.kind, httpStatus, limitSource) : null;
+    if (pause === null) return false;
+    pausePaid(pause);
     return true;
+  }
+
+  // Whether an addressed turn just refused was refused because the usage is used up, for the fixed line it gets
+  // (user's decision, 2026-12-22): 'day' when today's own budget is spent and midnight in Shanghai gives a new one,
+  // 'out' when the provider's limit or balance is, or the month's budget with days of it left; null for everything
+  // else (a fault, a line configured to 0, only the named line reached). Read-only, in reserve's own order.
+  function quotaOut({ eventKey = null } = {}) {
+    const eff = getEffective();
+    const p = eff ? provider(eff) : null;
+    if (!p || store.getControl(hardCapPauseKey(p.kind)) !== null) return null;
+    const paused = store.getControl('paid_paused');
+    if (paused !== null) return QUOTA_PAUSES.includes(paused) ? 'out' : null;
+    const at = now();
+    const lines = linesOf(eff, at);
+    const s = spent(at);
+    const monthly = lines.monthly !== undefined && lines.monthly > 0;
+    // A line of 0 is a budget set to 0, unless the month ran out before today.
+    if (lines.addressed <= 0 && !(monthly && eff.budget.dailyUsd > 0)) return null;
+    if (lines.addressed > 0 && spentBefore(s, eventKey, shanghaiDay(at)) < lines.addressed) return null;
+    return monthly && lines.daysLeft > 1 && lines.monthSpentBefore + s.effectiveMicros >= lines.monthly ? 'out' : 'day';
   }
 
   return {
     reserve,
+    quotaOut,
+    // Whether paid work is paused because the provider's limit or balance is used up, for /clo usage.
+    quotaPaused: () => QUOTA_PAUSES.includes(store.getControl('paid_paused')),
     holdMicros,
     settle,
     release,

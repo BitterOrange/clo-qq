@@ -504,7 +504,7 @@ test('budget: the required class gets one fixed line, interjection stays silent'
   const at = await h.sendAndFlush(h.at());
   assert.equal(h.state(at), 'skipped:budget');
   assert.equal(h.exit.fixed.length, 1);
-  assert.equal(h.exit.fixed[0].lineKey, 'modelFailed');
+  assert.equal(h.exit.fixed[0].lineKey, 'quotaDay');
   assert.equal(h.exit.fixed[0].ref.messageId, at.messageId);
   assert.equal(h.dispatched.length, 0);
   assert.equal(h.reservations(at).length, 0);

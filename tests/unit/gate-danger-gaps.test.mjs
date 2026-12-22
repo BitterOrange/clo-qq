@@ -7,6 +7,7 @@ import { after, test } from 'node:test';
 import { ApiError } from '@tencent-connect/qqbot-nodejs';
 import '../harness/net-guard.mjs';
 import { createExit } from '../../src/clo-plugin/lib/channels/qq/exit.js';
+import { hourBucket } from '../../src/clo-plugin/lib/core/ids.js';
 import { openStore } from '../../src/clo-plugin/lib/core/store.js';
 import { decisionOf, deferred, GROUP_A, makeEffective, makeHarness, MEMBER, MEMBER2, OWNER, ROOT, T0, USAGE } from '../fixtures/inbound.mjs';
 
@@ -268,12 +269,13 @@ test('the model confirmed danger and the reply hold is refused: the line goes ou
   const e = await h.sendAndFlush(h.at({ text: CRISIS, senderId: MEMBER }));
   assert.equal(h.decideCalls.length, 1);
   assert.equal(h.state(e), 'skipped:budget');
-  assert.deepEqual(h.postedTo(e), [FAILED]);
+  assert.deepEqual(h.postedTo(e), [LINES.quotaDay]);
   assert.deepEqual(h.alerts('crisis_refused').map(h.reasonOf), ['budget']);
 });
 
-test('the same with the failure lines spent: no post, so the alert is the only signal', async () => {
-  const h = overRateNoReplyRoom({ failureLinePerGroupPerHour: 0 });
+test('the same with the quota lines of the group spent: no post, so the alert is the only signal', async () => {
+  const h = overRateNoReplyRoom();
+  for (let i = 0; i < 6; i += 1) h.store.bumpCounter(`quotaline:${h.store.key(GROUP_A)}:${hourBucket(T0)}`, T0 + 7200000, 6);
   const e = await h.sendAndFlush(h.at({ text: CRISIS, senderId: MEMBER }));
   assert.equal(h.state(e), 'skipped:budget');
   assert.deepEqual(h.postedTo(e), []);

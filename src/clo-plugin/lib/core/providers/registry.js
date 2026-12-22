@@ -63,6 +63,21 @@ export const PROVIDER_PAUSES = Object.freeze([...ANTHROPIC_LIMIT_SOURCES, PRICE_
 // Cleared by the owner at the console.
 export const OWNER_CLEARED_PROVIDER_PAUSES = Object.freeze([...ANTHROPIC_LIMIT_SOURCES, PRICE_PAUSE]);
 export const PRICE_ALERT = 'price_unexpected';
+// The pauses that mean the provider's limit or balance is used up, as against a fault (anthropic_permission and the
+// rest). She may say so to the group; the fixed line names no provider and no amount.
+export const QUOTA_PAUSES = Object.freeze([...OPENROUTER_LIMIT_SOURCES, 'anthropic_credits', 'anthropic_spend_limit']);
+
+// The pause a provider error's limit takes on a kind, or null. A bare 402 means no money. Each kind's limit names count
+// only on that kind: a stray one from the other pauses nothing under its name.
+export function limitPauseOf(kind, httpStatus, limitSource) {
+  if (kind === 'anthropic') {
+    if (ANTHROPIC_LIMIT_SOURCES.includes(limitSource)) return limitSource;
+    return httpStatus === 402 ? 'anthropic_credits' : null;
+  }
+  if (kind !== 'openrouter' || (httpStatus !== 402 && httpStatus !== 403)) return null;
+  if (OPENROUTER_LIMIT_SOURCES.includes(limitSource)) return limitSource;
+  return httpStatus === 402 ? 'openrouter_credits' : null;
+}
 
 // The hard-cap pause is not a paid_paused reason. It sits in a control of its own per kind, so it never replaces
 // another pause and lifting it never clears one. It blocks paid work only while its kind is the active one, so switching

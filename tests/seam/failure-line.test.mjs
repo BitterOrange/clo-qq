@@ -124,7 +124,7 @@ test('budget exhausted before dispatch: the line goes out once, with no model ca
   assert.equal(h.state(e), 'skipped:budget');
   assert.equal(h.seen.length, 0);
   assert.equal(h.posts().length, 1);
-  assert.equal(h.posts()[0].body.content, LINES.modelFailed);
+  assert.equal(h.posts()[0].body.content, LINES.quotaDay, 'it says the usage is used up, not that something failed');
   await h.close();
 });
 

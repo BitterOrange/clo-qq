@@ -1,7 +1,7 @@
 // Inbound gate: everything between normalize and the model turn, in the order of design section 5.1.
 // Non-admitted traffic leaves before any write or buffer. Writes commit before the effect they allow.
 import { randomUUID } from 'node:crypto';
-import { commandAck, commandRoute, leftPct, listedCommand, noticePendingAck, pairAck, pairCodeIn, runLocalCommand, usageText } from './commands.js';
+import { commandAck, commandRoute, leftPct, listedCommand, noticePendingAck, pairAck, pairCodeIn, runLocalCommand, usageOutText, usageText } from './commands.js';
 import { createContextBuffer } from './context.js';
 import { namePattern, routeDecision, shapeCurrentText } from './decision.js';
 import { checkDisplayName, speakerLabel } from './displayName.js';
@@ -9,7 +9,7 @@ import { crashpoint, hourBucket, isQuietHours, shanghaiDay } from './ids.js';
 import { refShape } from './log.js';
 import { groupNoticed, noticeVariantOf } from './notice.js';
 import { settleDearer, settleMicros } from './providers/cost.js';
-import { HARD_CAP_PAUSE, hardCapPauseKey, PRICE_ALERT, PRICE_PAUSE, providerOfEffective } from './providers/registry.js';
+import { HARD_CAP_PAUSE, hardCapPauseKey, limitPauseOf, PRICE_ALERT, PRICE_PAUSE, providerOfEffective, QUOTA_PAUSES } from './providers/registry.js';
 import { groupSearchOn, SEARCH_INLINE, searchInline, searchOfEffective } from './providers/searchRegistry.js';
 import { CRISIS_ELIGIBLE, evaluateOrdinary, extractUrls, pickRepresentative, selectNameRecords } from './rules.js';
 import { cleanQuery, searchRequestOf } from './search.js';
@@ -301,8 +301,34 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   const alertRefused = (rec, reason) => store.addAlert('crisis_refused', { eventKey: rec.eventKey, groupKey: rec.groupKey, reason });
   const alertMissed = (rec, reason) => (stopped ? alertDropped(rec) : alertRefused(rec, reason));
 
+  // The fixed line of an addressed turn refused for money, or because paid work is paused: the quota lines when the
+  // usage is used up (ledger.quotaOut; user's decision, 2026-12-22), the failure line for everything else.
+  function refusedLineOf(rec) {
+    try {
+      const out = ledger.quotaOut?.({ eventKey: rec.eventKey }) ?? null;
+      if (out === 'day') return 'quotaDay';
+      if (out === 'out') return 'quotaOut';
+    } catch {
+      // A read that failed says nothing about the usage.
+    }
+    return 'modelFailed';
+  }
+  async function sendRefusedLine(rec, cls) {
+    const lineKey = refusedLineOf(rec);
+    const fixed = await exit.sendFixed(refOf(rec), lineKey, { inDanger: inDanger(rec, cls) });
+    log('fixed_line', { eventKey: rec.eventKey, kind: lineKey, reason: fixed?.reason ?? null });
+    return fixed?.sent === true;
+  }
+  // For the turn that itself met the provider's limit: the pause that error is about to take. Null for any other end.
+  function quotaLineOf(rec, turn, result, eff) {
+    if (result?.hostError !== true || !result.info) return null;
+    const pause = limitPauseOf(providerOfEffective(eff)?.kind, result.info.status, result.info.limitSource);
+    return QUOTA_PAUSES.includes(pause) ? { lineKey: 'quotaOut', senderKey: rec.senderKey, inDanger: inDanger(rec, turn.cls) } : null;
+  }
+
   const refOf = (rec) => ({
     eventKey: rec.eventKey,
+    senderKey: rec.senderKey,
     groupKey: rec.groupKey,
     groupId: rec.evt.conversationId,
     messageId: rec.evt.messageId,
@@ -449,7 +475,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     if (!exit) return end(rec, 'received', 'failed', 'exit_refused');
     let text;
     try {
-      text = usageLine(eff, rec);
+      text = ledger.quotaPaused?.() === true ? usageOutText() : usageLine(eff, rec);
     } catch {
       return end(rec, 'received', 'failed', 'usage_unreadable');
     }
@@ -615,6 +641,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
             // A turn that was refused before it started has nothing to send. This also clears it from the exit.
             aborted: hostRefused || result?.aborted === true || stopAborts(),
             ownerStopped,
+            quotaLine: quotaLineOf(rec, turn, result, eff),
           });
         } catch {
           fin = { state: 'failed', reason: 'exit_refused' };
@@ -727,11 +754,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     end(rec, 'dispatching', state, reason);
     if (reason !== 'paid_paused') return;
     if (inDanger(rec, turn.cls)) alertRefused(rec, reason);
-    if (turn.required && exit) {
-      const fixed = await exit.sendFixed(refOf(rec), 'modelFailed');
-      log('fixed_line', { eventKey: rec.eventKey, kind: 'modelFailed', reason: fixed?.reason ?? null });
-      if (fixed?.sent === true) rec.spoke = true;
-    }
+    if (turn.required && exit && await sendRefusedLine(rec, turn.cls)) rec.spoke = true;
   }
 
   // The search step (docs/search-contract.md section 6). The event is dispatching and the flight is registered, so a
@@ -987,10 +1010,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       if (reason !== 'budget' && reason !== 'paid_paused') return;
       // The failure line has an hourly cap and tells the operator nothing, so danger raises an alert as well.
       if (inDanger(rec, cls)) alertRefused(rec, reason);
-      if (plan.required && exit) {
-        const fixed = await exit.sendFixed(refOf(rec), 'modelFailed');
-        log('fixed_line', { eventKey: rec.eventKey, kind: 'modelFailed', reason: fixed?.reason ?? null });
-      }
+      if (plan.required && exit) await sendRefusedLine(rec, cls);
     };
 
     if (stopped) {

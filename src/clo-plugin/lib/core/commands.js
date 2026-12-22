@@ -16,6 +16,7 @@ const ACKS = {
   paired: '本群已加入，还没有告知群友。请 owner @我 发 /clo notice 告知；告知之前，我在这里只回 owner 的命令和 /clo notice。',
   pairListed: '本群已经在名单里。',
   pairListedUntold: '本群已经在名单里，还没有告知群友。请 owner @我 发 /clo notice 告知。',
+  usageOut: '我的用量额度用完了，暂时不能回答。等额度恢复，再来问我吧。',
   noticePending: '本群还没有告知群友，我暂时不能回话。请本群的 owner @我 发 /clo notice 告知。',
 };
 
@@ -39,6 +40,9 @@ export function usageText({ addressed, named, interject, month = null, search = 
   if (month !== null) parts.push(`本月预算剩余 ${month}%`);
   return `${parts.join('；')}。`;
 }
+
+// /clo usage while the provider's limit or balance is used up: today's own lines would say there is room.
+export const usageOutText = () => ACKS.usageOut;
 
 // Whole percent of a line still unspent, 0 to 100. A line of 0 has nothing left.
 export const leftPct = (line, used) => (line > 0 ? Math.max(0, Math.min(100, Math.floor(((line - used) * 100) / line))) : 0);

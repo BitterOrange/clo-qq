@@ -298,7 +298,7 @@ Policy.isCrisisRoute(text)         // boolean. Never blocks anything
 export function normalizeCopy(text)            // NFKC, lower case, zero-width and whitespace removed
 export function checkSentinels(systemPrompt, version)
     // { ok: true } | { ok: false, reason: 'no-prompt'|'missing-start'|'missing-end'|'order' }
-export function loadFixedLines(file)   // { policyDropped, modelFailed }
+export function loadFixedLines(file)   // { policyDropped, modelFailed, quotaDay, quotaOut }
 ```
 
 ### 3.7 models.js
@@ -379,8 +379,8 @@ export function createExit({ bot, store, policy, getEffective, secrets, log, now
 // -> {
 //   beginTurn(turn),
 //   collect(turnId, { text, isError }, { kind }),     // the turn runner's final text, buffers only
-//   finishTurn(turnId, { hostError, aborted }),       // Promise<{ state, reason }> §6
-//   sendFixed(ref, lineKey),                          // Promise<{ sent, reason }>
+//   finishTurn(turnId, { hostError, aborted, quotaLine }), // Promise<{ state, reason }> §6
+//   sendFixed(ref, lineKey, { exemptFromCap, inDanger }), // Promise<{ sent, reason }>
 //   commandAck(ref, ackText),                         // Promise<{ sent, reason }>
 //   stop(),
 // }
@@ -453,7 +453,7 @@ CREATE TABLE discovery(group_id TEXT NOT NULL, member_id TEXT, first_seen INTEGE
 
 Control keys: `global_paused`, `group_paused:<groupKey>`, `interject_paused`, `paid_paused`, `decision_paused`, `credits_probe`, `residual_over`, `terminal_close`, `heartbeat_at`, `last_ready_at`, `last_event_at`, `connected`, `discovery_until`, `owner_stop:<groupKey>`, `key_limit_seen`, `conn_down_since`, `conn_down_alerted`.
 
-Counter keys: `name_dec:<groupKey>:<hour>`, `dec_group:<groupKey>:<hour>`, `dec_day:<localDay>`, `sender_addr:<senderKey>:<hour>`, `crisis_group:<groupKey>:<localDay>`, `decision_bypass:<groupKey>:<localDay>`, `failline:<groupKey>:<hour>`, `skip_class:<localDay>`, `violation:<localDay>`, `policy_drop:<localDay>:<ruleId>:<path>`, `provider_fail_streak`, `decision_fail_streak`.
+Counter keys: `name_dec:<groupKey>:<hour>`, `dec_group:<groupKey>:<hour>`, `dec_day:<localDay>`, `sender_addr:<senderKey>:<hour>`, `crisis_group:<groupKey>:<localDay>`, `decision_bypass:<groupKey>:<localDay>`, `failline:<groupKey>:<hour>`, `quotaline:<groupKey>:<hour>`, `quotaline_sender:<groupKey>:<senderKey>:<hour>`, `skip_class:<localDay>`, `violation:<localDay>`, `policy_drop:<localDay>:<ruleId>:<path>`, `provider_fail_streak`, `decision_fail_streak`.
 
 **Crisis has no durable per-member record.** The per-sender crisis caps are in-memory `Map`s in the gate, lost on restart. `skip_class` is a single daily total with no category, group or member, per the plan and TQ28. The per-group counters do leave a trace of the route: see Contract changes, GATE item 4.
 
@@ -687,7 +687,7 @@ Text = buffer joined with `\n\n`. Then:
 
 0. Command turn: `commandAck` with the fixed ack, state `completed:cmd_owner`. Host text is discarded. Stop here.
 1. Aborted: state `failed:aborted`. Nothing sent. For a turn in danger aborted by `/stop`, the gate, not `finishTurn`, may then post the failure line (§5.4).
-2. Empty text: required turn sends `modelFailed` through `sendFixed`, state `failed`, reason `host_error` or `required_no_text`, alert, unless paused. Optional turn: state `silent`.
+2. Empty text: required turn sends `modelFailed` through `sendFixed` (`quotaOut` when the gate says this turn's error was the provider's limit or balance, `limitPauseOf`), state `failed`, reason `host_error` or `required_no_text`, alert, unless paused. Optional turn: state `silent`.
 3. `authorizeReply`, in order. Each failure is a drop with a logged reason:
    1. `getEffective()` readable. 2. `mode==='live'`. 3. `terminal_close` unset. 4. `appId` matches. 5. Turn in `dispatching`, group still admitted. 6. Not paused (global or group). 7. `now < deadlineAt`, otherwise `failed:deadline`. Never converts to proactive.
 4. `policy.checkLeak` on the whole text with current secrets and this turn's raw IDs, then `policy.check`, also on `checkFormForQq(whole, turn.inboundUrls)` when that form differs from the shaped text. Only `shapeForQq`'s result is posted. A throw counts as a hit. **Hit:** state `policy_dropped`. Required class sends `policyDropped` once. `interject` is silent. Bump `policy_drop:<day>:<ruleId>:<path>`. No retry, no rewrite, no re-generation, no split, no alternate path.
@@ -723,7 +723,7 @@ Alerts go to the event log and the `alerts` table, read by `status`. No proactiv
 
 ### 6.4 `sendFixed` and `commandAck`
 
-`sendFixed` applies: effective readable, `live`, no terminal, admitted, **not paused**, within deadline, `failline` counter for `modelFailed` (read before the insert, spent only after it succeeds), `policy.check` on the line, one part, kind `fixed_line`. `commandAck` is the same but exempt from pause and `failline`, kind `command_ack`. If refused for send rate it waits for room once, inside the passive window, then alerts `command_ack_refused`. Both are passive replies with `msg_id` and use the same POST routine as `finishTurn`. `sendFixed(ref, 'modelFailed', { exemptFromCap: true })` skips the `failline` check and does not spend it, and waits for send room once like `commandAck` (shared helper `sendWaitingOnce`), every check running again on that send. Only the gate passes it, for the one case in §5.4: `/stop` aborted a running required turn for a person in danger and nothing of it went out. Every other fixed line gets a single try. `exit.isStopped()` tells the gate whether an `exit_refused` came from shutdown.
+`sendFixed` applies: effective readable, `live`, no terminal, admitted, **not paused**, within deadline, `failline` counter for `modelFailed`, or for the quota lines `quotaDay` and `quotaOut` their own two (1 per person, skipped for someone in danger, and 6 per group in a clock hour); read before the insert, spent only after it succeeds, `policy.check` on the line, one part, kind `fixed_line`. `commandAck` is the same but exempt from pause and `failline`, kind `command_ack`. If refused for send rate it waits for room once, inside the passive window, then alerts `command_ack_refused`. Both are passive replies with `msg_id` and use the same POST routine as `finishTurn`. `sendFixed(ref, 'modelFailed', { exemptFromCap: true })` skips the `failline` check and does not spend it, and waits for send room once like `commandAck` (shared helper `sendWaitingOnce`), every check running again on that send. Only the gate passes it, for the one case in §5.4: `/stop` aborted a running required turn for a person in danger and nothing of it went out. Every other fixed line gets a single try. `exit.isStopped()` tells the gate whether an `exit_refused` came from shutdown.
 
 `authorizeReply`, `sendOneLine` and `mayRetrySend` treat `qq.enabled=false` the same as the group being removed (`not_admitted`), because the host defers the channel reload until active work ends, so turning QQ off does not stop a running turn by itself.
 
@@ -864,7 +864,7 @@ trigger=crisis_route：只判断 crisis，其余一律 skip。
 拿不准就 skip。
 ```
 
-- `persona/policy-lines.zh.json`: `{ "policyDropped": <plan 过滤命中>, "modelFailed": <plan 预算耗尽或模型失败> }`, verbatim. Reminder lines are not included.
+- `persona/policy-lines.zh.json`: `{ "policyDropped": <plan 过滤命中>, "modelFailed": <plan 预算耗尽或模型失败> }`, and since 2026-12-22 `quotaDay` and `quotaOut` (user's decision), verbatim. An addressed turn refused with `budget` or `paid_paused` gets the line `ledger.quotaOut()` names: `quotaDay` when today's own line is reached, `quotaOut` for a pause in `QUOTA_PAUSES` or a used-up month with days left, `modelFailed` for everything else. Reminder lines are not included.
 - `persona/group-notice.zh.md`: the long draft for the user to tell members themselves. States what is read, and that Haiku and Claude providers receive admitted text. The bot never posts it. `persona/group-notice-lines.zh.json` holds the short fixed notice the bot posts on `/clo notice`, six variants (chat provider by search provider) of 1 to 4 parts, and the member line; a draft until the owner has seen it, pinned by `tests/fixtures/group-notice-lines.sha256`, never in the system prompt. It mentions only the queue-full alert that names the crisis route; `crisis_refused` and `crisis_dropped_on_stop` name it too, on the paths in GATE item 4. How the draft says so is the user's call and is open in `DEPLOYMENT.md`.
 
 `tests/fixtures/claude-md-7x.sha256` holds `98b6ea7587afd1e5387f8e0ca0ed5344fd269a6e607da3d19500d94d38a03320`: sha256 of the bytes of `CLAUDE.md` from `### 7.1 ` up to, not including, `### 7.6 `.

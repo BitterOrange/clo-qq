@@ -178,10 +178,14 @@ export function checkSentinels(systemPrompt, version) {
   return { ok: true };
 }
 
+// The fixed sentences. quotaDay and quotaOut (user's decision, 2026-12-22): today's own budget is used up, and the
+// provider's limit or balance (or the month's budget) is.
+export const FIXED_LINE_KEYS = Object.freeze(['policyDropped', 'modelFailed', 'quotaDay', 'quotaOut']);
+export const QUOTA_LINE_KEYS = Object.freeze(['quotaDay', 'quotaOut']);
 export function loadFixedLines(file) {
   const parsed = JSON.parse(readFileSync(file, 'utf8'));
-  for (const k of ['policyDropped', 'modelFailed']) {
+  for (const k of FIXED_LINE_KEYS) {
     if (typeof parsed[k] !== 'string' || !parsed[k]) throw new Error(`fixed lines: ${k} is missing`);
   }
-  return { policyDropped: parsed.policyDropped, modelFailed: parsed.modelFailed };
+  return Object.fromEntries(FIXED_LINE_KEYS.map((k) => [k, parsed[k]]));
 }

@@ -1,7 +1,7 @@
 // The only module that POSTs messages, and the only one that uses the SDK object after connection.js
 // built it. A reply is buffered for the whole turn, checked once as a whole, then sent as passive parts.
 import { createHash } from 'node:crypto';
-import { loadFixedLines } from '../../core/contentPolicy.js';
+import { loadFixedLines, QUOTA_LINE_KEYS } from '../../core/contentPolicy.js';
 import { crashpoint, hourBucket, shanghaiDay } from '../../core/ids.js';
 import { refShape } from '../../core/log.js';
 import { fillNotice, loadNoticeLines, NOTICE_FAILED_ACK, noticeKey } from '../../core/notice.js';
@@ -15,6 +15,10 @@ const PASSIVE_WINDOW_MS = 285000;
 export const SEND_MARGIN_MS = 1000;
 const HOUR = 3600000;
 const VIOLATIONS_TO_LATCH = 2;
+// The quota lines have counts of their own (dev choice, 2026-12-22), so they neither use up nor wait for the failure
+// line's: one per person and six per group in a clock hour.
+const QUOTA_LINE_PER_PERSON = 1;
+const QUOTA_LINE_PER_GROUP = 6;
 // Read-only, for the liveness probe.
 const PROBE_PATH = '/gateway';
 
@@ -272,15 +276,20 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     });
   }
 
-  const failureLineKey = (ref) => `failline:${ref.groupKey}:${hourBucket(now())}`;
-
-  // The hourly limit is spent last, once the line has its send row.
-  function spendFailureLineSlot(ref, eff) {
-    store.bumpCounter(failureLineKey(ref), (hourBucket(now()) + 2) * HOUR, eff.limits.failureLinePerGroupPerHour);
+  // The hourly limits of a fixed line, as [counter, limit]. The failure line: per group. A quota line: per group and,
+  // when the gate named the person (ref.senderKey), per person; perPerson false leaves the person's count out, for
+  // someone in danger.
+  function lineLimits(ref, eff, limited, perPerson) {
+    const hour = hourBucket(now());
+    if (limited === 'failure') return [[`failline:${ref.groupKey}:${hour}`, eff.limits.failureLinePerGroupPerHour]];
+    if (limited !== 'quota') return [];
+    const out = [[`quotaline:${ref.groupKey}:${hour}`, QUOTA_LINE_PER_GROUP]];
+    if (perPerson && ref.senderKey) out.push([`quotaline_sender:${ref.groupKey}:${ref.senderKey}:${hour}`, QUOTA_LINE_PER_PERSON]);
+    return out;
   }
 
   // Sends a fixed line or an ack. One part. It applies its own checks and never touches the event row.
-  async function sendOneLine(ref, { kind, text, pausable, limited = false }) {
+  async function sendOneLine(ref, { kind, text, pausable, limited = null, perPerson = true }) {
     if (stopped) return { sent: false, reason: 'stopped' };
     const eff = getEffective();
     if (!eff) return { sent: false, reason: 'no_effective' };
@@ -300,13 +309,15 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       hit = true;
     }
     if (hit) return { sent: false, reason: 'policy' };
-    if (limited && store.peekCounter(failureLineKey(ref)) >= eff.limits.failureLinePerGroupPerHour) return { sent: false, reason: 'failline_rate' };
+    const limits = lineLimits(ref, eff, limited, perPerson);
+    if (limits.some(([key, max]) => store.peekCounter(key) >= max)) return { sent: false, reason: limited === 'quota' ? 'quotaline_rate' : 'failline_rate' };
     const inserted = insertParts(ref, kind, [text], eff);
     if (!inserted.ok) {
       log('exit_drop', { eventKey: ref.eventKey, reason: inserted.reason, kind });
       return { sent: false, reason: 'send_rate' };
     }
-    if (limited) spendFailureLineSlot(ref, eff);
+    // The hourly limits are spent last, once the line has its send row.
+    for (const [key, max] of limits) store.bumpCounter(key, (hourBucket(now()) + 2) * HOUR, max);
     const result = await postPart(ref, inserted.rows[0], text, { pausable });
     return { sent: result.ok === true || result.action === 'continue', reason: result.reason ?? null };
   }
@@ -336,7 +347,8 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
   // exemptFromCap is for one case, decided by the gate: the failure line after /stop aborts a running turn for a person in danger.
   // That line comes right behind the stop ack, often in a full minute, so it also waits for room once. Whether it went
   // out is the gate's to report.
-  async function sendFixed(ref, lineKey, { exemptFromCap = false } = {}) {
+  // inDanger: a quota line goes out to a person in danger past their own hourly one; the group's limit still holds.
+  async function sendFixed(ref, lineKey, { exemptFromCap = false, inDanger = false } = {}) {
     let text;
     try {
       const eff = getEffective();
@@ -347,7 +359,9 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       return { sent: false, reason: 'fixed_line_unreadable' };
     }
     if (typeof text !== 'string' || !text) return { sent: false, reason: 'unknown_line' };
-    const line = { kind: 'fixed_line', text, pausable: true, limited: lineKey === 'modelFailed' && !exemptFromCap };
+    const line = { kind: 'fixed_line', text, pausable: true, limited: null, perPerson: !inDanger };
+    if (QUOTA_LINE_KEYS.includes(lineKey)) line.limited = 'quota';
+    else if (lineKey === 'modelFailed' && !exemptFromCap) line.limited = 'failure';
     return exemptFromCap ? sendWaitingOnce(ref, line, 'fixed_line') : sendOneLine(ref, line);
   }
 
@@ -637,15 +651,19 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     return { state: 'completed', reason: 'sent' };
   }
 
-  async function finishEmpty(t, hostError) {
+  // quotaLine: { lineKey, senderKey, inDanger } from the gate when the provider said its limit or balance is used up, so
+  // the turn that met it says so instead of the failure line. Null otherwise.
+  async function finishEmpty(t, hostError, quotaLine = null) {
     const { turn } = t;
     if (!turn.required) return { state: 'silent', reason: hostError ? 'host_error' : 'no_reply' };
     const reason = hostError ? 'host_error' : 'required_no_text';
     const p = store.pauseState(turn.groupKey);
     if (p.global || p.group) return { state: 'failed', reason };
     alertOnce('model_failed', refOf(turn), { reason });
-    const fixed = await sendFixed(refOf(turn), 'modelFailed');
-    log('fixed_line', { eventKey: turn.eventKey, kind: 'modelFailed', reason: fixed.reason ?? null });
+    const lineKey = hostError && quotaLine ? quotaLine.lineKey : 'modelFailed';
+    const ref = lineKey === 'modelFailed' ? refOf(turn) : { ...refOf(turn), senderKey: quotaLine.senderKey };
+    const fixed = await sendFixed(ref, lineKey, { inDanger: quotaLine?.inDanger === true });
+    log('fixed_line', { eventKey: turn.eventKey, kind: lineKey, reason: fixed.reason ?? null });
     return { state: 'failed', reason };
   }
 
@@ -677,7 +695,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       return (turns.get(turnId)?.buffer.length ?? 0) > 0;
     },
 
-    async finishTurn(turnId, { hostError = false, aborted = false, ownerStopped = () => false } = {}) {
+    async finishTurn(turnId, { hostError = false, aborted = false, ownerStopped = () => false, quotaLine = null } = {}) {
       const t = turns.get(turnId);
       turns.delete(turnId);
       if (!t || stopped) return refuse('exit_refused');
@@ -685,7 +703,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       if (aborted) return refuse('aborted');
       const failed = hostError || t.hostError;
       const whole = t.buffer.join('\n\n');
-      if (!whole) return finishEmpty(t, failed);
+      if (!whole) return finishEmpty(t, failed, quotaLine);
 
       const { eff, stop } = authorizeReply(turn);
       if (stop) return stop;
@@ -694,7 +712,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       if (hit.hit) return dropForPolicy(t, hit);
 
       const plain = shapeForQq(whole, turn.inboundUrls);
-      if (SILENT.test(plain)) return finishEmpty(t, failed);
+      if (SILENT.test(plain)) return finishEmpty(t, failed, quotaLine);
       // What is posted is what counts: markup inside a phrase or number hid it from the check above.
       const shapedHit = policyHit(plain, turn, eff);
       if (shapedHit.hit) return dropForPolicy(t, shapedHit);
@@ -710,7 +728,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       const parts = turn.required
         ? splitParts(plain, eff.qq.maxPartChars, maxParts)
         : clipToSentence(plain, Math.min(eff.qq.interjectMaxChars, eff.qq.maxPartChars));
-      if (parts.length === 0) return finishEmpty(t, failed);
+      if (parts.length === 0) return finishEmpty(t, failed, quotaLine);
       const placed = turn.required ? placeMemberLine(turn, parts, eff, maxParts) : null;
       // Her posted words are kept in the group's memory ring, so the gate is told which ones went out. The notice line is
       // not her words, and stays out of it.

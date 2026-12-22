@@ -73,11 +73,11 @@ describe('pause', () => {
 });
 
 describe('budget', () => {
-  test('exhausted: no model call, the failure line goes out once per limit, and the row says budget', async () => {
+  test('exhausted: no model call, the quota line goes out once per person per hour, and the row says budget', async () => {
     const s = await startOwnStack({
       label: 'budget',
       script: () => ({ text: NORMAL }),
-      effective: { budget: { dailyUsd: 0.5, addressedUsd: 0.5, namedUsd: 0.5, searchUsd: 0.5, interjectUsd: 0.5 }, limits: { failureLinePerGroupPerHour: 1 } },
+      effective: { budget: { dailyUsd: 0.5, addressedUsd: 0.5, namedUsd: 0.5, searchUsd: 0.5, interjectUsd: 0.5 } },
     });
     try {
       const ok = nextId();
@@ -97,8 +97,8 @@ describe('budget', () => {
       assert.equal(`${(await s.waitRow(a)).state}:${s.row(a).reason}`, 'skipped:budget');
       assert.equal(s.model.agentRequests().length, requests, 'no model call');
       // The row ends before the line is posted: the event is already terminal when sendFixed runs.
-      await until(() => s.messagePosts().length === posts + 1, 'the failure line', 10000);
-      assert.equal(s.postBodies().at(-1).content, LINES.modelFailed);
+      await until(() => s.messagePosts().length === posts + 1, 'the quota line', 10000);
+      assert.equal(s.postBodies().at(-1).content, LINES.quotaDay);
 
       const b = nextId();
       push(s, fullAt('超预算二', { id: b }));
