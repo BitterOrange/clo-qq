@@ -311,7 +311,7 @@ function businessConfig({ qq, model, port, groups, mode, over, kind, hardCapAck,
   cfg.qq.groups = {};
   cfg.qq.owner.groupMember = {};
   for (const [id, g] of Object.entries(groups)) {
-    cfg.qq.groups[id] = { label: g.label ?? id, interject: g.interject ?? false, nameMention: g.nameMention ?? false, noticeGiven: g.noticeGiven ?? true, memberLine: g.memberLine ?? false };
+    cfg.qq.groups[id] = { label: g.label ?? id, interject: g.interject ?? false, nameMention: g.nameMention ?? false, noticeGiven: g.noticeGiven ?? true, memberLine: g.memberLine ?? false, ...(g.images === true ? { images: true } : {}) };
     for (const k of ['cooldownMinutes', 'perHour', 'perDay', 'displayNames']) if (g[k] !== undefined) cfg.qq.groups[id][k] = g[k];
     cfg.qq.owner.groupMember[id] = g.owners ?? [OWNER];
   }
@@ -345,7 +345,7 @@ const portOf = (base) => Number(new URL(base).port);
  */
 export async function startOwnStack({
   label, groups = { [GROUP_A]: {} }, mode = 'live', config = {}, effective = {}, script, decision, env = {}, ready = true, start = true, waitReady = true, editPrompt, entry,
-  provider, hardCapAck = D2_ACK, hardCapKey = FAKE_ANTHROPIC_KEY, liftStartPause = true, search = false,
+  provider, hardCapAck = D2_ACK, hardCapKey = FAKE_ANTHROPIC_KEY, liftStartPause = true, search = false, extraPorts = [],
   searchCapAck = SEARCH_CAP_ACK, searchCapKey = FAKE_PERPLEXITY_KEY, anthropicModels,
 } = {}) {
   const kind = stackKind(provider);
@@ -422,7 +422,7 @@ export async function startOwnStack({
     }
   }
 
-  const guardFile = writeAllowlistGuard(join(tmp, 'own-net-guard.mjs'), [portOf(qq.base), portOf(model.base), ...(searchMock ? [portOf(searchMock.base)] : [])]);
+  const guardFile = writeAllowlistGuard(join(tmp, 'own-net-guard.mjs'), [portOf(qq.base), portOf(model.base), ...(searchMock ? [portOf(searchMock.base)] : []), ...extraPorts]);
   const environment = e2eOwnEnv(tmp, paths, env, kind, { search: searchProvider ?? false });
   const args = e2eOwnArgs(tmp, guardFile, { entry });
   let bot = null;

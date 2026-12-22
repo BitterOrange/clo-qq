@@ -4,6 +4,7 @@
 // once, as the whole text; nothing is posted from here. Provider text never reaches a log, an Error or the ledger.
 import { checkSentinels } from './contentPolicy.js';
 import { estimateTokens } from './context.js';
+import { IMAGE_NOTE_NONE, IMAGE_TOKENS, imageListOf, readImageNote as readImageNoteFile, sentImagesOf } from './images.js';
 import { openrouterAdapter } from './providers/openrouterAdapter.js';
 import { SEARCH_PERPLEXITY } from './providers/searchRegistry.js';
 import { readSearchNote as readNoteFile, replyForExit, SOURCE_MARKER_NOTE, wantsSourceMarker } from './search.js';
@@ -37,7 +38,8 @@ export function frameLine(turn) {
 // History labels are pseudonyms or speaker labels from the gate, never raw IDs.
 // A turn that searched also carries search: { status, items } (docs/search-contract.md section 6). Its items are the
 // material and the queries that went out, never a URL or a source name: the program writes the source line itself.
-// Without a search the key is absent, so such a turn sends the bytes it always did.
+// Without a search the key is absent, so such a turn sends the bytes it always did. The same for images: where each
+// picture of the message came from and whether she can see it, never an address (images.js).
 export function renderUserMessage(turn) {
   const recent = (turn.history ?? []).map((h) => ({
     who: h.own === true ? OWN_LABEL : String(h.sender ?? ''),
@@ -45,6 +47,7 @@ export function renderUserMessage(turn) {
   }));
   const speaker = turn.speakerLabel ?? turn.senderLabel ?? null;
   const message = { recent, speaker, text: String(turn.text ?? '') };
+  if (Array.isArray(turn.images) && turn.images.length > 0) message.images = imageListOf(turn.images);
   if (turn.search && typeof turn.search === 'object') message.search = searchMaterial(turn.search);
   return `${frameLine(turn)}\n${JSON.stringify(message)}`;
 }
@@ -60,15 +63,16 @@ function searchMaterial(search) {
   return { status: String(search.status ?? 'failed'), items };
 }
 
-// note: the search notes, for a turn that carries search material only. Left out, the body is what it always was.
+// note: the search notes and the picture notes, for a turn that has either. Left out, the body is what it always was.
 // Exported so the Anthropic probe sends the body the bot builds, not a copy of it.
 // webSearch: { maxUses } on a turn with inline searches claimed (anthropic-web-search); only the Anthropic adapter
 // takes it.
 export function turnBodyFor(adapter, eff, system, turn, note = null, webSearch = null) {
   const { primary } = eff.models;
+  const images = sentImagesOf(turn.images).map(({ mediaType, data }) => ({ mediaType, data }));
   return adapter.turnBody({
     model: primary.id, effort: primary.effort, maxTokens: primary.maxTokens, system, user: renderUserMessage(turn), ...(note ? { systemNote: note } : {}),
-    ...(webSearch ? { webSearch } : {}),
+    ...(webSearch ? { webSearch } : {}), ...(images.length > 0 ? { images } : {}),
   });
 }
 const turnBodyOf = turnBodyFor;
@@ -92,6 +96,16 @@ function inlineOf(r, offered) {
   return { used, queries: w.queries, failed: w.failed, results: w.results, cited: w.cited };
 }
 
+// Statuses a request with pictures can be turned away with for what the pictures are.
+const IMAGE_REJECT_STATUS = new Set([400, 413, 422]);
+// A request with pictures the provider turned away before it ran: 'explicit' when the error names a picture as the
+// cause, 'unclear' when it only may be one. Null for anything else, a Key or credit limit first of all.
+function imageRejectionOf(r, sent) {
+  if (sent === 0 || r.kind !== 'error' || r.reason !== 'http' || r.usage || r.info?.limitSource) return null;
+  if (r.imageError === true) return 'explicit';
+  return IMAGE_REJECT_STATUS.has(r.status) ? 'unclear' : null;
+}
+
 // readSearchNote(eff): the search notes; by default persona/search-notes.zh.md beside the decision prompt.
 // [label](http...) -> label, for the inline search's replies only. A link with an empty label is left whole for the exit.
 const MD_WEB_LINK = /!?\[([^\]\n]+)\]\(\s*https?:\/\/[^)\s]+(?:\s+"[^"\n]*")?\s*\)/gu;
@@ -99,7 +113,7 @@ export function unlinked(text) {
   return String(text).replace(MD_WEB_LINK, (_m, label) => label);
 }
 
-export function createTurnRunner({ client, getEffective, readSystemPrompt, getExit, log = () => {}, now = Date.now, ledger = null, addAlert = null, beforeRetry = null, readSearchNote = readNoteFile }) {
+export function createTurnRunner({ client, getEffective, readSystemPrompt, getExit, log = () => {}, now = Date.now, ledger = null, addAlert = null, beforeRetry = null, readSearchNote = readNoteFile, readImageNote = readImageNoteFile }) {
   const alert = (kind, data) => {
     try {
       addAlert?.(kind, data);
@@ -187,12 +201,39 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
       }
     }
 
+    // Pictures: the message has some (turn.images), or could have had (turn.imagesOn). The notes join the search notes in
+    // the one block after the cached prompt. Without the notes file the pictures would contradict the system prompt, so
+    // the turn goes on as one without.
+    const pictures = Array.isArray(turn.images) ? turn.images : [];
+    if (pictures.length > 0) {
+      let imageNote = null;
+      try {
+        imageNote = readImageNote(eff);
+      } catch {
+        log('image_note_missing', { eventKey });
+      }
+      if (imageNote) note = note ? `${note}\n\n${imageNote}` : imageNote;
+      else shown = { ...shown, images: [] };
+    } else if (turn.imagesOn === true) {
+      note = note ? `${note}\n\n${IMAGE_NOTE_NONE}` : IMAGE_NOTE_NONE;
+    }
+
     let system = null;
     let body = null;
     let check;
+    let estimate = 0;
     try {
       system = readSystemPrompt();
-      body = turnBodyOf(adapter, eff, system, shown, note, webSearch);
+      // The deliberately high estimate, with each picture at the most one can take. A picture that does not fit is left
+      // out, the last one first: a long talk around her must not cost the person their answer.
+      for (;;) {
+        body = turnBodyOf(adapter, eff, system, shown, note, webSearch);
+        estimate = estimateTokens(adapter.systemTextOf(body)) + estimateTokens(adapter.userTextOf(body)) + sentImagesOf(shown.images).length * IMAGE_TOKENS;
+        const last = sentImagesOf(shown.images).at(-1);
+        if (estimate <= primary.contextTokens || !last) break;
+        log('image_left_out', { eventKey, reason: 'input_bound', count: estimate });
+        shown = { ...shown, images: shown.images.map((i) => (i === last ? { from: i.from, status: 'over' } : i)) };
+      }
       check = checkSentinels(adapter.systemTextOf(body), eff.contentPolicy.version);
     } catch {
       check = { ok: false, reason: 'unreadable' };
@@ -209,8 +250,7 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
       return { started: false, reason: 'policy_sentinel' };
     }
 
-    // The OpenClaw host used to bound input by its own count. Here the deliberately high estimate decides, before anything is sent.
-    const estimate = estimateTokens(adapter.systemTextOf(body)) + estimateTokens(adapter.userTextOf(body));
+    // The OpenClaw host used to bound input by its own count. Here the estimate above decides, before anything is sent.
     if (estimate > primary.contextTokens) {
       log('turn_refused', { eventKey, reason: 'input_bound', count: estimate });
       return { started: false, reason: 'input_bound' };
@@ -222,7 +262,8 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     let abortAt = Math.min(turnLimitAt, turn.deadlineAt - DELIVERY_RESERVE_MS);
     if (abortAt <= started) abortAt = turn.deadlineAt;
 
-    log('turn_start', { eventKey, groupKey: turn.groupKey, tier: turn.tier });
+    const sentImages = sentImagesOf(shown.images).length;
+    log('turn_start', { eventKey, groupKey: turn.groupKey, tier: turn.tier, ...(sentImages > 0 ? { kind: 'images', count: sentImages } : {}) });
     let r;
     try {
       const mayRetry = beforeRetry || reserveRetry
@@ -263,6 +304,13 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     }
     // Only the caller's signal is an abort: a stop or a shutdown, after which nothing is posted for this turn.
     if (r.kind === 'aborted') return { started: true, hostError: false, aborted: true, usage, ...(inline ? { inlineSearch: inline } : {}) };
+
+    // A request turned away over its pictures says nothing about the provider's health: it is no strike toward the
+    // failure pause, and the gate settles it at nothing (user's decision, 2026-12-22).
+    const imageRejected = imageRejectionOf(r, sentImages);
+    if (imageRejected) return { ...failed(usage, inline), imageRejected };
+    // Nor does a moderation refusal of a request with pictures: one person's picture must not pause every group.
+    if (r.reason === 'moderation' && sentImages > 0) return failed(usage, inline);
 
     switch (r.reason) {
       case 'http':

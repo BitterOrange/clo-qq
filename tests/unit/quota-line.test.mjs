@@ -1,9 +1,11 @@
 // The quota lines (user's decision, 2026-12-22): when the usage is used up, an addressed message is told so, and only
 // then. Everything else that stops a paid turn keeps the failure line. The real gate, ledger and exit, over a mock QQ.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { ApiError } from '@tencent-connect/qqbot-nodejs';
 import '../harness/net-guard.mjs';
 import { commandAck, usageOutText } from '../../src/clo-plugin/lib/core/commands.js';
 import { hardCapPauseKey, limitPauseOf } from '../../src/clo-plugin/lib/core/providers/registry.js';
@@ -69,8 +71,10 @@ test('quotaOut reads the line as reserve does: one micro below it is not used up
   const r = h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'e' });
   assert.equal(r.ok, true);
   assert.equal(h.ledger.quotaOut({ eventKey: 'e' }), null, 'its own hold does not count');
-  assert.equal(h.ledger.quotaOut({ eventKey: 'other' }), 'day', 'for the next turn it does');
-  assert.equal(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'other' }).ok, false, 'and reserve agrees');
+  assert.equal(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'other' }).ok, false, 'reserve refuses the next turn');
+  assert.equal(h.ledger.quotaOut({ eventKey: 'other' }), null, 'but a running turn\'s worst case is not usage used up');
+  h.ledger.settle(r.id, { actualMicros: 1, source: 'usage', model: 'm' });
+  assert.equal(h.ledger.quotaOut({ eventKey: 'other' }), 'day', 'what it really cost is');
   await h.close();
 });
 
@@ -180,4 +184,44 @@ test('/clo usage under a limit pause says it is used up, not that there is room;
   await h.send(h.event({ text: '/clo usage', isRealAt: true, senderId: MEMBER2 }));
   assert.match(h.exit.acks.at(-1).ackText, /今日额度剩余/);
   await h.close();
+});
+
+test('a quota line QQ refused does not use up the person\'s one for the hour', async () => {
+  const h = await seamStack();
+  spend(h, 2500000);
+  h.nextPostError = new ApiError('API Error [/x]: expired', 400, '/x', 40034128, 'detail');
+  await h.sendAndFlush(h.at());
+  h.nextTurn();
+  const e = await h.sendAndFlush(h.at());
+  assert.equal(h.state(e), 'skipped:budget');
+  assert.equal(texts(h).at(-1), LINES.quotaDay);
+  assert.ok(!h.logs.some((l) => l.reason === 'quotaline_rate'));
+  await h.close();
+});
+
+test('an owner rule from before the quota lines that holds a word of them: the failure line goes out instead', async () => {
+  const localRulesFile = join(mkdtempSync(join(tmpdir(), 'clo-quota-')), 'rules.local.json');
+  writeFileSync(localRulesFile, JSON.stringify({ version: 1, overrides: [], added: [{ id: 'local.words', reason: '测试', terms: ['北京'] }] }));
+  const h = await seamStack({ localRulesFile });
+  assert.equal(h.policy.check(LINES.quotaDay).hit, true, 'positive control: the rule is in force');
+  spend(h, 2500000);
+  await h.sendAndFlush(h.at());
+  assert.deepEqual(texts(h), [LINES.modelFailed]);
+  await h.close();
+});
+
+test('the Key\'s own figure over the line is used up whatever is running; under it, only the running holds are taken out', async () => {
+  for (const [keyDay, want] of [[2550000, 'day'], [2450000, null]]) {
+    const h = makeHarness();
+    spend(h, 2400000);
+    h.store.q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, event_key, held_micros, status, run_gen, created_at)
+      VALUES ('running', ?, ?, 'addressed', 'reply', 'another', 200000, 'held', 'other', ?)`).run(TODAY, TODAY, h.now());
+    const snap = h.store.q('INSERT INTO key_snapshots(taken_at, usage_micros) VALUES (?, ?)');
+    snap.run(h.now() - 1000, 0);
+    snap.run(h.now(), keyDay);
+    assert.equal(h.ledger.spent().providerMicros, keyDay, 'positive control');
+    assert.equal(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'e' }).ok, false, 'refused either way');
+    assert.equal(h.ledger.quotaOut({ eventKey: 'e' }), want, String(keyDay));
+    await h.close();
+  }
 });

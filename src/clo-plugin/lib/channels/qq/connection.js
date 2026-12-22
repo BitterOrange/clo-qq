@@ -3,6 +3,7 @@
 import { QQBot } from '@tencent-connect/qqbot-nodejs';
 import { createExit } from './exit.js';
 import { normalize } from './normalize.js';
+import { groupImagesOn } from '../../core/images.js';
 
 export const QQ_INTENTS = 1 << 25;
 
@@ -212,8 +213,10 @@ export async function runConnection({ account, abortSignal, onInbound, exitDeps,
     const groups = exitDeps.getEffective?.()?.qq?.groups;
     return Boolean(groups && Object.hasOwn(groups, groupId)) && groups[groupId]?.displayNames === true;
   };
+  // The same for pictures: with the group's switch off no address leaves normalize.
+  const keepImages = (groupId) => groupImagesOn(exitDeps.getEffective?.(), groupId);
   bot.on('message', (_ctx, msg) => {
-    const evt = normalize(msg.rawEventType, structuredClone(msg.raw), { receivedAt: Date.now(), keepDisplayName });
+    const evt = normalize(msg.rawEventType, structuredClone(msg.raw), { receivedAt: Date.now(), keepDisplayName, keepImages });
     if (!evt) {
       log('gate_drop', { reason: 'unknown_event', kind: String(msg.rawEventType ?? '').slice(0, 64) });
       return;

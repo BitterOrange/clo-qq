@@ -418,3 +418,28 @@ test('sources by site name: a citation by its title\'s site part; with dynamic f
   // Control: no URL in the output, no source.
   assert.deepEqual(A.classify(200, filtered('no urls here', '[日本气象协会](https://tenki.jp/a)'), OPUS, req(searchTurn())).webSearch.cited, []);
 });
+
+test('pictures go as base64 blocks before the text, never as an address; without any the content stays the string', () => {
+  const images = [{ mediaType: 'image/png', data: 'AAAA' }, { mediaType: 'image/jpeg', data: 'BBBB' }];
+  const body = turn({ images });
+  assert.deepEqual(body.messages, [{ role: 'user', content: [
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'BBBB' } },
+    { type: 'text', text: 'hi' },
+  ] }]);
+  assert.equal(A.userTextOf(body), 'hi', 'the length check still reads the text');
+  assert.equal(A.systemTextOf(body), SYSTEM);
+  assert.equal(JSON.stringify(turn({ images: [] })), JSON.stringify(turn()));
+  for (const bad of [{ mediaType: 'image/bmp', data: 'AA' }, { mediaType: 'image/png', data: '' }, { mediaType: 'image/png' }]) assert.throws(() => turn({ images: [bad] }), /image/);
+  assert.equal(A.userTextOf({ messages: [{ role: 'user', content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] }] }), '', 'any other shape fails closed');
+});
+
+test('an error that names a picture as its cause is marked; any other keeps its fixed keys', () => {
+  for (const code of ['media_processing_failed', 'image_dimensions_too_large']) {
+    const r = A.parseError(400, errorBody('invalid_request_error', SECRET, { details: { error_code: code } }));
+    assert.equal(r.imageError, true);
+    assert.deepEqual([checkResult(r), leaks(r)], [[], []]);
+  }
+  assert.equal('imageError' in A.parseError(400, errorBody('invalid_request_error')), false);
+  assert.equal('imageError' in A.parseError(400, errorBody('invalid_request_error', SECRET, { details: { error_code: 'other' } })), false);
+});

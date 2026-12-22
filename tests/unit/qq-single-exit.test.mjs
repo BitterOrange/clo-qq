@@ -27,9 +27,10 @@ const isModelSdk = (source) => typeof source === 'string'
 // one somewhere else in the tree gets no rights from it.
 // models.js only takes an injected fetch for the console's catalog read. The bot never calls it.
 // modelChat.js is the one chat transport for every provider; decision.js only hands an injected fetch to it.
-const FETCH_FILES = new Set(['lib/core/decision.js', 'lib/core/ledger.js', 'lib/core/models.js', 'lib/core/providers/modelChat.js', 'lib/core/priceFetch.js']);
+// imageFetch.js reads the pictures of a message from QQ's media hosts: GET only, and it can send nothing.
+const FETCH_FILES = new Set(['lib/channels/qq/imageFetch.js', 'lib/core/decision.js', 'lib/core/ledger.js', 'lib/core/models.js', 'lib/core/providers/modelChat.js', 'lib/core/priceFetch.js']);
 // Of those, the files that may call fetch. The others may only pass an injected one on (see passOnlyUse).
-const FETCH_CALL_FILES = new Set(['lib/core/ledger.js', 'lib/core/models.js', 'lib/core/providers/modelChat.js', 'lib/core/priceFetch.js']);
+const FETCH_CALL_FILES = new Set(['lib/channels/qq/imageFetch.js', 'lib/core/ledger.js', 'lib/core/models.js', 'lib/core/providers/modelChat.js', 'lib/core/priceFetch.js']);
 // The own runtime builds its clients from an injected fetch and never calls it.
 const BOT_FETCH_FILES = new Set(['main.mjs', 'services.mjs']);
 // The probe tools. They run alone, never beside the bot, and are the only tools that reach a network.

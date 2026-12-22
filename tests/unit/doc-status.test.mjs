@@ -310,7 +310,7 @@ test('what happens when the money runs out matches the exit', () => {
   assertGone(README, ['插话和点名静默。'], 'README');
   // Since 2026-12-21 a turn goes ahead while the day is below the line, so the line goes out only when other spend
   // reached it while the decision ran.
-  assert.match(README, /点名看走到哪一步.*别的回合把当天花费推到了线上时，发一句固定的失败句/);
+  assert.match(README, /点名看走到哪一步.*别的回合把当天花费推到了线上，或者落下了付费暂停时，和真实 @、回复她的消息一样，收到专门的一句/);
   assertGone(README, ['回复的预留不够时，发一句固定的失败句'], 'README');
 });
 

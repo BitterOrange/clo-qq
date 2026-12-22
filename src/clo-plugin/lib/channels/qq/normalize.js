@@ -1,7 +1,7 @@
 // Turns a copied raw QQ gateway payload into an InboundEvent. It never sees the SDK object or the connection.
 // <@...> tags, which hold IDs, never leave this file. Display names stop here too, with one exception: author.username of
 // a group event whose group has the switch on, passed unchecked as displayNameRaw for the gate to sanitize or drop.
-// mentions[].username never leaves.
+// mentions[].username never leaves. Picture addresses stop here as well, unless the group reads pictures (images).
 const TAG = /<@!?([^<>\s]*)>/g;
 const ALL_WORD = '@所有人';
 const OTHER_WORD = '@群友';
@@ -27,6 +27,25 @@ function placeholdersOf(raw) {
   };
   add(raw.attachments);
   for (const el of Array.isArray(raw.msg_elements) ? raw.msg_elements : []) add(el?.attachments);
+  return out;
+}
+
+// The message's own pictures (the top-level attachments), then those of the message it quotes: type 103, whose first
+// element is that message. QQ is reported to send a plain @ as 103 now and then with the message before it attached,
+// and nothing here can tell the two apart, so the model hears "quoted, or the message before".
+const MAX_IMAGES = 8;
+function imagesOf(raw) {
+  const out = [];
+  const add = (list, from) => {
+    for (const att of Array.isArray(list) ? list : []) {
+      if (placeholderFor(att) !== '[图片]' || out.length >= MAX_IMAGES) continue;
+      const url = typeof att.url === 'string' ? att.url : '';
+      if (url && out.some((i) => i.url === url)) continue;
+      out.push({ from, url });
+    }
+  };
+  add(raw.attachments, 'own');
+  if (raw.message_type === 103 && Array.isArray(raw.msg_elements)) add(raw.msg_elements[0]?.attachments, 'quoted');
   return out;
 }
 
@@ -75,6 +94,8 @@ function build(eventType, raw, { kind, conversationId, senderId, receivedAt, isR
     senderId: senderId ?? null,
     senderIsBot: raw.author?.bot === true,
     text: [body, ...placeholders].filter(Boolean).join(' '),
+    // The person's own words alone, for commands: a quoted picture must not turn /stop into other text.
+    body,
     hasUserText: said.length > 0,
     placeholders,
     timestampMs: parseTime(raw),
@@ -89,7 +110,7 @@ function build(eventType, raw, { kind, conversationId, senderId, receivedAt, isR
   };
 }
 
-export function normalize(eventType, raw, { receivedAt = Date.now(), keepDisplayName = () => false } = {}) {
+export function normalize(eventType, raw, { receivedAt = Date.now(), keepDisplayName = () => false, keepImages = () => false } = {}) {
   if (raw === null || typeof raw !== 'object') return null;
   const mentions = Array.isArray(raw.mentions) ? raw.mentions : [];
   if (GROUP_EVENTS.has(eventType)) {
@@ -102,6 +123,10 @@ export function normalize(eventType, raw, { receivedAt = Date.now(), keepDisplay
       isRealAt: eventType === 'GROUP_AT_MESSAGE_CREATE' || mentions.some((m) => m?.scope === 'single' && m?.is_you === true),
     });
     if (typeof raw.author?.username === 'string' && keepDisplayName(raw.group_openid) === true) evt.displayNameRaw = raw.author.username;
+    if (keepImages(raw.group_openid) === true) {
+      const images = imagesOf(raw);
+      if (images.length > 0) evt.images = images;
+    }
     return evt;
   }
   if (eventType === 'C2C_MESSAGE_CREATE') {

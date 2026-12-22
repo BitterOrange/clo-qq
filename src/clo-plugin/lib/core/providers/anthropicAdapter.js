@@ -5,7 +5,7 @@
 // thinking text and tool bodies stay here; only short scalars come out. docs/provider-contract.md section 3.2.
 // Facts marked unverified there are assumptions until the paid probe has seen the real API.
 import { DECISION_OFF_EFFORT, modelRow } from './modelLines.js';
-import { ANTHROPIC_VERSION, blocksText, MODEL_ID_RULES, noteBlocks } from './registry.js';
+import { ANTHROPIC_VERSION, blocksText, MODEL_ID_RULES, noteBlocks, userContent, userContentText } from './registry.js';
 import { hostLabel, siteNameOf, sourceOf, SITE_NAME_MAX } from './searchAdapter.js';
 import { SEARCH_INLINE_TOOL } from './searchRegistry.js';
 
@@ -24,6 +24,9 @@ const CREDITS_PREFIX = 'Your credit balance is too low';
 const SPEND_LIMIT_PREFIX = 'You have reached your specified';
 // The tier cap's 429. Where the code sits in the body is unverified, so each plausible place is read.
 const SPEND_LIMIT_CODE = 'enforced_spend_limit_reached';
+
+// The error codes that say a picture itself was refused (error.details.error_code; documented, not seen yet).
+const IMAGE_ERROR_CODES = new Set(['media_processing_failed', 'image_dimensions_too_large']);
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const shortString = (v) => (typeof v === 'string' && v.length <= MAX_STRING && /^[\w./:@-]+$/.test(v) ? v : null);
@@ -90,6 +93,8 @@ function parseError(status, parsed) {
     status,
     info: infoOf(status, shortString(error?.type), limitSourceOf(status, error)),
     usage: isObj(parsed) ? mapUsage(parsed.usage, parsed.model) : null,
+    // Only when the error names a picture as the cause, so every other result keeps its fixed keys.
+    ...(IMAGE_ERROR_CODES.has(error?.details?.error_code) ? { imageError: true } : {}),
   });
 }
 
@@ -270,14 +275,15 @@ export const anthropicAdapter = Object.freeze({
   // systemNote: a turn's search notes, as a second block after the cache breakpoint (see the OpenRouter adapter).
   // webSearch: { maxUses } on a turn with inline searches claimed: the one tool, web_search, capped at that many. Its
   // version runs dynamic filtering (code execution on Anthropic's side), the default the user chose (2026-12-20).
-  turnBody({ model, effort, maxTokens, system, user, systemNote, webSearch }) {
+  // images: the turn's pictures, as base64 blocks before the message text; the QQ address is never sent.
+  turnBody({ model, effort, maxTokens, system, user, systemNote, webSearch, images }) {
     const row = checkCommon({ model, maxTokens, system, user });
     if (!row.primaryEfforts.includes(effort)) throw new TypeError('anthropic: primary effort');
     const body = {
       model,
       max_tokens: maxTokens,
       system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }, ...noteBlocks(systemNote)],
-      messages: [{ role: 'user', content: user }],
+      messages: [{ role: 'user', content: userContent(user, images, (i) => ({ type: 'image', source: { type: 'base64', media_type: i.mediaType, data: i.data } })) }],
       output_config: { effort },
     };
     if (webSearch !== undefined && webSearch !== null) {
@@ -322,7 +328,7 @@ export const anthropicAdapter = Object.freeze({
   },
   userTextOf(body) {
     const m = Array.isArray(body?.messages) ? body.messages[0] : undefined;
-    return m?.role === 'user' && typeof m.content === 'string' ? m.content : '';
+    return m?.role === 'user' ? userContentText(m.content) : '';
   },
   requestedModel: (body) => (typeof body?.model === 'string' ? body.model : null),
 

@@ -590,3 +590,21 @@ test('the effective reader refuses a runtime it does not know, and reads a file 
   utimesSync(file, new Date(), new Date(Date.now() + 10000));
   assert.equal(read(), null, 'an unknown runtime is no config');
 });
+
+test('pictures: a boolean per group; images.hosts only takes exact names under QQ\'s suffixes', () => {
+  const cfg = sample();
+  const [id] = Object.keys(cfg.qq.groups);
+  assert.ok(id, 'positive control: the sample has a group');
+  assert.equal(buildEffective(cfg, { paths, modelsLock: null }).images, undefined);
+  cfg.qq.groups[id].images = true;
+  cfg.images = { hosts: ['gchat.qpic.cn', 'multimedia2.nt.qq.com.cn'] };
+  assert.deepEqual(errorsOf(cfg), []);
+  assert.deepEqual(buildEffective(cfg, { paths, modelsLock: null }).images, { hosts: cfg.images.hosts });
+  for (const hosts of ['gchat.qpic.cn', ['*.qpic.cn'], ['qq.com'], ['evil.example'], ['gchat.qpic.cn:8080'], ['https://gchat.qpic.cn'], Array(9).fill('gchat.qpic.cn')]) {
+    assert.deepEqual(errorsOf({ ...cfg, images: { hosts } }), ['images.hosts'], JSON.stringify(hosts));
+  }
+  assert.deepEqual(errorsOf({ ...cfg, images: { host: [] } }), ['images.host']);
+  assert.deepEqual(errorsOf({ ...cfg, images: [] }), ['images']);
+  cfg.qq.groups[id].images = 'on';
+  assert.equal(errorsOf(cfg).length, 1);
+});

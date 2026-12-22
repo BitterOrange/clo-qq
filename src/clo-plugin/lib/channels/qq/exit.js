@@ -276,15 +276,16 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     });
   }
 
-  // The hourly limits of a fixed line, as [counter, limit]. The failure line: per group. A quota line: per group and,
+  // The hourly limits of a fixed line, as [counter, limit, afterPost]. The failure line: per group. A quota line: per group and,
   // when the gate named the person (ref.senderKey), per person; perPerson false leaves the person's count out, for
-  // someone in danger.
+  // someone in danger. The person's one is spent only by a line that went out or may have (afterPost), so a post that
+  // failed does not leave them with silence for the hour.
   function lineLimits(ref, eff, limited, perPerson) {
     const hour = hourBucket(now());
     if (limited === 'failure') return [[`failline:${ref.groupKey}:${hour}`, eff.limits.failureLinePerGroupPerHour]];
     if (limited !== 'quota') return [];
     const out = [[`quotaline:${ref.groupKey}:${hour}`, QUOTA_LINE_PER_GROUP]];
-    if (perPerson && ref.senderKey) out.push([`quotaline_sender:${ref.groupKey}:${ref.senderKey}:${hour}`, QUOTA_LINE_PER_PERSON]);
+    if (perPerson && ref.senderKey) out.push([`quotaline_sender:${ref.groupKey}:${ref.senderKey}:${hour}`, QUOTA_LINE_PER_PERSON, true]);
     return out;
   }
 
@@ -317,8 +318,13 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       return { sent: false, reason: 'send_rate' };
     }
     // The hourly limits are spent last, once the line has its send row.
-    for (const [key, max] of limits) store.bumpCounter(key, (hourBucket(now()) + 2) * HOUR, max);
+    const spendLimits = (list) => {
+      for (const [key, max] of list) store.bumpCounter(key, (hourBucket(now()) + 2) * HOUR, max);
+    };
+    spendLimits(limits.filter(([, , afterPost]) => !afterPost));
     const result = await postPart(ref, inserted.rows[0], text, { pausable });
+    const late = limits.filter(([, , afterPost]) => afterPost);
+    if (late.length > 0 && store.sendsForEvent(ref.eventKey).some((s) => s.state === 'sent' || s.state === 'uncertain')) spendLimits(late);
     return { sent: result.ok === true || result.action === 'continue', reason: result.reason ?? null };
   }
 
@@ -362,7 +368,13 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     const line = { kind: 'fixed_line', text, pausable: true, limited: null, perPerson: !inDanger };
     if (QUOTA_LINE_KEYS.includes(lineKey)) line.limited = 'quota';
     else if (lineKey === 'modelFailed' && !exemptFromCap) line.limited = 'failure';
-    return exemptFromCap ? sendWaitingOnce(ref, line, 'fixed_line') : sendOneLine(ref, line);
+    if (exemptFromCap) return sendWaitingOnce(ref, line, 'fixed_line');
+    const out = await sendOneLine(ref, line);
+    // A rule the owner added before this line existed may hold a word of it (rules.local.json). The failure line, which
+    // such a rule was checked against, says less but keeps the person from silence.
+    if (line.limited !== 'quota' || out.reason !== 'policy') return out;
+    log('fixed_line', { eventKey: ref.eventKey, kind: lineKey, reason: 'policy' });
+    return sendFixed(ref, 'modelFailed');
   }
 
   // /clo notice (decision of 2026-12-14): the fixed parts for the variant, passive replies to the owner's message, through
@@ -390,15 +402,18 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     if (!groupOf(eff, ref.groupId)) return { sent: false, reason: 'not_admitted' };
     if (tooLate(endOfWindow(ref))) return { sent: false, reason: 'deadline' };
     let parts;
+    let media;
     try {
-      parts = noticeLines(eff).variants[noticeKey(variant ?? {})];
+      const lines = noticeLines(eff);
+      parts = lines.variants[noticeKey(variant ?? {})];
+      media = variant?.images === true ? lines.media.on : lines.media.off;
     } catch {
       return fail('notice_unreadable', 'notice_unreadable');
     }
     if (!Array.isArray(parts) || parts.length === 0) return fail('unknown_variant');
     // The model names go in here, from the models the gate named; a model the table does not know leaves the notice
     // unsent, so a placeholder never reaches QQ. Length and policy are checked on the filled text.
-    parts = fillNotice(parts, variant?.models);
+    parts = fillNotice(parts, variant?.models, media);
     if (!parts) return fail('unknown_model', 'notice_unknown_model');
     const maxParts = Math.min(eff.qq.maxPartsGroup, eff.limits.sendGroupPerMin, eff.limits.sendAccountPerMin);
     if (parts.length > maxParts || parts.some((p) => [...p].length > eff.qq.maxPartChars)) return fail('notice_too_long', 'notice_too_long');

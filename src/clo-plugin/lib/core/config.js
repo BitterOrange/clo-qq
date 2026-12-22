@@ -8,6 +8,7 @@ import { DECISION_INPUT_TOKENS, usdToMicros } from './ledger.js';
 import { searchLockUsable } from './models.js';
 import { DEFAULT_LOG_DAYS } from './logRotate.js';
 import { parseCron } from './cron.js';
+import { IMAGE_HOST_SUFFIXES, isQqMediaHost } from './images.js';
 import { MOVED_OUT_FILE } from './moved.js';
 import { LOCAL_RULES_FILE } from './localRules.js';
 import { d3InForce, d3RecordsProblems } from './d3Records.js';
@@ -434,6 +435,8 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
         // Optional, off when left out. It counts only while search is on globally.
         if (g.search !== undefined && typeof g.search !== 'boolean') err(`qq.groups.${g.label}.search`, 'must be a boolean');
         else if (g.search === true && !searchOnInConfig(cfg)) warnings.push({ path: `qq.groups.${g.label}.search`, message: '搜索没有全局打开，这个群的搜索开关现在不起作用' });
+        // Optional, off when left out: whether she reads pictures in this group (clo group set --images).
+        if (g.images !== undefined && typeof g.images !== 'boolean') err(`qq.groups.${g.label}.images`, 'must be a boolean');
         if (g.cooldownMinutes !== undefined && !isNonNeg(g.cooldownMinutes)) err(`qq.groups.${g.label}.cooldownMinutes`, 'must be non-negative');
         for (const f of ['perHour', 'perDay']) {
           if (g[f] !== undefined && !isPosInt(g[f])) err(`qq.groups.${g.label}.${f}`, 'must be a positive integer');
@@ -475,6 +478,7 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
 
   validateProviders(cfg, err, testMode, (path, message) => { warnings.push({ path, message }); });
   validatePrices(cfg, err, testMode);
+  validateImages(cfg, err);
   // The READY username clo ack identity saw, kept so clo upgrade can compare it with the one after the upgrade.
   if (cfg.acks?.identityConfirmedUsername !== undefined && typeof cfg.acks.identityConfirmedUsername !== 'string') err('acks.identityConfirmedUsername', 'must be a string; set it with clo ack identity');
   // The D3 decisions kept per recipient set (d3Records.js).
@@ -482,6 +486,22 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   // acks.d3For, written by a development version of this range, is accepted and dropped at the next D3 write.
 
   return { ok: errors.length === 0, errors, warnings };
+}
+
+// images.hosts: more QQ media hosts to read pictures from, exact names under QQ's own suffixes only (imageFetch.js).
+const MAX_IMAGE_HOSTS = 8;
+function validateImages(cfg, err) {
+  const i = cfg.images;
+  if (i === undefined) return;
+  if (!isObj(i)) {
+    err('images', 'must be an object');
+    return;
+  }
+  for (const k of Object.keys(i)) if (k !== 'hosts') err(`images.${k}`, 'unknown field');
+  if (i.hosts === undefined) return;
+  if (!Array.isArray(i.hosts) || i.hosts.length > MAX_IMAGE_HOSTS || !i.hosts.every(isQqMediaHost)) {
+    err('images.hosts', `a list of at most ${MAX_IMAGE_HOSTS} lower-case host names ending in ${IMAGE_HOST_SUFFIXES.join(', ')}`);
+  }
 }
 
 // prices: the Anthropic price fetcher (priceFetch.js). fetchCron: absent or "default" (daily at 04:MM Shanghai time, MM
@@ -794,6 +814,11 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
   if (activeKindOf(cfg) === 'anthropic') {
     effective.prices = { fetchCron: cfg.prices?.fetchCron ?? 'default' };
     if (cfg.prices?.url !== undefined) effective.prices.url = cfg.prices.url;
+  }
+  // Only with a group that reads pictures, so every other effective file stays as it was.
+  if (Object.values(cfg.qq.groups).some((g) => g.images === true)) {
+    effective.images = { hosts: [...(cfg.images?.hosts ?? [])] };
+    for (const [id, g] of Object.entries(cfg.qq.groups)) groups[id].images = g.images === true;
   }
   // Only with search on, so every effective file written with it off stays as it was.
   if (searchOnInConfig(cfg)) {

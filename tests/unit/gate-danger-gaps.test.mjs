@@ -249,8 +249,8 @@ test('a name line off the list the model called danger past the caps counts as d
 // ---- after the model confirmed danger ----
 
 // Another turn's spend, landing while the decision runs, that brings the day to the line.
-const fillDay = (h, tier, micros) => h.store.q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, status, run_gen, created_at)
-  VALUES (?, ?, ?, ?, 'reply', ?, 'held', 'other', ?)`).run(`fill${micros}${tier}`, '2026-11-03', '2026-11-03', tier, micros, T0);
+const fillDay = (h, tier, micros) => h.store.q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, actual_micros, status, run_gen, created_at, settled_at)
+  VALUES (?, ?, ?, ?, 'reply', ?, ?, 'settled', 'other', ?, ?)`).run(`fill${micros}${tier}`, '2026-11-03', '2026-11-03', tier, micros, micros, T0, T0);
 
 // Room for the decision, not for the reply: a turn goes ahead while the day is below the line (2026-12-21), so the
 // reply is refused only because other spend reached the line while the decision ran.

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { createOwnDispatch } from '../../src/bot/services.mjs';
 import { sha256Hex } from '../../src/clo-plugin/lib/core/contentPolicy.js';
 import { createOpenRouterClient } from '../../src/clo-plugin/lib/core/openrouterChat.js';
+import { estimateTokens } from '../../src/clo-plugin/lib/core/context.js';
 import { adapterFor } from '../../src/clo-plugin/lib/core/providers/index.js';
 import { createChatClient } from '../../src/clo-plugin/lib/core/providers/modelChat.js';
 import { renderWorkspace } from '../../src/clo-plugin/lib/core/render.js';
@@ -959,4 +960,113 @@ test('unlinked: a Markdown web link keeps its label only; bare URLs, other brack
   assert.equal(unlinked('见 https://tenki.jp/a'), '见 https://tenki.jp/a');
   assert.equal(unlinked('[](https://tenki.jp/a)'), '[](https://tenki.jp/a)');
   assert.equal(unlinked('数组 a[1](x) 和 [注](见下)'), '数组 a[1](x) 和 [注](见下)');
+});
+
+// Pictures (user's decision, 2026-12-22).
+const estimateOf = (eff) => {
+  const body = buildTurnRequest(eff, SYSTEM, turnOf());
+  return estimateTokens(body.messages[0].content[0].text) + estimateTokens(body.messages[1].content);
+};
+const pic = (data = 'QUJD', from = 'own') => ({ from, status: 'ok', mediaType: 'image/png', data });
+const IMAGE_NOTE = readFileSync(join(ROOT, 'persona', 'image-notes.zh.md'), 'utf8').trim();
+
+test('a turn with pictures: data URLs before the text, their states in the text, the picture notes as the second system block', async () => {
+  const r = runner();
+  const out = await r.dispatchTurn(turnOf({ images: [pic(), { from: 'quoted', status: 'too_big' }], imagesOn: true }));
+  assert.equal(out.started, true);
+  const [system, user] = r.calls[0].body.messages;
+  assert.equal(system.content.length, 2);
+  assert.equal(system.content[1].text, IMAGE_NOTE);
+  assert.deepEqual(user.content[0], { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } });
+  assert.equal(user.content.length, 2);
+  assert.deepEqual(JSON.parse(user.content[1].text.split('\n')[1]).images.map((i) => [i.from, i.status]), [['own', 'ok'], ['quoted', 'too_big']]);
+  assert.doesNotMatch(JSON.stringify(r.logs), /QUJD/, 'the bytes are in no log line');
+  assert.equal(r.logs.find((l) => l.event === 'turn_start').count, 1);
+});
+
+test('a group that reads pictures, a message without one: the short note only, the content stays a string; the group off, the bytes of before', async () => {
+  const r = runner();
+  await r.dispatchTurn(turnOf({ imagesOn: true }));
+  assert.equal(r.calls[0].body.messages[0].content.length, 2);
+  assert.notEqual(r.calls[0].body.messages[0].content[1].text, IMAGE_NOTE);
+  assert.equal(typeof r.calls[0].body.messages[1].content, 'string');
+  await r.dispatchTurn(turnOf());
+  assert.equal(r.calls[1].body.messages[0].content.length, 1);
+});
+
+test('pictures that do not fit the input bound are left out, the last first, and the words are still answered', async () => {
+  const eff = effective();
+  const bare = estimateOf(eff);
+  const at = async (contextTokens, images) => {
+    const e = structuredClone(eff);
+    e.models.primary.contextTokens = contextTokens;
+    const r = runner({ eff: e });
+    const out = await r.dispatchTurn(turnOf({ images }));
+    assert.equal(out.started, true);
+    const { content } = r.calls[0].body.messages[1];
+    return { sent: typeof content === 'string' ? 0 : content.length - 1, states: JSON.parse((typeof content === 'string' ? content : content.at(-1).text).split('\n')[1]).images.map((i) => i.status), left: r.logs.filter((l) => l.event === 'image_left_out').length };
+  };
+  const two = [pic('QQ=='), pic('Qg==')];
+  assert.deepEqual(await at(bare + 3 * 4784, two), { sent: 2, states: ['ok', 'ok'], left: 0 }, 'positive control');
+  assert.deepEqual(await at(bare + 2000 + 4784, two), { sent: 1, states: ['ok', 'over'], left: 1 });
+  assert.deepEqual(await at(bare + 2000, two), { sent: 0, states: ['over', 'over'], left: 2 });
+});
+
+test('a request turned away over its pictures is no provider failure; the same status without pictures is', async () => {
+  const fail = (status) => async () => json(providerError(status), status);
+  for (const status of [400, 413, 422]) {
+    const r = runner({ respond: fail(status) });
+    const out = await r.dispatchTurn(turnOf({ images: [pic()] }));
+    assert.deepEqual([out.imageRejected, out.hostError, out.usage], ['unclear', true, null], String(status));
+    assert.equal(r.ledgerCalls.length, 0);
+    assert.equal(r.collected.length, 0);
+    const bare = runner({ respond: fail(status) });
+    const plain = await bare.dispatchTurn(turnOf());
+    assert.equal('imageRejected' in plain, false);
+    assert.equal(bare.ledgerCalls[0]?.[0], 'error', 'control');
+  }
+  for (const status of [401, 402, 500]) {
+    const r = runner({ respond: fail(status) });
+    const out = await r.dispatchTurn(turnOf({ images: [pic()] }));
+    assert.equal('imageRejected' in out, false, `${status} is about the Key, the credit or the provider`);
+    assert.equal(r.ledgerCalls[0]?.[0], 'error');
+  }
+});
+
+test('no notes file: the pictures are left out rather than sent against the system prompt', async () => {
+  const calls = [];
+  const logs = [];
+  const eff = effective();
+  const client = createOpenRouterClient({ fetch: async (_u, init) => { calls.push(JSON.parse(init.body)); return json(completion()); }, getKey: () => 'FAKE-KEY', getBaseUrl: () => eff.openrouter.baseUrl, log: () => {}, retryDelayMs: 0 });
+  const dispatch = createTurnRunner({ client, getEffective: () => eff, readSystemPrompt: () => SYSTEM, getExit: () => ({ collect: () => ({}) }), log: (event) => logs.push(event), readImageNote: () => { throw new Error('gone'); } });
+  await dispatch(turnOf({ images: [pic()] }));
+  assert.equal(typeof calls[0].messages[1].content, 'string');
+  assert.ok(logs.includes('image_note_missing'));
+});
+
+test('a moderation refusal of a request with pictures is no strike; the same refusal without pictures is', async () => {
+  const r = runner({ respond: async () => json(providerError(403), 403) });
+  const out = await r.dispatchTurn(turnOf({ images: [pic()] }));
+  assert.deepEqual([out.hostError, 'imageRejected' in out, r.ledgerCalls.length], [true, false, 0]);
+  const bare = runner({ respond: async () => json(providerError(403), 403) });
+  await bare.dispatchTurn(turnOf());
+  assert.equal(bare.ledgerCalls[0]?.[0], 'error', 'control');
+});
+
+test('Anthropic naming the picture as the cause: explicit, and no strike', async () => {
+  const body = { type: 'error', error: { type: 'invalid_request_error', message: SECRET, details: { error_code: 'media_processing_failed' } } };
+  const r = kindRunner('anthropic', { respond: async () => json(body, 400) });
+  const out = await r.dispatchTurn(turnOf({ images: [pic()] }));
+  assert.equal(out.imageRejected, 'explicit');
+  assert.equal(r.ledgerCalls.length, 0);
+  assert.equal(r.calls[0].body.messages[0].content[0].type, 'image', 'positive control: the picture went');
+});
+
+test('search material and pictures in one turn: both notes, the search one first, in the one block after the prompt', async () => {
+  const r = runner();
+  await r.dispatchTurn(turnOf({ ...SONAR_TURN, images: [pic()], imagesOn: true }));
+  const [system, user] = r.calls[0].body.messages;
+  assert.deepEqual(system.content[1], { type: 'text', text: `${NOTE}\n\n${IMAGE_NOTE}` });
+  const sent = JSON.parse(user.content[1].text.split('\n')[1]);
+  assert.ok(sent.search && sent.images);
 });

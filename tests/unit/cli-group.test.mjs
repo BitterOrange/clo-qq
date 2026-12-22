@@ -260,3 +260,29 @@ test('the notice in the console: list shows how a group was told, --member-line 
     assert.equal(store.q('SELECT COUNT(*) AS n FROM notice_members').get().n, 0);
   });
 });
+
+test('--images: off by default, turning it on says what is sent, clears the notice, and is refused in live; off needs neither', async () => {
+  const r = root('images');
+  await clo(r, ['group', 'add', '测试群', '--id', GROUP_ID]);
+  await clo(r, ['group', 'notice-done', '测试群']);
+  assert.equal(effectiveOf(r).images, undefined, 'no group reads pictures: the effective file is as before');
+  assert.match((await clo(r, ['group', 'list'])).out, /看图 关/);
+  const on = await clo(r, ['group', 'set', '测试群', '--images', 'on']);
+  assert.equal(on.code, 0, on.err);
+  assert.match(on.out, /已告知.*没有本地过滤.*§4\.2.*\/clo notice/s);
+  assert.deepEqual([configOf(r).qq.groups[GROUP_ID].images, configOf(r).qq.groups[GROUP_ID].noticeGiven], [true, false]);
+  assert.deepEqual(effectiveOf(r).images, { hosts: [] });
+  assert.equal(effectiveOf(r).qq.groups[GROUP_ID].images, true);
+  await clo(r, ['group', 'notice-done', '测试群']);
+  await clo(r, ['group', 'set', '测试群', '--images', 'on']);
+  assert.equal(configOf(r).qq.groups[GROUP_ID].noticeGiven, true, 'already on: nothing to tell again');
+  assert.equal((await clo(r, ['group', 'set', '测试群', '--images', 'off'])).code, 0);
+  assert.deepEqual([configOf(r).qq.groups[GROUP_ID].noticeGiven, effectiveOf(r).images], [true, undefined]);
+  assert.equal((await clo(r, ['group', 'set', '测试群', '--images', 'maybe'])).code, 1);
+  const file = join(r, 'config.json');
+  writeFileSync(file, JSON.stringify({ ...configOf(r), mode: 'live' }));
+  const refused = await clo(r, ['group', 'set', '测试群', '--images', 'on']);
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /live 下不能打开群的看图/);
+  assert.notEqual(configOf(r).qq.groups[GROUP_ID].images, true);
+});

@@ -178,6 +178,25 @@ export function providerOfEffective(eff) {
 // The search notes as a block of their own: no cache marker, so the cached system block before them is unchanged.
 export const noteBlocks = (note) => (typeof note === 'string' && note !== '' ? [{ type: 'text', text: note }] : []);
 
+// A turn's user content with pictures: the picture blocks first, then the message. blockOf turns one { mediaType, data }
+// (base64) into the provider's own block. Without pictures the content stays the plain string.
+const IMAGE_MEDIA = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+export function userContent(user, images, blockOf) {
+  if (!Array.isArray(images) || images.length === 0) return user;
+  for (const i of images) {
+    if (!IMAGE_MEDIA.has(i?.mediaType) || typeof i.data !== 'string' || i.data === '') throw new TypeError('turn: image');
+  }
+  return [...images.map(blockOf), { type: 'text', text: user }];
+}
+// The message text of a user content as sent: the string, or the one text block after the pictures. '' for anything
+// else, so the length check fails closed. The pictures themselves are counted by turn.js.
+export function userContentText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content) || content.length < 2) return '';
+  const last = content.at(-1);
+  return last?.type === 'text' && typeof last.text === 'string' && content.slice(0, -1).every((b) => b?.type !== 'text') ? last.text : '';
+}
+
 // A turn's system blocks as the checks read them: one text block, or a cached block followed by one plain block (the
 // search notes), joined by a line break. '' for anything else, so a check that reads it fails closed.
 export function blocksText(content) {

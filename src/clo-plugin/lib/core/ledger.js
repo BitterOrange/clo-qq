@@ -225,7 +225,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     });
   }
 
-  // The day's spend before this event's own rows. reserve and quotaOut read it the same way.
+  // The day's spend before this event's own rows, as reserve reads it. quotaOut also takes out the holds still running.
   const spentBefore = (s, eventKey, day) => s.effectiveMicros - ownMicros(eventKey, day);
 
   // provider: only 'search', and only with the search tier, which always takes it. Every other row carries the kind
@@ -1185,7 +1185,9 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   // Whether an addressed turn just refused was refused because the usage is used up, for the fixed line it gets
   // (user's decision, 2026-12-22): 'day' when today's own budget is spent and midnight in Shanghai gives a new one,
   // 'out' when the provider's limit or balance is, or the month's budget with days of it left; null for everything
-  // else (a fault, a line configured to 0, only the named line reached). Read-only, in reserve's own order.
+  // else (a fault, a line configured to 0, only the named line reached). Read-only, in reserve's own order. The holds of
+  // other turns still running do not count here, though they do in reserve: they are worst cases that mostly come back,
+  // so a day over the line only by them is not used up, and the line would promise a midnight nobody has to wait for.
   function quotaOut({ eventKey = null } = {}) {
     const eff = getEffective();
     const p = eff ? provider(eff) : null;
@@ -1198,8 +1200,15 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     const monthly = lines.monthly !== undefined && lines.monthly > 0;
     // A line of 0 is a budget set to 0, unless the month ran out before today.
     if (lines.addressed <= 0 && !(monthly && eff.budget.dailyUsd > 0)) return null;
-    if (lines.addressed > 0 && spentBefore(s, eventKey, shanghaiDay(at)) < lines.addressed) return null;
-    return monthly && lines.daysLeft > 1 && lines.monthSpentBefore + s.effectiveMicros >= lines.monthly ? 'out' : 'day';
+    const day = shanghaiDay(at);
+    const running = q(`SELECT COALESCE(SUM(CASE WHEN provider='${SEARCH_ROW_PROVIDER}' THEN held_micros END), 0) AS search, COALESCE(SUM(held_micros), 0) AS total
+                       FROM reservations WHERE local_day=? AND status='held' AND (event_key IS NULL OR event_key<>?)`).get(day, eventKey ?? '');
+    // Out of the local rows only: the chat Key's own figure has no holds in it (see spent).
+    const search = localMicros(day, `provider='${SEARCH_ROW_PROVIDER}'`);
+    const chat = Math.max(s.localMicros - search - (running.total - running.search), s.providerMicros);
+    const before = chat + search - running.search - ownMicros(eventKey, day);
+    if (lines.addressed > 0 && before < lines.addressed) return null;
+    return monthly && lines.daysLeft > 1 && lines.monthSpentBefore + before >= lines.monthly ? 'out' : 'day';
   }
 
   return {

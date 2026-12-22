@@ -11,7 +11,7 @@ import { assertEveryPostLegal, GROUP_A, makeEffective, MEMBER2, OWNER, ROOT, sea
 const LINES = loadNoticeLines(join(ROOT, 'persona', 'group-notice-lines.zh.json'));
 // The notice names the models in use: the effective file runs on table ids (the shared fixture's fake ids have no name).
 const MODELS = { primary: { id: 'anthropic/claude-opus-5.5' }, decision: { id: 'anthropic/claude-haiku-5.5' } };
-const PARTS = fillNotice(LINES.variants['openrouter.none'], { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' });
+const PARTS = fillNotice(LINES.variants['openrouter.none'], { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' }, LINES.media.off);
 const untold = (over = {}, models = MODELS) => makeEffective({ models, qq: { groups: { [GROUP_A]: { noticeGiven: false, memberLine: true, ...over } } } });
 const noticeCmd = (h) => h.event({ text: '/clo notice', senderId: OWNER, isRealAt: true });
 const contents = (h) => h.posts().map((p) => p.body.content);

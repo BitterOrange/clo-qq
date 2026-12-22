@@ -8,8 +8,8 @@ const MIN = 60000;
 const HOUR = 3600000;
 const SILENT = { state: 'silent', reason: 'no_reply' };
 const tick = () => new Promise((r) => setImmediate(r));
-const exhaust = (h, tier, micros) => h.store.q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, status, run_gen, created_at)
-  VALUES (?, ?, ?, ?, 'reply', ?, 'held', 'other', ?)`).run(`x${micros}${tier}`, '2026-11-03', '2026-11-03', tier, micros, T0);
+const exhaust = (h, tier, micros) => h.store.q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, actual_micros, status, run_gen, created_at, settled_at)
+  VALUES (?, ?, ?, ?, 'reply', ?, ?, 'settled', 'other', ?, ?)`).run(`x${micros}${tier}`, '2026-11-03', '2026-11-03', tier, micros, micros, T0, T0);
 
 test('a good interjection: one decision, one optional turn, quota consumed', async () => {
   const h = makeHarness();

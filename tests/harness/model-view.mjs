@@ -61,6 +61,17 @@ const textOf = (content) => {
   return '';
 };
 
+// The user message's text, and the pictures sent before it as [{ mediaType, data }] (base64).
+const userTextOf = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? textOf(content) : null);
+function imagesOf(content) {
+  if (!Array.isArray(content)) return [];
+  return content.filter((b) => b?.type !== 'text').map((b) => {
+    if (b?.type === 'image') return { mediaType: b.source?.media_type, data: b.source?.data };
+    const m = /^data:([^;]+);base64,(.*)$/s.exec(b?.image_url?.url ?? '');
+    return { mediaType: m?.[1] ?? null, data: m?.[2] ?? null };
+  });
+}
+
 function authOf(headers) {
   if (typeof headers?.authorization === 'string') return headers.authorization.startsWith('Bearer ') ? 'bearer' : 'other';
   if (typeof headers?.['x-api-key'] === 'string') return 'x-api-key';
@@ -68,7 +79,7 @@ function authOf(headers) {
 }
 
 /**
- * { kind, system, user, model, maxTokens, effort, stream, decision, schema, thinking, cacheMarkers, auth }
+ * { kind, system, user, model, maxTokens, effort, stream, decision, schema, thinking, cacheMarkers, images, auth }
  * system: the system text as sent; user: the one user message; effort: what the request asks for; schema: the
  * decision's JSON schema, or null; auth: 'bearer', 'x-api-key' or null.
  */
@@ -81,7 +92,7 @@ export function view(rec) {
     return {
       kind,
       system: textOf(b.system),
-      user: typeof user === 'string' ? user : null,
+      user: userTextOf(user),
       model: b.model ?? null,
       maxTokens: b.max_tokens ?? null,
       effort: b.output_config?.effort ?? null,
@@ -90,13 +101,14 @@ export function view(rec) {
       schema: b.output_config?.format?.schema ?? null,
       thinking: b.thinking ?? null,
       cacheMarkers: cacheMarkers(b),
+      images: imagesOf(user),
       auth: authOf(rec.headers),
     };
   }
   return {
     kind,
     system: messages.filter((m) => m?.role === 'system').map((m) => textOf(m.content)).join(''),
-    user: typeof user === 'string' ? user : null,
+    user: userTextOf(user),
     model: b.model ?? null,
     maxTokens: b.max_tokens ?? null,
     effort: b.reasoning?.effort ?? null,
@@ -105,6 +117,7 @@ export function view(rec) {
     schema: b.response_format?.json_schema?.schema ?? null,
     thinking: null,
     cacheMarkers: cacheMarkers(b),
+    images: imagesOf(user),
     auth: authOf(rec.headers),
   };
 }

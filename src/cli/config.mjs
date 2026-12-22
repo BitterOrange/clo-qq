@@ -40,6 +40,7 @@ const FIELDS = [
   { path: 'timeouts.turnSeconds', type: 'int', def: null, desc: '一次回复的超时（秒）' },
   { path: 'timeouts.searchMs', type: 'int', def: '20000', desc: '一次搜索的超时（毫秒，最多 30000）' },
   { path: 'prices.fetchCron', type: 'string', def: 'default（每天上海时间 4 点的某一分）', desc: '直连 Anthropic 时多久读一次价格页：default、""（关掉）或五段 cron（上海时间）' },
+  { path: 'images.hosts', type: 'json', def: '[]', desc: '看图时另外允许下载图片的 QQ 域名，JSON 数组，只能是 .qq.com、.qq.com.cn、.qpic.cn 结尾的完整域名。日志里 image_read 的 host 不在内置表里时才要加；每群的开关是 clo group set --images' },
   { path: 'names', type: 'json', def: null, desc: '点名词，JSON 数组，比如 ["可洛","可洛小姐","Clo"]；每群另有开关（clo group set --name-mention）' },
   { path: 'interject.cooldownMinutes', type: 'int', def: null, desc: '每群插话之后冷却几分钟' },
   { path: 'interject.perHour', type: 'int', def: null, desc: '每群每小时最多插话几次' },
@@ -118,7 +119,7 @@ function showFields(ctx, cfg, prefix) {
     ctx.out(`  ${f.path} = ${value}`);
     ctx.out(`      ${f.desc}${f.set ? `。改：${f.set}` : ''}`);
   }
-  if (!prefix) ctx.out('群的开关（插话、点名、显示名、搜索）用 clo group set <群> 改；clo group list 列出。改一项：clo config set <项> <值>；删掉一项用默认值：clo config unset <项>。');
+  if (!prefix) ctx.out('群的开关（插话、点名、显示名、搜索、看图）用 clo group set <群> 改；clo group list 列出。改一项：clo config set <项> <值>；删掉一项用默认值：clo config unset <项>。');
 }
 
 // set and unset: one key, a backup first, the whole file checked and applied (saveAndApply).

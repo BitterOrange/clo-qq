@@ -21,6 +21,7 @@ import {
 import {
   CHILD_KEY, hardCapControlKey, hardCapPauseKey, LIVE_CODES, liveStartCheck, providerOfEffective, providerRulesRecorded,
 } from '../clo-plugin/lib/core/providers/registry.js';
+import { fetchImages, IMAGE_MAX_BYTES } from '../clo-plugin/lib/channels/qq/imageFetch.js';
 import { createSearchStep } from '../clo-plugin/lib/core/search.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
 import { createTurnRunner } from '../clo-plugin/lib/core/turn.js';
@@ -308,6 +309,10 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
     };
     // The Anthropic price fetcher (priceFetch.js): its own schedule, GET only, no Key. Off on any other kind.
     const testMode = Boolean(env.CLO_TEST_ROOT);
+    // The pictures of a message in a group that reads them (imageFetch.js): GET only, no Key and no QQ token.
+    const readImages = (images, { signal, deadlineAt, eventKey }) => fetchImages(images, {
+      fetch, hosts: getEffective()?.images?.hosts ?? [], maxBytes: IMAGE_MAX_BYTES[kind] ?? IMAGE_MAX_BYTES.openrouter, signal, deadlineAt, now, testMode, log, eventKey,
+    });
     const prices = (factories.createPriceScheduler ?? createPriceScheduler)({
       store, fetch, getEffective: readEffective, now, log, testMode, handBook: () => handBookOf(env, readEffective()),
     });
@@ -315,7 +320,7 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
     let closed = false;
     return {
       effectivePath, store, ledger, policy, getEffective, decide, log, runGen, client, getKey, readSystemPrompt, provider, searchClient, getSearchKey, searchStep,
-      searchProvider, searchRules, prices,
+      searchProvider, searchRules, prices, readImages,
       secrets: () => liveSecrets(env),
       /** The dispatchTurn the gate calls. getExit returns the exit once the connection has made it. */
       createDispatch(getExit) {

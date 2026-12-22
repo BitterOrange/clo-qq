@@ -56,13 +56,13 @@ test('noticeCovers: a notice covers only the models it named; a record from befo
 
 test('noticeVariantOf: the chat provider and, when this group has search on, the search provider in use', () => {
   const v = (eff) => noticeVariantOf(eff, GROUP_A);
-  assert.deepEqual(v(makeEffective({ models: MODELS })), { chat: 'openrouter', search: 'none', models: OH });
-  assert.deepEqual(v(anthropicEffective()), { chat: 'anthropic', search: 'none', models: OH });
-  assert.deepEqual(v(searchEffective({ models: MODELS })), { chat: 'openrouter', search: 'openrouter-sonar', models: OH });
-  assert.deepEqual(v(perplexityEffective({ models: MODELS })), { chat: 'openrouter', search: 'perplexity-search', models: OH });
+  assert.deepEqual(v(makeEffective({ models: MODELS })), { chat: 'openrouter', search: 'none', images: false, models: OH });
+  assert.deepEqual(v(anthropicEffective()), { chat: 'anthropic', search: 'none', images: false, models: OH });
+  assert.deepEqual(v(searchEffective({ models: MODELS })), { chat: 'openrouter', search: 'openrouter-sonar', images: false, models: OH });
+  assert.deepEqual(v(perplexityEffective({ models: MODELS })), { chat: 'openrouter', search: 'perplexity-search', images: false, models: OH });
   const off = searchEffective({ models: MODELS });
   off.qq.groups[GROUP_A].search = false;
-  assert.deepEqual(v(off), { chat: 'openrouter', search: 'none', models: OH }, 'search on globally, off in this group');
+  assert.deepEqual(v(off), { chat: 'openrouter', search: 'none', images: false, models: OH }, 'search on globally, off in this group');
   assert.deepEqual(v(makeEffective()).models, { primary: null, decision: null }, 'ids the model table does not know name no model');
   assert.equal(v({ ...makeEffective(), apiProvider: { kind: 'other', name: 'x' } }), null);
 });
@@ -91,8 +91,8 @@ test('every notice variant, filled for several model pairs, passes the real cont
       assert.ok(raw.join('\n').includes(NEW), `${chat}.${search}: the records sentence the owner agreed`);
       assert.equal(raw.join('\n').includes(OLD), false, `${chat}.${search}: the old records sentence is gone`);
       assert.doesNotMatch(raw.join('\n'), /联系方式|邮箱|微信号/, 'no contact method was added');
-      for (const [models, primary, decision] of pairs) {
-        const parts = fillNotice(raw, models);
+      for (const [models, primary, decision, pictures] of pairs.flatMap((p) => [[...p, 'off'], [...p, 'on']])) {
+        const parts = fillNotice(raw, models, lines.media[pictures]);
         assert.ok(parts, `${chat}.${search} fills for ${primary}`);
         const whole = parts.join('\n');
         assert.doesNotMatch(whole, /[{}]/, 'no placeholder left');
@@ -104,6 +104,8 @@ test('every notice variant, filled for several model pairs, passes the real cont
         }
         assert.match(whole, /AI/);
         assert.match(whole, /不是真人/);
+        if (pictures === 'off') assert.match(whole, /图片、语音、视频和文件不下载。/);
+        else assert.match(whole, /已打开看图.*引用的图片.*经过 OpenRouter.*本机不存.*上一条消息.*人脸、聊天截图/);
         assert.ok(whole.includes(`回答用 ${primary}，判断要不要接话用 ${decision}。`), `${chat}.${search}: ${primary}/${decision}`);
         assert.match(whole, chat === 'anthropic' ? /直接发给 Anthropic，不经过 OpenRouter/ : /经 OpenRouter 转给/);
         if (search === 'none') assert.doesNotMatch(whole, /联网搜索/);
@@ -127,14 +129,15 @@ test('every notice variant, filled for several model pairs, passes the real cont
 
 test('fillNotice: a model the table does not know, Mythos or 4.x fills nothing', () => {
   const parts = loadNoticeLines(NOTICE_FILE).variants['openrouter.none'];
-  assert.ok(fillNotice(parts, OH), 'positive control');
+  const { media } = loadNoticeLines(NOTICE_FILE);
+  assert.ok(fillNotice(parts, OH, media.off), 'positive control');
   for (const models of [
     { primary: 'anthropic/fake-opus', decision: OH.decision },
     { primary: OH.primary, decision: 'claude-mythos-5-2' },
     { primary: 'claude-opus-4-8', decision: OH.decision },
     { primary: null, decision: OH.decision },
     null,
-  ]) assert.equal(fillNotice(parts, models), null, JSON.stringify(models));
+  ]) assert.equal(fillNotice(parts, models, media.off), null, JSON.stringify(models));
   assert.equal(fillNotice(['{primary} {other}'], OH), null, 'an unknown placeholder never goes out');
 });
 
@@ -154,6 +157,8 @@ test('loadNoticeLines refuses a variant without both placeholders, or with anoth
   assert.throws(bad((v) => { v.variants['anthropic.none'][1] += '{primary}'; }), /once each/);
   assert.throws(bad((v) => { v.variants['openrouter.none'][1] += '{search}'; }), /once each/);
   assert.throws(bad((v) => { v.memberLine += '{primary}'; }), /memberLine/);
+  assert.throws(bad((v) => { delete v.media.on; }), /media.on/);
+  assert.throws(bad((v) => { v.variants['openrouter.none'] = v.variants['openrouter.none'].map((t) => t.replace('{media}', '')); }), /once each/);
 });
 
 test('the notice texts are pinned: a change shows in review', () => {
@@ -239,7 +244,7 @@ test('/clo notice in live: sent with the variant in use, marked; the group then 
   const h = makeHarness({ effective: untold() });
   const n = await h.send(cmd(h, '/clo notice'));
   assert.equal(h.state(n), 'completed:cmd_notice');
-  assert.deepEqual(h.exit.notices[0].variant, { chat: 'openrouter', search: 'none', models: OH });
+  assert.deepEqual(h.exit.notices[0].variant, { chat: 'openrouter', search: 'none', images: false, models: OH });
   assert.equal(h.exit.notices[0].ref.messageId, n.messageId, 'a passive reply to the owner\'s message');
   const rec = h.store.noticeOf(h.store.key(GROUP_A));
   assert.equal(rec.chat, 'openrouter');
@@ -379,4 +384,24 @@ test('the notice texts never enter the system prompt', async () => {
   assert.ok(prompt.length > 1000, 'positive control: a prompt was rendered');
   assert.equal(prompt.includes(lines.memberLine), false);
   for (const parts of Object.values(lines.variants)) for (const p of parts) assert.equal(prompt.includes(p.split('\n')[0]), false);
+});
+
+test('pictures: turning them on asks for a new notice, the new one covers, turning them off asks for none', async () => {
+  const withImages = (on) => {
+    const e = untold();
+    e.qq.groups[GROUP_A].images = on;
+    return e;
+  };
+  const h = makeHarness({ effective: withImages(false) });
+  await h.send(cmd(h, '/clo notice'));
+  assert.equal(h.state(await h.sendAndFlush(h.at())), 'completed:sent', 'told');
+  h.eff.current = withImages(true);
+  assert.equal(h.state(await h.sendAndFlush(h.at())), 'skipped:notice_reminded', 'the text said pictures are not read');
+  await h.send(cmd(h, '/clo notice'));
+  assert.equal(h.exit.notices.at(-1).variant.images, true);
+  assert.equal(h.store.noticeOf(h.store.key(GROUP_A)).images, true);
+  assert.equal(h.state(await h.sendAndFlush(h.at())), 'completed:sent', 'told again');
+  h.eff.current = withImages(false);
+  assert.equal(h.state(await h.sendAndFlush(h.at())), 'completed:sent', 'less is sent than was said');
+  await h.close();
 });

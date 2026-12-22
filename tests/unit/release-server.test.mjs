@@ -71,7 +71,7 @@ test('the release holds the own runtime, persona, policy and the templates, and 
   const files = walk(built.dir);
   for (const f of ['src/cli/clo.mjs', 'src/cli/run.mjs', 'src/cli/service.mjs', 'src/cli/layout.mjs', 'src/bot/main.mjs', 'src/bot/services.mjs',
     'src/clo-plugin/lib/channels/qq/connection.js', 'src/clo-plugin/lib/channels/qq/exit.js', 'src/clo-plugin/lib/channels/qq/lease.js', 'src/clo-plugin/lib/channels/qq/startup.js',
-    'persona/CONTENT-POLICY.md', 'persona/decision-prompt.zh.md', 'persona/search-notes.zh.md', 'persona/search-notes-inline.zh.md', 'policy/rules.json', 'policy/self-test-ok.zh.txt',
+    'persona/CONTENT-POLICY.md', 'persona/decision-prompt.zh.md', 'persona/search-notes.zh.md', 'persona/search-notes-inline.zh.md', 'persona/image-notes.zh.md', 'policy/rules.json', 'policy/self-test-ok.zh.txt',
     'config.example.json', '.env.example', 'package.json', 'package-lock.json', 'versions.lock.json', 'LICENSE', 'README.md', 'bin/clo', SERVER_MARKER, MANIFEST_FILE]) {
     assert.ok(files.includes(f), `ships ${f}`);
   }

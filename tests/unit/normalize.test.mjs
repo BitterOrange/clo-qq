@@ -190,3 +190,29 @@ test('author.bot is carried for the gate; missing IDs stay null, exact case is k
   delete raw.author.member_openid;
   assert.equal(normalize(type, raw, {}).senderId, null);
 });
+
+test('pictures: no address unless the group reads them; own ones, then the first element of a type 103 only', () => {
+  const on = ([type, raw]) => normalize(type, structuredClone(raw), { receivedAt: 1000, keepImages: (id) => id === GROUP_A });
+  const URL_RE = /multimedia\.example/;
+  for (const e of [atImage('看看'), imageOnly(), image103('看看', 'R')]) {
+    assert.doesNotMatch(JSON.stringify(run(e)), URL_RE, 'off: nothing of it leaves');
+    assert.equal('images' in run(e), false);
+  }
+  assert.deepEqual(on(imageOnly()).images.map((i) => i.from), ['own']);
+  assert.deepEqual(on(atImage('看看')).images.map((i) => i.from), ['quoted']);
+  assert.equal('images' in on(plain('没有图')), false);
+  const mix = image103('看看', 'R');
+  const [pic] = mix[1].msg_elements[0].attachments;
+  mix[1].attachments = [{ ...pic, url: 'https://multimedia.example/OWN' }, { ...pic, content_type: 'video/mp4', url: 'https://multimedia.example/VIDEO' }];
+  mix[1].msg_elements.push({ message_type: 0, attachments: [{ ...pic, url: 'https://multimedia.example/SECOND' }] });
+  assert.deepEqual(on(mix).images, [{ from: 'own', url: 'https://multimedia.example/OWN' }, { from: 'quoted', url: pic.url }], 'a video never; no second element');
+  mix[1].message_type = 0;
+  assert.deepEqual(on(mix).images.map((i) => i.from), ['own'], 'elements of another type are not a quote');
+});
+
+test('body is the person\'s own words: a quoted picture does not change a command', () => {
+  const e = run(image103('/stop', 'R'));
+  assert.equal(e.body, '/stop');
+  assert.equal(e.text, '/stop [图片]');
+  assert.equal(run(imageOnly()).body, '');
+});

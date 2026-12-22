@@ -1,7 +1,7 @@
 // OpenRouter's chat completions, as an adapter for modelChat.js: the request bodies, byte for byte as before the
 // provider layer, and the classification of every response shape. Pure: no fetch, no cost, no pause. Provider text
 // never leaves: only status, error type, provider name, provider code and limit source come out as diagnostics.
-import { blocksText, MODEL_ID_RULES, noteBlocks } from './registry.js';
+import { blocksText, MODEL_ID_RULES, noteBlocks, userContent, userContentText } from './registry.js';
 
 const MAX_STRING = 128;
 
@@ -105,7 +105,8 @@ export const openrouterAdapter = Object.freeze({
   // The main turn, keys in this order: the goldens pin the bytes. systemNote: the search notes of a turn that carries
   // search material (own runtime), as a second system block after the cache breakpoint, so the cached prefix stays the
   // same. Without it the body is what it always was.
-  turnBody: ({ model, effort, maxTokens, system, user, systemNote }) => ({
+  // images: the turn's pictures, as data URLs before the message text.
+  turnBody: ({ model, effort, maxTokens, system, user, systemNote, images }) => ({
     model,
     stream: false,
     reasoning: { effort },
@@ -115,7 +116,7 @@ export const openrouterAdapter = Object.freeze({
     messages: [
       // One cache breakpoint, at the end of the stable system block, with the default five-minute lifetime.
       { role: 'system', content: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }, ...noteBlocks(systemNote)] },
-      { role: 'user', content: user },
+      { role: 'user', content: userContent(user, images, (i) => ({ type: 'image_url', image_url: { url: `data:${i.mediaType};base64,${i.data}` } })) },
     ],
   }),
 
@@ -144,7 +145,7 @@ export const openrouterAdapter = Object.freeze({
   },
   userTextOf(body) {
     const m = messagesOf(body)[1];
-    return m?.role === 'user' && typeof m.content === 'string' ? m.content : '';
+    return m?.role === 'user' ? userContentText(m.content) : '';
   },
   requestedModel: (body) => (typeof body?.model === 'string' ? body.model : null),
 

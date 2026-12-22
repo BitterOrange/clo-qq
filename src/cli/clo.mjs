@@ -54,7 +54,7 @@ const USAGE = `用法：clo <命令>
          push                        把新告警的种类和时间发到故障 webhook（.env 里的 CLO_ALERT_WEBHOOK_URL，没有就不发）
   group list | add <群> --id <群ID> | remove <群>
         pair <群> [--minutes <n>]            打印配对码并等着：在新群里 @可洛 发 /clo pair <码>，群和你（owner）一起加上
-        set <群> [--interject on|off] [--name-mention on|off] [--display-names on|off] [--search on|off] [--member-line on|off]
+        set <群> [--interject on|off] [--name-mention on|off] [--display-names on|off] [--search on|off] [--images on|off] [--member-line on|off]
         notice-done <群>                    你本人告知后记为已告知（也可以在群里 @可洛 发 /clo notice）
   owner add <群> --id <成员ID>
   targets arm --minutes <n> | list [--reveal] | clear
@@ -621,7 +621,7 @@ function cmdGroup(ctx, { positional, flags }) {
     const untold = new Set(entries.length ? untoldGroups(ctx, cfg) : []);
     for (const [id, g] of entries) {
       const told = g.noticeGiven ? '是' : untold.has(g.label) ? '否' : '是（/clo notice）';
-      ctx.out(`${g.label}\t${maskId(id)}\t插话 ${g.interject ? '开' : '关'}\t点名 ${g.nameMention ? '开' : '关'}\t显示名 ${g.displayNames === true ? '开' : '关'}\t搜索 ${g.search === true ? '开' : '关'}\t已告知 ${told}\t提示行 ${g.memberLine === false ? '关' : '开'}\towner ${(qq.owner?.groupMember?.[id] ?? []).length}`);
+      ctx.out(`${g.label}\t${maskId(id)}\t插话 ${g.interject ? '开' : '关'}\t点名 ${g.nameMention ? '开' : '关'}\t显示名 ${g.displayNames === true ? '开' : '关'}\t搜索 ${g.search === true ? '开' : '关'}\t看图 ${g.images === true ? '开' : '关'}\t已告知 ${told}\t提示行 ${g.memberLine === false ? '关' : '开'}\towner ${(qq.owner?.groupMember?.[id] ?? []).length}`);
     }
     return 0;
   }
@@ -648,7 +648,7 @@ function cmdGroup(ctx, { positional, flags }) {
   }
   if (sub === 'set') {
     const { id: groupId, group } = groupByLabel(cfg, need(positional[1], '群的名称'));
-    if (flags['--interject'] === undefined && flags['--name-mention'] === undefined && flags['--display-names'] === undefined && flags['--search'] === undefined && flags['--member-line'] === undefined) throw new CliError('要指定 --interject、--name-mention、--display-names、--search 或 --member-line。');
+    if (flags['--interject'] === undefined && flags['--name-mention'] === undefined && flags['--display-names'] === undefined && flags['--search'] === undefined && flags['--images'] === undefined && flags['--member-line'] === undefined) throw new CliError('要指定 --interject、--name-mention、--display-names、--search、--images 或 --member-line。');
     if (flags['--member-line'] !== undefined) group.memberLine = onOff(flags['--member-line'], '--member-line');
     if (flags['--interject'] !== undefined) group.interject = onOff(flags['--interject'], '--interject');
     if (flags['--name-mention'] !== undefined) group.nameMention = onOff(flags['--name-mention'], '--name-mention');
@@ -663,10 +663,21 @@ function cmdGroup(ctx, { positional, flags }) {
       group.search = want;
       if (searchTurnedOn) group.noticeGiven = false;
     }
+    // User's decision, 2026-12-22: reading pictures sends a new kind of data to the model provider, the same recipient
+    // as before, so D3 stays and the group's notice is cleared, as turning search on does.
+    let imagesTurnedOn = false;
+    if (flags['--images'] !== undefined) {
+      const want = onOff(flags['--images'], '--images');
+      imagesTurnedOn = want && group.images !== true;
+      if (imagesTurnedOn && (cfg.mode === 'live' || readEffective(ctx)?.mode === 'live')) throw new CliError('live 下不能打开群的看图：这个群的“已告知”会被清除，要重新告知。先 clo mode dry-run。');
+      group.images = want;
+      if (imagesTurnedOn) group.noticeGiven = false;
+    }
     saveAndApply(ctx, cfg);
-    if (searchTurnedOn) clearBotNotices(ctx, groupId);
-    ctx.out(`群 ${group.label}：插话 ${group.interject ? '开' : '关'}，点名 ${group.nameMention ? '开' : '关'}，显示名 ${group.displayNames === true ? '开' : '关'}，搜索 ${group.search === true ? '开' : '关'}。`);
+    if (searchTurnedOn || imagesTurnedOn) clearBotNotices(ctx, groupId);
+    ctx.out(`群 ${group.label}：插话 ${group.interject ? '开' : '关'}，点名 ${group.nameMention ? '开' : '关'}，显示名 ${group.displayNames === true ? '开' : '关'}，搜索 ${group.search === true ? '开' : '关'}，看图 ${group.images === true ? '开' : '关'}。`);
     if (flags['--display-names'] === 'on') ctx.out('这个开关属于决策点 D5（告知和同意）：群友的显示名会发给主模型。开启前请先告知这个群。');
+    if (imagesTurnedOn) ctx.out(`已清除这个群的“已告知”：@ 她、回复她或叫她名字的消息里带的图片和引用的图片，会下载到本机内存，再发给模型服务方。图片内容没有本地过滤：群友发了违规的图片，也会用你的 Key 发出去。每张图片最多约 4800 个输入 token。要不要按协议 §4.2 向平台报告，由你判断。要重新告知这个群：在群里 @可洛 发 /clo notice，或你本人按告知草稿告知后 clo group notice-done ${group.label}。`);
     if (searchTurnedOn) ctx.out(`已清除这个群的“已告知”：@ 和点名的消息会先发给判定模型决定要不要搜，检索词发给 ${SEARCH_RECIPIENTS[searchOnInConfig(cfg) ? searchProviderOf(cfg) : SEARCH_SONAR] ?? SEARCH_RECIPIENTS[SEARCH_SONAR]}。要重新告知这个群：在群里 @可洛 发 /clo notice，或你本人按告知草稿告知后 clo group notice-done ${group.label}。${searchOnInConfig(cfg) ? '' : '搜索全局还关着，这个开关现在不起作用（clo search enable）。'}`);
     return 0;
   }

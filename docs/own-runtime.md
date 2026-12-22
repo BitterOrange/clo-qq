@@ -147,6 +147,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 | `qq-first-run.test.mjs` | 移植：真实控制台，`runtime` 为 own | `qq-first-run.test.mjs` |
 | `qq-group-reply.test.mjs` | 移植：每回合一次直接请求 | `qq-group-reply.test.mjs` |
 | `qq-identity.test.mjs` | 移植：每群一个内存环，代替宿主的每群会话 | `qq-identity.test.mjs` |
+| `qq-images.test.mjs` | 新：看图，自己带的和引用的图片、过期的图片、开关关着的群、下载途中 `/stop`（两种接口） | 没有 |
 | `qq-interject.test.mjs` | 移植 | `qq-interject.test.mjs` |
 | `qq-lifecycle.test.mjs` | 移植；通道启停、配置重载、插件重载这些宿主行没有对应 | `qq-lifecycle.test.mjs` |
 | `qq-load.test.mjs` | 宿主加载插件的部分没有对应；改为证明 SDK 能载入、进程里没有宿主模块 | `qq-load.test.mjs` |

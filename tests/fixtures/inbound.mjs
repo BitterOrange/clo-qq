@@ -241,7 +241,7 @@ export function fakeExit(over = {}) {
 // searchClient: with runtime 'own', the gate gets the real search step (search.js) over this client, the harness's
 // ledger and the real policy. searchSecrets: what the step treats as the process's secrets.
 // searchRules and getSearchKey go to the ledger: what a provider with an attested cap is checked against at each claim.
-export function makeHarness({ effective, decide, dispatch, exit, dbFile, start = T0, attach = true, runGen = 'gen-1', log, runtime, searchClient, searchSecrets = [], searchRules, getSearchKey, localRulesFile } = {}) {
+export function makeHarness({ effective, decide, dispatch, exit, dbFile, start = T0, attach = true, runGen = 'gen-1', log, runtime, searchClient, searchSecrets = [], searchRules, getSearchKey, localRulesFile, readImages } = {}) {
   const clock = { t: start };
   const now = () => clock.t;
   const eff = { current: effective === undefined ? makeEffective() : effective };
@@ -292,6 +292,7 @@ export function makeHarness({ effective, decide, dispatch, exit, dbFile, start =
     now,
     timers,
     ...pinned,
+    ...(readImages ? { readImages } : {}),
     ...(searchClient ? { search: createSearchStep({ client: searchClient, ledger, policy, getEffective, log: logFn, now, secrets: () => searchSecrets }) } : {}),
   });
   if (attach) gate.attachExit(exitObj);

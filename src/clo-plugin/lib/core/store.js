@@ -732,7 +732,8 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
       };
     },
 
-    // The notice a /clo notice sent to a group: {chat, search, models, at}, or null. models is {primary, decision} (the
+    // The notice a /clo notice sent to a group: {chat, search, images, models, at}, or null. images: whether it said that
+    // pictures are read (false for a record from before there was such a switch). models is {primary, decision} (the
     // model ids the text named), or null for a record written before the notice named its models.
     noticeOf(groupKey) {
       const raw = getControl(`${NOTICE_SENT_PREFIX}${groupKey}`);
@@ -742,15 +743,15 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
         if (!(v && typeof v === 'object' && typeof v.chat === 'string' && typeof v.search === 'string')) return null;
         const m = v.models;
         const models = m && typeof m === 'object' && typeof m.primary === 'string' && typeof m.decision === 'string' ? { primary: m.primary, decision: m.decision } : null;
-        return { chat: v.chat, search: v.search, models, at: Number(v.at) };
+        return { chat: v.chat, search: v.search, images: v.images === true, models, at: Number(v.at) };
       } catch {
         return null;
       }
     },
-    markNotice(groupKey, { chat, search, models = null }) {
+    markNotice(groupKey, { chat, search, images = false, models = null }) {
       checkToken(chat, 'notice chat');
       checkToken(search, 'notice search');
-      const rec = { chat, search, at: now() };
+      const rec = { chat, search, ...(images === true ? { images: true } : {}), at: now() };
       if (models !== null) {
         if (typeof models !== 'object' || typeof models.primary !== 'string' || typeof models.decision !== 'string') throw new TypeError('store: bad notice models');
         checkToken(models.primary, 'notice model');

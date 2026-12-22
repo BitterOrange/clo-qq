@@ -31,11 +31,13 @@ export function errorInfo(status, limitSource = null, over = {}) {
 export function checkResult(r) {
   const problems = [];
   if (!r || typeof r !== 'object') return ['not an object'];
+  // imageError is there only on an Anthropic error that names a picture as its cause.
   // servedBy is optional: a short upstream name on a response that names it. webSearch is optional too: the Anthropic
   // adapter's counts of its inline web search (null when none was offered or used).
-  const keys = Object.keys(r).filter((k) => k !== 'servedBy' && k !== 'webSearch').sort();
+  const keys = Object.keys(r).filter((k) => k !== 'servedBy' && k !== 'webSearch' && k !== 'imageError').sort();
   if (JSON.stringify(keys) !== JSON.stringify([...RESULT_KEYS].sort())) problems.push(`keys ${keys.join(',')}`);
   if ('servedBy' in r && !(typeof r.servedBy === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(r.servedBy))) problems.push('servedBy');
+  if ('imageError' in r && (r.imageError !== true || r.kind !== 'error')) problems.push('imageError');
   if ('webSearch' in r && r.webSearch !== null && typeof r.webSearch !== 'object') problems.push('webSearch');
   if (!RESULT_KINDS.includes(r.kind)) problems.push(`kind ${r.kind}`);
   else if (!RESULT_REASONS[r.kind].includes(r.reason)) problems.push(`reason ${r.reason} for ${r.kind}`);

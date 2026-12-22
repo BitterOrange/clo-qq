@@ -6,6 +6,7 @@ import { createContextBuffer } from './context.js';
 import { namePattern, routeDecision, shapeCurrentText } from './decision.js';
 import { checkDisplayName, speakerLabel } from './displayName.js';
 import { crashpoint, hourBucket, isQuietHours, shanghaiDay } from './ids.js';
+import { groupImagesOn, IMAGE_CLASSES } from './images.js';
 import { refShape } from './log.js';
 import { groupNoticed, noticeVariantOf } from './notice.js';
 import { settleDearer, settleMicros } from './providers/cost.js';
@@ -69,6 +70,17 @@ const USAGE_SENDER_MS = 10 * 60000;
 const USAGE_GROUP_PER_HOUR = 6;
 // Classes that get the one-line notice on a member's first reply (decision of 2026-12-14). Never an interjection.
 const MEMBER_LINE_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
+// Turns with pictures: at most this many per person per clock hour (dev choice, 2026-12-22); past it the message is
+// answered with the pictures unread.
+const IMAGE_TURNS_PER_SENDER_HOUR = 5;
+// Requests turned away with pictures in them and no word that a picture was the cause: at this many in a day no more
+// pictures are read until the next day.
+const IMAGE_UNCLEAR_PER_DAY = 3;
+// How long a picture posted by itself is remembered, by who and when only, so that an @ right after it is told to quote it.
+const RECENT_PICTURE_MS = 2 * 60000;
+const RECENT_PICTURES = 8;
+// Left for the model call after the pictures are read.
+const IMAGE_TURN_RESERVE_MS = 60000;
 // Lines addressed to her: in a group not yet told, these raise an alert for the owner.
 const ADDRESSED_CLASSES = new Set(['at', 'reply_bot', 'name']);
 const WOULD = { at: 'would_at', reply_bot: 'would_reply_bot', name: 'would_name', crisis: 'would_window', name_addressed: 'would_name', interject: 'would_window' };
@@ -146,7 +158,9 @@ const hourExpiry = (at) => (hourBucket(at) + 2) * HOUR;
 const dayExpiry = (at) => at + 2 * 24 * HOUR;
 
 // search: the search step (search.js createSearchStep), or null for a gate that never searches.
-export function createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log = () => {}, now = Date.now, timers = {}, search = null }) {
+// readImages(images, { signal, deadlineAt, eventKey }): reads a message's pictures (channels/qq/imageFetch.js), or null
+// for a gate that never reads any.
+export function createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log = () => {}, now = Date.now, timers = {}, search = null, readImages = null }) {
   const searchStep = search && typeof search.run === 'function' ? search : null;
   const setTimer = timers.setTimer ?? setTimeout;
   const clearTimer = timers.clearTimer ?? clearTimeout;
@@ -163,6 +177,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // Every model turn from its start to its very end, for the shutdown grace. Held in memory only.
   const running = new Set();
   const ownerStops = new Map();
+  // Pictures posted a moment ago, per group: who and when, never an address. In memory only.
+  const recentPictures = new Map();
   const adhoc = new Set();
   const crisisSenders = new Map();
   const bypassSenders = new Map();
@@ -401,10 +417,13 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     return stop;
   }
 
+  // The person's own words, without the placeholder of a picture they sent or quoted with them.
+  const ownWords = (evt) => evt.body ?? evt.text;
+
   // A text in danger is never taken for a command: no exact owner command matches the list, and a slash word
   // in front of those words must not cost the person their answer. Only a listed owner command is a command.
   function commandIn(rec) {
-    const listed = listedCommand(rec.evt.text);
+    const listed = listedCommand(ownWords(rec.evt));
     return listed && !isCrisis(rec) ? listed : null;
   }
 
@@ -426,7 +445,10 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
 
   // /new, /reset and /stop never leave the gate. The ack is a fixed line.
   async function runGateCommand(rec, cmd) {
-    if (cmd.name === 'new' || cmd.name === 'reset') context.clear(rec.groupKey);
+    if (cmd.name === 'new' || cmd.name === 'reset') {
+      context.clear(rec.groupKey);
+      recentPictures.delete(rec.groupKey);
+    }
     if (cmd.name === 'stop') {
       stopFlights(rec.groupKey);
       recordStop(rec);
@@ -553,7 +575,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       ledger.release(holdId);
       holdId = retryHoldId;
     }
-    if (result.started === false) {
+    // Turned away before it ran, or never started: nothing was billed.
+    if (result.started === false || (result.imageRejected && !result.usage)) {
       ledger.release(holdId);
       if (inlineIds.length > 0) tryQuietly(() => ledger.settleInlineSearch({ ids: inlineIds, used: 0, eventKey: turn.eventKey }));
       return;
@@ -620,9 +643,16 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     try {
       // A search asked for: before the primary call, under the turn's own signal. The search may take a
       // while, so what approveAndRun checked is checked again before the primary call is paid for.
-      if (rec.search) {
-        await runSearch(rec, turn, flight);
-        if (!flight.aborted) refusal = refusalNow(rec, turn.cls);
+      // Pictures are read beside it. A stop while they were read ends the turn here: nothing was paid for.
+      const toRead = picturesOf(rec, turn);
+      if (rec.search || toRead) {
+        await Promise.all([rec.search ? runSearch(rec, turn, flight) : null, toRead ? readPictures(rec, turn, flight, toRead) : null]);
+        if (toRead && flight.controller.signal.aborted) refusal = { state: 'failed', reason: 'aborted' };
+        else if (!flight.aborted) refusal = refusalNow(rec, turn.cls);
+        if (turn.imagesOn && !groupImagesOn(getEffective(), turn.groupId)) {
+          turn.images = undefined;
+          turn.imagesOn = false;
+        }
       }
       if (!refusal) flight.inlineIds = claimInline(rec, turn);
       if (!refusal) {
@@ -634,6 +664,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
           log('dispatch_error', { eventKey: rec.eventKey });
           result = { started: true, hostError: true, aborted: false, usage: null };
         }
+        turn.images = undefined;
+        if (result?.imageRejected) noteImageRejected(rec, result.imageRejected);
         hostRefused = result?.started === false;
         try {
           fin = await exit.finishTurn(turn.turnId, {
@@ -651,7 +683,10 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       // A /stop arriving after this point finds the reply already out.
       flights.get(rec.groupKey)?.delete(flight);
     }
-    if (refusal) return endAfterSearch(rec, turn, holdId, refusal);
+    if (refusal) {
+      if (refusal.reason === 'aborted') log('turn_end', { eventKey: rec.eventKey, groupKey: rec.groupKey, state: refusal.state, reason: refusal.reason, tier: turn.tier, durationMs: now() - started });
+      return endAfterSearch(rec, turn, holdId, refusal);
+    }
     if (flight.inlineIds.length > 0) noteInline(rec, result?.inlineSearch);
     // The first request never left and its retry was refused its own hold: the turn ends as a refused first hold ends it.
     const retryRefused = hostRefused && flight.retryRefusal ? flight.retryRefusal : null;
@@ -719,14 +754,12 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   }
 
   // What approveAndRun's refusal does once the event has ended: a budget or paid pause tells the operator when the
-  // person is in danger, and a required turn gets the failure line. A pause says nothing.
+  // person is in danger, and a required turn gets the line that names the reason. A pause says nothing.
   async function noteRetryRefused(rec, turn, reason, ownerStopped) {
     if (reason !== 'budget' && reason !== 'paid_paused') return false;
     if (inDanger(rec, turn.cls)) alertRefused(rec, reason);
     if (!turn.required || !exit || ownerStopped) return false;
-    const fixed = await exit.sendFixed(refOf(rec), 'modelFailed');
-    log('fixed_line', { eventKey: rec.eventKey, kind: 'modelFailed', reason: fixed?.reason ?? null });
-    return fixed?.sent === true;
+    return sendRefusedLine(rec, turn.cls);
   }
 
   // What approveAndRun refuses a turn for, read again now: null when the turn may go on, else { state, reason } as
@@ -748,7 +781,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   }
 
   // A turn refused after its search, before the primary call: the reply's hold is given back, as when approveAndRun
-  // refuses one, and a paid pause gets the same failure line and alert.
+  // refuses one, and a paid pause gets the same line and alert.
   async function endAfterSearch(rec, turn, holdId, { state, reason }) {
     tryQuietly(() => ledger.release(holdId));
     end(rec, 'dispatching', state, reason);
@@ -790,6 +823,79 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     turn.searchSources = out.sources;
     // Which provider gave the material: on perplexity-search the source line waits for the model's marker (search.js).
     if (typeof out.provider === 'string') turn.searchProvider = out.provider;
+  }
+
+  // ---- pictures (user's decision, 2026-12-22) ----
+
+  const imageBadKey = (rec) => `image_bad:${rec.senderKey}:${shanghaiDay(now())}`;
+  const imageUnclearKey = () => `image_unclear:${shanghaiDay(now())}`;
+
+  // What this turn may read, in a group with the switch on: a real @, a reply to her or an addressed name, not a line
+  // that hit a local rule and not one from a person in danger, whose answer waits for nothing. Sets turn.imagesOn, and
+  // turn.images when no picture is to be read: over the person's hourly count, stopped for the day, or posted a moment
+  // ago without being quoted. -> the pictures to read, or null
+  function picturesOf(rec, turn) {
+    if (!readImages || !groupImagesOn(getEffective(), turn.groupId)) return null;
+    if (!IMAGE_CLASSES.has(turn.cls) || rec.prerule === true || inDanger(rec, turn.cls)) return null;
+    turn.imagesOn = true;
+    const list = rec.evt.images ?? [];
+    if (list.length === 0) {
+      const by = pictureJustPosted(rec);
+      if (by) turn.images = [{ from: 'earlier', by, status: 'not_read' }];
+      // A quote, or a picture by its placeholder, with none to read: QQ gave it in a shape normalize does not take.
+      if (rec.evt.msgType === 103 || rec.evt.placeholders?.includes('[图片]')) log('image_read', { eventKey: rec.eventKey, state: 'none', count: 0 });
+      return null;
+    }
+    let refused = null;
+    try {
+      const at = now();
+      if (store.peekCounter(imageBadKey(rec)) > 0 || store.peekCounter(imageUnclearKey()) >= IMAGE_UNCLEAR_PER_DAY) refused = 'off';
+      else if (!store.bumpCounter(`image_sender:${rec.senderKey}:${hourBucket(at)}`, hourExpiry(at), IMAGE_TURNS_PER_SENDER_HOUR).ok) refused = 'limited';
+    } catch {
+      refused = 'off';
+    }
+    if (!refused) return list;
+    log('image_read', { eventKey: rec.eventKey, state: refused, count: list.length });
+    turn.images = list.map((i) => ({ from: i.from, status: refused }));
+    return null;
+  }
+
+  async function readPictures(rec, turn, flight, list) {
+    try {
+      turn.images = await readImages(list, { signal: flight.controller.signal, deadlineAt: turn.deadlineAt - IMAGE_TURN_RESERVE_MS, eventKey: rec.eventKey });
+    } catch {
+      log('image_error', { eventKey: rec.eventKey });
+      turn.images = list.map((i) => ({ from: i.from, status: 'failed' }));
+    }
+    // Seen now: a follow-up must not be told that this picture was posted by itself and never read.
+    if (turn.images.some((i) => i.from === 'own' && i.status === 'ok')) {
+      recentPictures.set(rec.groupKey, (recentPictures.get(rec.groupKey) ?? []).filter((p) => p.arrival !== rec.arrival));
+    }
+  }
+
+  function notePicture(rec) {
+    if (!(rec.evt.images ?? []).some((i) => i.from === 'own')) return;
+    const kept = [...(recentPictures.get(rec.groupKey) ?? []), { senderKey: rec.senderKey, at: now(), arrival: rec.arrival }];
+    recentPictures.set(rec.groupKey, kept.slice(-RECENT_PICTURES));
+  }
+
+  // 'self' when the person posted one just before, else 'other' when someone did, else null.
+  function pictureJustPosted(rec) {
+    const fresh = (recentPictures.get(rec.groupKey) ?? []).filter((p) => p.arrival < rec.arrival && rec.receivedAt - p.at <= RECENT_PICTURE_MS);
+    if (fresh.length === 0) return null;
+    return fresh.some((p) => p.senderKey === rec.senderKey) ? 'self' : 'other';
+  }
+
+  // The provider turned the request away. A picture named as the cause: this person's pictures are not read again today.
+  // Unclear: nobody is blamed, and at IMAGE_UNCLEAR_PER_DAY no picture is read until tomorrow. The turn costs nothing
+  // either way (settleReply), so without these the same picture could be tried without end.
+  function noteImageRejected(rec, how) {
+    tryQuietly(() => {
+      const at = now();
+      store.addAlert('image_rejected', { eventKey: rec.eventKey, groupKey: rec.groupKey, reason: how });
+      if (how === 'explicit') store.bumpCounter(imageBadKey(rec), dayExpiry(at));
+      else if (store.bumpCounter(imageUnclearKey(), dayExpiry(at)).value === IMAGE_UNCLEAR_PER_DAY) store.addAlert('image_paused', { count: IMAGE_UNCLEAR_PER_DAY });
+    });
   }
 
   // anthropic-web-search (docs/search-contract.md, "Inline search"): the searches a turn may make, claimed before the
@@ -1626,7 +1732,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // A group not on the list: a real @ whose text is `/clo pair <code>` goes to the store, nothing else does. Nothing is
   // sent here, right or wrong: the group is not on the list. The log line carries the outcome only, no ID.
   function tryPair(evt, eff) {
-    const code = pairCodeIn(evt.text);
+    const code = pairCodeIn(ownWords(evt));
     if (code === null || evt.isRealAt !== true) return;
     const at = now();
     if (staleReason(evt, evt.receivedAt ?? at, eff.window)) return;
@@ -1745,6 +1851,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
 
       if (showsNames(group)) rec.displayName = readDisplayName(rawName, rec, eff);
 
+      notePicture(rec);
       if (!rec.prerule && evt.hasUserText) {
         context.push(groupKey, { senderKey: rec.senderKey, text: evt.text, ts: evt.timestampMs, eventKey, displayName: rec.displayName, arrival: rec.arrival });
         armSweep();

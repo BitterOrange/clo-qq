@@ -15,6 +15,8 @@ export const LOG_KEYS = new Set([
   'field', 'oldRate', 'newRate',
   // The inline search's counts (search_inline) and the structure of its response: block types only, never text.
   'calls', 'requests', 'failed', 'errors', 'results', 'shape',
+  // One picture read (image_read): its size and QQ's media host name, never an address or a file name.
+  'host', 'bytes',
 ]);
 
 const MAX_VALUE_CHARS = 128;
