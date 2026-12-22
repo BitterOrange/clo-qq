@@ -221,3 +221,42 @@ test('her own lines share the item cap, and clear() takes them with the rest', (
   c.clear('g');
   assert.deepEqual(c.history('g', 'x', T0), []);
 });
+
+test('her newest answer keeps both ends and its own room; an older one is cut as any line is', () => {
+  const c = buffer();
+  const answer = `开头。${'中'.repeat(1400)}第三点到这里停下。`;
+  say(c, 'q0', '更早的话');
+  c.pushOwn('g', { text: `旧的开头。${'旧'.repeat(1400)}旧的结尾。`, ts: T0 });
+  c.pushOwn('g', { text: answer, ts: T0 });
+  const [old, newest] = c.history('g', 'x', T0).filter((l) => l.own);
+  assert.ok(newest.body.startsWith('开头。') && newest.body.endsWith('第三点到这里停下。') && newest.body.includes('（中间省略）'), newest.body.slice(-30));
+  assert.ok(estimateTokens(newest.body) <= 2000);
+  assert.ok(old.body.endsWith('（太长，后面省略）'), 'control: the older one keeps only its beginning');
+  // Twenty ordinary lines after it once pushed it out of the token cap.
+  for (let i = 0; i < 38; i += 1) say(c, `m${i}`, '普'.repeat(60));
+  const later = c.history('g', 'x', T0);
+  assert.equal(later.find((l) => l.own)?.body, newest.body, 'still there');
+  assert.ok(later.filter((l) => !l.own).reduce((n, l) => n + estimateTokens(l.body), 0) <= 3000, 'and the others keep the cap they had');
+  // It is one line of the ring like any other: the count and the idle limit still take it.
+  say(c, 'm98', '一');
+  say(c, 'm99', '二');
+  assert.equal(c.history('g', 'x', T0).some((l) => l.own), false, 'past forty lines');
+  c.pushOwn('g', { text: '短的', ts: T0 });
+  assert.equal(c.history('g', 'x', T0).at(-1).body, '短的', 'a short one is whole');
+  assert.equal(c.history('g', 'x', T0 + OWN_IDLE_MS).some((l) => l.own), false);
+});
+
+test('quoted: only a line still held in the same group, hers by the event it answered, a member\'s by its own index', () => {
+  const c = buffer({ maxItems: 3 });
+  say(c, 'a', '第一句', { refKey: 'ra' });
+  c.pushOwn('g', { text: '她的回答', ts: T0, answers: 'a' });
+  const find = (o, at = T0, g = 'g') => c.quoted(g, o, at);
+  assert.deepEqual(find({ refKey: 'ra' }), { own: false, newest: false, sender: 'U1', body: '第一句' });
+  assert.deepEqual(find({ refKey: 'rx', answers: 'a' }), { own: true, newest: true, sender: OWN_LABEL, body: '她的回答' });
+  assert.equal(find({ refKey: 'rx' }), null);
+  assert.equal(find({}), null, 'lines with no index of their own never match nothing');
+  assert.equal(find({ refKey: 'ra' }, T0, 'other'), null, 'another group holds nothing of it');
+  assert.equal(find({ answers: 'a' }, T0 + OWN_IDLE_MS + 1), null, 'gone with the idle limit');
+  for (const k of ['b', 'c', 'd']) say(c, k, k);
+  assert.equal(find({ refKey: 'ra' }), null, 'gone with the count');
+});

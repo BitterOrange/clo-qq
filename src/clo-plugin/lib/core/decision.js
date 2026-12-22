@@ -247,7 +247,7 @@ export function createDecider({ client = null, fetch = globalThis.fetch, getKey,
 
   // search: true asks with the search schema and prompt (own runtime, search on in the group). Left out or false, the
   // request is the one it always was.
-  return async function decide({ trigger, lines, current, signal, search = false }) {
+  return async function decide({ trigger, lines, current, signal, search = false, eventKey = undefined }) {
     const started = now();
     const eff = getEffective();
     const key = eff ? getKey() : null;
@@ -257,7 +257,7 @@ export function createDecider({ client = null, fetch = globalThis.fetch, getKey,
       text = search === true ? loadSearchPrompt(eff) : loadPrompt(eff);
     } catch {
       // No request left this machine, so nothing was spent.
-      log('decision', { reason: 'unavailable' });
+      log('decision', { eventKey, reason: 'unavailable' });
       return skip('unavailable', { paid: false });
     }
 
@@ -269,7 +269,7 @@ export function createDecider({ client = null, fetch = globalThis.fetch, getKey,
     const model = eff.models.decision.id;
     const finish = ({ providerInfo, ...out }) => {
       log('decision', {
-        reason: out.invalid, model, httpStatus: out.httpStatus, actualMicros: out.actualMicros, durationMs: now() - started,
+        eventKey, reason: out.invalid, model, httpStatus: out.httpStatus, actualMicros: out.actualMicros, durationMs: now() - started,
         status: providerInfo?.status, error_type: providerInfo?.error_type,
         provider_name: providerInfo?.provider_name, provider_code: providerInfo?.provider_code,
       });

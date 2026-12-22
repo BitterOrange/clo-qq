@@ -2,8 +2,11 @@
 // images on. GET only, over https, to exact host names, with no QQ token and no Key: the address in the event carries
 // what QQ needs. The bytes stay in memory for the one turn: never a file, a log line or a database row. What the log
 // gets is the kind, the count, the status and the host name, and the host name only under QQ's own suffixes.
+// A photo over the provider's limits is made smaller here first (imageShrink.js); anything else over them is not sent.
 import { IMAGE_HOSTS, isQqMediaHost } from '../../core/images.js';
 import { isLoopbackUrl } from '../../core/priceFetch.js';
+import { canShrink, SHRINK_MAX_BYTES, shrinkImage } from './imageShrink.js';
+import { frameHeaderAt } from './jpegCodec.js';
 
 export const IMAGES_PER_TURN = 2;
 export const IMAGE_TOTAL_MS = 10000;
@@ -39,27 +42,8 @@ const ascii = (b, i, s) => b.length >= i + s.length && b.toString('latin1', i, i
 
 // The size in the first frame header of a JPEG, or null.
 function jpegSize(b) {
-  let i = 2;
-  while (i + 3 < b.length) {
-    if (b[i] !== 0xff) return null;
-    const m = b[i + 1];
-    if (m === 0xff) {
-      i += 1;
-      continue;
-    }
-    if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) {
-      i += 2;
-      continue;
-    }
-    if (m === 0xd9 || m === 0xda) return null;
-    const len = u16be(b, i + 2);
-    if (len < 2) return null;
-    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
-      return i + 8 < b.length ? { width: u16be(b, i + 7), height: u16be(b, i + 5) } : null;
-    }
-    i += 2 + len;
-  }
-  return null;
+  const i = frameHeaderAt(b);
+  return i !== -1 && i + 8 < b.length ? { width: u16be(b, i + 7), height: u16be(b, i + 5) } : null;
 }
 
 function webpSize(b) {
@@ -95,29 +79,38 @@ export function readImageHeader(b) {
   return mediaType && size && size.width > 0 && size.height > 0 ? { mediaType, ...size } : null;
 }
 
+// The whole body, or null when it is too much. Past maxBytes only a photo that can be shrunk is read on, up to
+// SHRINK_MAX_BYTES; its first bytes tell, so anything else stops at once when its length was announced.
 async function readCapped(res, maxBytes) {
   const said = Number(res.headers.get('content-length'));
-  if (Number.isFinite(said) && said > maxBytes) {
+  if (said > SHRINK_MAX_BYTES) {
     await res.body?.cancel?.().catch(() => {});
     return null;
   }
   const reader = res.body?.getReader?.();
   if (!reader) return Buffer.alloc(0);
-  const chunks = [];
+  let chunks = [];
   let size = 0;
+  let photo = null;
+  let askAt = said > maxBytes ? 1 : maxBytes + 1;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) return Buffer.concat(chunks);
     size += value.byteLength;
-    if (size > maxBytes) {
+    chunks.push(Buffer.from(value));
+    if (photo !== true && size >= askAt) {
+      chunks = [Buffer.concat(chunks)];
+      photo = canShrink(chunks[0]);
+      askAt = Math.min(4 * size, maxBytes + 1);
+    }
+    if (photo === false || size > (photo === true ? SHRINK_MAX_BYTES : maxBytes)) {
       await reader.cancel().catch(() => {});
       return null;
     }
-    chunks.push(Buffer.from(value));
   }
 }
 
-async function readOne(image, { fetch, hosts, testMode, maxBytes, signal }) {
+async function readOne(image, { fetch, hosts, testMode, maxBytes, signal, shrink }) {
   const at = imageAddress(image?.url, { hosts, testMode });
   const out = (status, reason, over = {}) => ({ from: image?.from === 'quoted' ? 'quoted' : 'own', status, reason, host: at.host, ...over });
   if (!at.ok) return out('failed', 'host');
@@ -137,7 +130,13 @@ async function readOne(image, { fetch, hosts, testMode, maxBytes, signal }) {
   if (bytes === null) return out('too_big', 'bytes');
   const head = readImageHeader(bytes);
   if (!head) return out('unsupported', 'format');
-  if (head.width > IMAGE_MAX_SIDE || head.height > IMAGE_MAX_SIDE) return out('too_long', 'side', { bytes: bytes.length });
+  const size = bytes.length;
+  if (size > maxBytes || head.width > IMAGE_MAX_SIDE || head.height > IMAGE_MAX_SIDE) {
+    // bytes is handed over and gone after this.
+    const small = canShrink(bytes) === true ? await shrink(bytes, { maxBytes, signal }) : null;
+    if (small) return out('ok', 'shrunk', { mediaType: 'image/jpeg', data: small.toString('base64'), bytes: small.length });
+    return size > maxBytes ? out('too_big', 'bytes', { bytes: size }) : out('too_long', 'side', { bytes: size });
+  }
   return out('ok', null, { mediaType: head.mediaType, data: bytes.toString('base64'), bytes: bytes.length });
 }
 
@@ -146,7 +145,7 @@ async function readOne(image, { fetch, hosts, testMode, maxBytes, signal }) {
  * order: { from, status, ... }, status one of ok, too_big, too_long, unsupported, failed, over (past the most one
  * turn reads). Only ok carries mediaType and data (base64). Never throws; an abort of signal ends every read.
  */
-export async function fetchImages(images, { fetch, hosts = [], maxBytes, signal, deadlineAt = null, now = Date.now, testMode = false, log = () => {}, eventKey = null }) {
+export async function fetchImages(images, { fetch, hosts = [], maxBytes, signal, deadlineAt = null, now = Date.now, testMode = false, log = () => {}, eventKey = null, shrink = shrinkImage }) {
   const list = Array.isArray(images) ? images : [];
   const ctl = new AbortController();
   const stop = () => ctl.abort();
@@ -156,7 +155,7 @@ export async function fetchImages(images, { fetch, hosts = [], maxBytes, signal,
   const timer = setTimeout(stop, ms);
   timer.unref?.();
   try {
-    const read = await Promise.all(list.slice(0, IMAGES_PER_TURN).map((i) => readOne(i, { fetch, hosts, testMode, maxBytes, signal: ctl.signal })));
+    const read = await Promise.all(list.slice(0, IMAGES_PER_TURN).map((i) => readOne(i, { fetch, hosts, testMode, maxBytes, signal: ctl.signal, shrink })));
     for (const r of read) {
       log('image_read', { eventKey, kind: r.from, state: r.status, reason: r.reason, httpStatus: r.httpStatus ?? null, host: r.host === null ? null : loggedHost(r.host), bytes: r.bytes ?? null });
     }

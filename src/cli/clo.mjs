@@ -26,6 +26,8 @@ import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
 import { foreignUnitRefusal, installService, ownUnitRefusal, startHint, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
 import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind, shownAlerts } from './status.mjs';
 import { cmdAlerts } from './alerts.mjs';
+import { cmdWhy } from './why.mjs';
+import { cmdReport } from './report.mjs';
 import { IS_WINDOWS, isEntryPath } from './platform.mjs';
 import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
 import { INSTALL_REFUSED, LIVE_REFUSED, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
@@ -52,6 +54,9 @@ const USAGE = `用法：clo <命令>
   status [--json] [--ack]            --ack 把列出的告警标记为已读（文字只列最新 20 条）
   alerts list [--all] [--json] | ack <编号>... | ack --kind <种类> | ack --all
          push                        把新告警的种类和时间发到故障 webhook（.env 里的 CLO_ALERT_WEBHOOK_URL，没有就不发）
+  why [--n 20] [--unanswered] [--group <群>] | <编号或标记>
+                                     最近的消息各是怎么结束的、花了多少；写编号看那一条的经过。只读
+  report [--days 7]                  最近几天的花费、回答、搜索、看图和告警的统计。只读
   group list | add <群> --id <群ID> | remove <群>
         pair <群> [--minutes <n>]            打印配对码并等着：在新群里 @可洛 发 /clo pair <码>，群和你（owner）一起加上
         set <群> [--interject on|off] [--name-mention on|off] [--display-names on|off] [--search on|off] [--images on|off] [--member-line on|off]
@@ -98,7 +103,7 @@ const USAGE = `用法：clo <命令>
           --continue | --abort | --status   切换停在半路时：接着做、撤回、看现在在哪一步
           --prune [--confirm]        列出不在用的旧版本；加 --confirm 才删（在用的和上一个版本不删）`;
 
-const BOOLEAN_FLAGS = new Set(['--all', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback', '--prune', '--alert-webhook', '--no-alert-webhook', '--dry-run']);
+const BOOLEAN_FLAGS = new Set(['--all', '--unanswered', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback', '--prune', '--alert-webhook', '--no-alert-webhook', '--dry-run']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -2139,6 +2144,8 @@ const COMMANDS = {
   resume: cmdResume,
   status: cmdStatus,
   alerts: (ctx, args) => cmdAlerts(ctx, args, ctx.hooks ?? {}),
+  why: cmdWhy,
+  report: cmdReport,
   group: cmdGroup,
   owner: cmdOwner,
   targets: cmdTargets,

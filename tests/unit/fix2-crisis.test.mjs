@@ -921,13 +921,13 @@ test('danger @ past the hourly count: one decision on the crisis route, and a re
   await h.close();
 });
 
-test('danger @ past the hourly count: the model says no, so no reply and no failure line', async () => {
+test('danger @ past the hourly count: the model says no, so no reply, and the line of anyone over the count', async () => {
   const h = makeHarness({ effective: oneAddressed(), decide: async () => decisionOf({ action: 'reply', crisis: false }) });
   const e = await overRate(h);
   assert.equal(h.decideCalls.length, 1);
   assert.equal(h.state(e), 'skipped:decision_skip');
   assert.equal(h.dispatched.length, 1, 'never a reply without the model saying danger');
-  assert.deepEqual(h.exit.fixed, []);
+  assert.deepEqual(h.exit.fixed.map((f) => f.lineKey), ['askedOften'], 'since 2026-12-23; not the failure line');
   await h.close();
 });
 

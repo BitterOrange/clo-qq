@@ -1,12 +1,13 @@
 // Reading the pictures of one message (channels/qq/imageFetch.js): which addresses, how much, what is recognised, and
 // what the log gets. A stubbed fetch; no network.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import '../harness/net-guard.mjs';
 import { fetchImages, IMAGE_MAX_BYTES, IMAGE_MAX_SIDE, IMAGES_PER_TURN, imageAddress, loggedHost, readImageHeader } from '../../src/clo-plugin/lib/channels/qq/imageFetch.js';
 import { IMAGE_HOSTS, isQqMediaHost } from '../../src/clo-plugin/lib/core/images.js';
 import { sanitizeData } from '../../src/clo-plugin/lib/core/log.js';
-import { gif, jpeg, png, webpL, webpLossy, webpX } from '../fixtures/pictures.mjs';
+import { SHRINK_MAX_BYTES } from '../../src/clo-plugin/lib/channels/qq/imageShrink.js';
+import { gif, jpeg, photo, png, webpL, webpLossy, webpX, withOrientation } from '../fixtures/pictures.mjs';
 
 const URL_A = `https://${IMAGE_HOSTS[0]}/download?appid=1&fileid=FILE-ID&rkey=SECRET-RKEY`;
 const own = (url = URL_A) => ({ from: 'own', url });
@@ -63,6 +64,8 @@ test('each way a read can end has its status, and only a good one carries bytes'
     [async () => new Response(png(10, 10, 1001)), 'too_big', 'bytes'],
     [async () => new Response(png(), { headers: { 'content-length': '999999' } }), 'too_big', 'bytes'],
     [async () => new Response(png(IMAGE_MAX_SIDE + 1, 10)), 'too_long', 'side'],
+    [async () => new Response(jpeg(IMAGE_MAX_SIDE + 1, 6000)), 'too_long', 'side'],
+    [async () => new Response(jpeg(IMAGE_MAX_SIDE + 1, 6000, { sof: 0xc0 })), 'too_long', 'side'],
     [async () => new Response('<html>expired</html>'), 'unsupported', 'format'],
     [async () => new Response('gone', { status: 404 }), 'failed', 'http'],
     [async () => new Response(null, { status: 302, headers: { location: 'https://evil.example/' } }), 'failed', 'redirect'],
@@ -119,4 +122,133 @@ test('the byte limits stay under what the providers take as base64', () => {
   assert.ok(Math.ceil(IMAGE_MAX_BYTES.anthropic / 3) * 4 <= 10000000);
   assert.ok(Math.ceil(IMAGE_MAX_BYTES.openrouter / 3) * 4 <= 5000000);
   assert.ok(Math.ceil(IMAGE_MAX_BYTES.anthropic / 3) * 4 * IMAGES_PER_TURN < 32000000, 'and a whole request under 32 MB');
+});
+
+// ---- a photo over the limits is made smaller ----
+
+// The worker does not keep the process alive, so the tests that wait for it do.
+let alive;
+let large;
+let heavy;
+before(() => {
+  alive = setInterval(() => {}, 1000);
+  large = photo(8200, 6100);
+  heavy = photo(6000, 4500);
+});
+after(() => clearInterval(alive));
+
+// A body in pieces, with or without its length in the headers. pulled counts the bytes asked for.
+function inPieces(file, { announced, piece = 65536 }) {
+  const r = { pulled: 0, cancelled: false };
+  r.respond = async () => new Response(new ReadableStream({
+    pull(c) {
+      const part = file.subarray(r.pulled, r.pulled + piece);
+      r.pulled += part.length;
+      if (part.length === 0) c.close();
+      else c.enqueue(Uint8Array.from(part));
+    },
+    cancel() { r.cancelled = true; },
+  }, { highWaterMark: 0 }), announced ? { headers: { 'content-length': String(file.length) } } : {});
+  return r;
+}
+
+test('a photo with a side over the limit, or too many bytes, goes out smaller, upright and marked in the log', async () => {
+  // 8200 x 6100 at 3/8, 6000 x 4500 at 4/8.
+  for (const [file, maxBytes, size] of [[large, 7000000, [3074, 2286]], [withOrientation(large, 6), 7000000, [2286, 3074]], [heavy, 200000, [3000, 2250]]]) {
+    for (const announced of [true, false]) {
+      const r = reader(inPieces(file, { announced }).respond);
+      const [img] = await r.read([own()], { maxBytes });
+      assert.deepEqual([img.status, img.mediaType], ['ok', 'image/jpeg']);
+      const data = Buffer.from(img.data, 'base64');
+      assert.ok(data.length <= maxBytes);
+      assert.deepEqual(readImageHeader(data), { mediaType: 'image/jpeg', width: size[0], height: size[1] });
+      const { event, ...line } = r.logs[0];
+      assert.equal(event, 'image_read');
+      assert.deepEqual(line, { eventKey: 'ek', kind: 'own', state: 'ok', reason: 'shrunk', httpStatus: null, host: IMAGE_HOSTS[0], bytes: data.length });
+      assert.equal(sanitizeData(line).dropped, 0);
+    }
+  }
+  // Control: a photo within the limits is sent as it came.
+  const r = reader(async () => new Response(heavy));
+  const [img] = await r.read([own()], { maxBytes: 7000000 });
+  assert.equal(img.data, heavy.toString('base64'));
+  assert.equal(r.logs[0].reason, null);
+});
+
+test('two photos of one message are both made smaller', async () => {
+  const r = reader(async () => new Response(heavy));
+  const out = await r.read([own(), { from: 'quoted', url: URL_A }], { maxBytes: 200000 });
+  assert.deepEqual(out.map((i) => [i.from, i.status]), [['own', 'ok'], ['quoted', 'ok']]);
+  assert.deepEqual(r.logs.map((l) => l.reason), ['shrunk', 'shrunk']);
+});
+
+test('what cannot be made smaller keeps the status it had', async () => {
+  const broken = Buffer.from(large.subarray(0, large.length / 2));
+  const long = photo(8200, 2600);
+  for (const [what, file, maxBytes, status, reason] of [
+    ['cut off, long side', broken, 7000000, 'too_long', 'side'],
+    ['cut off, many bytes', broken, 200000, 'too_big', 'bytes'],
+    ['a long screenshot', long, 7000000, 'too_long', 'side'],
+  ]) {
+    const r = reader(async () => new Response(file));
+    assert.deepEqual(await r.read([own()], { maxBytes }), [{ from: 'own', status }], what);
+    assert.deepEqual([r.logs[0].state, r.logs[0].reason, r.logs[0].bytes], [status, reason, file.length], what);
+  }
+  // Shrinking that gives nothing, whatever the reason, is the same.
+  let asked = 0;
+  const shrink = async () => {
+    asked += 1;
+    return null;
+  };
+  const r = reader(async () => new Response(large));
+  assert.deepEqual(await r.read([own()], { maxBytes: 7000000, shrink }), [{ from: 'own', status: 'too_long' }]);
+  assert.equal(asked, 1);
+});
+
+test('past the limit only a photo is read on, and that up to its own limit', async () => {
+  const maxBytes = 1000000;
+  const other = png(4000, 3000, 6000000);
+  const progressive = Buffer.concat([jpeg(4000, 3000), Buffer.alloc(6000000)]);
+  const endless = Buffer.concat([heavy.subarray(0, heavy.length - 2), Buffer.alloc(SHRINK_MAX_BYTES)]);
+  for (const [what, file, announced, least, most] of [
+    ['a png whose length is known stops at its first bytes', other, true, 1, 65536],
+    ['a png of unknown length stops at the limit', other, false, maxBytes, maxBytes + 65536],
+    ['a progressive photo stops at its first bytes', progressive, true, 1, 65536],
+    ['a progressive photo of unknown length stops at the limit', progressive, false, maxBytes, maxBytes + 65536],
+    ['a photo announced as past its own limit is not read at all', endless, true, 0, 0],
+    ['a photo of unknown length stops at its own limit', endless, false, SHRINK_MAX_BYTES, SHRINK_MAX_BYTES + 65536],
+  ]) {
+    const body = inPieces(file, { announced });
+    const r = reader(body.respond);
+    assert.deepEqual(await r.read([own()], { maxBytes }), [{ from: 'own', status: 'too_big' }], what);
+    assert.ok(body.pulled >= least && body.pulled <= most, `${what}: ${body.pulled}`);
+    assert.ok(body.cancelled, what);
+    assert.equal(r.logs[0].bytes, null, 'not read to the end, so its size is not known');
+  }
+  // Control: a real photo with its length known is read past the same limit, also when its header comes in bits.
+  const body = inPieces(heavy, { announced: true, piece: 100 });
+  const r = reader(body.respond);
+  assert.equal((await r.read([own()], { maxBytes: 200000 }))[0].status, 'ok');
+  assert.equal(body.pulled, heavy.length);
+});
+
+test('an abort while a photo is made smaller ends it, with the status it had', async () => {
+  const ctl = new AbortController();
+  let working = false;
+  const shrink = (_b, { signal }) => new Promise((resolve) => {
+    working = true;
+    signal.addEventListener('abort', () => resolve(null), { once: true });
+  });
+  const r = reader(async () => new Response(large));
+  const p = r.read([own()], { maxBytes: 7000000, signal: ctl.signal, shrink });
+  for (let k = 0; k < 500 && !working; k += 1) await new Promise((next) => setTimeout(next, 5));
+  assert.ok(working, 'control: it had started');
+  ctl.abort();
+  assert.deepEqual(await p, [{ from: 'own', status: 'too_long' }]);
+  // The real worker under the time that is left: far too little for this photo.
+  const late = reader(async () => new Response(large));
+  const t = performance.now();
+  const [img] = await late.read([own()], { maxBytes: 7000000, deadlineAt: 1000, now: () => 900 });
+  assert.ok(['too_long', 'failed'].includes(img.status), img.status);
+  assert.ok(performance.now() - t < 5000);
 });

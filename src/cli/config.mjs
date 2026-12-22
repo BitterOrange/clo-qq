@@ -42,7 +42,7 @@ const FIELDS = [
   { path: 'timeouts.turnSeconds', type: 'int', def: null, desc: '一次回复的超时（秒）' },
   { path: 'timeouts.searchMs', type: 'int', def: '20000', desc: '一次搜索的超时（毫秒，最多 30000）' },
   { path: 'prices.fetchCron', type: 'string', def: 'default（每天上海时间 4 点的某一分）', desc: '直连 Anthropic 时多久读一次价格页：default、""（关掉）或五段 cron（上海时间）' },
-  { path: 'limits.repliesPerPersonPerHour', type: 'int', def: `${REPLIES_PER_PERSON_DEFAULT}`, desc: '每人每个钟点最多回答几次：真实 @、回复她、叫她名字合起来算，看图的回答也算在内。按整点重新算，超过后静默。叫名字另有每群每小时 12 次判定的限制' },
+  { path: 'limits.repliesPerPersonPerHour', type: 'int', def: `${REPLIES_PER_PERSON_DEFAULT}`, desc: '每人每个钟点最多回答几次：真实 @、回复她、叫她名字合起来算，看图的回答也算在内。按整点重新算；超过后 @ 和回复她的收到一句说明，之后静默。叫名字另有每群每小时 12 次判定的限制' },
   { path: 'limits.picturesPerPersonPerHour', type: 'int', def: `${PICTURES_PER_PERSON_DEFAULT}`, desc: '每人每个钟点最多几次回答会看图（每次最多 2 张）。按整点重新算，超过后只答文字。高于 repliesPerPersonPerHour 的部分用不到' },
   { path: 'images.hosts', type: 'json', def: '[]', desc: '看图时另外允许下载图片的 QQ 域名，JSON 数组，只能是 .qq.com、.qq.com.cn、.qpic.cn 结尾的完整域名。日志里 image_read 的 host 不在内置表里时才要加；每群的开关是 clo group set --images' },
   { path: 'names', type: 'json', def: null, desc: '点名词，JSON 数组，比如 ["可洛","可洛小姐","Clo"]；每群另有开关（clo group set --name-mention）' },
@@ -57,7 +57,7 @@ const FIELDS = [
   { path: 'retention.reservationDays', type: 'int', def: null, desc: '花费记录保留几天，要大于 30（月度预算从这里读本期的花费）' },
   { path: 'retention.contextMaxItems', type: 'int', def: null, desc: '每群内存上下文最多几条（最多 40）' },
   { path: 'retention.contextMaxAgeHours', type: 'int', def: null, desc: '内存上下文最多保留几小时（最多 24）' },
-  { path: 'retention.contextMaxTokens', type: 'int', def: null, desc: '发给模型的群聊上下文最多多少 token' },
+  { path: 'retention.contextMaxTokens', type: 'int', def: null, desc: '发给模型的群聊上下文最多多少 token；她自己最近一条回答另算，最多约 2000' },
   { path: 'retention.logDays', type: 'number', def: `${DEFAULT_LOG_DAYS}`, desc: '轮转出去的日志保留几天' },
   { path: 'qq.maxPartChars', type: 'int', def: '1500', desc: 'QQ 一段消息最多多少字' },
 ];

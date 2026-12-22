@@ -69,6 +69,8 @@ const CRISIS_FALLBACK = new Set(['budget', 'decision_cap']);
 const USAGE_SENDER_MS = 10 * 60000;
 const USAGE_GROUP_PER_HOUR = 6;
 // Classes that get the one-line notice on a member's first reply (decision of 2026-12-14). Never an interjection.
+// Classes whose turn is told which message was quoted.
+const QUOTE_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
 const MEMBER_LINE_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
 // Requests turned away with pictures in them and no word that a picture was the cause: at this many in a day no more
 // pictures are read until the next day.
@@ -331,6 +333,18 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const fixed = await exit.sendFixed(refOf(rec), lineKey, { inDanger: inDanger(rec, cls) });
     log('fixed_line', { eventKey: rec.eventKey, kind: lineKey, reason: fixed?.reason ?? null });
     return fixed?.sent === true;
+  }
+  // A real @ or a reply to her that is dropped over the person's hourly count, by a full queue or after too long a wait
+  // gets one short line instead of silence (user's decision, 2026-12-23), under limits of its own (exit.js). A name
+  // alone stays silent, and so does everything in a pause, dry-run or after a /stop.
+  async function sayDropped(rec, lineKey) {
+    if (!exit || (rec.cls !== 'at' && rec.cls !== 'reply_bot') || stoppedByOwner(rec)) return;
+    try {
+      const fixed = await exit.sendFixed(refOf(rec), lineKey, { inDanger: inDanger(rec, rec.cls) });
+      log('fixed_line', { eventKey: rec.eventKey, kind: lineKey, reason: fixed?.reason ?? null });
+    } catch {
+      log('fixed_line', { eventKey: rec.eventKey, kind: lineKey, reason: 'error' });
+    }
   }
   // For the turn that itself met the provider's limit: the pause that error is about to take. Null for any other end.
   function quotaLineOf(rec, turn, result, eff) {
@@ -1015,7 +1029,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     }
     const posted = Array.isArray(fin?.posted) ? fin.posted.filter((p) => typeof p === 'string' && p) : [];
     if (posted.length > 0) {
-      context.pushOwn(rec.groupKey, { text: posted.join('\n'), ts: now() });
+      context.pushOwn(rec.groupKey, { text: posted.join('\n'), ts: now(), answers: rec.eventKey });
       armSweep();
       armOwnSweep();
     }
@@ -1128,7 +1142,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const at = now();
     if (at - rec.receivedAt > eff.window.dispatchDeadlineMs) {
       store.addAlert('expired_before_dispatch', { eventKey: rec.eventKey, groupKey: rec.groupKey });
-      return finishRefused('skipped', 'expired_before_dispatch');
+      await finishRefused('skipped', 'expired_before_dispatch');
+      return sayDropped(rec, 'missed');
     }
     let heldMicros;
     try {
@@ -1180,7 +1195,32 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       speaker: displayName ? speakerLabel(code, displayName) : null,
     });
     turn.memberLine = wantsMemberLine(rec, cls, eff);
+    const quoted = quotedOf(rec, cls, { showNames, current: { sender: code, displayName } });
+    if (quoted) turn.quoted = quoted;
+    if (inDanger(rec, cls)) turn.noGoOn = true;
     return runTurn(rec, turn, holdId, eff);
+  }
+
+  // The message this one quotes, for a real @, a reply to her or an addressed name: only a line still in this group's
+  // memory (user's decision, 2026-12-23), so nothing that was kept out of it, or has left it, comes back by being quoted.
+  // The text QQ attaches to a quote is never read. { found: false }: it quotes something she cannot see. A picture that is
+  // quoted has its own note. Not for a person in danger, whose turn is what it always was.
+  function quotedOf(rec, cls, { showNames, current }) {
+    const idx = rec.evt.refMsgIdx;
+    if (typeof idx !== 'string' || !idx || !QUOTE_CLASSES.has(cls) || inDanger(rec, cls)) return null;
+    try {
+      const refKey = store.key(idx);
+      const answers = store.botRefEvent(refKey, rec.groupKey);
+      const line = context.quoted(rec.groupKey, { refKey, answers }, now(), { showNames, current });
+      const state = line ? (line.own ? 'own' : 'member') : 'none';
+      log('quote', { eventKey: rec.eventKey, groupKey: rec.groupKey, state, reason: line ? null : answers ? 'own_gone' : 'unknown' });
+      if (line) return { found: true, own: line.own, newest: line.newest, sender: line.sender, body: line.body };
+      // Hers, but not kept: an older answer, or a line the program sent, which never enters the memory.
+      return (rec.evt.images ?? []).some((i) => i.from === 'quoted') ? null : { found: false, own: answers !== null };
+    } catch {
+      log('quote', { eventKey: rec.eventKey, groupKey: rec.groupKey, state: 'none', reason: 'error' });
+      return null;
+    }
   }
 
   // The one-line notice at the end of a member's first reply in a told group. Not for a person in danger, and not once
@@ -1210,7 +1250,11 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     return guarded(rec, async () => {
       if (stoppedByOwner(rec)) return end(rec, 'queued', 'skipped', 'owner_stop');
       const eff = getEffective();
-      if (eff && !takeSenderSlot(rec, eff)) return isCrisis(rec) ? judgeOverRate(rec) : end(rec, 'queued', 'skipped', 'sender_rate');
+      if (eff && !takeSenderSlot(rec, eff)) {
+        if (isCrisis(rec)) return judgeOverRate(rec);
+        end(rec, 'queued', 'skipped', 'sender_rate');
+        return sayDropped(rec, 'askedOften');
+      }
       if (eff && wantsSearchDecision(rec, eff)) return searchThenRun(rec, eff);
       return approveAndRun(rec, rec.cls, 'queued');
     });
@@ -1300,10 +1344,12 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // Danger past the hourly count buys one decision on the crisis route, and is answered only if the model agrees.
   function judgeOverRate(rec) {
     const ready = readyToJudge(rec, WOULD[rec.cls]);
-    if (!ready || endIfExpired(rec, ready.eff)) return undefined;
+    if (!ready) return undefined;
+    if (endIfExpired(rec, ready.eff)) return sayDropped(rec, 'missed');
     if (!crisisRoom(rec.senderKey, now(), ready.eff)) {
       end(rec, 'queued', 'skipped', 'sender_rate');
-      return alertRefused(rec, 'sender_rate');
+      alertRefused(rec, 'sender_rate');
+      return sayDropped(rec, 'askedOften');
     }
     return decideAndRun(rec, 'crisis_route', ready.eff, ready.group, 'sender_rate');
   }
@@ -1420,7 +1466,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const lines = context.lines(rec.groupKey, rec.eventKey, eff.retention.decisionLines, eff.retention.decisionLineChars, at);
     const current = { sender: context.pseudonym(rec.groupKey, rec.senderKey), text: shapeCurrentText(eff, rec.evt.text, crisisSpan(rec)) };
     try {
-      return await decide({ trigger, lines, current, signal: abort.signal, ...(withSearch ? { search: true } : {}) });
+      return await decide({ trigger, lines, current, signal: abort.signal, eventKey: rec.eventKey, ...(withSearch ? { search: true } : {}) });
     } catch {
       return { action: 'skip', skipClass: 'none', crisis: false, invalid: 'http', paid: true, actualMicros: null, model: null, httpStatus: null, limitSource: null };
     }
@@ -1438,10 +1484,11 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         return decideAndRun(rec, 'crisis_route', eff, group, claim.reason);
       }
       if (claim.reason !== 'gone') {
-        end(rec, 'queued', 'skipped', claim.reason);
+        // Over the hourly count, that is why there is no answer, as for anyone over it. The alert has the refusal itself.
+        end(rec, 'queued', 'skipped', crisisRefusal === 'sender_rate' ? 'sender_rate' : claim.reason);
         if (isCrisis(rec)) alertRefused(rec, claim.reason);
       }
-      return undefined;
+      return crisisRefusal === 'sender_rate' ? sayDropped(rec, 'askedOften') : undefined;
     }
     rec.claimId = claim.value.claimId;
     crashpoint('deciding');
@@ -1468,7 +1515,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       end(rec, 'deciding', 'skipped', route.reason);
       // The model said danger with the caps spent, or could not answer about a line on the list. Nobody else will look.
       if (d.crisis === true || (d.invalid && isCrisis(rec))) alertMissed(rec, route.reason);
-      return undefined;
+      // Over the hourly count and not judged to be in danger: the same line as anyone over it.
+      return crisisRefusal === 'sender_rate' ? sayDropped(rec, 'askedOften') : undefined;
     }
     if (route.next === 'crisis') {
       dropClaim(rec);
@@ -1850,7 +1898,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
 
       notePicture(rec);
       if (!rec.prerule && evt.hasUserText) {
-        context.push(groupKey, { senderKey: rec.senderKey, text: evt.text, ts: evt.timestampMs, eventKey, displayName: rec.displayName, arrival: rec.arrival });
+        context.push(groupKey, { senderKey: rec.senderKey, text: evt.text, ts: evt.timestampMs, eventKey, displayName: rec.displayName, arrival: rec.arrival, refKey: typeof evt.msgIdx === 'string' && evt.msgIdx ? store.key(evt.msgIdx) : null });
         armSweep();
       }
 
@@ -1859,7 +1907,10 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         ? queues.addressed(groupKey, () => runAddressed(rec), rec, { urgent: isCrisis(rec) })
         : queues.ordinary(groupKey, rec, flushWindow);
       if (lane.ok) return undefined;
-      if (lane.reason !== 'stopped') return refuseFull(rec);
+      if (lane.reason !== 'stopped') {
+        refuseFull(rec);
+        return sayDropped(rec, 'missed');
+      }
       end(rec, 'queued', 'skipped', 'restart');
       if (isCrisis(rec)) alertDropped(rec);
       return undefined;

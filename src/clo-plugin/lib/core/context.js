@@ -26,6 +26,15 @@ const clamp = (text, chars) => [...String(text)].slice(0, chars).join('');
 // line is ordinary speech: it is read whole or not at all, which is what a very small cap still gets.
 const LINE_FLOOR_TOKENS = 256;
 const SHORTENED = '…（太长，后面省略）';
+// Her newest answer has an allowance of its own beside the token cap, and keeps both its ends when it is longer: a
+// member's "go on" is about where it stopped (user's decision, 2026-12-23). It is still one line of the ring, with the
+// same count, age and idle limits.
+const NEWEST_OWN_TOKENS = 2000;
+const NEWEST_OWN_HEAD = 0.4;
+const MIDDLE_LEFT_OUT = '…（中间省略）…';
+// A quoted line, at most; and when it is her newest line, which the history has anyway.
+export const QUOTED_TOKENS = 1600;
+const QUOTED_NEWEST_TOKENS = 300;
 
 function fitTokens(text, budget) {
   if (estimateTokens(text) <= budget) return text;
@@ -40,6 +49,29 @@ function fitTokens(text, budget) {
     kept += ch;
   }
   return kept + SHORTENED;
+}
+
+function takeTokens(chars, room) {
+  let ascii = 0;
+  let other = 0;
+  let n = 0;
+  for (const ch of chars) {
+    if (ch.codePointAt(0) < 128) ascii += 1;
+    else other += 1;
+    if (other * 2 + Math.ceil(ascii / 3) > room) break;
+    n += 1;
+  }
+  return n;
+}
+
+/** The text whole, or its beginning and its end with the middle left out. */
+export function fitBothEnds(text, budget) {
+  if (estimateTokens(text) <= budget) return text;
+  const chars = [...String(text)];
+  const room = budget - estimateTokens(MIDDLE_LEFT_OUT);
+  const head = takeTokens(chars, Math.floor(room * NEWEST_OWN_HEAD));
+  const tail = takeTokens(chars.slice(head).reverse(), room - Math.floor(room * NEWEST_OWN_HEAD));
+  return chars.slice(0, head).join('') + MIDDLE_LEFT_OUT + chars.slice(chars.length - tail).join('');
 }
 
 export function createContextBuffer({ maxItems, maxAgeMs, maxTokens }) {
@@ -103,18 +135,20 @@ export function createContextBuffer({ maxItems, maxAgeMs, maxTokens }) {
       }
     },
 
-    push(groupKey, { senderKey, text, ts, eventKey, displayName = null, arrival }) {
+    // refKey: the keyed hash of the message's own QQ index, so that a later quote of it can be told (quoted()).
+    push(groupKey, { senderKey, text, ts, eventKey, displayName = null, arrival, refKey = null }) {
       const sender = pseudonym(groupKey, senderKey);
       const g = groupOf(groupKey);
-      g.items.push({ sender, text, ts, eventKey, displayName, arrival });
+      g.items.push({ sender, text, ts, eventKey, displayName, arrival, refKey });
       if (g.items.length > maxItems) g.items.splice(0, g.items.length - maxItems);
       return sender;
     },
 
     // Her own reply as it was posted. Only the gate calls this, and only for text the exit reports as out.
-    pushOwn(groupKey, { text, ts }) {
+    // answers: the event it answered, which is what her quoted messages are known by.
+    pushOwn(groupKey, { text, ts, answers = null }) {
       const g = groupOf(groupKey);
-      g.items.push({ sender: OWN_LABEL, text, ts, eventKey: null, displayName: null, arrival: null, own: true });
+      g.items.push({ sender: OWN_LABEL, text, ts, eventKey: null, displayName: null, arrival: null, own: true, answers });
       g.activeAt = ts;
       if (g.items.length > maxItems) g.items.splice(0, g.items.length - maxItems);
     },
@@ -135,14 +169,36 @@ export function createContextBuffer({ maxItems, maxAgeMs, maxTokens }) {
       const lineCap = Math.max(Math.floor(maxTokens / 2), LINE_FLOOR_TOKENS);
       const out = [];
       let tokens = 0;
-      for (const i of live(groupKey, excludeEventKey, at).filter((l) => !hide?.has(l.eventKey)).reverse()) {
+      let full = false;
+      const shown = live(groupKey, excludeEventKey, at).filter((l) => !hide?.has(l.eventKey));
+      const newestOwn = shown.findLast((l) => l.own);
+      for (const i of shown.reverse()) {
+        if (i === newestOwn) {
+          out.push({ sender: i.sender, body: fitBothEnds(i.text, Math.min(NEWEST_OWN_TOKENS, lineCap * 2)), timestamp: i.ts, own: true });
+          continue;
+        }
+        if (full) continue;
         const sender = names && !i.own ? speakerLabel(i.sender, names.get(i.sender)) : i.sender;
         const body = fitTokens(i.text, lineCap);
         tokens += estimateTokens(body) + (names ? estimateTokens(sender) : 0);
-        if (tokens > maxTokens) break;
+        if (tokens > maxTokens) {
+          full = true;
+          continue;
+        }
         out.push(i.own ? { sender, body, timestamp: i.ts, own: true } : { sender, body, timestamp: i.ts });
       }
       return out.reverse();
+    },
+
+    // The line a message quotes, from this ring only: hers by the event it answered, a member's by the hash of its own
+    // index. Null when it is not held (too old, never let in, or a kind of message that is not kept).
+    quoted(groupKey, { refKey = null, answers = null }, at, { showNames = false, current = null } = {}) {
+      // No event is excluded: her own lines have none, so null would leave them all out.
+      const line = live(groupKey, undefined, at).findLast((i) => (i.own ? answers !== null && i.answers === answers : refKey !== null && i.refKey === refKey));
+      if (!line) return null;
+      const names = showNames && !line.own ? newestNames(groupKey, at, current) : null;
+      const newest = line.own === true && live(groupKey, undefined, at).findLast((i) => i.own) === line;
+      return { own: line.own === true, newest, sender: names ? speakerLabel(line.sender, names.get(line.sender)) : line.sender, body: fitBothEnds(line.text, newest ? QUOTED_NEWEST_TOKENS : QUOTED_TOKENS) };
     },
 
     // Event keys of this member's lines that came before the given arrival. QQ timestamps are whole seconds, so arrival decides.

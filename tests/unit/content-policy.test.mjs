@@ -195,9 +195,9 @@ test('checkSentinels: both markers in order, all failures named', () => {
   assert.deepEqual(checkSentinels(readFileSync(POLICY_FILE, 'utf8'), '1'), { ok: true });
 });
 
-test('loadFixedLines reads the four lines and refuses a broken file', () => {
+test('loadFixedLines reads the six lines and refuses a broken file', () => {
   const real = loadFixedLines(join(ROOT, 'persona', 'policy-lines.zh.json'));
-  assert.deepEqual(Object.keys(real).sort(), ['modelFailed', 'policyDropped', 'quotaDay', 'quotaOut']);
+  assert.deepEqual(Object.keys(real).sort(), ['askedOften', 'missed', 'modelFailed', 'policyDropped', 'quotaDay', 'quotaOut']);
   const bad = join(dir, 'lines.json');
   writeFileSync(bad, '{"policyDropped":"x"}');
   assert.throws(() => loadFixedLines(bad), /modelFailed/);

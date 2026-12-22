@@ -1,0 +1,451 @@
+// clo why: how each message ended, the steps of one, and a Chinese sentence for every code the source can write.
+import assert from 'node:assert/strict';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { after, describe, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { stepOf } from '../../src/cli/why.mjs';
+import {
+  ALERT_TEXT, CALL_REASONS, DECISION_REASONS, FOLDED_ALERT, IMAGE_REASONS, IMAGE_STATES, LINE_TEXT, outcomeText, SEARCH_REASONS, SEND_REASONS,
+} from '../../src/cli/reasons.mjs';
+import { FIXED_LINE_KEYS } from '../../src/clo-plugin/lib/core/contentPolicy.js';
+import { NON_TERMINAL_STATES, SCHEMA_VERSION, TERMINAL_STATES } from '../../src/clo-plugin/lib/core/store.js';
+import { RESULT_REASONS } from '../../src/clo-plugin/lib/core/providers/registry.js';
+import { clo, dbOf, enabledConfig, GROUP_ID, makeRoot, ROOT, withDb } from './_cli-helper.mjs';
+
+const { parse } = await import(pathToFileURL(join(ROOT, 'tests', 'tooling', 'node_modules', 'acorn', 'dist', 'acorn.mjs')).href);
+
+const NOW = Date.parse('2026-12-22T12:00:00Z');
+const OTHER_GROUP = 'FAKEOTHERGROUP000CCC';
+const cleanups = [];
+after(() => cleanups.forEach((f) => f()));
+
+const logOf = (root) => join(root, '.runtime', 'logs', 'events.jsonl');
+const lineOf = (event, t, data) => `${JSON.stringify({ ...data, event, pid: 1, t, gen: 'g' })}\n`;
+
+// Rows as the bot leaves them: one event per entry of list, oldest first, a minute apart.
+function seed(label, list, { config = enabledConfig() } = {}) {
+  const r = makeRoot(label, config);
+  cleanups.push(r.cleanup);
+  mkdirSync(dirname(dbOf(r.root)), { recursive: true });
+  const keys = [];
+  let at = NOW - list.length * 60000;
+  withDb(r.root, (store) => {
+    for (const [i, e] of list.entries()) {
+      const eventKey = store.key(`FAKEMESSAGEID${i}`);
+      const groupKey = store.key(e.group ?? GROUP_ID);
+      keys.push(eventKey);
+      store.claimEvent({ eventKey, groupKey, msgTs: at, receivedAt: at });
+      if (e.cls) store.setClass(eventKey, e.cls);
+      for (const kind of e.sends ?? []) {
+        const { rows } = store.insertSendParts({ eventKey, groupKey, kind: kind.kind, parts: [{ textSha: 'x' }], now: at });
+        store.markSend(rows[0].sendId, 'sending');
+        store.markSend(rows[0].sendId, kind.state ?? 'sent', { qqCode: kind.qqCode ?? null });
+      }
+      for (const [n, c] of (e.costs ?? []).entries()) {
+        store.q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, actual_micros, status, event_key, model, run_gen, created_at)
+                 VALUES (?, '2026-12-22', '2026-12-22', ?, ?, ?, ?, ?, ?, ?, 'g', ?)`)
+          .run(`${eventKey}:${n}`, c.tier ?? 'addressed', c.category, c.held ?? 900000, c.actual ?? null, c.status ?? 'settled', eventKey, c.model ?? null, at);
+      }
+      store.transition(eventKey, 'received', e.state, { reason: e.reason ?? null, mergedInto: e.mergedInto === undefined ? null : keys[e.mergedInto] });
+      at += 60000;
+    }
+  }, { now: () => at });
+  mkdirSync(dirname(logOf(r.root)), { recursive: true });
+  return { root: r.root, keys };
+}
+const why = (root, ...args) => clo(root, ['why', ...args], { now: () => NOW });
+const rowsOf = (out) => out.split('\n').filter((l) => /^\s*\d+  \d\d-\d\d /.test(l));
+
+describe('the list', () => {
+  const answered = { cls: 'at', state: 'completed', reason: 'sent', sends: [{ kind: 'reply' }], costs: [{ category: 'reply', actual: 21300 }, { category: 'decision', actual: 200 }] };
+  const over = { cls: 'reply_bot', state: 'skipped', reason: 'sender_rate', sends: [{ kind: 'fixed_line' }] };
+  const chat = { cls: 'ordinary', state: 'skipped', reason: 'cooldown' };
+
+  test('newest last, numbered back from the newest, with kind, group, outcome and cost', async () => {
+    const { root, keys } = seed('why-list', [answered, { ...chat, group: OTHER_GROUP }, over, { cls: 'name_addressed', state: 'failed', reason: 'host_error', costs: [{ category: 'reply', status: 'unsettled', held: 500000 }] }]);
+    const { code, out, err } = await why(root);
+    assert.equal(code, 0, err);
+    const rows = rowsOf(out);
+    assert.equal(rows.length, 4);
+    assert.match(rows[0], /^4  12-22 19:56:00  测试群  @ 她  已回复  \$0\.0215  \[[0-9a-f]{8}\]$/);
+    assert.match(rows[1], /^3 .*不在名单的群 [0-9a-f]{8}  普通消息  刚插过话，还在冷却  \$0\.0000/);
+    assert.match(rows[2], /^2 .*回复她  这个人这个钟点的回答次数用完了；发了一句固定说明/);
+    assert.match(rows[3], /^1 .*叫名字  模型接口出错.*\$0\.5000（含预留）/);
+    assert.ok(rows[0].endsWith(`[${keys[0].slice(0, 8)}]`));
+    assert.match(out, /不留记录/);
+    assert.match(out, /默认保留 14 天/);
+    for (const raw of [GROUP_ID, OTHER_GROUP, 'FAKEMESSAGEID', root]) assert.ok(!out.includes(raw), `printed ${raw}`);
+  });
+
+  test('--unanswered, --group and --n narrow it without changing the numbers', async () => {
+    const { root } = seed('why-filter', [over, chat, answered, { cls: 'name', state: 'merged', reason: 'merged', mergedInto: 2 }, { state: 'stale', reason: 'old' }, { cls: 'at', state: 'queued' }, { ...over, group: OTHER_GROUP }]);
+    const nums = (out) => rowsOf(out).map((l) => Number(l.trim().split(' ')[0]));
+    assert.deepEqual(nums((await why(root)).out), [7, 6, 5, 4, 3, 2, 1]);
+    // Not the chat, not the answered one, not the merged one, not the one still under way.
+    assert.deepEqual(nums((await why(root, '--unanswered')).out), [7, 3, 1]);
+    assert.deepEqual(nums((await why(root, '--group', '测试群', '--unanswered')).out), [7, 3]);
+    assert.deepEqual(nums((await why(root, '--n', '2')).out), [2, 1]);
+    assert.match((await why(root, '7')).out, /^第 7 条/);
+    for (const bad of [['--n', '0'], ['--n', 'x'], ['--n', '201'], ['--group', '没有的群'], ['99'], ['zz!'], ['1', '2']]) {
+      const r = await why(root, ...bad);
+      assert.equal(r.code, 1, bad.join(' '));
+      assert.equal(r.out, '');
+    }
+  });
+
+  test('a crisis reply reads like any other, and its alert is not shown beside it', async () => {
+    const turn = { state: 'completed', reason: 'sent', sends: [{ kind: 'reply' }] };
+    const { root, keys } = seed('why-neutral', [
+      { ...turn, cls: 'interject', costs: [{ category: 'reply', actual: 9000, tier: 'interject' }] },
+      { ...turn, cls: 'ordinary', costs: [{ category: 'reply', actual: 9000, tier: 'addressed' }] },
+      { cls: 'at', state: 'skipped', reason: 'sender_rate' },
+      { cls: 'ordinary', state: 'skipped', reason: 'budget' },
+      { cls: 'ordinary', state: 'skipped', reason: 'budget', sends: [{ kind: 'fixed_line' }] },
+    ]);
+    withDb(root, (store) => {
+      store.addAlert('crisis_refused', { eventKey: keys[2], reason: 'sender_rate' });
+      store.addAlert('model_failed', { eventKey: keys[2] });
+    }, { now: () => NOW });
+    const rows = rowsOf((await why(root)).out).map((l) => l.replace(/^\S+ {2}\S+ \S+/, '').replace(/\[.*/, ''));
+    assert.equal(rows[0], rows[1]);
+    assert.equal(rows[3], rows[4]);
+    const one = (await why(root, '3')).out;
+    assert.match(one, /模型没有给出回复/, 'the other alert is shown');
+    assert.doesNotMatch(one, /crisis|危险|代码/);
+    const steps = (await why(root, '4')).out;
+    assert.match(steps, /插话/);
+    assert.doesNotMatch(steps, /addressed|interject|crisis/);
+  });
+
+  test('no database, an empty one and one from a newer build', async () => {
+    const r = makeRoot('why-none');
+    cleanups.push(r.cleanup);
+    const none = await why(r.root);
+    assert.equal(none.code, 0);
+    assert.match(none.out, /还没有数据库/);
+    assert.throws(() => readFileSync(dbOf(r.root)), /ENOENT/);
+    mkdirSync(dirname(dbOf(r.root)), { recursive: true });
+    writeFileSync(dbOf(r.root), '');
+    assert.match((await why(r.root)).out, /还没有数据库/);
+    writeFileSync(dbOf(r.root), 'not a database at all, but long enough to be read as a header, or so it says here.');
+    const broken = await why(r.root);
+    assert.equal(broken.code, 1);
+    assert.match(broken.err, /打不开/);
+    const { root } = seed('why-newer', [chat]);
+    assert.equal((await why(root)).code, 0);
+    withDb(root, (store) => store.db.exec(`PRAGMA user_version=${SCHEMA_VERSION + 1}`));
+    const newer = await why(root);
+    assert.equal(newer.code, 1);
+    assert.match(newer.err, /更新的版本/);
+  });
+
+  test('a broken config.json costs the group names only', async () => {
+    const { root } = seed('why-config', [answered]);
+    writeFileSync(join(root, 'config.json'), '{');
+    const { code, out } = await why(root);
+    assert.equal(code, 0);
+    assert.match(out, /不在名单的群/);
+    assert.equal((await why(root, '--group', '测试群')).code, 1);
+  });
+});
+
+describe('one message', () => {
+  test('its steps, sends, costs, alerts and the next command', async () => {
+    const { root, keys } = seed('why-one', [
+      { cls: 'at', state: 'skipped', reason: 'paid_paused' },
+      { cls: 'at', state: 'completed', reason: 'sent', sends: [{ kind: 'reply' }], costs: [{ category: 'reply', actual: 21300, model: 'claude-opus-5-5' }, { category: 'search', status: 'released' }, { category: 'search', status: 'released' }] },
+    ]);
+    const [paused, key] = keys;
+    const t = NOW - 60000;
+    const all = [
+      ['quote', { state: 'member' }], ['decision', { reason: null, durationMs: 800 }], ['search_inline_claim', { count: 5, reason: null }],
+      ['image_read', { kind: 'quoted', state: 'too_long', reason: 'side', host: 'multimedia.nt.qq.com.cn', bytes: null }],
+      ['turn_model', { kind: 'ok', reason: null, status: 200, model: 'claude-opus-5-5', durationMs: 12300, state: 'length' }],
+      ['turn_usage', { inputTokens: 1000, cacheReadTokens: 3000, cacheWriteTokens: 0, outputTokens: 500 }],
+      ['search_inline', { calls: 3, requests: 3, failed: 1, errors: 1, results: 20, count: 2, shape: 'x' }],
+      ['turn_length', { reason: 'length' }], ['turn_source', { state: 'used', reason: 'citations' }], ['gate_end', { state: 'x' }],
+    ];
+    // The older half sits in a rotated file, with a damaged line, and another message's line is beside them.
+    const text = all.map(([event, data], i) => lineOf(event, t + i * 1000, { eventKey: key, ...data }));
+    writeFileSync(`${logOf(root)}.1`, `{broken\n${text.slice(0, 4).join('')}`);
+    writeFileSync(logOf(root), text.slice(4).join('') + lineOf('turn_model', t, { eventKey: paused, kind: 'error', reason: 'network' }) + '{"eventKey":"');
+    withDb(root, (store) => {
+      store.setControl('paid_paused', 'usage_missing', 'test');
+      store.addAlert('image_rejected', { eventKey: key });
+    }, { now: () => NOW });
+
+    const { out, err, code } = await why(root, key.slice(0, 10));
+    assert.equal(code, 0, err);
+    for (const want of ['引用的是群友的话', '判定模型：答复正常，0.8 秒', '这一轮她可以自己搜，最多 5 次', '引用的图：尺寸太大，没看（边长太大）',
+      '模型答完：claude-opus-5-5，12.3 秒，到输出上限，被截断', '输入 4000 token（75% 读自缓存），输出 500 token', '搜了 3 次，失败 1 次，结果 20 条，回复引用了 2 个来源',
+      '末尾加了来源', '回复，第 1 段：已发出', '回复（claude-opus-5-5）：$0.0213', '搜索：没有用，预留已退回（这样的 2 笔）', '带图的请求被服务方拒收']) assert.ok(out.includes(want), `${want}\n${out}`);
+    assert.doesNotMatch(out, /网络中断|代码|undefined|null|gate_end|multimedia/);
+    assert.equal(out.match(/截断/g).length, 1);
+
+    const other = (await why(root, '2')).out;
+    assert.match(other, /网络中断/);
+    assert.match(other, /下一步：.*usage_missing.*clo budget accept-unsettled/);
+    withDb(root, (store) => store.delControl('paid_paused'));
+    assert.match((await why(root, '2')).out, /下一步：现在已经不在暂停/);
+  });
+
+  test('without logs the rows still tell it, and a partial or doubtful send says so', async () => {
+    const { root } = seed('why-nolog', [
+      { cls: 'at', state: 'failed', reason: 'deadline', sends: [{ kind: 'reply' }, { kind: 'reply', state: 'aborted' }] },
+      { cls: 'at', state: 'failed', reason: 'send_uncertain', sends: [{ kind: 'reply', state: 'uncertain', qqCode: 1234 }] },
+    ]);
+    const partial = (await why(root, '2')).out;
+    assert.match(partial, /结果：只发出了一部分：快到 5 分钟/);
+    assert.match(partial, /没有日志文件/);
+    const doubt = (await why(root, '1')).out;
+    assert.match(doubt, /结果：发送结果不确定/);
+    assert.match(doubt, /结果不确定（QQ 错误码 1234）/);
+    writeFileSync(logOf(root), lineOf('bot_stop', NOW, {}));
+    assert.match((await why(root, '1')).out, /日志里没有这条消息的记录/);
+  });
+
+  test('a decision line with no event key, as older builds wrote it, is not taken for this message', async () => {
+    const { root, keys } = seed('why-old', [{ cls: 'name', state: 'skipped', reason: 'decision_skip', costs: [{ category: 'decision', actual: 150 }] }]);
+    writeFileSync(logOf(root), lineOf('decision', NOW, { reason: 'timeout' }) + lineOf('turn_end', NOW, { eventKey: keys[0], tier: 'named' }));
+    const { out } = await why(root, '1');
+    assert.match(out, /判定：\$0\.0001|判定：\$0\.0002/);
+    assert.doesNotMatch(out, /超时|named/);
+  });
+
+  test('works beside an open store and changes neither the database nor the log', async () => {
+    const { root } = seed('why-readonly', [{ cls: 'at', state: 'completed', reason: 'sent' }]);
+    appendFileSync(logOf(root), lineOf('bot_stop', NOW, {}));
+    const files = () => [dbOf(root), logOf(root)].map((f) => readFileSync(f).toString('base64')).join('|');
+    const before = files();
+    const effective = readdirSync(join(root, '.runtime'));
+    await why(root);
+    await why(root, '1');
+    assert.equal(files(), before);
+    assert.deepEqual(readdirSync(join(root, '.runtime')), effective);
+    // The bot holds the file and has just written: the new row is seen, and the writer is not blocked.
+    const { openStore } = await import('../../src/clo-plugin/lib/core/store.js');
+    const store = openStore(dbOf(root), { now: () => NOW });
+    try {
+      store.claimEvent({ eventKey: store.key('FAKEMESSAGEIDLIVE'), groupKey: store.key(GROUP_ID), receivedAt: NOW });
+      assert.match((await why(root)).out, /1 .*还在处理/);
+      store.setControl('x', '1');
+    } finally {
+      store.close();
+    }
+  });
+
+  test('an unknown code is shown as itself, and text that is no code is not shown at all', () => {
+    assert.equal(outcomeText('skipped', 'brand_new_reason'), '原因代码 brand_new_reason');
+    assert.equal(outcomeText('skipped', 'sender_rate'), '这个人这个钟点的回答次数用完了');
+    assert.equal(stepOf({ event: 'brand_new', state: 'on', reason: '谁说的一句话' }), 'brand_new state=on reason=?');
+    assert.match(stepOf({ event: 'image_read', state: 'shrunk_new', reason: null }), /代码 shrunk_new/);
+    assert.match(outcomeText('policy_dropped', 'leak.secret'), /规则 leak\.secret/);
+  });
+});
+
+// ---- every code in the source has a sentence ----
+
+const LIB = join(ROOT, 'src', 'clo-plugin', 'lib');
+const sourceOf = (rel) => readFileSync(join(LIB, rel), 'utf8');
+const EVENT_FILES = ['core/gate.js', 'core/rules.js', 'core/decision.js', 'core/store.js', 'core/turn.js', 'channels/qq/exit.js'];
+
+function walk(node, visit, parents = []) {
+  if (!node || typeof node.type !== 'string') return;
+  visit(node, parents);
+  for (const v of Object.values(node)) {
+    for (const child of Array.isArray(v) ? v : [v]) if (child && typeof child === 'object') walk(child, visit, [...parents, node]);
+  }
+}
+const treeOf = (text) => parse(text, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
+// The strings an expression can come to, as far as they are written in it.
+function strings(node) {
+  if (!node) return [];
+  if (node.type === 'Literal') return typeof node.value === 'string' ? [node.value] : [];
+  if (node.type === 'ConditionalExpression') return [...strings(node.consequent), ...strings(node.alternate)];
+  if (node.type === 'LogicalExpression') return [...strings(node.left), ...strings(node.right)];
+  return [];
+}
+const nameOf = (callee) => callee.name ?? callee.property?.name;
+const prop = (obj, name) => obj.properties.find((p) => p.type === 'Property' && !p.computed && (p.key.name ?? p.key.value) === name)?.value;
+
+// What can reach events.reason. Broad on purpose: a reason is wherever a { reason } is built or an ending is called with
+// one, outside a log line and an alert.
+const ENDING_ARG = { end: 3, stop: 1, endAll: 1, finishRefused: 1, refuse: 'last', drop: 1, Refused: 0 };
+function eventReasons(text) {
+  const out = new Set();
+  walk(treeOf(text), (node, parents) => {
+    if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+      const at = Object.hasOwn(ENDING_ARG, nameOf(node.callee) ?? '') ? ENDING_ARG[nameOf(node.callee)] : null;
+      if (at !== null) for (const s of strings(at === 'last' ? node.arguments.at(-1) : node.arguments[at])) out.add(s);
+    }
+    // A const reason = ... goes into an ending built further down.
+    if (node.type === 'VariableDeclarator' && node.id.name === 'reason') strings(node.init).forEach((s) => out.add(s));
+    // { sent, reason } is how a single line went: it is logged, or stored as notice_<reason> (the next test).
+    if (node.type === 'ObjectExpression' && prop(node, 'reason') && !prop(node, 'sent')) {
+      const call = parents.at(-1)?.type === 'CallExpression' ? nameOf(parents.at(-1).callee) : null;
+      if (!['log', 'addAlert', 'alertOnce', 'alert'].includes(call)) for (const s of strings(prop(node, 'reason'))) out.add(s);
+    }
+    if (node.type === 'FunctionDeclaration' && node.id.name === 'staleReason') walk(node.body, (n) => { if (n.type === 'ReturnStatement') strings(n.argument).forEach((s) => out.add(s)); });
+    if (node.type === 'VariableDeclarator' && ['WOULD', 'STORED_REASON'].includes(node.id.name)) node.init.properties.forEach((p) => strings(p.value).forEach((s) => out.add(s)));
+  });
+  for (const m of text.matchAll(/SET [^"`]*reason='([a-z_]+)'/g)) out.add(m[1]);
+  return out;
+}
+
+// Found by the scan, but never on a row.
+const NOT_IN_A_ROW = new Set([
+  'gone', 'prerule', 'noise', 'flood', // never written, or stored as rule
+  'no_parts', 'account_minute', 'account_hour', 'group_minute', // the store's answers to the exit, which ends as send_rate
+  'unreadable', 'channel_transform', // a check's and the reply buffer's own answers
+  'error', // of the log line the next test reads
+]);
+const missingEvents = (codes) => [...codes].filter((c) => /^原因代码/.test(outcomeText('skipped', c)) && !NOT_IN_A_ROW.has(c));
+
+test('every reason the source can put on a row has a sentence', () => {
+  const codes = new Set(EVENT_FILES.flatMap((f) => [...eventReasons(sourceOf(f))]));
+  // The scan sees each way a reason is written.
+  for (const known of ['sender_rate', 'cmd_owner', 'old', 'restart', 'would_at', 'rule', 'cooldown', 'interject_off', 'decision_skip', 'budget', 'policy_sentinel', 'send_uncertain', 'required_no_text', 'deadline', 'sent', 'paused']) {
+    assert.ok(codes.has(known), `the scan missed ${known}`);
+  }
+  assert.ok(codes.size > 70, String(codes.size));
+  assert.deepEqual(missingEvents(codes), []);
+  // Planted: a new reason in any of those shapes is caught.
+  const planted = "end(rec, 'queued', 'skipped', x ? 'new_a' : 'budget'); refuse('new_b'); throw new Refused('new_c'); const r = { state: 'failed', reason: 'new_d' }; log('x', { reason: 'only_logged' });";
+  assert.deepEqual(missingEvents(eventReasons(planted)), ['new_a', 'new_b', 'new_c', 'new_d']);
+  for (const s of [...TERMINAL_STATES, ...NON_TERMINAL_STATES]) assert.doesNotMatch(outcomeText(s, 'sender_rate'), /代码/);
+});
+
+test('every refusal of a line, notice or send has a sentence', () => {
+  const codes = new Set();
+  walk(treeOf(sourceOf('channels/qq/exit.js')), (node) => {
+    if (node.type === 'ObjectExpression' && ['sent', 'action', 'ok'].some((k) => prop(node, k))) strings(prop(node, 'reason')).forEach((s) => codes.add(s));
+    if (node.type !== 'CallExpression') return;
+    const at = { fail: 0, drop: 2 }[nameOf(node.callee)];
+    if (at !== undefined) strings(node.arguments[at]).forEach((s) => codes.add(s));
+    if (nameOf(node.callee) === 'log' && ['exit_drop', 'fixed_line', 'command_ack', 'exit_wait'].includes(node.arguments[0].value)) strings(prop(node.arguments[1], 'reason')).forEach((s) => codes.add(s));
+  });
+  walk(treeOf(sourceOf('core/store.js')), (node) => {
+    if (node.type === 'FunctionDeclaration' && node.id.name === 'insertSendParts') walk(node, (n) => { if (n.type === 'ObjectExpression') strings(prop(n, 'reason')).forEach((s) => codes.add(s)); });
+  });
+  for (const known of ['stopped', 'failline_rate', 'group_minute', 'notice_too_long', 'event_state', 'member_line_policy']) assert.ok(codes.has(known), known);
+  assert.deepEqual([...codes].filter((c) => !Object.hasOwn(SEND_REASONS, c)), []);
+  assert.match(outcomeText('failed', 'notice_send_rate'), /群告知没有发完：到了发送上限/);
+  assert.deepEqual(FIXED_LINE_KEYS.filter((k) => !Object.hasOwn(LINE_TEXT, k)), []);
+});
+
+test('every decision, search, picture and model code has a sentence', () => {
+  const gather = (rel, pick) => {
+    const codes = new Set();
+    walk(treeOf(sourceOf(rel)), (node, parents) => pick(node, parents).forEach((s) => codes.add(s)));
+    return codes;
+  };
+  const args = (name, at) => (n) => ((n.type === 'CallExpression' || n.type === 'NewExpression') && nameOf(n.callee) === name ? strings(n.arguments[at]) : []);
+  const inside = (fn) => (n, parents) => (n.type === 'ObjectExpression' && parents.some((p) => p.type === 'FunctionDeclaration' && p.id.name === fn) ? strings(prop(n, 'reason')) : []);
+  const miss = (codes, ...tables) => [...codes].filter((c) => !tables.some((t) => Object.hasOwn(t, c)));
+
+  const decision = gather('core/decision.js', args('skip', 0));
+  assert.ok(decision.has('timeout'));
+  assert.deepEqual(miss(decision, DECISION_REASONS), []);
+
+  const claims = new Set([...gather('core/ledger.js', args('SearchRefused', 0)), ...['claimSearch', 'claimSearchRetry', 'reserveRow'].flatMap((f) => [...gather('core/ledger.js', inside(f))])]);
+  walk(treeOf(sourceOf('core/ledger.js')), (n) => {
+    if (n.type === 'FunctionDeclaration' && n.id.name === 'searchRoomReason') walk(n, (m) => { if (m.type === 'ReturnStatement') strings(m.argument).forEach((s) => claims.add(s)); });
+  });
+  for (const known of ['day_cap', 'search_off', 'total', 'paid_paused']) assert.ok(claims.has(known), known);
+  assert.deepEqual(miss(claims, SEARCH_REASONS), []);
+  assert.deepEqual(miss(['search_cap_paused', 'hard_cap_unverified'], SEARCH_REASONS), []);
+
+  const queries = gather('core/search.js', inside('cleanQuery'));
+  assert.ok(queries.has('digits'));
+  assert.deepEqual(miss(queries, SEARCH_REASONS), []);
+  const calls = gather('core/search.js', (n) => (n.type === 'CallExpression' && nameOf(n.callee) === 'log' && n.arguments[0].value === 'search_call' ? strings(prop(n.arguments[1], 'reason')) : []));
+  assert.ok(calls.has('turn_refused'));
+  assert.deepEqual(miss(calls, SEARCH_REASONS), []);
+
+  assert.deepEqual(miss(Object.values(RESULT_REASONS).flat().filter(Boolean), CALL_REASONS), []);
+  for (const f of ['searchAdapter.js', 'perplexitySearchAdapter.js', 'anthropicAdapter.js', 'openrouterAdapter.js']) {
+    assert.deepEqual(miss(gather(`core/providers/${f}`, (n) => (n.type === 'ObjectExpression' && prop(n, 'kind') ? strings(prop(n, 'reason')) : [])), CALL_REASONS), [], f);
+  }
+
+  const image = (at) => gather('channels/qq/imageFetch.js', args('out', at));
+  assert.ok(image(0).has('too_big') && image(1).has('redirect'));
+  assert.deepEqual(miss(image(0), IMAGE_STATES), []);
+  assert.deepEqual(miss(image(1), IMAGE_REASONS), []);
+});
+
+test('every alert kind has a sentence, or is one of those folded together', () => {
+  const kinds = new Set();
+  const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : /\.m?js$/.test(e.name) ? [join(dir, e.name)] : []));
+  for (const f of files(join(ROOT, 'src'))) {
+    const text = readFileSync(f, 'utf8');
+    for (const m of text.matchAll(/_ALERT = '([a-z0-9_]+)'/g)) kinds.add(m[1]);
+    if (!/alert/i.test(text)) continue;
+    walk(treeOf(text), (n) => {
+      if (n.type !== 'CallExpression') return;
+      const name = nameOf(n.callee);
+      if (['addAlert', 'alertOnce', 'alert'].includes(name)) strings(n.arguments[0]).forEach((s) => kinds.add(s));
+      if (name === 'fail' && f.endsWith('exit.js')) strings(n.arguments[1]).forEach((s) => kinds.add(s));
+    });
+  }
+  for (const known of ['paid_paused', 'send_uncertain', 'price_changed', 'crisis_refused', 'notice_rate']) assert.ok(kinds.has(known), known);
+  assert.deepEqual([...kinds].filter((k) => !Object.hasOwn(ALERT_TEXT, k) && !FOLDED_ALERT.test(k)), []);
+});
+
+test('a log rotated between two reads is not counted twice', async () => {
+  const { readLog } = await import('../../src/cli/journal.mjs');
+  const { root } = seed('why-rotate', []);
+  const file = logOf(root);
+  writeFileSync(file, lineOf('a', 1, {}) + lineOf('b', 2, {}));
+  assert.equal(readLog({ eventLog: file }, () => true).lines.length, 2);
+  // What the second read finds when the file moved to .1 after it was read.
+  writeFileSync(`${file}.1`, readFileSync(file));
+  assert.equal(readLog({ eventLog: file }, () => true).lines.length, 2);
+  renameSync(`${file}.1`, `${file}.2`);
+  writeFileSync(`${file}.1`, lineOf('c', 0, {}));
+  const read = readLog({ eventLog: file }, () => true);
+  assert.deepEqual(read.lines.map((l) => l.event), ['c', 'a', 'b']);
+  assert.equal(read.since, 0);
+});
+
+test('an @ over the hourly count reads the same whether or not its words were looked at once more', async () => {
+  const over = { cls: 'at', state: 'skipped', reason: 'sender_rate', sends: [{ kind: 'fixed_line' }] };
+  const { root } = seed('why-same', [over, { ...over, reason: 'decision_skip' }, { ...over, reason: 'decision_invalid' }, { cls: 'name', state: 'skipped', reason: 'decision_skip' }]);
+  const outcome = (l) => l.split('  ').slice(3, -2).join('  ').trim();
+  const rows = rowsOf((await why(root)).out).map(outcome);
+  assert.match(rows[0], /次数用完了/);
+  assert.deepEqual([rows[1], rows[2]], [rows[0], rows[0]]);
+  assert.match(rows[3], /判定模型认为不用回/, 'control: a name really is decided on');
+});
+
+test('numbers past 9999 are numbers; eight digits are a mark', async () => {
+  const r = makeRoot('why-many', enabledConfig());
+  cleanups.push(r.cleanup);
+  mkdirSync(dirname(dbOf(r.root)), { recursive: true });
+  withDb(r.root, (store) => {
+    const put = store.q("INSERT INTO events(event_key, group_key, cls, state, reason, run_gen, received_at, updated_at) VALUES (?, 'g', 'ordinary', 'skipped', 'cooldown', 'g', ?, ?)");
+    store.q('BEGIN').run();
+    for (let i = 0; i < 10010; i += 1) put.run(i === 0 ? '12345678abcdef' : `f${String(i).padStart(13, '0')}`, NOW - 1e6 + i, NOW);
+    store.q('COMMIT').run();
+  });
+  assert.match((await why(r.root, '10010')).out, /^第 10010 条 \[12345678\]/);
+  assert.match((await why(r.root, '12345678')).out, /^第 10010 条/);
+  assert.equal((await why(r.root, '99999')).code, 1);
+});
+
+test('no step says a thing that may be false: an uncertain line, a quoted picture, a closed connection, late usage', async () => {
+  assert.equal(/没发/.test(stepOf({ event: 'fixed_line', kind: 'missed', reason: 'send_uncertain' })), false);
+  assert.match(stepOf({ event: 'fixed_line', kind: 'missed', reason: 'send_rate' }), /没发/, 'control');
+  const { root, keys } = seed('why-true', [
+    { cls: 'at', state: 'completed', reason: 'sent', costs: [{ category: 'adjustment', actual: 5000 }] },
+    { cls: 'at', state: 'paused', reason: 'paused' },
+  ]);
+  writeFileSync(logOf(root), lineOf('quote', NOW, { eventKey: keys[0], state: 'none', reason: 'unknown' }) + lineOf('image_read', NOW, { eventKey: keys[0], kind: 'quoted', state: 'ok', bytes: 4000 }));
+  const one = (await why(root, '2')).out;
+  assert.match(one, /引用的图/);
+  assert.doesNotMatch(one, /不在内存里/);
+  assert.match(one, /迟到的用量/);
+  assert.match((await why(root, '1')).out, /现在已经不在暂停/, 'control');
+  withDb(root, (store) => store.setControl('terminal_close', '4914', 'test'));
+  assert.match((await why(root, '1')).out, /clo ack terminal/);
+});

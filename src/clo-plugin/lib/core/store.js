@@ -674,6 +674,10 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
     addBotRef(refKey, groupKey, eventKey) {
       q('INSERT OR IGNORE INTO bot_refs(ref_key, group_key, event_key, created_at) VALUES (?, ?, ?, ?)').run(refKey, groupKey, eventKey, now());
     },
+    // The event one of her messages answered, by the hash of that message's QQ index, or null.
+    botRefEvent(refKey, groupKey) {
+      return q('SELECT event_key AS e FROM bot_refs WHERE ref_key=? AND group_key=?').get(refKey, groupKey)?.e ?? null;
+    },
     hasBotRef(refKey, groupKey) {
       return q('SELECT 1 AS y FROM bot_refs WHERE ref_key=? AND group_key=?').get(refKey, groupKey) !== undefined;
     },

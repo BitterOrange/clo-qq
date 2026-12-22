@@ -31,7 +31,7 @@ test('the status text matches the recorded runs up to Q6, and still says what ha
   for (const text of [README, DEPLOYMENT]) {
     assert.match(text, /Q3、Q4/);
     assert.match(text, /dry-run/);
-    assert.match(text.slice(0, 800), /只在一个测试群里运行，还没有进真实的群/, 'the top of the file says how far it has gone, and no further');
+    assert.match(text.slice(0, 800), /主要在一个测试群里试；2026-12-17 起也加进了一个真实的群，那里的回复还没有记录，真实 QQ 验收没有完成/, 'the top of the file says how far it has gone, and no further');
     assert.match(text.slice(0, 800), /Q3、Q4、Q6、Q7/, 'the top says which stages ran on the runtime this version has');
   }
   assert.match(DEPLOYMENT, /真实 QQ 上的 `start` \| OpenClaw 上：dry-run（Q3、Q4）和 live（Q6，只有测试群），Windows。现在的运行时：dry-run 和 live，只在 Ubuntu 的测试群；\*\*Windows 上没有\*\* \|/);

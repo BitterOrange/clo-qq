@@ -1,7 +1,7 @@
 // The only module that POSTs messages, and the only one that uses the SDK object after connection.js
 // built it. A reply is buffered for the whole turn, checked once as a whole, then sent as passive parts.
 import { createHash } from 'node:crypto';
-import { loadFixedLines, QUOTA_LINE_KEYS } from '../../core/contentPolicy.js';
+import { DROPPED_LINE_KEYS, loadFixedLines, QUOTA_LINE_KEYS } from '../../core/contentPolicy.js';
 import { crashpoint, hourBucket, shanghaiDay } from '../../core/ids.js';
 import { refShape } from '../../core/log.js';
 import { fillNotice, loadNoticeLines, NOTICE_FAILED_ACK, noticeKey } from '../../core/notice.js';
@@ -19,6 +19,8 @@ const VIOLATIONS_TO_LATCH = 2;
 // line's: one per person and six per group in a clock hour.
 const QUOTA_LINE_PER_PERSON = 1;
 const QUOTA_LINE_PER_GROUP = 6;
+// The lines for a dropped message (askedOften, missed): counted together, apart from the quota lines, the same limits.
+const COUNTED_LINES = { quota: 'quotaline', dropped: 'droppedline' };
 // Read-only, for the liveness probe.
 const PROBE_PATH = '/gateway';
 
@@ -276,18 +278,24 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     });
   }
 
-  // The hourly limits of a fixed line, as [counter, limit, afterPost]. The failure line: per group. A quota line: per group and,
+  // The hourly limits of a fixed line, as [counter, limit, afterPost]. The failure line: per group. A quota line, or one
+  // for a dropped message: per group and,
   // when the gate named the person (ref.senderKey), per person; perPerson false leaves the person's count out, for
   // someone in danger. The person's one is spent only by a line that went out or may have (afterPost), so a post that
   // failed does not leave them with silence for the hour.
   function lineLimits(ref, eff, limited, perPerson) {
     const hour = hourBucket(now());
     if (limited === 'failure') return [[`failline:${ref.groupKey}:${hour}`, eff.limits.failureLinePerGroupPerHour]];
-    if (limited !== 'quota') return [];
-    const out = [[`quotaline:${ref.groupKey}:${hour}`, QUOTA_LINE_PER_GROUP]];
-    if (perPerson && ref.senderKey) out.push([`quotaline_sender:${ref.groupKey}:${ref.senderKey}:${hour}`, QUOTA_LINE_PER_PERSON, true]);
+    const name = Object.hasOwn(COUNTED_LINES, limited ?? '') ? COUNTED_LINES[limited] : null;
+    if (!name) return [];
+    const out = [[`${name}:${ref.groupKey}:${hour}`, QUOTA_LINE_PER_GROUP]];
+    if (perPerson && ref.senderKey) out.push([`${name}_sender:${ref.groupKey}:${ref.senderKey}:${hour}`, QUOTA_LINE_PER_PERSON, true]);
     return out;
   }
+
+  // The per-person limits of lines on their way: a member's dropped messages are refused side by side, outside the group's
+  // lane, and each would find the limit unspent until the first line is out.
+  const linesOnTheWay = new Set();
 
   // Sends a fixed line or an ack. One part. It applies its own checks and never touches the event row.
   async function sendOneLine(ref, { kind, text, pausable, limited = null, perPerson = true }) {
@@ -311,7 +319,8 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     }
     if (hit) return { sent: false, reason: 'policy' };
     const limits = lineLimits(ref, eff, limited, perPerson);
-    if (limits.some(([key, max]) => store.peekCounter(key) >= max)) return { sent: false, reason: limited === 'quota' ? 'quotaline_rate' : 'failline_rate' };
+    const late = limits.filter(([, , afterPost]) => afterPost);
+    if (limits.some(([key, max]) => store.peekCounter(key) >= max) || late.some(([key]) => linesOnTheWay.has(key))) return { sent: false, reason: limited === 'failure' ? 'failline_rate' : `${COUNTED_LINES[limited]}_rate` };
     const inserted = insertParts(ref, kind, [text], eff);
     if (!inserted.ok) {
       log('exit_drop', { eventKey: ref.eventKey, reason: inserted.reason, kind });
@@ -322,9 +331,14 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       for (const [key, max] of list) store.bumpCounter(key, (hourBucket(now()) + 2) * HOUR, max);
     };
     spendLimits(limits.filter(([, , afterPost]) => !afterPost));
-    const result = await postPart(ref, inserted.rows[0], text, { pausable });
-    const late = limits.filter(([, , afterPost]) => afterPost);
-    if (late.length > 0 && store.sendsForEvent(ref.eventKey).some((s) => s.state === 'sent' || s.state === 'uncertain')) spendLimits(late);
+    let result;
+    for (const [key] of late) linesOnTheWay.add(key);
+    try {
+      result = await postPart(ref, inserted.rows[0], text, { pausable });
+      if (late.length > 0 && store.sendsForEvent(ref.eventKey).some((s) => s.state === 'sent' || s.state === 'uncertain')) spendLimits(late);
+    } finally {
+      for (const [key] of late) linesOnTheWay.delete(key);
+    }
     return { sent: result.ok === true || result.action === 'continue', reason: result.reason ?? null };
   }
 
@@ -367,6 +381,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     if (typeof text !== 'string' || !text) return { sent: false, reason: 'unknown_line' };
     const line = { kind: 'fixed_line', text, pausable: true, limited: null, perPerson: !inDanger };
     if (QUOTA_LINE_KEYS.includes(lineKey)) line.limited = 'quota';
+    else if (DROPPED_LINE_KEYS.includes(lineKey)) line.limited = 'dropped';
     else if (lineKey === 'modelFailed' && !exemptFromCap) line.limited = 'failure';
     if (exemptFromCap) return sendWaitingOnce(ref, line, 'fixed_line');
     const out = await sendOneLine(ref, line);

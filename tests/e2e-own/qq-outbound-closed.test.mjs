@@ -85,7 +85,8 @@ test('the bot loads no host and no plugin entry, so there is no outbound.sendTex
   // The QQ channel directory holds only the own runtime's files. A host channel file added back
   // (dispatch, hooks, services, tools, hostNotices) makes this fail even before anything imports it.
   // imageFetch.js only reads pictures (GET, no token; unit/image-fetch and unit/qq-single-exit check it).
-  const OWN_CHANNEL = ['connection.js', 'exit.js', 'imageFetch.js', 'lease.js', 'normalize.js', 'restartCap.js', 'startup.js', 'text.js'];
+  // The three beside it make a large photo smaller in a worker thread and do no I/O (unit/image-shrink checks it).
+  const OWN_CHANNEL = ['connection.js', 'exit.js', 'imageFetch.js', 'imageShrink.js', 'imageShrinkWorker.js', 'jpegCodec.js', 'lease.js', 'normalize.js', 'restartCap.js', 'startup.js', 'text.js'];
   const channelDir = join(ROOT, 'src', 'clo-plugin', 'lib', 'channels', 'qq');
   assert.deepEqual(readdirSync(channelDir).sort(), [...OWN_CHANNEL].sort(), 'the QQ channel directory holds only the own channel files');
   const reachedChannel = g.files.filter((f) => f.startsWith('src/clo-plugin/lib/channels/qq/')).map((f) => f.slice('src/clo-plugin/lib/channels/qq/'.length));

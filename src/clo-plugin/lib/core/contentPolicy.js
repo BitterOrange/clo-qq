@@ -179,9 +179,11 @@ export function checkSentinels(systemPrompt, version) {
 }
 
 // The fixed sentences. quotaDay and quotaOut (user's decision, 2026-12-22): today's own budget is used up, and the
-// provider's limit or balance (or the month's budget) is.
-export const FIXED_LINE_KEYS = Object.freeze(['policyDropped', 'modelFailed', 'quotaDay', 'quotaOut']);
+// provider's limit or balance (or the month's budget) is. askedOften and missed (user's decision, 2026-12-23): a real @ or
+// a reply to her that is dropped over the person's hourly count, or because the queue was full or the wait too long.
+export const FIXED_LINE_KEYS = Object.freeze(['policyDropped', 'modelFailed', 'quotaDay', 'quotaOut', 'askedOften', 'missed']);
 export const QUOTA_LINE_KEYS = Object.freeze(['quotaDay', 'quotaOut']);
+export const DROPPED_LINE_KEYS = Object.freeze(['askedOften', 'missed']);
 export function loadFixedLines(file) {
   const parsed = JSON.parse(readFileSync(file, 'utf8'));
   for (const k of FIXED_LINE_KEYS) {

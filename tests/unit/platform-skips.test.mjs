@@ -103,6 +103,7 @@ const INVENTORY = [
   ['tests/unit/cli-run.test.mjs', 'nothing secret or identifying reaches clo run\'s output, on success and on every refusal', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'a real prepareStart error passes through the class mapping: ConfigError is definitive', 'LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'SIGTERM while running: exactly one SIGTERM reaches the bot, a second is not forwarded, exit 0 after the bot', 'LINUX_ONLY'],
+  ['tests/unit/cli-report.test.mjs', 'both commands run from an installed release', 'XDG_LINUX_ONLY'],
   ['tests/unit/cli-run.test.mjs', 'SIGTERM during the clock wait: exit 0 with no spawn', 'LINUX_ONLY'],
   ['tests/unit/server-launcher.test.mjs', 'in range: execs the node it found with the console entry and the arguments, unchanged', 'LINUX_ONLY'],
   ['tests/unit/server-launcher.test.mjs', 'out of range: 78 with the Chinese message, and the console never runs', 'LINUX_ONLY'],

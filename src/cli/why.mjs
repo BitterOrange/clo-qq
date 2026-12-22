@@ -1,0 +1,298 @@
+// clo why: the recent messages and how each one ended, and with a number or a key prefix the steps of one message, from
+// clo.db and events.jsonl. Read-only (journal.mjs). Nothing raw is printed: no id, message, search word, name or path.
+import { CliError, groupByLabel, usd } from './common.mjs';
+import {
+  clock, code, COST_SQL, groupName, groupNames, isNum, isOpen, isUnanswered, KIND_TEXT, kindOf, loadCosts, loadEvents, loadSends,
+  readLog, seconds, settingsOf, shortKey, timeOf, wholeFlag, withJournal,
+} from './journal.mjs';
+import {
+  ALERT_TEXT, CALL_REASONS, DECISION_REASONS, EVENT_REASONS, FOLDED_ALERT, IMAGE_REASONS, IMAGE_STATES, LINE_TEXT, outcomeText, say, SEARCH_REASONS,
+  SEND_REASONS, STOP_TEXT,
+} from './reasons.mjs';
+import { HARD_CAP_PAUSE, hardCapPauseKey, OWNER_CLEARED_PROVIDER_PAUSES } from '../clo-plugin/lib/core/providers/registry.js';
+import { hmacKey } from '../clo-plugin/lib/core/ids.js';
+import { SEARCH_PAUSE_KEY } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+
+const SHOWN_DEFAULT = 20;
+const SHOWN_MAX = 200;
+const PREFIX_MIN = 4;
+const USAGE = '用法：clo why [--n 20] [--unanswered] [--group <群>]，或 clo why <编号或标记开头几位>';
+
+// Messages refused before a row is written, and rows already deleted, cannot be explained. Said wherever one is looked for.
+const noRow = (days) => `没有记录就查不到原因：没通过准入检查的消息（群不在名单里、私聊、机器人发的、QQ 已关闭）不留记录，断线和停机期间的消息她收不到。记录默认保留 14 天，现在的设置是 ${days} 天，过期的已经删掉。`;
+
+const ASKED = new Set(['at', 'reply_bot', 'name', 'name_addressed']);
+function outcomeOf(ev, send) {
+  if (isOpen(ev)) return '还在处理（排队、判定或回答中）';
+  const text = outcomeText(ev.state, ev.reason);
+  if (ev.state === 'completed') return text;
+  if (send?.replied) return `只发出了一部分：${text}`;
+  // Only for someone who asked: said of plain chat it would mark that message out in the list. The sends of the one
+  // message show every line that went out.
+  return send?.line && ASKED.has(ev.cls) ? `${text}；发了一句固定说明` : text;
+}
+
+const costText = (c) => (c ? `${usd(c.micros)}${c.open ? '（含预留）' : ''}` : usd(0));
+
+// ---- the list ----
+
+function list(ctx, db, set, { n, unanswered, groupKey }) {
+  const names = groupNames(db, set.cfg);
+  const sends = loadSends(db);
+  const costs = loadCosts(db);
+  const events = loadEvents(db);
+  const picked = events
+    .map((ev) => ({ ev, send: sends.get(ev.key), cost: costs.get(ev.key), kind: kindOf(ev, costs.get(ev.key)) }))
+    .filter(({ ev, send, kind }) => (groupKey === null || ev.groupKey === groupKey) && (!unanswered || isUnanswered(ev, kind, send)))
+    .slice(-n);
+  if (picked.length === 0) {
+    ctx.out(events.length === 0 ? '还没有消息记录。' : '没有符合条件的消息记录。');
+  } else {
+    ctx.out(`${unanswered ? '没有回答的' : '最近的'} ${picked.length} 条消息，新的在最下面。编号从最新的一条往回数，时间是上海时间。`);
+    const wide = String(picked[0].ev.n).length;
+    for (const { ev, send, cost, kind } of picked) {
+      ctx.out(`${String(ev.n).padStart(wide)}  ${clock(ev.at).slice(5)}  ${groupName(names, ev.groupKey)}  ${KIND_TEXT[kind]}  ${outcomeOf(ev, send)}  ${costText(cost)}  [${shortKey(ev.key)}]`);
+    }
+    ctx.out('看一条的经过：clo why <编号>，或 clo why <方括号里的标记>（来了新消息，编号会变，标记不变）。');
+  }
+  if (unanswered) ctx.out('只列 @ 她、回复她、叫到名字，或还没分类就丢掉的；普通消息没接话不算，并到另一条一起处理的也不算。');
+  ctx.out(noRow(set.eventDays));
+  return 0;
+}
+
+// ---- one message ----
+
+const num = (v) => (isNum(v) ? v : 0);
+const took = (l) => (isNum(l.durationMs) ? `，${seconds(l.durationMs)}` : '');
+const http = (l) => (isNum(l.httpStatus ?? l.status) ? `，HTTP ${l.httpStatus ?? l.status}` : '');
+const many = (table, reason) => String(reason ?? '').split(' ').map((r) => say(table, r)).join('、');
+// An uncertain send may have gone out: never called unsent.
+const sentOrWhy = (l, sent) => {
+  if (l.reason === null || l.reason === undefined) return sent;
+  return `${l.reason === 'send_uncertain' ? '' : '没发：'}${say(SEND_REASONS, l.reason)}`;
+};
+const refusedWhy = (reason) => say(Object.hasOwn(EVENT_REASONS, reason ?? '') ? EVENT_REASONS : SEARCH_REASONS, reason);
+
+const QUOTE_TEXT = { own: '引用的是她自己说过的话，还在内存里', member: '引用的是群友的话，还在内存里', none: '引用的那句不在内存里（重启过、太久，或当时就没留），她看不到' };
+const SEARCH_STATUS = { no_source: '没有可用的来源', failed: '没搜成', refused: '没搜', stopped: '停下了' };
+
+// Lines that say nothing the result, the sends or another line does not.
+const QUIET = new Set(['gate_end', 'reply_ref', 'exit_collect', 'exit_alert', 'display_name', 'history_hide_error', 'settle_missing', 'policy_sentinel', 'ambiguous_mention']);
+
+const STEPS = {
+  gate_dup: () => 'QQ 又送来一次，按重复丢掉',
+  gate_error: () => '程序处理时出错',
+  quote: (l) => (l.state === 'none' && l.reason === 'own_gone' ? '引用了她自己的一条，但那条不在内存里（太早了，或者是程序替她发的固定句、告知）' : QUOTE_TEXT[l.state] ?? `引用：${code(l.state)}`),
+  decision: (l) => `判定模型：${l.reason ? say(DECISION_REASONS, l.reason) : '答复正常'}${l.reason ? http(l) : ''}${took(l)}`,
+  search_decision: (l) => {
+    if (l.state === 'search') return '判定要不要搜：要搜';
+    if (l.state === 'refused') return '判定要不要搜：这个话题不搜';
+    if (l.state === 'none') return `判定要不要搜：${l.reason ? `没给出能用的答复（${say(DECISION_REASONS, l.reason)}），按不搜处理` : '不用搜'}`;
+    return `没有判定要不要搜：${say(SEARCH_REASONS, l.reason)}`;
+  },
+  search_inline_claim: (l) => (num(l.count) > 0
+    ? `这一轮她可以自己搜，最多 ${l.count} 次${l.reason ? `（没有给满：${say(SEARCH_REASONS, l.reason)}）` : ''}`
+    : `这一轮不能搜：${say(SEARCH_REASONS, l.reason)}`),
+  search_inline: (l) => {
+    const made = l.requests ?? l.calls;
+    if (!(num(made) > 0)) return '她没有搜';
+    return `搜了 ${made} 次，失败 ${num(l.failed ?? l.errors)} 次，结果 ${num(l.results)} 条，回复引用了 ${num(l.count)} 个来源`;
+  },
+  search_call: (l) => {
+    if (l.status === 'ok') return `搜索：搜到了，${num(l.count)} 个来源${took(l)}`;
+    // A call that went out has a duration, and its reason is how the call ended; any other is why none went.
+    const ran = isNum(l.durationMs);
+    const why = l.reason && l.reason !== l.status ? `（${say(ran ? CALL_REASONS : SEARCH_REASONS, l.reason)}${ran ? http({ httpStatus: l.httpStatus }) : ''}）` : '';
+    return `搜索：${SEARCH_STATUS[l.status] ?? code(l.status)}${why}${took(l)}`;
+  },
+  search_retry_hold: (l) => (l.state === 'held' ? '搜索第一次没连上，再试一次' : `搜索第一次没连上，没有再试：${say(SEARCH_REASONS, l.reason)}`),
+  search_query_flagged: (l) => `搜索已暂停：${many(SEARCH_REASONS, l.reason)}`,
+  search_error: () => '搜索这一步出错',
+  search_note_missing: () => '搜索说明文件读不了，按没有搜索回答',
+  image_read: (l) => {
+    const which = l.kind === 'quoted' ? '引用的图' : l.kind === 'own' ? '自己带的图' : num(l.count) > 1 ? `${l.count} 张图` : '图片';
+    const size = isNum(l.bytes) ? `，${Math.max(1, Math.round(l.bytes / 1024))} KB` : '';
+    const host = l.reason === 'host' && l.host ? `：${code(l.host)}` : '';
+    return `${which}：${say(IMAGE_STATES, l.state)}${l.reason ? `（${say(IMAGE_REASONS, l.reason)}${host}${isNum(l.httpStatus) ? `，HTTP ${l.httpStatus}` : ''}）` : ''}${size}`;
+  },
+  image_error: () => '读图这一步出错',
+  image_left_out: () => '内容太长，去掉了一张图',
+  image_note_missing: () => '看图说明文件读不了，没有带图',
+  turn_start: (l) => `开始回答${l.kind === 'images' ? `，带 ${num(l.count)} 张图` : ''}`,
+  turn_expired: () => '剩下的时间不够回答，没有发请求',
+  turn_refused: (l) => (l.reason === 'request' ? '型号的设置不能用，没有发请求' : say(EVENT_REASONS, l.reason)),
+  retry_hold: (l) => (l.state === 'held' ? '模型接口第一次没连上，再试一次' : `模型接口第一次没连上，没有再试：${refusedWhy(l.reason)}`),
+  turn_model: (l) => {
+    if (l.kind === 'ok') return `模型答完${l.model ? `：${code(l.model)}` : ''}${took(l)}${l.state ? `，${STOP_TEXT[l.state] ?? code(l.state)}` : ''}`;
+    return `模型没有给出回复：${l.reason ? say(CALL_REASONS, l.reason) : code(l.kind)}${http(l)}${l.error_type ? `，${code(l.error_type)}` : ''}${took(l)}`;
+  },
+  turn_usage: (l) => {
+    const input = num(l.inputTokens) + num(l.cacheReadTokens) + num(l.cacheWriteTokens);
+    return `用量：输入 ${input} token${input > 0 ? `（${Math.round((num(l.cacheReadTokens) / input) * 100)}% 读自缓存）` : ''}，输出 ${num(l.outputTokens)} token`;
+  },
+  turn_length: () => '回复写到输出上限，后面被截断',
+  turn_empty: () => '模型给了空的答复',
+  turn_trimmed: () => '这一轮的输入太长，先试着缩短她上一条回答和引用的内容（有的话）',
+  turn_source: (l) => (l.state === 'used' ? '末尾加了来源' : '没有加来源（回复没有引用或没用到）'),
+  turn_abandoned: () => '到期限还没答完，不再等',
+  dispatch_error: () => '调用模型这一步出错',
+  exit_policy_drop: (l) => `内容检查没通过（规则 ${code(l.ruleId)}）`,
+  exit_wait: (l) => `等 QQ 的发送空位${took(l)}（${say(SEND_REASONS, l.reason)}）`,
+  exit_drop: (l) => `没有发出：${say(SEND_REASONS, l.reason)}`,
+  // The other states are in the sends below.
+  exit_post: (l) => (l.state === 'not_connected' ? `第 ${num(l.attempt)} 次连 QQ 没连上` : null),
+  fixed_line: (l) => `固定说明“${LINE_TEXT[l.kind] ?? code(l.kind)}”：${sentOrWhy(l, '已发出')}`,
+  command_ack: (l) => `命令回执：${sentOrWhy(l, '已发出')}`,
+  notice_send: (l) => `群告知：${l.state === 'sent' ? '已发完' : sentOrWhy(l, '没有发完')}`,
+  notice_remind: (l) => `未告知的提醒：${sentOrWhy(l, '已发出')}`,
+  turn_end: (l) => `这一轮结束${took(l) ? `，共 ${seconds(l.durationMs)}` : ''}`,
+};
+
+/** One log line as a step, or null for one that adds nothing. An event with no sentence shows its own codes. */
+export function stepOf(l) {
+  if (QUIET.has(l.event)) return null;
+  if (Object.hasOwn(STEPS, l.event)) return STEPS[l.event](l);
+  return ['event', 'state', 'reason'].filter((k) => typeof l[k] === 'string').map((k) => (k === 'event' ? code(l[k]) : `${k}=${code(l[k])}`)).join(' ');
+}
+
+const SEND_KIND = { reply: '回复', reply_url_stripped: '回复（去掉网址重发）', fixed_line: '固定说明', command_ack: '命令回执', notice: '群告知' };
+const SEND_STATE = { pending: '还没发', sending: '正在发', sent: '已发出', failed: '没发出去', uncertain: '结果不确定', aborted: '没有发' };
+const CATEGORY = { decision: '判定', reply: '回复', reply_retry: '回复（重试）', search: '搜索', search_retry: '搜索（重试）', adjustment: '迟到的用量' };
+
+function moneyLine(r) {
+  const what = `${CATEGORY[r.category] ?? code(r.category)}${r.model ? `（${code(r.model)}）` : ''}`;
+  if (r.status === 'released') return `${what}：没有用，预留已退回`;
+  if (r.status === 'settled') return `${what}：${usd(num(r.micros))}`;
+  return `${what}：${usd(num(r.micros))}，${r.status === 'held' ? '还在预留' : '没收到用量，按预留计'}`;
+}
+
+// How to lift the paid pause in force now, as clo status explains it.
+function paidNext(control, provider) {
+  const reason = control.get('paid_paused');
+  if (provider && control.has(hardCapPauseKey(provider))) return `现在还在暂停（${HARD_CAP_PAUSE}）：先 clo status 看原因，dry-run 且进程停止后重新 clo ack hard-cap`;
+  if (!reason) return '现在已经不在暂停。';
+  if (reason === 'usage_missing' || reason === 'crash_unsettled') return `现在还在暂停（${code(reason)}）：clo budget accept-unsettled`;
+  if (['openrouter_credits', 'usage_unavailable', ...OWNER_CLEARED_PROVIDER_PAUSES].includes(reason) || (reason === 'provider_fail' && provider === 'anthropic')) {
+    return `现在还在暂停（${code(reason)}）：先 clo status 看原因，处理完再 clo budget clear-pause`;
+  }
+  return `现在还在暂停（${code(reason)}）：clo status 看怎么解除`;
+}
+
+/** What to run next about this ending, or null. */
+export function nextOf(ev, { control, label, provider = null }) {
+  const group = label && /\s/.test(label) ? `"${label}"` : label ?? '<群>';
+  const setGroup = (flag) => `clo group set ${group} ${flag} on`;
+  if (isOpen(ev)) return null;
+  if (ev.state === 'policy_dropped') return /^(?:leak\.|check_error$)/.test(ev.reason ?? '') ? null : 'clo policy rules（看这条规则）';
+  if (ev.state === 'merged') return ev.mergedInto ? `clo why ${shortKey(ev.mergedInto)}（并到的那一条）` : null;
+  if (ev.state === 'dry_run') return 'clo mode live（要真的回复时）';
+  switch (ev.reason) {
+    case 'paused':
+      if (control.has('terminal_close')) return 'QQ 关闭了机器人的连接：先处理平台那边的事，再 clo ack terminal，然后启动';
+      if (control.has('global_paused')) return 'clo resume --all';
+      return control.has(`group_paused:${ev.groupKey}`) ? `clo resume --group ${group}` : '现在已经不在暂停。';
+    case 'group_error': return control.has(`group_paused:${ev.groupKey}`) ? `先查清群里的原因，再 clo resume --group ${group}` : 'clo alerts list';
+    case 'interject_latch': return control.has('interject_paused') ? 'clo resume --interject' : '现在已经不在暂停。';
+    case 'paid_paused': return paidNext(control, provider);
+    case 'budget': return 'clo budget show';
+    case 'notice_pending': case 'notice_reminded': return '在这个群里 @ 她发 /clo notice，或你自己告知后 clo group notice-done';
+    case 'sender_rate': return 'clo config set limits.repliesPerPersonPerHour <次数>（要放宽时）';
+    case 'name_off': return `${setGroup('--name-mention')}（要打开时）`;
+    case 'interject_off': return `${setGroup('--interject')}（要打开时）`;
+    case 'quiet': return 'clo config show quietHours';
+    case 'cooldown': case 'hour': case 'day': return 'clo config show interject';
+    case 'admission': return 'clo group list';
+    case 'decision_paused': return 'clo status';
+    case 'input_bound': return 'clo config show claudeModel';
+    case 'model': return 'clo model show';
+    case 'policy_sentinel': case 'no_effective': case 'unavailable': return 'clo doctor';
+    case 'host_error': case 'not_sent': case 'gate_error': case 'exit_refused': case 'platform_violation': case 'send_not_connected': return 'clo status';
+    case 'cmd_non_owner': return `clo owner add ${group} --id <成员ID>（要让这个人能用命令时）`;
+    default: return null;
+  }
+}
+
+function findEvent(events, wanted, days) {
+  // The printed mark has 8 characters and may be digits alone, so a longer number is one only where such a row exists.
+  if (/^\d{1,7}$/.test(wanted) && (wanted.length <= 4 || Number(wanted) <= events.length)) {
+    const ev = events.find((e) => e.n === Number(wanted));
+    if (!ev) throw new CliError(`没有第 ${Number(wanted)} 条，现在一共有 ${events.length} 条记录。${noRow(days)}`);
+    return ev;
+  }
+  if (!/^[0-9a-f]{4,64}$/.test(wanted)) throw new CliError(`编号要写数字，标记要写列表方括号里的至少 ${PREFIX_MIN} 位。${USAGE}`);
+  const found = events.filter((e) => e.key.startsWith(wanted));
+  if (found.length === 0) throw new CliError(`没有这个标记的记录。${noRow(days)}`);
+  if (found.length > 1) throw new CliError(`有 ${found.length} 条记录以它开头，多写几位：${found.slice(-5).map((e) => code(e.key.slice(0, wanted.length + 4))).join('、')}`);
+  return found[0];
+}
+
+function showOne(ctx, db, set, wanted) {
+  const ev = findEvent(loadEvents(db), wanted, set.eventDays);
+  const names = groupNames(db, set.cfg);
+  const cost = loadCosts(db).get(ev.key);
+  const send = loadSends(db).get(ev.key);
+  const control = new Map(db.prepare('SELECT key, value FROM control').all().map((r) => [r.key, r.value]));
+  const { lines, since } = readLog(ctx.paths, (row) => row.includes(ev.key));
+  const mine = lines.filter((l) => l.eventKey === ev.key);
+  // turn_model says it too once the line has a stop reason.
+  const cutSaid = mine.some((l) => l.event === 'turn_model' && l.state === 'length');
+
+  ctx.out(`第 ${ev.n} 条 [${shortKey(ev.key)}]  ${clock(ev.at)}（上海时间）  ${groupName(names, ev.groupKey)}  ${KIND_TEXT[kindOf(ev, cost)]}`);
+  ctx.out(`结果：${outcomeOf(ev, send)}`);
+  ctx.out(`花费：${costText(cost)}`);
+  ctx.out('经过：');
+  ctx.out(`  ${timeOf(ev.at)}  收到`);
+  // A quoted picture is not kept as text, but she was shown it.
+  const sawQuoted = mine.some((l) => l.event === 'image_read' && l.kind === 'quoted' && l.state === 'ok');
+  for (const l of mine) {
+    const said = (cutSaid && l.event === 'turn_length') || (sawQuoted && l.event === 'quote' && l.state === 'none');
+    const text = said ? null : stepOf(l);
+    if (text) ctx.out(`  ${timeOf(l.t)}  ${text}`);
+  }
+  if (mine.length === 0) ctx.out(since === null ? '  （没有日志文件，只能看到下面这些记录）' : '  （日志里没有这条消息的记录，可能已经轮转删掉）');
+
+  const sends = db.prepare('SELECT kind, part, state, qq_code FROM sends WHERE event_key=? ORDER BY msg_seq').all(ev.key);
+  if (sends.length) ctx.out('发送：');
+  for (const s of sends) ctx.out(`  ${SEND_KIND[s.kind] ?? code(s.kind)}，第 ${s.part + 1} 段：${SEND_STATE[s.state] ?? code(s.state)}${isNum(s.qq_code) ? `（QQ 错误码 ${s.qq_code}）` : ''}`);
+
+  const money = db.prepare(`SELECT category, status, model, ${COST_SQL} AS micros FROM reservations WHERE event_key=? ORDER BY created_at, rowid`).all(ev.key);
+  if (money.length) ctx.out(set.provider === 'anthropic' ? '费用（本机估算）：' : '费用：');
+  // A turn that may search holds one row per search it could make, and gives most of them back.
+  const paid = new Map();
+  for (const r of money) paid.set(moneyLine(r), (paid.get(moneyLine(r)) ?? 0) + 1);
+  for (const [text, n] of paid) ctx.out(`  ${text}${n > 1 ? `（这样的 ${n} 笔）` : ''}`);
+
+  const alerts = db.prepare('SELECT at, kind, detail FROM alerts WHERE instr(detail, ?) > 0 ORDER BY id').all(ev.key).filter((a) => !FOLDED_ALERT.test(a.kind));
+  if (alerts.length) ctx.out('告警：');
+  for (const a of alerts) ctx.out(`  ${timeOf(a.at)}  ${say(ALERT_TEXT, a.kind)}`);
+
+  const next = [nextOf(ev, { control, label: names.get(ev.groupKey) ?? null, provider: set.provider })];
+  if (mine.some((l) => l.event === 'image_read' && l.reason === 'host')) next.push("clo config set images.hosts '[\"<上面的图片域名>\"]'（要允许这个域名时，已有的也要一起写上）");
+  if (mine.some((l) => l.event === 'image_read' && l.state === 'limited')) next.push('clo config set limits.picturesPerPersonPerHour <次数>（要放宽看图时）');
+  if (mine.some((l) => l.event.startsWith('search_') && (l.reason === 'search_paused' || l.event === 'search_query_flagged')) && control.has(SEARCH_PAUSE_KEY)) {
+    next.push('先 clo search show 看原因，再 clo budget clear-search-pause');
+  }
+  for (const text of next) if (text) ctx.out(`下一步：${text}`);
+  return 0;
+}
+
+export function cmdWhy(ctx, { positional, flags }) {
+  if (positional.length > 1) throw new CliError(USAGE);
+  const set = settingsOf(ctx);
+  const n = wholeFlag(flags, '--n', { def: SHOWN_DEFAULT, min: 1, max: SHOWN_MAX });
+  let groupId = null;
+  if (flags['--group'] !== undefined) {
+    if (typeof flags['--group'] !== 'string') throw new CliError(USAGE);
+    if (!set.cfg) throw new CliError('config.json 读不了，不能按群名筛选。');
+    groupId = groupByLabel(set.cfg, flags['--group']).id;
+  }
+  return withJournal(ctx, (db) => {
+    if (db === null) {
+      ctx.out('还没有数据库（可洛第一次启动时创建），没有消息记录可看。');
+      return 0;
+    }
+    if (positional.length === 1) return showOne(ctx, db, set, positional[0].toLowerCase());
+    const salt = db.prepare("SELECT value FROM meta WHERE key='hmac_salt'").get().value;
+    return list(ctx, db, set, { n, unanswered: flags['--unanswered'] === true, groupKey: groupId === null ? null : hmacKey(salt, groupId) });
+  });
+}
