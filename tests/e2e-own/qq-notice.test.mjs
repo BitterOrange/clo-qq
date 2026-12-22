@@ -12,7 +12,7 @@ import { MEMBER2 } from '../harness/shared.mjs';
 const REPLY = '普通回答。';
 const LINES = loadNoticeLines(new URL('../../persona/group-notice-lines.zh.json', import.meta.url));
 // The stack runs Opus 5.5 with Haiku 5.5 on either provider: the notice names them.
-const PARTS = fillNotice(LINES.variants[`${PROVIDER === 'anthropic' ? 'anthropic' : 'openrouter'}.none`], { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' });
+const PARTS = fillNotice(LINES.variants[`${PROVIDER === 'anthropic' ? 'anthropic' : 'openrouter'}.none`], { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' }, LINES.media.off);
 let s;
 
 before(async () => {
