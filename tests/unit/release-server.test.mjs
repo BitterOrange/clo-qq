@@ -291,7 +291,7 @@ test('--assets writes the tarball, its .sha256, the installer and the notes unde
     '那一套做法已经整块换掉，不算新布局的验证', '新布局在真实服务器上装过一次（2026-12-17，`v1.0.0-rc3`，一次样本，只在测试群里）：用安装脚本安装、`clo move` 导入、装成用户服务、live、连上 QQ，`clo doctor` 全部通过',
     '新布局的 `clo upgrade` 在真实服务器上跑过两次（2026-12-17，`v1.0.0-rc3` 升到 `v1.0.0-rc4`，再升到 `v1.0.0`，各一次样本；`v1.0.0` 的程序和 `v1.0.0-rc4` 相同）', '升级后模式、身份确认、D3 和告知都保留，`clo doctor` 全部通过，升级命令本身的输出没有留下',
     '`clo upgrade` 的 `--rollback`、`--prune`、`--continue`、`--abort` 和 `clo uninstall` 在新布局下还没有在真实服务器上跑过', '`~/.local/share/clo-qq/releases/clo-server-<版本>/`', '`~/.local/share/clo-qq/current`', '`~/.config/clo-qq/`', '`~/.local/state/clo-qq/`', '`~/.local/bin/clo`',
-    '`XDG_DATA_HOME`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME`', '\n```bash\nclo upgrade\n```\n', '\n```bash\nclo upgrade --rollback\n```\n', '升级不是自动的', '旧目录里的 `bin/clo upgrade` 到不了这一版', '`bin/clo move export`', '`clo move import <包目录>`', '`clo install --move`', '告知、D3 和身份确认要重新做', '这条路只做过离线测试']) {
+    '`XDG_DATA_HOME`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME`', '\n```bash\nclo upgrade\n```\n', '\n```bash\nclo upgrade --rollback\n```\n', '升级不是自动的', '旧目录里的 `bin/clo upgrade` 到不了这一版', '`bin/clo move export`', '`clo move import <包目录>`', '`clo install --move`', '告知、D3 和身份确认要重新做', '这条路在真实服务器上走过一次（2026-12-17，一次样本，从 `v1.0.0-rc2` 的目录搬到 `v1.0.0-rc3`）', '这一点是部署者事后回忆的，导出和导入时的输出没有留下；此外是离线测试']) {
     assert.ok(notes.includes(part), part);
   }
   assert.doesNotMatch(notes, /已完成部署|已观察|已验证|\|\s*(bash|sh)\b|预发布|&&|cd clo-server|解开到/);
