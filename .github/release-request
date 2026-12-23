@@ -4,4 +4,6 @@
 #   kind: prerelease or final
 #   parent: the full SHA of that commit's parent
 # asks CI to test that commit, tag it and publish the release. "version: none" asks for nothing.
-version: none
+version: v1.0.1-rc6
+kind: prerelease
+parent: 7391700c253f53220735005498def9bfa9b56d94
