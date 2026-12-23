@@ -1,0 +1,74 @@
+# Temporary. It answers one question and is removed again (DECISIONS.md, 2026-12-23): may the run's own token create a
+# tag ref on a commit of the working branch, while the default branch has no workflow files? GitHub does not document
+# the rule and reports disagree. It runs on two pushes: the commit that adds this file, and the next commit, which
+# changes no workflow file, as a release request commit would not.
+#
+# What it does: on the pushed commit it creates the throwaway tag ci-tag-probe-<run id>-<attempt>, reads it, tries to
+# create it again, deletes it and reads once more. The name matches no version pattern, so no release run starts, and
+# a ref made with the run's token starts no run anyway. Only exit codes, status lines and short messages are printed.
+# The job is red when the first creation was refused. If the deletion is refused the tag stays, and only the owner
+# can remove it.
+name: tag-probe
+
+on:
+  push:
+    branches: [claude/elegant-ptolemy-hofhze]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe · create and delete a throwaway tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create, read, create again, delete
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -u
+          tag="ci-tag-probe-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          branch="${GITHUB_REF#refs/heads/}"
+          echo "commit $GITHUB_SHA, ref $GITHUB_REF, tag $tag"
+          gh --version | head -n 1
+
+          # One call with the response headers: its exit code, the status line, the header that names a missing
+          # permission, and the start of the body.
+          call() {
+            local label="$1" out code
+            shift
+            if out="$(gh api -i "$@" 2>&1)"; then code=0; else code=$?; fi
+            echo "== $label: exit $code"
+            printf '%s\n' "$out" | sed -n '1p'
+            printf '%s\n' "$out" | grep -i '^x-accepted-github-permissions:' || true
+            printf '%s\n' "$out" | tail -n 1 | cut -c1-300
+            return "$code"
+          }
+          # The same read as a release step would make it: what is on stdout, what on stderr, and the exit code.
+          read_ref() {
+            local label="$1" path="$2" out err code
+            if out="$(gh api "repos/$REPO/git/ref/$path" --jq '.object.type + " " + .object.sha' 2> "$RUNNER_TEMP/err")"; then code=0; else code=$?; fi
+            err="$(head -c 300 "$RUNNER_TEMP/err")"
+            echo "== $label: exit $code"
+            echo "stdout: [${out:0:300}]"
+            echo "stderr: [$err]"
+          }
+
+          read_ref 'read the branch head' "heads/$branch"
+          read_ref 'read the tag before it exists' "tags/$tag"
+          created=0
+          call 'create the tag' --method POST "repos/$REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" || created=$?
+          read_ref 'read the tag' "tags/$tag"
+          call 'create the same tag again' --method POST "repos/$REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" || true
+          call 'delete the tag' --method DELETE "repos/$REPO/git/refs/tags/$tag" || true
+          read_ref 'read the tag after the deletion' "tags/$tag"
+          if [ "$created" -ne 0 ]; then
+            echo '::error::The run token could not create the tag.'
+            exit 1
+          fi
+          echo 'The run token created the tag.'
