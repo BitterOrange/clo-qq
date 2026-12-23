@@ -18,7 +18,7 @@
 # parent (src/tools/release-request.mjs reads it from the commit; the event's own text is not used). Such a run takes
 # the same path as a tag: the tests, the build, the smoke test, the rebuild. Then the publish job creates the tag
 # ref on that very commit through the API, with the run's token, and publishes as for a pushed tag. By GitHub's rule a ref
-# made with that token starts no run, so nothing should run twice (not yet seen here). The tag is made only while the branch still ends at the
+# made with that token starts no run, so nothing runs twice (none did for v1.0.1-rc6, the first such release). The tag is made only while the branch still ends at the
 # requested commit: any later push withdraws the request. Nothing here moves or removes a tag.
 #
 # The tests are a job of their own, in the same four shards as the own-linux job of tests.yml (the owner asked for
