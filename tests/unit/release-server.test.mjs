@@ -285,9 +285,12 @@ test('--assets writes the tarball, its .sha256, the installer and the notes unde
   // its own block), that the installer installs this version, and the status.
   const notes = readFileSync(a.notes, 'utf8');
   for (const part of ['v1.2.3', a.commit, a.sha256, `\n\`\`\`bash\ncurl -fsSLO https://github.com/${slug}/releases/latest/download/${ASSET_INSTALLER}\n\`\`\`\n\n\`\`\`bash\nbash ${ASSET_INSTALLER}\n\`\`\`\n`,
-    '最新的正式发布', '把地址里的 `latest/download` 换成 `download/v1.2.3`', '这一版的安装脚本装的是这一版（v1.2.3）', '加 `--latest`', '服务器版只在一台真实服务器上跑过，只在测试群里（2026-12-15，一次样本），真实群没有跑过', '`clo upgrade` 在那台服务器上只跑过两次升级和一次回滚（`v1.0.0-rc1` 和 `v1.0.0-rc2` 之间，两个版本的程序代码相同）', '这一版本身在发布前没有在任何服务器上跑过', '这次发布前 CI 通过的只有离线测试', 'CI 通过不是真实 QQ 验收', '没有 systemd 用户服务', '不说明是谁构建的',
-    // Layout 2: where things go, how to upgrade, how to come from a layout 1 directory, and that none of it ran on a server.
-    '那些都是在旧布局上', '新布局的安装、`clo upgrade` 和 `clo move` 只做过离线测试，没有在任何真实服务器上跑过', '`~/.local/share/clo-qq/releases/clo-server-<版本>/`', '`~/.local/share/clo-qq/current`', '`~/.config/clo-qq/`', '`~/.local/state/clo-qq/`', '`~/.local/bin/clo`',
+    '最新的正式发布', '把地址里的 `latest/download` 换成 `download/v1.2.3`', '这一版的安装脚本装的是这一版（v1.2.3）', '加 `--latest`', '真实群的验收没有做完', '旧布局（程序、配置和状态在同一个 `clo-server-<版本>/` 目录里）在一台真实服务器上跑过一次，只在测试群里（2026-12-15，一次样本）', '旧布局的 `clo upgrade` 在那台服务器上跑过两次升级和一次回滚（`v1.0.0-rc1` 和 `v1.0.0-rc2` 之间，两个版本的程序代码相同）', '这一版本身在发布前没有在任何真实服务器上跑过', '这次发布前 CI 通过的只有离线测试', 'CI 通过不是真实 QQ 验收', '没有 systemd 用户服务', '不说明是谁构建的',
+    // Layout 2: what ran on a real server (one install, two upgrades, 2026-12-17) and what did not, where things go,
+    // how to upgrade, and how to come from a layout 1 directory.
+    '那一套做法已经整块换掉，不算新布局的验证', '新布局在真实服务器上装过一次（2026-12-17，`v1.0.0-rc3`，一次样本，只在测试群里）：用安装脚本安装、`clo move` 导入、装成用户服务、live、连上 QQ，`clo doctor` 全部通过',
+    '新布局的 `clo upgrade` 在真实服务器上跑过两次（2026-12-17，`v1.0.0-rc3` 升到 `v1.0.0-rc4`，再升到 `v1.0.0`，各一次样本；`v1.0.0` 的程序和 `v1.0.0-rc4` 相同）', '升级后模式、身份确认、D3 和告知都保留，`clo doctor` 全部通过，升级命令本身的输出没有留下',
+    '`clo upgrade` 的 `--rollback`、`--prune`、`--continue`、`--abort` 和 `clo uninstall` 在新布局下还没有在真实服务器上跑过', '`~/.local/share/clo-qq/releases/clo-server-<版本>/`', '`~/.local/share/clo-qq/current`', '`~/.config/clo-qq/`', '`~/.local/state/clo-qq/`', '`~/.local/bin/clo`',
     '`XDG_DATA_HOME`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME`', '\n```bash\nclo upgrade\n```\n', '\n```bash\nclo upgrade --rollback\n```\n', '升级不是自动的', '旧目录里的 `bin/clo upgrade` 到不了这一版', '`bin/clo move export`', '`clo move import <包目录>`', '`clo install --move`', '告知、D3 和身份确认要重新做', '这条路只做过离线测试']) {
     assert.ok(notes.includes(part), part);
   }
@@ -303,8 +306,8 @@ test('--assets writes the tarball, its .sha256, the installer and the notes unde
   assert.ok(readFileSync(rc.installer, 'utf8').split('\n').includes("CLO_VERSION_DEFAULT='v1.0.0-rc1'"));
   const rcNotes = readFileSync(rc.notes, 'utf8');
   for (const part of ['- 版本：v1.0.0-rc1', rc.commit, rc.sha256, `\n\`\`\`bash\ncurl -fsSLO https://github.com/${slug}/releases/download/v1.0.0-rc1/${ASSET_INSTALLER}\n\`\`\`\n\n\`\`\`bash\nbash ${ASSET_INSTALLER}\n\`\`\`\n`,
-    '**这是预发布（v1.0.0-rc1）。**', '它不是“最新发布”', '返回 404', '这一版的安装脚本装的是这一版（v1.0.0-rc1）', '服务器版只在一台真实服务器上跑过，只在测试群里（2026-12-15，一次样本），真实群没有跑过', '`clo upgrade` 在那台服务器上只跑过两次升级和一次回滚（`v1.0.0-rc1` 和 `v1.0.0-rc2` 之间，两个版本的程序代码相同）', '这一版本身在发布前没有在任何服务器上跑过', '这次发布前 CI 通过的只有离线测试', 'CI 通过不是真实 QQ 验收',
-    '新布局的安装、`clo upgrade` 和 `clo move` 只做过离线测试，没有在任何真实服务器上跑过', '\n```bash\nclo upgrade\n```\n', '旧目录里的 `bin/clo upgrade` 到不了这一版']) {
+    '**这是预发布（v1.0.0-rc1）。**', '它不是“最新发布”', '返回 404', '这一版的安装脚本装的是这一版（v1.0.0-rc1）', '真实群的验收没有做完', '旧布局（程序、配置和状态在同一个 `clo-server-<版本>/` 目录里）在一台真实服务器上跑过一次，只在测试群里（2026-12-15，一次样本）', '旧布局的 `clo upgrade` 在那台服务器上跑过两次升级和一次回滚（`v1.0.0-rc1` 和 `v1.0.0-rc2` 之间，两个版本的程序代码相同）', '这一版本身在发布前没有在任何真实服务器上跑过', '这次发布前 CI 通过的只有离线测试', 'CI 通过不是真实 QQ 验收',
+    '新布局在真实服务器上装过一次（2026-12-17，`v1.0.0-rc3`，一次样本，只在测试群里）：用安装脚本安装、`clo move` 导入、装成用户服务、live、连上 QQ，`clo doctor` 全部通过', '新布局的 `clo upgrade` 在真实服务器上跑过两次（2026-12-17，`v1.0.0-rc3` 升到 `v1.0.0-rc4`，再升到 `v1.0.0`，各一次样本；`v1.0.0` 的程序和 `v1.0.0-rc4` 相同）', '`clo upgrade` 的 `--rollback`、`--prune`、`--continue`、`--abort` 和 `clo uninstall` 在新布局下还没有在真实服务器上跑过', '\n```bash\nclo upgrade\n```\n', '旧目录里的 `bin/clo upgrade` 到不了这一版']) {
     assert.ok(rcNotes.includes(part), part);
   }
   assert.doesNotMatch(rcNotes, /curl[^\n]*latest\/download|已完成部署|已观察|\|\s*(bash|sh)\b|&&/);

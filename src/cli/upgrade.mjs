@@ -79,7 +79,7 @@ export const UPGRADE_FLAGS = Object.freeze({
 });
 const MODE_FLAGS = ['--check', '--rollback', '--continue', '--abort', '--status', '--prune'];
 export const INTEGRITY_NOTE = '校验值和压缩包来自同一个发布：核对通过只说明下载完整，不说明是谁构建的。信任这个发布，就是信任它所在的 GitHub 仓库。';
-const OFFLINE_ONLY = '这个布局下的 clo upgrade 只有离线测试，还没有在任何真实服务器上运行过：请用 clo status 和 systemctl --user status clo-qq 自己再核对一遍。';
+const FEW_REAL_RUNS = '这个布局下的 clo upgrade 在真实服务器上有记录的只有两次升级（2026-12-17，各一次样本），--rollback、--prune、--continue、--abort 还没有在真实服务器上运行过，其余靠离线测试：请用 clo status 和 systemctl --user status clo-qq 自己再核对一遍。';
 const CONFIG_CHANGED = '配置在这次切换的检查过程中被改过（config.json、运行配置或 versions.lock.json 和开始时不一样）。没有按旧的那份切换：重新运行这条命令';
 const SHOWN_BASE = '~/.local/share/clo-qq';
 const SHOWN_STATE = '~/.local/state/clo-qq';
@@ -1192,7 +1192,7 @@ async function finishSwitch(ctx, deps, { wait, first = false }) {
     ctx.out('不再需要的旧版本：clo upgrade --prune 列出，clo upgrade --prune --confirm 删除（在用的和上一个版本不会删）。');
   }
   if (!d3Counts() && !recipientsChanged && d3Asked && settledNow) ctx.out('D3 还没有记录（QQ 协议 §4.2 的决定要由你本人做出）：clo ack d3 <决定>。');
-  ctx.out(OFFLINE_ONLY);
+  ctx.out(FEW_REAL_RUNS);
   return notes.length ? UPGRADE_EXIT.dryRun : UPGRADE_EXIT.ok;
 }
 

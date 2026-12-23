@@ -249,7 +249,8 @@ test('first install from --file: the tree of the layout with its modes, npm ci i
   assert.equal(r.curl, null, 'no request: --file does not download');
 
   for (const part of [`已装好：${r.target}`, `程序：${r.base}`, `配置：${r.configDir}`, `状态：${r.stateDir}`, `已建链接：${r.binLink} -> ${join(r.base, 'current', 'bin', 'clo')}`, '机器人没有启动',
-    '服务器版只在一台真实服务器上跑过一次，只在测试群里（2026-12-15，一次样本），真实群没有跑过。', '现在这种布局只做过离线测试和容器里的安装检查', '没有在真实服务器上跑过。这不是真实 QQ 验收。', '不说明是谁构建的',
+    '现在这种布局在真实服务器上装过一次（2026-12-17，v1.0.0-rc3，一次样本，只在测试群里），', 'clo upgrade 在真实服务器上跑过两次（2026-12-17，各一次样本）；--rollback 和 clo uninstall 还没有在真实服务器上跑过。',
+    '更早的一次真实运行（2026-12-15，一次样本，只在测试群里）用的是旧布局（程序、配置和状态在同一个目录里），不算这种布局的验证。', '真实群的验收没有做完。这不是真实 QQ 验收。', '不说明是谁构建的',
     'cp -n ~/.local/share/clo-qq/current/.env.example ~/.config/clo-qq/.env && chmod 600 ~/.config/clo-qq/.env',
     'cp -n ~/.local/share/clo-qq/current/config.example.json ~/.config/clo-qq/config.json && chmod 600 ~/.config/clo-qq/config.json',
     '下面写的 clo 就是 ~/.local/bin/clo；~/.local/bin 不在 PATH 里时（command -v clo 没有输出），\n把 clo 换成 ~/.local/share/clo-qq/current/bin/clo', '这个脚本不改任何 shell 配置', '  3. clo apply\n', '  4. clo doctor\n', '  5. clo install ', 'sudo loginctl enable-linger', 'clo move import <包目录>', '以后升级用 clo upgrade']) {

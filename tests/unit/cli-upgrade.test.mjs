@@ -368,7 +368,7 @@ test('upgrade, dry-run stays dry-run: the order of the steps, the links flipped,
   assert.match(r.out, /模式：dry-run（和之前一样）/);
   assert.match(r.out, /要换回去：clo upgrade --rollback/);
   assert.match(r.out, /clo upgrade --prune/);
-  assert.match(r.out, /只有离线测试，还没有在任何真实服务器上运行过/);
+  assert.match(r.out, /在真实服务器上有记录的只有两次升级（2026-12-17，各一次样本），--rollback、--prune、--continue、--abort 还没有在真实服务器上运行过，其余靠离线测试/);
   for (const bad of [FAKE_KEY, FAKE_SECRET, APP_ID, GROUP_ID, OWNER_ID, m.home]) assert.ok(!out(r).includes(bad), bad);
   // The old release is not current any more: it runs nothing. The new one passes its own doctor.
   const oldRun = await m.at(m.release(V1), ['status']);

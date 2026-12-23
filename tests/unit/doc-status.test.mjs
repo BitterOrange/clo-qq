@@ -1348,7 +1348,7 @@ test('the docs say US-only inference is priced at 1.1x without a pause, as cost.
 
 // The server version (the user's decisions of 2026-12-03 and, for the layout, of 2026-12-15). What ran on a real
 // server once was layout 1 (one directory per version); the code now is layout 2 (program, configuration and state
-// apart), which is offline-tested only. The docs say both, name the steps the user runs, and carry the unit's figures
+// apart), which was installed on a real server once and upgraded there twice (2026-12-17). The docs say both, name the steps the user runs, and carry the unit's figures
 // from the code.
 test('the server version: layout 1 and layout 2 each ran once in the test group, with the user steps and the exit codes the unit holds', () => {
   const DECISIONS = DECISIONS_TEXT();
@@ -1357,7 +1357,7 @@ test('the server version: layout 1 and layout 2 each ran once in the test group,
   const short = UNIT_NAME.replace(/\.service$/, '');
   const section = sectionOf(README, '#### 在 Linux 服务器上运行（服务器版；新布局在测试群里跑过一次）', '### 2. 填 `.env`');
   assert.ok(section.length > 0, 'positive control: README has the server section');
-  for (const item of ['**这一节写的是新布局。新布局在真实服务器上装过一次（2026-12-17，一次样本，只在测试群里）：用 `v1.0.0-rc3` 的安装脚本安装、`clo move` 导入、装成用户服务、live、连上 QQ，`clo doctor` 全部通过（文件核对两项也通过）；新布局下的 `clo upgrade` 在真实服务器上跑过两次（2026-12-17，`v1.0.0-rc3` 升到 `v1.0.0-rc4`，再升到 `v1.0.0`，各一次样本），`--rollback` 和 `clo uninstall` 还没有在真实服务器上跑过，见 `DECISIONS.md` 的“新布局第一次在真实服务器上运行（2026-12-17，`v1.0.0-rc3`）”。**', '**在真实服务器上跑过的是旧布局，只有一次（2026-12-15，一次样本，只在测试群里）。**', '**这些都不算新布局的验证**',
+  for (const item of ['**这一节写的是新布局。新布局在真实服务器上装过一次（2026-12-17，一次样本，只在测试群里）：用 `v1.0.0-rc3` 的安装脚本安装、`clo move` 导入、装成用户服务、live、连上 QQ，`clo doctor` 全部通过（文件核对两项也通过）；新布局下的 `clo upgrade` 在真实服务器上跑过两次（2026-12-17，`v1.0.0-rc3` 升到 `v1.0.0-rc4`，再升到 `v1.0.0`，各一次样本），`--rollback` 和 `clo uninstall` 还没有在真实服务器上跑过，见 `DECISIONS.md` 的“新布局第一次在真实服务器上运行（2026-12-17，`v1.0.0-rc3`）”。**', '**旧布局在真实服务器上跑过一次（2026-12-15，一次样本，只在测试群里）。**', '**这些都不算新布局的验证**',
     '`~/.local/share/clo-qq/`', '`~/.config/clo-qq/`', '`~/.local/state/clo-qq/`', '`~/.local/bin/clo`', '**不跟 `XDG_DATA_HOME`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME` 走。**', '**只有 `current` 指的那个版本能运行。**',
     'npm ci --omit=dev --ignore-scripts', 'sudo loginctl enable-linger', `journalctl --user -u ${short}`, `systemctl --user stop ${short}`, `systemctl --user reset-failed ${short}`, 'clo install --move', 'clo ack terminal', 'clo uninstall']) {
     assert.ok(section.includes(item), `README server section has ${item}`);
@@ -1502,8 +1502,8 @@ test('the release pipeline ran twice for layout 1 pre-releases and once for layo
     assert.ok(installer.includes(`#   ${usage}\n`), `positive control: the installer's header has ${usage}`);
     assert.ok(LAYOUT.includes(`${usage}\n`), `the contract has ${usage}`);
   }
-  for (const item of ['**Both are layout 2\'s and are offline-tested only**', '`--dir` without `--unpack-only` is wrong usage (exit 2)', '**already installed: upgrading is `clo upgrade`**', '**Unpack only ends here**', 'A container is not a server']) assert.ok(LAYOUT.includes(item), `the contract has ${item}`);
-  assert.ok(installer.includes('Layout 2 is offline-tested only (and a container check of the install); it has not run on a real server.'), 'the installer\'s header says the same');
+  for (const item of ['**Both are layout 2\'s. The installer was used on a real server once (2026-12-17, `v1.0.0-rc3`, one sample; which form, and the script\'s own output, are not recorded); beyond that both forms are offline-tested only**', '`--dir` without `--unpack-only` is wrong usage (exit 2)', '**already installed: upgrading is `clo upgrade`**', '**Unpack only ends here**', 'A container is not a server']) assert.ok(LAYOUT.includes(item), `the contract has ${item}`);
+  assert.ok(installer.includes('# Layout 2 was installed on a real server once (2026-12-17, v1.0.0-rc3, one sample, test group only); beyond that\n# this script has offline tests and a container check of the install.'), 'the installer\'s header says the same');
   // The version pattern in the docs is the tool's.
   const pattern = VERSION_RE.source;
   assert.ok(installer.includes(`VERSION_RE='${pattern}'`), 'positive control: the installer holds the same pattern');
@@ -1625,7 +1625,7 @@ test('the 2026-12-09 test-group run on Anthropic and perplexity-search is record
   assertGone(row + q7, deployed, 'the run row and Q7');
 });
 
-test('clo upgrade is documented as a switch of the current link that is offline-tested only, with the user\'s five decisions, the live exception and the exit codes and flags of the code; the real round of 2026-12-15 is called layout 1\'s', async () => {
+test('clo upgrade is documented as a switch of the current link that ran twice on a real server and is otherwise offline-tested, with the user\'s five decisions, the live exception and the exit codes and flags of the code; the real round of 2026-12-15 is called layout 1\'s', async () => {
   const { UPGRADE_EXIT, UPGRADE_FLAGS, UPGRADE_CONTRACT, OPEN_PHASES, INTEGRITY_NOTE, WAIT_DEFAULT_S, WAIT_RANGE_S, ...upgradeExports } = await import('../../src/cli/upgrade.mjs');
   const DECISIONS = DECISIONS_TEXT();
   const CLAUDE = read('CLAUDE.md');
@@ -1660,7 +1660,7 @@ test('clo upgrade is documented as a switch of the current link that is offline-
   assert.match(read('src/cli/common.mjs'), /The one recorded\n\/\/ exception is clo upgrade/);
 
   // README: the section, one command per block, the limits.
-  const section = sectionOf(README, '##### 升级（`clo upgrade`，新布局下在真实服务器上跑过一次）', '##### 从旧布局的目录搬过来');
+  const section = sectionOf(README, '##### 升级（`clo upgrade`，新布局下在真实服务器上跑过两次）', '##### 从旧布局的目录搬过来');
   const blocks = [...section.matchAll(/```bash\n([\s\S]*?)\n```/g)].map((m) => m[1]);
   assert.deepEqual(blocks, ['clo upgrade --check', 'clo upgrade', 'clo upgrade --version v1.0.1', 'clo upgrade --file clo-server.tar.gz', 'clo upgrade --rollback', 'clo upgrade --prune', 'clo upgrade --prune --confirm', 'clo upgrade --status', 'clo upgrade --continue', 'clo upgrade --abort']);
   for (const item of ['**新布局的 `clo upgrade` 在真实服务器上跑过两次（2026-12-17，`v1.0.0-rc3` 升到 `v1.0.0-rc4`，再升到 `v1.0.0`，各一次样本，只在测试群里', '`--rollback`、`--prune`、`--continue`、`--abort` 只做了离线测试。**', '**2026-12-15 在真实服务器上跑过的两次升级和一次回滚是旧布局的那一套做法**', '那一轮不算这里的验证', '**升级只在你运行这条命令时发生。**', '**切链接：**', '配置和状态没有搬动，服务单元没有改，`.env` 没有复制', '**同一个 AppID 任何时刻只有一个消费者：**', '**模式和升级前一样。**', '用户还没有确认', '**每个群的“已告知”和 D3 记录保留**', '**机器人身份确认自动保留**',
@@ -1668,9 +1668,9 @@ test('clo upgrade is documented as a switch of the current link that is offline-
     assert.ok(section.includes(item), `the README section has ${item}`);
   }
   assert.ok(INTEGRITY_NOTE.includes('核对通过只说明下载完整，不说明是谁构建的'), 'the command prints the same sentence');
-  assert.ok(README.includes('**升级不是自动的。**') && /\*\*升级不是自动的。\*\*[^\n]*`clo upgrade`[^\n]*新布局下只做了离线测试/.test(README));
+  assert.ok(README.includes('**升级不是自动的。**') && /\*\*升级不是自动的。\*\*[^\n]*`clo upgrade`[^\n]*新布局下在真实服务器上跑过两次，2026-12-17，各一次样本，`--rollback` 还没有在真实服务器上跑过/.test(README));
   // The command's own closing sentence says the same as the documents.
-  assert.match(read('src/cli/upgrade.mjs'), /const OFFLINE_ONLY = '这个布局下的 clo upgrade 只有离线测试，还没有在任何真实服务器上运行过/);
+  assert.match(read('src/cli/upgrade.mjs'), /const FEW_REAL_RUNS = '这个布局下的 clo upgrade 在真实服务器上有记录的只有两次升级（2026-12-17，各一次样本），--rollback、--prune、--continue、--abort 还没有在真实服务器上运行过，其余靠离线测试/);
   // The exit codes are the code's, in the README, the contract and DECISIONS. There is no 25 and no peer code any more.
   assert.deepEqual(UPGRADE_EXIT, { ok: 0, refused: 1, usage: 2, download: 20, verify: 21, npm: 22, preflight: 23, notRestarted: 24, pending: 26, dryRun: 27 });
   assert.equal(upgradeExports.PEER_EXIT, undefined, 'the layout 1 hand-over codes are gone from the code');
@@ -1842,9 +1842,10 @@ test('DECISIONS records the owner\'s 2026-12-14 words on the rest, A to C as app
 // The first real server run and the first real upgrade round (2026-12-15) are recorded in DECISIONS.md; both were
 // layout 1. What the user reads (README, the contracts, the installer's closing text, the release notes, the upgrade
 // output) says that much and no more: none of the sentences from before those runs is left, none claims more than one
-// sample in the test group, and each says that layout 2 is offline-tested only. DECISIONS.md is not checked here: its
-// dated sections quote the old sentences as history.
-test('nothing still says the server version never ran on a real server, nothing claims more than the one layout 1 run, and layout 2 is called offline-tested only', () => {
+// sample in the test group, and each says what layout 2 has behind it: one install on a real server and two upgrades
+// there (2026-12-17, one sample each), no real run of --rollback, --prune, --continue, --abort or clo uninstall.
+// DECISIONS.md is not checked here: its dated sections quote the old sentences as history.
+test('nothing still says the server version never ran on a real server or that layout 2 never did, and nothing claims more than the recorded runs: one layout 1 run, one layout 2 install and two layout 2 upgrades', () => {
   const texts = [['README', README], ['DEPLOYMENT', DEPLOYMENT], ['server-layout', read('docs/server-layout.md')], ['xdg-layout-design', read('docs/xdg-layout-design.md')], ['own-runtime', OWN_DOC], ['provider-contract', CONTRACT_DOC],
     ['install.sh', read('server/install.sh')], ['release-server.mjs', read('src/tools/release-server.mjs')], ['upgrade.mjs', read('src/cli/upgrade.mjs')], ['release.yml', read('.github/workflows/release.yml')]];
   const stale = ['服务器版没有在真实服务器上跑过', '这只是离线打包，没有在真实服务器上跑过', 'not run on a real server, CI is offline', 'never ran on a real server', '只做了离线测试和一次容器试验', '没有在真实的开发机和真实服务器之间',
@@ -1856,16 +1857,24 @@ test('nothing still says the server version never ran on a real server, nothing 
   // Sentences that were true of layout 1 and would now read as claims about the layout the code has.
   const asIfLayout2 = ['主要靠离线测试，在真实服务器上只跑过很少几次', '在真实服务器上只跑过两次升级和一次回滚），其余只做了离线测试', '真实服务器上只跑过一轮）'];
   assert.throws(() => assertGone('##### 升级（`clo upgrade`，真实服务器上只跑过一轮）', asIfLayout2, 'planted'), /still says/, 'positive control');
+  // Sentences from before layout 2 ran on a real server (2026-12-17): its install, one import and two upgrades did run.
+  const beforeLayout2Ran = ['只做过离线测试，没有在任何真实服务器上跑过', '现在这种布局只做过离线测试和容器里的安装检查', '只有离线测试，还没有在任何真实服务器上运行过', 'Layout 2 is offline-tested only', "Both are layout 2's and are offline-tested only",
+    '新布局没有在真实服务器上跑过', '新布局下只做了离线测试', '新布局，只做了离线测试', '导入新布局的安装只做了离线测试', '导入新布局的安装、从新布局的安装导出', '新布局的两种用法只做了离线测试，加', '升级、回滚和卸载没有在真实服务器上跑过', '在真实服务器上跑过的是旧布局，只有一次',
+    "has offline tests only", 'beyond "never on a real server"', 'all of it on layout 1'];
+  assert.throws(() => assertGone('这一版用新布局（见下），新布局的安装、`clo upgrade` 和 `clo move` 只做过离线测试，没有在任何真实服务器上跑过。', beforeLayout2Ran, 'planted'), /still says/, 'positive control');
   for (const [name, text] of texts) {
     assertGone(text, stale, name);
     assertGone(text, asIfLayout2, name);
+    assertGone(text, beforeLayout2Ran, name);
     if (name !== 'README' && name !== 'DEPLOYMENT') assertGone(text, more, name);
   }
   // The release notes and the installer say what ran, with the date, the sample size and the layout, and what did not.
   const notes = read('src/tools/release-server.mjs');
-  for (const item of ['只在一台真实服务器上跑过，只在测试群里（2026-12-15，一次样本），真实群没有跑过', '只跑过两次升级和一次回滚', '两个版本的程序代码相同', '那些都是在旧布局上', '新布局的安装、`clo upgrade` 和 `clo move` 只做过离线测试，没有在任何真实服务器上跑过', '这次发布前 CI 通过的只有离线测试', 'CI 通过不是真实 QQ 验收', '这条路只做过离线测试']) assert.ok(notes.includes(item), `the release notes have ${item}`);
+  for (const item of ['真实群的验收没有做完', '旧布局（程序、配置和状态在同一个 `clo-server-<版本>/` 目录里）在一台真实服务器上跑过一次，只在测试群里（2026-12-15，一次样本）', '旧布局的 `clo upgrade` 在那台服务器上跑过两次升级和一次回滚（`v1.0.0-rc1` 和 `v1.0.0-rc2` 之间，两个版本的程序代码相同）', '那一套做法已经整块换掉，不算新布局的验证',
+    '新布局在真实服务器上装过一次（2026-12-17，`v1.0.0-rc3`，一次样本，只在测试群里）：用安装脚本安装、`clo move` 导入、装成用户服务、live、连上 QQ，`clo doctor` 全部通过', '新布局的 `clo upgrade` 在真实服务器上跑过两次（2026-12-17，`v1.0.0-rc3` 升到 `v1.0.0-rc4`，再升到 `v1.0.0`，各一次样本；`v1.0.0` 的程序和 `v1.0.0-rc4` 相同）', '升级后模式、身份确认、D3 和告知都保留，`clo doctor` 全部通过，升级命令本身的输出没有留下',
+    '`clo upgrade` 的 `--rollback`、`--prune`、`--continue`、`--abort` 和 `clo uninstall` 在新布局下还没有在真实服务器上跑过', '这一版本身在发布前没有在任何真实服务器上跑过', '这不是真实 QQ 验收', '这次发布前 CI 通过的只有离线测试', 'CI 通过不是真实 QQ 验收', '这条路只做过离线测试']) assert.ok(notes.includes(item), `the release notes have ${item}`);
   const installer = read('server/install.sh');
-  for (const item of ['服务器版只在一台真实服务器上跑过一次，只在测试群里（2026-12-15，一次样本），真实群没有跑过。', '那一次用的是旧布局（程序、配置和状态在同一个目录里）。现在这种布局只做过离线测试和容器里的安装检查，', '没有在真实服务器上跑过。这不是真实 QQ 验收。']) assert.ok(installer.includes(item), `the installer has ${item}`);
+  for (const item of ['现在这种布局在真实服务器上装过一次（2026-12-17，v1.0.0-rc3，一次样本，只在测试群里），', 'clo upgrade 在真实服务器上跑过两次（2026-12-17，各一次样本）；--rollback 和 clo uninstall 还没有在真实服务器上跑过。', '更早的一次真实运行（2026-12-15，一次样本，只在测试群里）用的是旧布局（程序、配置和状态在同一个目录里），不算这种布局的验证。', '真实群的验收没有做完。这不是真实 QQ 验收。']) assert.ok(installer.includes(item), `the installer has ${item}`);
   // The sections the installer's closing text sends the owner to exist under those names.
   for (const name of ['从 GitHub Release 安装', '从开发机搬到服务器']) {
     assert.ok(installer.includes(`“${name}”`), `positive control: the installer names ${name}`);
@@ -1873,9 +1882,9 @@ test('nothing still says the server version never ran on a real server, nothing 
   }
   // README: the index row and the clo move section agree with the run, and keep what is still unverified.
   const indexRow = README.split('\n').find((l) => l.startsWith('| [docs/server-layout.md](docs/server-layout.md) |')) ?? '';
-  assert.ok(indexRow.includes('**新布局在一台真实服务器的测试群里装过一次（2026-12-17，一次样本），升级、回滚和卸载没有在真实服务器上跑过**') && indexRow.includes('旧布局也在测试群里跑过一次（2026-12-15，一次样本），真实群都没有跑过'), 'the index row');
+  assert.ok(indexRow.includes('**新布局在一台真实服务器的测试群里装过一次（2026-12-17，一次样本），`clo upgrade` 在真实服务器上跑过两次（2026-12-17，各一次样本），回滚和卸载没有在真实服务器上跑过**') && indexRow.includes('旧布局也在测试群里跑过一次（2026-12-15，一次样本），真实群都没有跑过'), 'the index row');
   const move = sectionOf(README, '##### 从开发机搬到服务器（`clo move`，真实的开发机和服务器之间只搬过一次）', '\n### 安装向导');
-  for (const item of ['只做过一次（2026-12-15，一次样本）', '**那一次导入的是旧布局的目录；导入新布局的安装只做了离线测试**', '预计 0 条、0 笔', '导入后第一次启动的恢复（只离线测试过）', '重启服务器后的开机自启', '`clo uninstall`', '`~/.config/clo-qq/config.json`', '`~/.local/state/clo-qq/moves/`']) assert.ok(move.includes(item), `the clo move section has ${item}`);
+  for (const item of ['只做过一次（2026-12-15，一次样本）', '**那一次导入的是旧布局的目录；导入新布局的安装在真实服务器上做过一次（2026-12-17，一次样本，迁移包是从哪里导出的没有记录）**', '没有验证的：**从新布局的安装导出只做了离线测试**', '预计 0 条、0 笔', '导入后第一次启动的恢复（只离线测试过）', '重启服务器后的开机自启', '`clo uninstall`', '`~/.config/clo-qq/config.json`', '`~/.local/state/clo-qq/moves/`']) assert.ok(move.includes(item), `the clo move section has ${item}`);
   // The retention table and the troubleshooting table name the new places.
   for (const item of ['| `~/.local/state/clo-qq/backups/clo.db.before-<版本>-<编号>`（只有服务器版的新布局） |', '**程序从不删它，也没有命令用它。**', '| 旧布局留下的 `clo-server-<版本>/` 目录', '| 服务器版：命令说“这个版本不是在用的版本”，退出码 78 |', '| 服务器版：`doctor` 提醒 `lock_release` |', '| 旧布局的目录里 `bin/clo upgrade` 说“目标版本的程序不认识 clo upgrade 的预检” |']) assert.ok(README.includes(item), `README has ${item}`);
   // The refusal the troubleshooting row quotes is the program's.

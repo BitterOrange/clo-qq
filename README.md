@@ -88,7 +88,7 @@ bash scripts/setup.sh
 
 **这一节写的是新布局。新布局在真实服务器上装过一次（2026-12-17，一次样本，只在测试群里）：用 `v1.0.0-rc3` 的安装脚本安装、`clo move` 导入、装成用户服务、live、连上 QQ，`clo doctor` 全部通过（文件核对两项也通过）；新布局下的 `clo upgrade` 在真实服务器上跑过两次（2026-12-17，`v1.0.0-rc3` 升到 `v1.0.0-rc4`，再升到 `v1.0.0`，各一次样本），`--rollback` 和 `clo uninstall` 还没有在真实服务器上跑过，见 `DECISIONS.md` 的“新布局第一次在真实服务器上运行（2026-12-17，`v1.0.0-rc3`）”。** 新布局是：程序、配置、状态分开放在家目录下三个固定的位置，一个 `current` 链接指向在用的版本，升级和回滚是切这个链接（你 2026-12-15 定的，见 `DECISIONS.md` 的“用户定的（2026-12-15，服务器版的新布局）”）。安装脚本的安装步骤另外在 CI 的 Debian 12 容器里跑过（没有 systemd 服务，没有连 QQ）。**新布局的第一个发布是预发布 `v1.0.0-rc3`（2026-12-16），在用户的服务器上装过一次（2026-12-17）。** 发布页上更早的两个预发布 `v1.0.0-rc1`、`v1.0.0-rc2` 都是旧布局。
 
-**在真实服务器上跑过的是旧布局，只有一次（2026-12-15，一次样本，只在测试群里）。** 旧布局是把一个版本解在一个 `clo-server-<版本>/` 目录里，`.env`、`config.json` 和 `.runtime/` 都在那个目录里。那一次用户从 `v1.0.0-rc1` 安装、`clo move` 导入、`bin/clo install --start` 装成用户服务、开了 linger、`bin/clo mode live`，在测试群里发了 `/clo notice`、试了新成员那一行、一次真实 @、暂停和恢复、重启和价格抓取的试运行，用户说“没太大问题”：`/clo notice` 两段都发出、型号名对、新成员那一行出现、那次 @ 带了“来源”行、暂停和恢复都生效、重启后没有重复回复；小问题是什么没有说（见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”）。同一天旧布局的 `bin/clo upgrade` 在那台服务器上跑过两次升级和一次回滚（rc1 升到 rc2，回滚，再升到 rc2，见 `DECISIONS.md` 的“`clo upgrade` 第一次在真实服务器上运行（2026-12-15，rc1 到 rc2）”）。**这些都不算新布局的验证**：新布局的安装、路径、`clo upgrade` 和 `clo move` 和那一次没有共用的真实运行。`clo uninstall`、开机自启在哪种布局下都没有在真实服务器上跑过。用户定的是 Debian 12、systemd 的用户级服务（`systemctl --user`）、系统自己的 Node 24、服务由你自己装，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
+**旧布局在真实服务器上跑过一次（2026-12-15，一次样本，只在测试群里）。** 旧布局是把一个版本解在一个 `clo-server-<版本>/` 目录里，`.env`、`config.json` 和 `.runtime/` 都在那个目录里。那一次用户从 `v1.0.0-rc1` 安装、`clo move` 导入、`bin/clo install --start` 装成用户服务、开了 linger、`bin/clo mode live`，在测试群里发了 `/clo notice`、试了新成员那一行、一次真实 @、暂停和恢复、重启和价格抓取的试运行，用户说“没太大问题”：`/clo notice` 两段都发出、型号名对、新成员那一行出现、那次 @ 带了“来源”行、暂停和恢复都生效、重启后没有重复回复；小问题是什么没有说（见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”）。同一天旧布局的 `bin/clo upgrade` 在那台服务器上跑过两次升级和一次回滚（rc1 升到 rc2，回滚，再升到 rc2，见 `DECISIONS.md` 的“`clo upgrade` 第一次在真实服务器上运行（2026-12-15，rc1 到 rc2）”）。**这些都不算新布局的验证**：新布局的安装、路径、`clo upgrade` 和 `clo move` 和那一次没有共用的真实运行。`clo uninstall`、开机自启在哪种布局下都没有在真实服务器上跑过。用户定的是 Debian 12、systemd 的用户级服务（`systemctl --user`）、系统自己的 Node 24、服务由你自己装，见 `DECISIONS.md` 的“用户定的（2026-12-03，服务器版）”。细节在 [docs/server-layout.md](docs/server-layout.md)（英文）。
 
 服务器版和上面的开发目录不同：用系统的 Node，不下载私有 Node。东西放在这里（位置是固定的，一个用户只装一份）：
 
@@ -290,7 +290,7 @@ bash scripts/setup.sh
 
 **CI 通过只是离线的。** 它说明离线测试通过、容器里的安装检查通过；容器里没有 systemd 用户服务，没有 linger，没有连接 QQ 和模型，没有 `clo upgrade` 和 `clo move`，用的 Node 是项目安装脚本下载的那一份，不是你在服务器上装的。它不是真实 QQ 验收，也不说明服务器版在真实服务器上跑过。每个发布的说明里都写着这一条。
 
-**升级不是自动的。** 没有任何东西会自己更新：装过以后安装脚本拒绝再装，可洛也不检查新版本。要升级，运行 `clo upgrade`（见下面“升级”一节；新布局下只做了离线测试）：它把新版本解到 `releases/` 下，停服务，把 `current` 切过去，再启动；配置和状态不动，上一个版本的目录留着，可以用 `clo upgrade --rollback` 切回去。
+**升级不是自动的。** 没有任何东西会自己更新：装过以后安装脚本拒绝再装，可洛也不检查新版本。要升级，运行 `clo upgrade`（见下面“升级”一节；新布局下在真实服务器上跑过两次，2026-12-17，各一次样本，`--rollback` 还没有在真实服务器上跑过）：它把新版本解到 `releases/` 下，停服务，把 `current` 切过去，再启动；配置和状态不动，上一个版本的目录留着，可以用 `clo upgrade --rollback` 切回去。
 
 **验证到哪一步。** **新布局：** 离线测试和 CI 的容器检查，加上在真实服务器上装过一次（2026-12-17，见下面）。离线测试里：带版本号的打包、三个文件的名字和内容、安装脚本对真实压缩包的各种情况（正常的首次安装和它建出来的目录、链接和权限，校验值不对、清单被改、恶意的压缩包、已经装过、上次没装完留下的版本目录、root、Node 版本不对、家目录或 `XDG_*` 变量不对、`~/.local/bin/clo` 已经有别的东西、`--unpack-only`），下载用的是假的 `curl`。容器检查（2026-12-15 和 2026-12-16，推送到工作分支时在 GitHub Actions 上跑的三次，那一步都是成功，是从运行结果的任务列表里读到的，日志没有逐行看）：Debian 12 容器里以普通用户做一次首次安装、真实的 `npm ci`，再 `clo apply`、`doctor`、`status`，没有发布任何东西。**新布局的发布：** `v1.0.0-rc3`（2026-12-16，一次样本，已观察）发布流程跑通，发成预发布；开发代理下载过一次，`.sha256` 和压缩包对得上，压缩包是 `c2755cd` 的程序，安装脚本默认装的是 `v1.0.0-rc3`，`latest` 的地址返回 404；它的容器检查做了首次安装、`clo uninstall` 和再装一次。**真实服务器上做过一次的（2026-12-17，一次样本，用户说的和贴的输出）：** 用 `v1.0.0-rc3` 的安装脚本安装、`clo move` 导入、装成用户服务、live、连上 QQ，`clo doctor` 全部通过，见 `DECISIONS.md` 的“新布局第一次在真实服务器上运行（2026-12-17，`v1.0.0-rc3`）”。**没有做过的：** 新布局下的 `clo upgrade`、`--rollback`、`--prune` 和 `clo uninstall`。**旧布局（`v1.0.0-rc1`、`v1.0.0-rc2`），2026-12-15 做过一次的（一次样本）：** 仓库所有者推了 `v1.0.0-rc1`，`release.yml` 在 GitHub Actions 上跑通（离线测试、打包、Debian 12 容器检查、发布），发成预发布，带三个文件；开发代理下载过一次，`.sha256` 和压缩包对得上，安装脚本默认装的是 `v1.0.0-rc1`，`latest` 的地址返回 404（已观察）。用户在一台 Debian 12 服务器上用这个预发布的安装脚本装过一次，成功，`npm ci` 也在那里跑过（用户说的）。经过见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”。**发布流程没有做过的：** 正式发布；`--latest`；有一片测试失败时发布被挡住的情况（失败的一片挡住发布是 GitHub 对 `needs` 的规定，没有见过）；工作流的标签过滤只见过这两个合格的标签，不合格的标签没有试过。
 
@@ -308,7 +308,7 @@ bash scripts/setup.sh
 9. **4914、4915 之后。** 服务不会自己重启。处理完平台那边的事，`clo ack terminal`，再 `systemctl --user start clo-qq`。
 9a. **故障 webhook（可选，只做了离线测试）。** 有自己的接收端时，在 `~/.config/clo-qq/.env` 填 `CLO_ALERT_WEBHOOK_URL`，再 `clo install --alert-webhook`，见“告警和故障 webhook”。
 10. **服务停在失败状态。** 10 分钟内重启 5 次后，或者 Node 升级到 24.x 之外后（每次启动都退出码 78），服务一直停着。查清原因后 `systemctl --user reset-failed clo-qq`，再 `systemctl --user start clo-qq`。单元文件里记着运行 `clo install` 的那个 Node 的实际路径：Node 换了位置（比如换了安装方式或 nvm 版本）后，每次启动也都退出码 78，只 reset-failed 没有用，要先重新运行 `clo install`，再 `systemctl --user reset-failed clo-qq` 和 `systemctl --user start clo-qq`。
-11. **升级。** 用 `clo upgrade`，见下面“升级”一节（新布局下只做了离线测试）。配置和状态只有一份，不用搬，也不用复制任何东西。
+11. **升级。** 用 `clo upgrade`，见下面“升级”一节（新布局下在真实服务器上跑过两次，2026-12-17，各一次样本）。配置和状态只有一份，不用搬，也不用复制任何东西。
 12. **卸载。** `clo uninstall` 把安装做的事反过来，数据留着（用户定的，2026-12-16）。不设 `--purge`。只做了离线测试，安装、卸载、再安装这一圈另外在测试用的容器里跑过（没有 systemd）。
     - **删除：** 服务（`clo-qq.service`，装了故障 webhook 的话连同 `clo-qq-alert.service` 和 `.timer`：先 `systemctl --user stop`，确认停下后 `disable`、删单元文件、`daemon-reload`）、程序目录 `~/.local/share/clo-qq`（所有版本、`current`、`previous`、安装标记）、`~/.local/bin/clo`（只在它是指向这份安装的链接时；不是的话不动，只说一句）。
     - **保留：** `~/.config/clo-qq`（`.env`、`config.json`、`versions.lock.json`、`rules.local.json`）和 `~/.local/state/clo-qq`（数据库、日志、备份），一个字节都不动。之后再运行一次安装脚本，它会接着用这两个目录。要全部删掉，自己删这两个目录；`.env` 里的 Key 还能用，不再用的话先到各个服务那边作废它们。
@@ -319,7 +319,7 @@ bash scripts/setup.sh
     - 没有装过服务时（从来没运行过 `clo install`），不需要 systemd 用户实例也能卸载。
     - 自己解开的发布目录（单目录）里只删服务，不删目录，因为程序和数据在同一个目录里。
 
-##### 升级（`clo upgrade`，新布局下在真实服务器上跑过一次）
+##### 升级（`clo upgrade`，新布局下在真实服务器上跑过两次）
 
 **新布局的 `clo upgrade` 在真实服务器上跑过两次（2026-12-17，`v1.0.0-rc3` 升到 `v1.0.0-rc4`，再升到 `v1.0.0`，各一次样本，只在测试群里，见 `DECISIONS.md` 的“新布局的 `clo upgrade` 第一次在真实服务器上运行（2026-12-17，rc3 到 rc4）”）：升级之后 `current` 指向 rc4、`previous` 指向 rc3，模式还是 live，身份确认、D3 和告知都保留，`clo doctor` 全部通过（文件核对两项也通过）。`--rollback`、`--prune`、`--continue`、`--abort` 只做了离线测试。** 离线测试用的是假的 `systemctl`、假的或真的安装脚本（`--file`，不下载）和假的 `npm`；其中一个测试打出三个真实的发布包，用安装脚本装上，再用每个版本自己的 `bin/clo` 走一遍升级、回滚、再升、清理，三个版本的代码相同。**2026-12-15 在真实服务器上跑过的两次升级和一次回滚是旧布局的那一套做法**（新旧目录各一个，旧目录导出状态、新目录接手、旧目录锁住），那一套已经整块换掉，那一轮不算这里的验证；经过见 `DECISIONS.md` 的“`clo upgrade` 第一次在真实服务器上运行（2026-12-15，rc1 到 rc2）”。命令每次运行的最后一行也这样说。用户定的规则见 `DECISIONS.md` 的“用户定的（2026-12-11，`clo upgrade`）”和“用户定的（2026-12-15，服务器版的新布局）”，细节在 [docs/server-layout.md](docs/server-layout.md) 第 9b 节（英文）。
 
@@ -493,7 +493,7 @@ clo upgrade --abort
 
 ##### 从开发机搬到服务器（`clo move`，真实的开发机和服务器之间只搬过一次）
 
-开发目录已经跑过（有账本、去重、计数、4914/4915 锁存），换到服务器时用 `clo move` 把这些带过去，旧目录同时锁住，不再连这个 AppID。**同一个 AppID 只能有一个消费者：** 旧目录和服务器不能同时运行，同一个迁移包也不能导入两次。在真实的开发机和真实服务器之间只做过一次（2026-12-15，一次样本），**那一次导入的是旧布局的目录；导入新布局的安装只做了离线测试**，见下面“没有验证的”。
+开发目录已经跑过（有账本、去重、计数、4914/4915 锁存），换到服务器时用 `clo move` 把这些带过去，旧目录同时锁住，不再连这个 AppID。**同一个 AppID 只能有一个消费者：** 旧目录和服务器不能同时运行，同一个迁移包也不能导入两次。在真实的开发机和真实服务器之间只做过一次（2026-12-15，一次样本），**那一次导入的是旧布局的目录；导入新布局的安装在真实服务器上做过一次（2026-12-17，一次样本，迁移包是从哪里导出的没有记录）**，见下面“验证到哪一步，没有验证的”。
 
 在旧机器上（开发目录，Windows 用 `.\scripts\clo.ps1`，Linux 用 `bash scripts/clo.sh`，下面写成 `clo`）：
 
@@ -522,11 +522,11 @@ clo upgrade --abort
 
 **迁移没成、要回到旧目录：** `clo move cancel <编号> --confirm --bundle <包目录>`（同时作废这一份迁移包）；迁移包没写成，或者每一份都已经删掉、哪里都没导入过，才改用 `--bundle-gone`。**旧机器看不到服务器上的导入：** 撤销前你要先到服务器上确认那边没有导入这个包，或者导入的那一份已经停掉并删掉（新布局下是 `~/.local/state/clo-qq/runtime` 和 `~/.config/clo-qq/config.json`），否则就会有两个消费者、两本账。导入做完的迁移包不能再导入；要再搬，就从正在用的那一份重新导出。导入没做完时，程序会打印要删什么和重新导入的整条命令（带 `--again-from`）。
 
-**验证到哪一步，没有验证的：** 在真实的开发机（Ubuntu）和真实的 Debian 12 服务器之间搬过一次（2026-12-15，一次样本，旧布局）：导出、scp、`bin/clo move verify`、`bin/clo move import`（导入一个刚解开的 `clo-server-v1.0.0-rc1/` 目录），之后 `bin/clo install --start`（真实的 systemd 用户服务）、linger 和 live，用户说都成功了；那一次导入时没有发送中的消息，也没有未结算的预留（预计 0 条、0 笔），见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”。此外只有离线测试和一次 Debian 12 容器试验（旧布局，Node 24.24.0，`npm ci`、导出、导入、`apply`、`doctor`、`status`、手动 `clo run` 能用，带 systemd 的容器里 `clo install` 成功，但宿主机是 cgroup v1 混合模式）。没有验证的：**导入新布局的安装、从新布局的安装导出，都只做了离线测试**；有发送中的消息或未结算的预留时，导入后第一次启动的恢复（只离线测试过）；重启服务器后的开机自启；`clo uninstall`。
+**验证到哪一步，没有验证的：** 在真实的开发机（Ubuntu）和真实的 Debian 12 服务器之间搬过一次（2026-12-15，一次样本，旧布局）：导出、scp、`bin/clo move verify`、`bin/clo move import`（导入一个刚解开的 `clo-server-v1.0.0-rc1/` 目录），之后 `bin/clo install --start`（真实的 systemd 用户服务）、linger 和 live，用户说都成功了；那一次导入时没有发送中的消息，也没有未结算的预留（预计 0 条、0 笔），见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”。此外只有离线测试和一次 Debian 12 容器试验（旧布局，Node 24.24.0，`npm ci`、导出、导入、`apply`、`doctor`、`status`、手动 `clo run` 能用，带 systemd 的容器里 `clo install` 成功，但宿主机是 cgroup v1 混合模式）。导入新布局的安装在真实服务器上做过一次（2026-12-17，一次样本）：`clo status` 显示从迁移包导入，迁移包是从哪里导出的（旧布局的目录还是开发目录），用户没有说，见 `DECISIONS.md` 的“新布局第一次在真实服务器上运行（2026-12-17，`v1.0.0-rc3`）”。没有验证的：**从新布局的安装导出只做了离线测试**；有发送中的消息或未结算的预留时，导入后第一次启动的恢复（只离线测试过）；重启服务器后的开机自启；`clo uninstall`。
 
 **限制，照实说：**
 
-- **只在一台真实服务器上跑过一次（2026-12-15，一次样本），而且是旧布局。** `npm ci --omit=dev --ignore-scripts`、`bin/clo install --start`（真实的 systemd 用户服务）、linger、`clo move import` 和 live 在用户的 Debian 12 服务器上做过一次，用户说都成功了（见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”）。新布局没有在真实服务器上跑过。上面其余的 systemd 行为来自 systemd 的文档和源码，没有试过：重启服务器后的开机自启、`RestartPreventExitStatus`、出错后的自动重启、`clo uninstall` 都没有在真实服务器上跑过。
+- **在真实服务器上，旧布局和新布局各装过一次，都是一次样本。** 旧布局（2026-12-15）：`npm ci --omit=dev --ignore-scripts`、`bin/clo install --start`（真实的 systemd 用户服务）、linger、`clo move import` 和 live 在用户的 Debian 12 服务器上做过一次，用户说都成功了（见 `DECISIONS.md` 的“服务器版第一次真实运行（2026-12-15）”）。新布局（2026-12-17，`v1.0.0-rc3`）：用安装脚本安装（`npm ci` 在服务器上跑过）、`clo move` 导入、systemd 用户服务在运行、live、连上 QQ，看到的是用户贴的 `clo status`、`clo doctor` 和 `systemctl --user status clo-qq`（见 `DECISIONS.md` 的“新布局第一次在真实服务器上运行（2026-12-17，`v1.0.0-rc3`）”）。上面其余的 systemd 行为来自 systemd 的文档和源码，没有试过：重启服务器后的开机自启、`RestartPreventExitStatus`、出错后的自动重启、`clo uninstall` 都没有在真实服务器上跑过。
 - **不排在时钟同步和网络之后。** 用户级的单元不能排在系统的 `time-sync.target`、`network-online.target` 之后（文档的说法）。所以 `clo run` 启动前自己查 `timedatectl` 的时钟同步状态，最多等 120 秒，到时仍没同步就告警（`clock_unsynced`）照常启动，读不到就不等。服务器上没装 systemd-timesyncd 也没装 chrony 时，每次启动都要等满 120 秒。网络不等，可洛进程自己重试。
 - **`clo run` 自己死掉时，** 可洛进程会被 systemd 立刻强杀，没有优雅停止，可能正在回合中间；下次启动按恢复逻辑处理（未结算的预留、付费暂停、结果不确定的发送不重发）。这是读源码得出的，没有试过。
 - **重启的规则：** 崩溃时 30 秒后重启，10 分钟内最多 5 次。配置错误、拒绝启动、4914/4915、启动前确定的拒绝、当天启动次数用完（和可洛进程的连接重建共用每天 100 次）都不重启。退出码表在 `docs/server-layout.md`。
@@ -912,7 +912,7 @@ Key 到限额时付费暂停（`openrouter_key_limit`），读到 Key 有额度�
 
 **告知群友：** 你在群里 @可洛 发 `/clo notice`，她发固定文字（[persona/group-notice-lines.zh.json](persona/group-notice-lines.zh.json)，草稿）；或者你按长草稿 [persona/group-notice.zh.md](persona/group-notice.zh.md) 自己告知。打开了搜索的群，告知要包括“联网搜索”那一条（`/clo notice` 按这个群的搜索状态自动选）。
 
-**留在本机的：** 下表的路径是开发目录的写法。用安装脚本装的服务器版（新布局，只做了离线测试）里，`.runtime/` 就是 `~/.local/state/clo-qq/runtime/`，`.env`、`config.json` 和 `versions.lock.json` 在 `~/.config/clo-qq/`，版本目录（`~/.local/share/clo-qq/releases/` 下）里只有程序，没有数据。
+**留在本机的：** 下表的路径是开发目录的写法。用安装脚本装的服务器版（新布局，在真实服务器上装过一次，2026-12-17，一次样本）里，`.runtime/` 就是 `~/.local/state/clo-qq/runtime/`，`.env`、`config.json` 和 `versions.lock.json` 在 `~/.config/clo-qq/`，版本目录（`~/.local/share/clo-qq/releases/` 下）里只有程序，没有数据。
 
 | 层 | 内容 | 保留 |
 |---|---|---|
@@ -1129,7 +1129,7 @@ QQ 通道        src/clo-plugin/lib/channels/qq
 | [DECISIONS.md](DECISIONS.md) | 决定和理由，平台实测得到的事实 |
 | [docs/group-chat-design.md](docs/group-chat-design.md) | 群聊部分的设计（英文） |
 | [docs/own-runtime.md](docs/own-runtime.md) | 现在的运行时：怎么做的、和以前的 OpenClaw 路线有什么不同、测试 |
-| [docs/server-layout.md](docs/server-layout.md) | 服务器版的合同（英文），写的是新布局：程序、配置、状态各在哪里，安装脚本，`bin/clo`，`clo run` 的退出码，systemd 用户单元，装和卸，`clo move`，`clo upgrade`（切 `current` 链接、回滚、清理），发布流程。**新布局在一台真实服务器的测试群里装过一次（2026-12-17，一次样本），升级、回滚和卸载没有在真实服务器上跑过**；旧布局也在测试群里跑过一次（2026-12-15，一次样本），真实群都没有跑过 |
+| [docs/server-layout.md](docs/server-layout.md) | 服务器版的合同（英文），写的是新布局：程序、配置、状态各在哪里，安装脚本，`bin/clo`，`clo run` 的退出码，systemd 用户单元，装和卸，`clo move`，`clo upgrade`（切 `current` 链接、回滚、清理），发布流程。**新布局在一台真实服务器的测试群里装过一次（2026-12-17，一次样本），`clo upgrade` 在真实服务器上跑过两次（2026-12-17，各一次样本），回滚和卸载没有在真实服务器上跑过**；旧布局也在测试群里跑过一次（2026-12-15，一次样本），真实群都没有跑过 |
 | [docs/xdg-layout-design.md](docs/xdg-layout-design.md) | 新布局原来的设计稿，现在只剩一段指向上面那份合同和 `DECISIONS.md` 的说明 |
 | [docs/provider-contract.md](docs/provider-contract.md) | 模型接口层的合同（英文）：两种接口的请求、结算、暂停，以及还没确认的事实 |
 | [docs/cost-options.md](docs/cost-options.md) | 记下来、还没有实现的省钱办法，和排除的办法 |

@@ -61,7 +61,8 @@
 # install Node, and never reads, prints or writes a key: .env is the user's to create. It refuses to overwrite an
 # existing directory. Proxy variables are dropped as in bin/clo, so curl and npm connect directly; a tarball fetched
 # some other way goes through --file.
-# Layout 2 is offline-tested only (and a container check of the install); it has not run on a real server.
+# Layout 2 was installed on a real server once (2026-12-17, v1.0.0-rc3, one sample, test group only); beyond that
+# this script has offline tests and a container check of the install.
 #
 # Exit codes:
 #   0  done (or, with --verify-only, every check passed)
@@ -661,9 +662,10 @@ cat <<NEXT
   状态：$state_dir（账本、日志等，程序自己写）
 $bin_line
 这一步只做了下载、核对、解包、npm ci 和上面这些目录、链接。机器人没有启动，服务也没有装。
-服务器版只在一台真实服务器上跑过一次，只在测试群里（2026-12-15，一次样本），真实群没有跑过。
-那一次用的是旧布局（程序、配置和状态在同一个目录里）。现在这种布局只做过离线测试和容器里的安装检查，
-没有在真实服务器上跑过。这不是真实 QQ 验收。
+现在这种布局在真实服务器上装过一次（2026-12-17，v1.0.0-rc3，一次样本，只在测试群里），
+clo upgrade 在真实服务器上跑过两次（2026-12-17，各一次样本）；--rollback 和 clo uninstall 还没有在真实服务器上跑过。
+更早的一次真实运行（2026-12-15，一次样本，只在测试群里）用的是旧布局（程序、配置和状态在同一个目录里），不算这种布局的验证。
+真实群的验收没有做完。这不是真实 QQ 验收。
 
 接下来由你自己做（用这个普通用户；完整说明见 $base/current/README.md）。
 $how_line
