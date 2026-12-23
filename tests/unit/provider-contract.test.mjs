@@ -108,14 +108,15 @@ test('adapterFor gives the one adapter of each kind and refuses any other', () =
   }
 });
 
-test('the adapters are pure: they import the registry (and the Anthropic one the model table and, for its inline search, the search registry and adapter) only and never name fetch', () => {
+test('the adapters are pure: they import the registry (the Anthropic one also the model table and, for its inline search, the search registry and adapter; the search adapter also the URL matcher) and never name fetch', () => {
   // Comments may say "no fetch"; the code may not.
   const codeOf = (file) => readFileSync(join(ROOT, 'src', 'clo-plugin', 'lib', 'core', 'providers', file), 'utf8').replace(/\/\/.*$/gm, '');
   const allowed = {
     'openrouterAdapter.js': ['./registry.js'],
     'anthropicAdapter.js': ['./modelLines.js', './registry.js', './searchAdapter.js', './searchRegistry.js'],
     'modelLines.js': [],
-    'searchAdapter.js': ['./openrouterAdapter.js', './searchRegistry.js'],
+    // ../urls.js: the exit's own URL matcher, so a broken link loses its address where the exit would read it. Pure too.
+    'searchAdapter.js': ['../urls.js', './openrouterAdapter.js', './searchRegistry.js'],
     'searchRegistry.js': [],
   };
   for (const [file, want] of Object.entries(allowed)) {
@@ -125,6 +126,10 @@ test('the adapters are pure: they import the registry (and the Anthropic one the
     assert.equal(/\bfetch\b/.test(code), false, file);
     assert.equal(/\bawait\b|\bsetTimeout\b|process\./.test(code), false, file);
   }
+  // The one module outside this folder that an adapter may import does no I/O either.
+  const urls = readFileSync(join(ROOT, 'src', 'clo-plugin', 'lib', 'core', 'urls.js'), 'utf8').replace(/\/\/.*$/gm, '');
+  assert.deepEqual([...urls.matchAll(/^import .* from '([^']+)';$/gm)], []);
+  assert.equal(/\bfetch\b|\bawait\b|\bsetTimeout\b|process\./.test(urls), false);
   // Positive control: the transport imports nothing and does use fetch.
   const chat = codeOf('modelChat.js');
   assert.equal(/\bfetch\(/.test(chat), true);

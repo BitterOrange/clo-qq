@@ -9,6 +9,7 @@ import {
   ALERT_TEXT, CALL_REASONS, DECISION_REASONS, FOLDED_ALERT, IMAGE_REASONS, IMAGE_STATES, LINE_TEXT, outcomeText, SEARCH_REASONS, SEND_REASONS,
 } from '../../src/cli/reasons.mjs';
 import { FIXED_LINE_KEYS } from '../../src/clo-plugin/lib/core/contentPolicy.js';
+import { TEXT_KEY_MIN_CHARS } from '../../src/clo-plugin/lib/core/context.js';
 import { NON_TERMINAL_STATES, SCHEMA_VERSION, TERMINAL_STATES } from '../../src/clo-plugin/lib/core/store.js';
 import { RESULT_REASONS } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { clo, dbOf, enabledConfig, GROUP_ID, makeRoot, ROOT, withDb } from './_cli-helper.mjs';
@@ -392,6 +393,38 @@ test('every alert kind has a sentence, or is one of those folded together', () =
   assert.deepEqual([...kinds].filter((k) => !Object.hasOwn(ALERT_TEXT, k) && !FOLDED_ALERT.test(k)), []);
 });
 
+test('the inline search line: how many searches ran, what the cited count rests on, and a failed run of the search script', async () => {
+  const done = { cls: 'at', state: 'completed', reason: 'sent', sends: [{ kind: 'reply' }] };
+  const { root, keys } = seed('why-inline', [done, done, done, done]);
+  const base = { calls: 2, requests: 2, failed: 0, errors: 0, results: 2, shape: 'x', nested: 2, hosts: 14, replyBlocks: 1, citesOther: 0 };
+  const lines = [
+    // Searched, cited nothing, the first script run failed: the field result.
+    { ...base, count: 0, codeRuns: 2, codeFailed: 1, cites: 0, links: 0, linksHit: 0 },
+    // Two links, one to a site the search returned.
+    { ...base, count: 1, codeRuns: 1, codeFailed: 0, cites: 0, links: 2, linksHit: 1 },
+    // The provider's own citations, one of another type.
+    { ...base, count: 2, codeRuns: 0, codeFailed: 0, cites: 3, citesOther: 1, links: 0, linksHit: 0 },
+    // No search at all, and the script failed before any.
+    { calls: 0, requests: 0, failed: 0, errors: 0, results: 0, count: 0, shape: 'x', nested: 0, codeRuns: 1, codeFailed: 1, hosts: 0, replyBlocks: 1, cites: 0, citesOther: 0, links: 0, linksHit: 0 },
+  ];
+  writeFileSync(logOf(root), lines.map((data, i) => lineOf('search_inline', NOW - 1000, { eventKey: keys[i], ...data })).join(''));
+  const want = [
+    '搜了 2 次，失败 0 次，结果 2 条，回复引用了 0 个来源（接口标出的引用 0 处；她写的链接 0 个）；搜索用的脚本运行了 2 次，其中 1 次出错',
+    '搜了 2 次，失败 0 次，结果 2 条，回复引用了 1 个来源（接口标出的引用 0 处；她写的链接 2 个，其中 1 个指向搜到的网站）',
+    '搜了 2 次，失败 0 次，结果 2 条，回复引用了 2 个来源（接口标出的引用 3 处，别的类型 1 处；她写的链接 0 个）',
+    '她没有搜；搜索用的脚本运行了 1 次，其中 1 次出错',
+  ];
+  for (const [i, text] of want.entries()) {
+    const { out, code } = await why(root, keys[i].slice(0, 10));
+    assert.equal(code, 0);
+    assert.ok(out.split('\n').some((l) => l.trim().endsWith(text)), `${text}\n${out}`);
+    assert.doesNotMatch(out, /undefined|null|NaN|代码/);
+  }
+  // Control: a run that did not fail is not mentioned, and a failed one is.
+  assert.equal((await why(root, keys[1].slice(0, 10))).out.includes('脚本'), false);
+  assert.equal((await why(root, keys[0].slice(0, 10))).out.includes('脚本'), true);
+});
+
 test('a log rotated between two reads is not counted twice', async () => {
   const { readLog } = await import('../../src/cli/journal.mjs');
   const { root } = seed('why-rotate', []);
@@ -431,6 +464,94 @@ test('numbers past 9999 are numbers; eight digits are a mark', async () => {
   assert.match((await why(r.root, '10010')).out, /^第 10010 条 \[12345678\]/);
   assert.match((await why(r.root, '12345678')).out, /^第 10010 条/);
   assert.equal((await why(r.root, '99999')).code, 1);
+});
+
+test('the quote line: every code the gate can write has a sentence, and the step says what the lookup saw', async () => {
+  const codes = { kind: new Set(), via: new Set(), elem: new Set(), ownIdx: new Set(), foundIdx: new Set(), textCmp: new Set() };
+  const known = (name) => (Object.hasOwn(codes, name ?? '') ? codes[name] : null);
+  walk(treeOf(sourceOf('core/gate.js')), (node, parents) => {
+    if (!parents.some((p) => p.type === 'FunctionDeclaration' && ['quotedOf', 'quoteFacts'].includes(p.id.name))) return;
+    if (node.type === 'Property' && !node.computed) strings(node.value).forEach((s) => known(node.key.name)?.add(s));
+    if (node.type === 'VariableDeclarator') strings(node.init).forEach((s) => known(node.id.name)?.add(s));
+    if (node.type === 'AssignmentExpression') strings(node.right).forEach((s) => known(node.left.name)?.add(s));
+  });
+  // The scan sees each way a code is written: in the line's object, at a declaration and at an assignment.
+  for (const [name, value] of [['kind', 't103'], ['kind', 'other'], ['via', 'ext'], ['via', 'elem'], ['via', 'text'], ['elem', 'differs'], ['ownIdx', 'absent'],
+    ['foundIdx', 'present'], ['foundIdx', 'absent'], ['textCmp', 'none'], ['textCmp', 'hit'], ['textCmp', 'miss'], ['textCmp', 'short']]) assert.ok(codes[name].has(value), `the scan missed ${name} ${value}`);
+  const line = { event: 'quote', state: 'member', reason: null };
+  for (const [name, values] of Object.entries(codes)) for (const value of values) assert.doesNotMatch(stepOf({ ...line, [name]: value }), /代码|\?/, `${name} ${value}`);
+  for (const name of Object.keys(codes)) assert.match(stepOf({ ...line, [name]: 'brand_new' }), /代码 brand_new/, `planted: a new ${name} is shown as itself`);
+
+  // What the asking message carried, the same whether a line was found or not.
+  const seen = { kind: 't103', elem: 'differs', elemLen: 18, elemPrefix: 'ELEMIDX_', ownIdx: 'present', refLen: 19, refPrefix: null, quoteShape: 'n2,i0,c1,a0,x0', extKeys: 'msg_idx,auth_token,ref_msg_idx' };
+  // A found line: what is said of an index is said of that line, and the newest-line shape is not on it.
+  const foundFacts = { foundIdx: 'present', foundLen: 17, foundPrefix: 'MSGIDX_', newestLen: null, newestPrefix: null, textCmp: 'none', textEq: null, textNear: null };
+  const found = stepOf({ ...line, ...seen, ...foundFacts, via: 'elem', held: 3, keyed: 2 });
+  for (const want of ['引用的是群友的话，还在内存里（引用序号（ref_msg_idx）没对上，按消息里附带的那一段的序号找到）', '消息类型 103', '消息里附带的那一段的序号和引用序号不同，附带的序号长 18，开头 ELEMIDX_',
+    '这条消息自己带着序号（msg_idx），长 19；', '找到的那一句自己带着序号（msg_idx），长 17，开头 MSGIDX_；', '没有拿消息里附带的文字去比对；',
+    '消息里附带了 2 段内容，第 1 段带序号；第 1 段有文字（只用来比对，不交给模型）、没有附件、里面没有再套一层',
+    'QQ 给的附加字段（ext）：msg_idx、auth_token、ref_msg_idx']) assert.ok(found.includes(want), `${want}\n${found}`);
+  assert.doesNotMatch(found, /都对不上|看不出来|最新一句|被引用消息/, 'the counts and the newest line are for a line that was not found, and the element is not called the quoted message');
+  assert.match(stepOf({ ...line, ...seen, ...foundFacts, via: 'ext' }), /还在内存里（按引用序号（ref_msg_idx）找到）/);
+  // Found by comparing the attached text: said so, with the count of equal lines and whether that line had an index.
+  const byText = stepOf({ ...line, ...seen, ...foundFacts, via: 'text', textCmp: 'hit', textEq: 1, foundIdx: 'absent', foundLen: null, foundPrefix: null });
+  for (const want of ['引用的是群友的话，还在内存里（按序号没找到，拿消息里附带的那一段文字和内存里群友的话整句比对找到；交给模型的是内存里的那一句，附带的文字只用来比对）',
+    '找到的那一句自己没有带序号（msg_idx），按序号找不到它；', '拿消息里附带的那一段文字比对过，内存里整句一样的群友的话有 1 句；']) assert.ok(byText.includes(want), `${want}\n${byText}`);
+  assert.match(stepOf({ ...line, ...seen, ...foundFacts, via: 'text', textCmp: 'hit', textEq: 2 }), /整句一样的群友的话有 2 句，取的是最新的一句；/);
+  // Her own line: nothing is said of an index of it.
+  assert.doesNotMatch(stepOf({ ...line, ...seen, ...foundFacts, state: 'own', via: 'ext', foundIdx: null, foundLen: null }), /找到的那一句/);
+
+  // Not found: the counts are about every other member line, the shape is the newest indexed line's, and both say so.
+  const missFacts = { foundIdx: null, foundLen: null, foundPrefix: null, newestLen: 17, newestPrefix: 'MSGIDX_', textCmp: 'miss', textEq: null, textNear: 0 };
+  const missed = (held, keyed, over = {}) => stepOf({ ...line, ...seen, ...missFacts, state: 'none', reason: 'unknown', via: null, held, keyed, ...over });
+  assert.match(missed(3, 3), /^引用的那句没有找到（可能不在内存里，也可能在内存里但没对上），她看不到。查找时看到的：除了这一条，当时内存里有这个群 3 句群友的话，都带序号，和引用的都对不上；/);
+  assert.match(missed(3, 2), /有这个群 3 句群友的话，其中 2 句带序号，带序号的和引用的都对不上；被引用的那一句带不带序号，从这两个数看不出来；/);
+  assert.match(missed(3, 0, { newestLen: null, newestPrefix: null }), /有这个群 3 句群友的话，都没有带序号，按序号找不到；/);
+  assert.match(missed(0, 0, { newestLen: null, newestPrefix: null }), /除了这一条，当时内存里没有这个群群友的话/);
+  assert.match(missed(3, 2), /内存里最新一句带序号的群友的话（不一定是被引用的那一句），序号长 17，开头 MSGIDX_；/);
+  assert.doesNotMatch(missed(3, 0, { newestLen: null, newestPrefix: null }), /最新一句|找到的那一句/);
+  assert.match(missed(3, 2), /拿消息里附带的那一段文字比对过，内存里没有整句一样的群友的话；开头相同、只是长短不一样的有 0 句；/);
+  assert.match(missed(3, 2, { textNear: 2 }), /开头相同、只是长短不一样的有 2 句（QQ 附带的文字可能是截短过的）；/);
+  assert.match(missed(3, 2, { textCmp: 'none', textNear: null }), /没有拿消息里附带的文字去比对（附带的那一段没有可比对的文字，或文字太长）；/);
+  // A text too short to tell one line from another: not used, said so with the length from the code and the count of
+  // equal lines, and the quoted line is said to be not found, never to be one of those.
+  assert.equal(TEXT_KEY_MIN_CHARS, 8);
+  const brief = missed(3, 2, { textCmp: 'short', textEq: 1, textNear: null });
+  assert.match(brief, /^引用的那句没有找到（[^）]*），她看不到。/);
+  assert.match(brief, /；消息里附带的那一段文字不到 8 个字，太短，容易和别人说的同样的话混淆，没有拿它来认；内存里整句一样的群友的话有 1 句；/);
+  assert.match(missed(3, 2, { textCmp: 'short', textEq: 0, textNear: null }), /没有拿它来认；内存里整句一样的群友的话有 0 句；/);
+  assert.doesNotMatch(brief, /比对找到|取的是最新的一句|开头相同|还在内存里/, 'nothing that is said of a hit or of a miss');
+  assert.match(missed(3, 2), /开头相同/, 'positive control: a miss does say it');
+
+  // elem "absent" is three different things, and each is said as what it is: a type-103 list with no index in it, a
+  // type 103 with no list, and a message of another type, whose attached content was never looked at.
+  assert.match(stepOf({ ...line, ...seen, ownIdx: 'absent', refLen: null, elem: 'absent', elemLen: null, quoteShape: 'n1,i-,c0,a1,x1', extKeys: '' }),
+    /消息类型 103；消息里附带的内容没有带序号；这条消息自己没有带序号（msg_idx）；.*消息里附带了 1 段内容，都没有带序号；第 1 段没有文字（只用来比对，不交给模型）、有附件、里面还套着一层；QQ 没有给附加字段（ext）$/);
+  const unseen = stepOf({ ...line, ...seen, ...missFacts, state: 'none', reason: 'unknown', via: null, held: 1, keyed: 1, kind: 't0', elem: 'absent', elemLen: null, quoteShape: null, textCmp: 'none', textNear: null });
+  assert.match(unseen, /消息类型 0；这条消息不是类型 103，程序没有看消息里附带的内容；/);
+  assert.match(unseen, /；没有拿消息里附带的文字去比对；/);
+  assert.doesNotMatch(unseen, /没有带序号；这条消息自己|附带的内容没有带序号|消息里附带了/, 'nothing is said of content that was not looked at');
+  assert.match(stepOf({ ...line, ...seen, kind: 'other', elem: 'absent', quoteShape: null }), /消息类型不是 0 也不是 103；这条消息不是类型 103，程序没有看消息里附带的内容；/);
+  assert.match(stepOf({ ...line, ...seen, elem: 'absent', quoteShape: null }), /消息类型 103；消息里没有附带内容；/);
+
+  // A line of an older build, an error, and her own line that has left memory read as they did or as what happened.
+  assert.equal(stepOf({ event: 'quote', state: 'member', reason: null }), '引用的是群友的话，还在内存里');
+  assert.equal(stepOf({ event: 'quote', state: 'none', reason: 'unknown' }), '引用的那句不在内存里（重启过、太久，或当时就没留），她看不到');
+  assert.match(stepOf({ ...line, ...seen, state: 'none', reason: 'own_gone' }), /^引用了她自己的一条，但那条不在内存里（[^）]*）$/);
+  assert.equal(stepOf({ event: 'quote', state: 'none', reason: 'error' }), '查引用的那一句时出错，按没有引用回答');
+  // Text that is no code or shape is not shown.
+  const odd = stepOf({ ...line, kind: '谁说的一句话', quoteShape: '谁说的一句话', extKeys: 'msg_idx,谁说的=话', refPrefix: '谁说的', refLen: 5, ownIdx: 'present' });
+  assert.match(odd, /msg_idx、\?/, 'positive control: the known name is shown');
+  assert.doesNotMatch(odd, /谁说的/);
+
+  // And in the view of one message, as the command prints it.
+  const { root, keys } = seed('why-quote', [{ cls: 'at', state: 'completed', reason: 'sent' }]);
+  writeFileSync(logOf(root), lineOf('quote', NOW, { eventKey: keys[0], ...line, ...seen, ...missFacts, newestLen: null, newestPrefix: null, state: 'none', reason: 'unknown', via: null, held: 4, keyed: 0 }));
+  const { out, code } = await why(root, '1');
+  assert.equal(code, 0);
+  assert.match(out, /引用的那句没有找到（[^）]*），她看不到。查找时看到的：除了这一条，当时内存里有这个群 4 句群友的话，都没有带序号，按序号找不到；消息类型 103；/);
+  assert.doesNotMatch(out, /引用的那句不在内存里/, 'a line that was only not found is not said to be gone');
+  assert.doesNotMatch(out, /代码|undefined|null/);
 });
 
 test('no step says a thing that may be false: an uncertain line, a quoted picture, a closed connection, late usage', async () => {

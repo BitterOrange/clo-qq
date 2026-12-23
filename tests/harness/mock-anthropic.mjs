@@ -301,33 +301,48 @@ export async function startMockAnthropic() {
         rec.reply = { status: 500, usage: null };
         return send(res, 500, errorBody('api_error', 'mock: the scripted usage cannot be translated', n));
       }
-      // webSearch: { queries: [...], cited: [urls], errorCode }: the server tool's blocks before the text, and its count
-      // in usage (a failed search is not billed). Only on a request that offered the tool.
+      // webSearch: { queries: [...], cited: [urls], errorCode, nested, returnCode, title }: the server tool's blocks before
+      // the text, and its count in usage (a failed search is not billed). Only on a request that offered the tool.
+      // title: the title every result (and citation) carries; without it, one with no site part.
       const ws = step.webSearch;
+      const resultTitle = typeof ws?.title === 'string' ? ws.title : `mock ${THINKING_MARKER}`;
       if (ws && !Object.hasOwn(body, 'tools')) {
         rec.rejected = 'bad_script';
         rec.scriptError = 'webSearch on a request without the tool';
         rec.reply = { status: 500, usage: null };
         return send(res, 500, errorBody('api_error', 'mock: webSearch needs the tool offered', n));
       }
+      // nested: true gives the searches as dynamic filtering does, by the API reference: a code execution call first,
+      // each search and its result carrying that call as their caller, then the code run's result with its output
+      // encrypted (returnCode, 0 unless given), and no citations on the text. UNVERIFIED against a real response.
       const content = [];
       if (ws) {
+        const codeId = `srvtoolu_mock_${n}_code`;
+        const caller = ws.nested ? { caller: { type: 'code_execution_20260120', tool_id: codeId } } : {};
+        if (ws.nested) content.push({ type: 'server_tool_use', id: codeId, name: 'code_execution', input: { code: `mock ${THINKING_MARKER}` } });
         (ws.queries ?? []).forEach((query, i) => {
           const id = `srvtoolu_mock_${n}_${i}`;
-          content.push({ type: 'server_tool_use', id, name: 'web_search', input: { query } });
+          content.push({ type: 'server_tool_use', id, name: 'web_search', input: { query }, ...caller });
           content.push({
             type: 'web_search_tool_result', tool_use_id: id,
             content: ws.errorCode ? { type: 'web_search_tool_result_error', error_code: ws.errorCode }
-              : (ws.cited ?? []).map((url) => ({ type: 'web_search_result', url, title: `mock ${THINKING_MARKER}`, encrypted_content: 'enc', page_age: null })),
+              : (ws.cited ?? []).map((url) => ({ type: 'web_search_result', url, title: resultTitle, encrypted_content: 'enc', page_age: null })),
+            ...caller,
           });
         });
+        if (ws.nested) {
+          content.push({
+            type: 'code_execution_tool_result', tool_use_id: codeId,
+            content: { type: 'encrypted_code_execution_result', encrypted_stdout: `enc ${THINKING_MARKER}`, stderr: THINKING_MARKER, return_code: ws.returnCode ?? 0, content: [] },
+          });
+        }
         if (usage) usage.server_tool_use = { web_search_requests: ws.errorCode ? 0 : (ws.queries ?? []).length };
       }
       // A thinking block as Opus 5.5 returns one; its text must be dropped by the adapter.
       if (step.thinking) content.push({ type: 'thinking', thinking: `${step.thinking} ${THINKING_MARKER}`, signature: 'mock-signature' });
       const refusal = Boolean(step.refusal) || step.finishReason === 'content_filter' || step.stopReason === 'refusal';
-      const citations = ws && !ws.errorCode && (ws.cited ?? []).length
-        ? { citations: ws.cited.map((url) => ({ type: 'web_search_result_location', url, title: `mock ${THINKING_MARKER}`, cited_text: THINKING_MARKER, encrypted_index: 'enc' })) } : {};
+      const citations = ws && !ws.nested && !ws.errorCode && (ws.cited ?? []).length
+        ? { citations: ws.cited.map((url) => ({ type: 'web_search_result_location', url, title: resultTitle, cited_text: THINKING_MARKER, encrypted_index: 'enc' })) } : {};
       if (typeof step.text === 'string' && step.text !== '') content.push({ type: 'text', text: step.text, ...citations });
       else if (typeof step.text === 'string' && !refusal) content.push({ type: 'text', text: '' });
       if (step.toolCall) content.push({ type: 'tool_use', id: `toolu_mock_${n}`, name: step.toolCall.name, input: step.toolCall.arguments ?? {} });
@@ -361,7 +376,7 @@ export async function startMockAnthropic() {
      * `fn(record, nthRequest)` for agent requests. A step may carry what a mock-openrouter step carries (`text`,
      * `toolCall`, `delayMs`, `usage` merged into the default or null for none, `error: { status, body }`, `refusal`,
      * `finishReason`) plus `stopReason`, `thinking`, `model` (the model the answer names), `geoUs`, `speedFast`,
-     * `geoMissing`, `webSearch: { queries, cited, errorCode }` (on a request that offered the tool), or one named error step from ERROR_STEPS set to true or to a leak string.
+     * `geoMissing`, `webSearch: { queries, cited, errorCode, nested, returnCode, title }` (on a request that offered the tool), or one named error step from ERROR_STEPS set to true or to a leak string.
      */
     setScript(fn) { script = fn; },
     /** Same step shape, for decision requests only. */

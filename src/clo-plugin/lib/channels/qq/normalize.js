@@ -2,6 +2,7 @@
 // <@...> tags, which hold IDs, never leave this file. Display names stop here too, with one exception: author.username of
 // a group event whose group has the switch on, passed unchecked as displayNameRaw for the gate to sanitize or drop.
 // mentions[].username never leaves. Picture addresses stop here as well, unless the group reads pictures (images).
+// The text QQ attaches to a quote leaves as quoteElemText, for comparing against the group's memory and nothing else.
 const TAG = /<@!?([^<>\s]*)>/g;
 const ALL_WORD = '@所有人';
 const OTHER_WORD = '@群友';
@@ -57,6 +58,57 @@ function sceneValue(raw, name) {
     if (typeof entry === 'string' && entry.startsWith(prefix) && entry.length > prefix.length) return entry.slice(prefix.length);
   }
   return null;
+}
+
+// Type 103 with an element list only. quoteElemIdx: the index of the first element that carries one, which is what the
+// official SDK takes for the quoted message; a second key for the quoted-line lookup, never for reply-to-bot.
+// quoteShape: fixed flags for the log, as "n2,i0,c1,a0,x0": the count of elements (9 at most), the place of that first
+// element or "-", and whether element 0 has content, attachments and a nested element list. Presence only.
+// quoteElemText: the text of element 0, for comparing and nothing else (owner's decision, 2026-12-24, compare only):
+// the gate may use it as a key to find a member's line in the group's memory when both indexes miss. It stays on the
+// event in memory. It is never given to the model, logged, stored or put in the memory, and it is not measured for the
+// log. The same tag stripping as the body, trimmed; null when empty or over QUOTE_TEXT_MAX characters. Nothing else of
+// an element's text is used.
+const QUOTE_TEXT_MAX = 4000;
+function quoteElemTextOf(first, mentions, eventType) {
+  if (typeof first?.content !== 'string') return null;
+  const text = stripTags(first.content, mentions, eventType).trim();
+  return text !== '' && text.length <= QUOTE_TEXT_MAX ? text : null;
+}
+
+function quoteElements(raw, mentions, eventType) {
+  if (raw.message_type !== 103 || !Array.isArray(raw.msg_elements)) return { quoteElemIdx: null, quoteShape: null, quoteElemText: null };
+  const els = raw.msg_elements;
+  const at = els.findIndex((el) => typeof el?.msg_idx === 'string' && el.msg_idx !== '');
+  const first = els[0];
+  const flag = (yes) => (yes ? 1 : 0);
+  const shape = [
+    `n${Math.min(els.length, 9)}`,
+    `i${at === -1 ? '-' : Math.min(at, 9)}`,
+    `c${flag(typeof first?.content === 'string' && first.content !== '')}`,
+    `a${flag(Array.isArray(first?.attachments) && first.attachments.length > 0)}`,
+    `x${flag(Array.isArray(first?.msg_elements))}`,
+  ];
+  return { quoteElemIdx: at === -1 ? null : els[at].msg_idx, quoteShape: shape.join(','), quoteElemText: quoteElemTextOf(first, mentions, eventType) };
+}
+
+// The names in message_scene.ext, for the log: the text before "=", and only one that looks like a field name. Never a
+// value. Kept short enough for one log value.
+const EXT_NAME = /^[a-z_]{1,24}$/;
+const EXT_NAMES_MAX = 6;
+const EXT_NAMES_CHARS = 96;
+function extNames(raw) {
+  const ext = raw.message_scene?.ext;
+  const names = [];
+  let chars = 0;
+  for (const entry of Array.isArray(ext) ? ext : []) {
+    const eq = typeof entry === 'string' ? entry.indexOf('=') : -1;
+    if (eq < 1 || !EXT_NAME.test(entry.slice(0, eq))) continue;
+    if (names.length >= EXT_NAMES_MAX || chars + eq + 1 > EXT_NAMES_CHARS) break;
+    names.push(entry.slice(0, eq));
+    chars += eq + 1;
+  }
+  return names.join(',');
 }
 
 function stripTags(content, mentions, eventType) {
@@ -122,6 +174,7 @@ export function normalize(eventType, raw, { receivedAt = Date.now(), keepDisplay
       mentions,
       isRealAt: eventType === 'GROUP_AT_MESSAGE_CREATE' || mentions.some((m) => m?.scope === 'single' && m?.is_you === true),
     });
+    Object.assign(evt, quoteElements(raw, mentions, eventType), { extKeys: extNames(raw) });
     if (typeof raw.author?.username === 'string' && keepDisplayName(raw.group_openid) === true) evt.displayNameRaw = raw.author.username;
     if (keepImages(raw.group_openid) === true) {
       const images = imagesOf(raw);

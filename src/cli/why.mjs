@@ -10,6 +10,7 @@ import {
   SEND_REASONS, STOP_TEXT,
 } from './reasons.mjs';
 import { HARD_CAP_PAUSE, hardCapPauseKey, OWNER_CLEARED_PROVIDER_PAUSES } from '../clo-plugin/lib/core/providers/registry.js';
+import { TEXT_KEY_MIN_CHARS } from '../clo-plugin/lib/core/context.js';
 import { hmacKey } from '../clo-plugin/lib/core/ids.js';
 import { SEARCH_PAUSE_KEY } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 
@@ -74,6 +75,86 @@ const sentOrWhy = (l, sent) => {
 const refusedWhy = (reason) => say(Object.hasOwn(EVENT_REASONS, reason ?? '') ? EVENT_REASONS : SEARCH_REASONS, reason);
 
 const QUOTE_TEXT = { own: '引用的是她自己说过的话，还在内存里', member: '引用的是群友的话，还在内存里', none: '引用的那句不在内存里（重启过、太久，或当时就没留），她看不到' };
+// What the lookup saw (gate.js quoteFacts). "序号" is QQ's index of a message: msg_idx its own, ref_msg_idx the quoted one's.
+// What a type-103 message carries in msg_elements is called "消息里附带的那一段": on a real quote it is taken to be the
+// quoted message, and that has not been seen.
+const QUOTE_VIA = {
+  ext: '按引用序号（ref_msg_idx）找到',
+  elem: '引用序号（ref_msg_idx）没对上，按消息里附带的那一段的序号找到',
+  text: '按序号没找到，拿消息里附带的那一段文字和内存里群友的话整句比对找到；交给模型的是内存里的那一句，附带的文字只用来比对',
+};
+const QUOTE_KIND = { t103: '消息类型 103', t0: '消息类型 0', other: '消息类型不是 0 也不是 103' };
+const QUOTE_ELEM = { absent: '消息里附带的内容没有带序号', same: '消息里附带的那一段的序号和引用序号相同', differs: '消息里附带的那一段的序号和引用序号不同' };
+// "absent" is also what the gate writes when nothing was looked at: only type 103 with a list of elements is.
+const QUOTE_ELEM_UNSEEN = '这条消息不是类型 103，程序没有看消息里附带的内容';
+const QUOTE_ELEM_NONE = '消息里没有附带内容';
+const QUOTE_OWN_IDX = { present: '这条消息自己带着序号（msg_idx）', absent: '这条消息自己没有带序号（msg_idx）' };
+// About the line that was found, which is the quoted one as far as the lookup can tell.
+const QUOTE_FOUND_IDX = { present: '找到的那一句自己带着序号（msg_idx）', absent: '找到的那一句自己没有带序号（msg_idx），按序号找不到它' };
+const QUOTE_TEXT_CMP = {
+  none: '没有拿消息里附带的文字去比对',
+  hit: '拿消息里附带的那一段文字比对过',
+  miss: '拿消息里附带的那一段文字比对过，内存里没有整句一样的群友的话',
+  // Under the length a key needs (context.js): short lines repeat in a group, so the text was not used to find a line.
+  short: `消息里附带的那一段文字不到 ${TEXT_KEY_MIN_CHARS} 个字，太短，容易和别人说的同样的话混淆，没有拿它来认`,
+};
+// With the newer line the lookup is known to have missed, which is not the same as the line being gone.
+const QUOTE_MISSED = '引用的那句没有找到（可能不在内存里，也可能在内存里但没对上），她看不到';
+const idxShape = (lead, len, prefix) => (isNum(len) ? `${lead}长 ${len}${typeof prefix === 'string' ? `，开头 ${code(prefix)}` : ''}` : '');
+const yesNo = (flag, yes, no) => (flag === '1' ? yes : no);
+// "n2,i0,c1,a0,x0": the flags normalize.js writes about msg_elements. Anything else is not shown.
+function elementsText(shape) {
+  const m = /^n(\d),i([\d-]),c([01]),a([01]),x([01])$/.exec(typeof shape === 'string' ? shape : '');
+  if (!m) return null;
+  if (m[1] === '0') return '消息里附带的内容是空的';
+  const count = m[1] === '9' ? '9 段或更多' : `${m[1]} 段`;
+  const where = m[2] === '-' ? '都没有带序号' : m[2] === '9' ? '第 10 段或更后面的一段带序号' : `第 ${Number(m[2]) + 1} 段带序号`;
+  return `消息里附带了 ${count}内容，${where}；第 1 段${yesNo(m[3], '有', '没有')}文字（只用来比对，不交给模型）、${yesNo(m[4], '有', '没有')}附件、${yesNo(m[5], '里面还套着一层', '里面没有再套一层')}`;
+}
+function extText(names) {
+  if (typeof names !== 'string') return null;
+  if (names === '') return 'QQ 没有给附加字段（ext）';
+  return `QQ 给的附加字段（ext）：${names.split(',').map((n) => (/^[a-z_]{1,24}$/.test(n) ? n : '?')).join('、')}`;
+}
+// The element index against the ext value. Only type 103 with a list of elements is looked at (quoteShape is written).
+function elemText(l) {
+  if (l.elem !== 'absent' || typeof l.quoteShape === 'string' || typeof l.kind !== 'string') return say(QUOTE_ELEM, l.elem);
+  return l.kind === 't103' ? QUOTE_ELEM_NONE : QUOTE_ELEM_UNSEEN;
+}
+// What the comparison of the attached text did, with its count: equal lines on a hit, lines that begin alike on a miss,
+// and equal lines again for a text too short to be used, none of which was taken.
+function textCmpText(l) {
+  const said = say(QUOTE_TEXT_CMP, l.textCmp);
+  if (l.textCmp === 'hit' && isNum(l.textEq)) return `${said}，内存里整句一样的群友的话有 ${l.textEq} 句${l.textEq > 1 ? '，取的是最新的一句' : ''}`;
+  if (l.textCmp === 'short' && isNum(l.textEq)) return `${said}；内存里整句一样的群友的话有 ${l.textEq} 句`;
+  if (l.textCmp === 'miss' && isNum(l.textNear)) return `${said}；开头相同、只是长短不一样的有 ${l.textNear} 句${l.textNear > 0 ? '（QQ 附带的文字可能是截短过的）' : ''}`;
+  if (l.textCmp === 'none' && l.state === 'none' && l.kind === 't103') return `${said}（附带的那一段没有可比对的文字，或文字太长）`;
+  return said;
+}
+function quoteStep(l) {
+  if (l.state === 'none' && l.reason === 'error') return '查引用的那一句时出错，按没有引用回答';
+  if (l.state === 'none' && l.reason === 'own_gone') return '引用了她自己的一条，但那条不在内存里（太早了，或者是程序替她发的固定句、告知）';
+  const found = l.state === 'member' && typeof l.via === 'string' ? `（${say(QUOTE_VIA, l.via)}）` : '';
+  const facts = [];
+  const counted = l.state === 'none' && isNum(l.held) && isNum(l.keyed);
+  // The two counts are about every other member line held, not about the quoted one: with some lines indexed and some
+  // not, they cannot say which kind the quoted line was.
+  if (counted) {
+    if (l.held === 0) facts.push('除了这一条，当时内存里没有这个群群友的话');
+    else if (l.keyed === 0) facts.push(`除了这一条，当时内存里有这个群 ${l.held} 句群友的话，都没有带序号，按序号找不到`);
+    else if (l.keyed >= l.held) facts.push(`除了这一条，当时内存里有这个群 ${l.held} 句群友的话，都带序号，和引用的都对不上`);
+    else facts.push(`除了这一条，当时内存里有这个群 ${l.held} 句群友的话，其中 ${l.keyed} 句带序号，带序号的和引用的都对不上；被引用的那一句带不带序号，从这两个数看不出来`);
+  }
+  if (typeof l.kind === 'string') facts.push(say(QUOTE_KIND, l.kind));
+  if (typeof l.elem === 'string') facts.push(`${elemText(l)}${l.elem === 'differs' ? idxShape('，附带的序号', l.elemLen, l.elemPrefix) : ''}`);
+  if (typeof l.ownIdx === 'string') facts.push(`${say(QUOTE_OWN_IDX, l.ownIdx)}${idxShape('，', l.refLen, l.refPrefix)}`);
+  if (typeof l.foundIdx === 'string') facts.push(`${say(QUOTE_FOUND_IDX, l.foundIdx)}${l.foundIdx === 'present' ? idxShape('，', l.foundLen, l.foundPrefix) : ''}`);
+  if (isNum(l.newestLen)) facts.push(`内存里最新一句带序号的群友的话（不一定是被引用的那一句）${idxShape('，序号', l.newestLen, l.newestPrefix)}`);
+  if (typeof l.textCmp === 'string') facts.push(textCmpText(l));
+  for (const text of [elementsText(l.quoteShape), extText(l.extKeys)]) if (text) facts.push(text);
+  const head = counted ? QUOTE_MISSED : Object.hasOwn(QUOTE_TEXT, l.state ?? '') ? QUOTE_TEXT[l.state] : `引用：${code(l.state)}`;
+  return `${head}${found}${facts.length ? `。查找时看到的：${facts.join('；')}` : ''}`;
+}
 const SEARCH_STATUS = { no_source: '没有可用的来源', failed: '没搜成', refused: '没搜', stopped: '停下了' };
 
 // Lines that say nothing the result, the sends or another line does not.
@@ -82,7 +163,7 @@ const QUIET = new Set(['gate_end', 'reply_ref', 'exit_collect', 'exit_alert', 'd
 const STEPS = {
   gate_dup: () => 'QQ 又送来一次，按重复丢掉',
   gate_error: () => '程序处理时出错',
-  quote: (l) => (l.state === 'none' && l.reason === 'own_gone' ? '引用了她自己的一条，但那条不在内存里（太早了，或者是程序替她发的固定句、告知）' : QUOTE_TEXT[l.state] ?? `引用：${code(l.state)}`),
+  quote: quoteStep,
   decision: (l) => `判定模型：${l.reason ? say(DECISION_REASONS, l.reason) : '答复正常'}${l.reason ? http(l) : ''}${took(l)}`,
   search_decision: (l) => {
     if (l.state === 'search') return '判定要不要搜：要搜';
@@ -95,8 +176,15 @@ const STEPS = {
     : `这一轮不能搜：${say(SEARCH_REASONS, l.reason)}`),
   search_inline: (l) => {
     const made = l.requests ?? l.calls;
-    if (!(num(made) > 0)) return '她没有搜';
-    return `搜了 ${made} 次，失败 ${num(l.failed ?? l.errors)} 次，结果 ${num(l.results)} 条，回复引用了 ${num(l.count)} 个来源`;
+    // She searches from a script run on the provider's side, and a run can fail, before any search too.
+    const runs = num(l.codeFailed) > 0 ? `；搜索用的脚本运行了 ${num(l.codeRuns)} 次，其中 ${l.codeFailed} 次出错` : '';
+    if (!(num(made) > 0)) return `她没有搜${runs}`;
+    // What the cited count rests on, on a line that carries it: the provider's own citations, and the links she wrote
+    // to sites the search returned. Older lines have neither figure.
+    const links = num(l.links) > 0 ? `，其中 ${num(l.linksHit)} 个指向搜到的网站` : '';
+    const other = num(l.citesOther) > 0 ? `，别的类型 ${l.citesOther} 处` : '';
+    const how = isNum(l.cites) || isNum(l.links) ? `（接口标出的引用 ${num(l.cites)} 处${other}；她写的链接 ${num(l.links)} 个${links}）` : '';
+    return `搜了 ${made} 次，失败 ${num(l.failed ?? l.errors)} 次，结果 ${num(l.results)} 条，回复引用了 ${num(l.count)} 个来源${how}${runs}`;
   },
   search_call: (l) => {
     if (l.status === 'ok') return `搜索：搜到了，${num(l.count)} 个来源${took(l)}`;

@@ -22,6 +22,19 @@ export function estimateTokens(text) {
 
 const clamp = (text, chars) => [...String(text)].slice(0, chars).join('');
 
+// The one normalization of the compare-only lookup (quotedByText), the same on both sides: every run of whitespace is
+// one space, and the ends are trimmed. Nothing fuzzy.
+const comparable = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+// The fewest characters (code points, after the normalization) a text needs to be used as a key. Short common lines
+// repeat in a group, so equal words do not show which line was quoted: under this, quotedByText finds nothing. The same
+// number is the floor of the log's count on a miss: one text begins with the other, and the shorter has this many.
+export const TEXT_KEY_MIN_CHARS = 8;
+const longEnough = (text) => [...text].length >= TEXT_KEY_MIN_CHARS;
+const beginsWith = (a, b) => {
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return longEnough(short) && long.startsWith(short);
+};
+
 // One line may take half the token cap, so a very long line leaves room for the lines around it. Under the floor a
 // line is ordinary speech: it is read whole or not at all, which is what a very small cap still gets.
 const LINE_FLOOR_TOKENS = 256;
@@ -121,6 +134,22 @@ export function createContextBuffer({ maxItems, maxAgeMs, maxTokens }) {
     return names;
   }
 
+  // A found line as quoted() and quotedByText() return it. indexed, idxShape: whether a member's line has an index of
+  // its own, and that index's shape, for the quote log line; null for her lines, which are known by the event they
+  // answered.
+  function shown(groupKey, line, at, { showNames, current }) {
+    const names = showNames && !line.own ? newestNames(groupKey, at, current) : null;
+    const newest = line.own === true && live(groupKey, undefined, at).findLast((i) => i.own) === line;
+    return {
+      own: line.own === true,
+      newest,
+      sender: names ? speakerLabel(line.sender, names.get(line.sender)) : line.sender,
+      body: fitBothEnds(line.text, newest ? QUOTED_NEWEST_TOKENS : QUOTED_TOKENS),
+      indexed: line.own ? null : line.refKey !== null,
+      idxShape: line.own ? null : line.refShape ?? null,
+    };
+  }
+
   return {
     pseudonym,
 
@@ -136,10 +165,14 @@ export function createContextBuffer({ maxItems, maxAgeMs, maxTokens }) {
     },
 
     // refKey: the keyed hash of the message's own QQ index, so that a later quote of it can be told (quoted()).
-    push(groupKey, { senderKey, text, ts, eventKey, displayName = null, arrival, refKey = null }) {
+    // refShape: that index's length and prefix (log.js refShape), for the quote log line alone. Never the index.
+    // said: the person's own words without the placeholders of pictures and files, which is what quotedByText()
+    // compares; the stored text when it is not given.
+    push(groupKey, { senderKey, text, ts, eventKey, displayName = null, arrival, refKey = null, refShape = null, said = null }) {
       const sender = pseudonym(groupKey, senderKey);
       const g = groupOf(groupKey);
-      g.items.push({ sender, text, ts, eventKey, displayName, arrival, refKey });
+      const cmp = comparable(typeof said === 'string' && said ? said : text);
+      g.items.push({ sender, text, ts, eventKey, displayName, arrival, refKey, refShape: refKey === null ? null : refShape, cmp });
       if (g.items.length > maxItems) g.items.splice(0, g.items.length - maxItems);
       return sender;
     },
@@ -192,13 +225,42 @@ export function createContextBuffer({ maxItems, maxAgeMs, maxTokens }) {
 
     // The line a message quotes, from this ring only: hers by the event it answered, a member's by the hash of its own
     // index. Null when it is not held (too old, never let in, or a kind of message that is not kept).
-    quoted(groupKey, { refKey = null, answers = null }, at, { showNames = false, current = null } = {}) {
-      // No event is excluded: her own lines have none, so null would leave them all out.
-      const line = live(groupKey, undefined, at).findLast((i) => (i.own ? answers !== null && i.answers === answers : refKey !== null && i.refKey === refKey));
-      if (!line) return null;
-      const names = showNames && !line.own ? newestNames(groupKey, at, current) : null;
-      const newest = line.own === true && live(groupKey, undefined, at).findLast((i) => i.own) === line;
-      return { own: line.own === true, newest, sender: names ? speakerLabel(line.sender, names.get(line.sender)) : line.sender, body: fitBothEnds(line.text, newest ? QUOTED_NEWEST_TOKENS : QUOTED_TOKENS) };
+    // skipEventKey: the asking message, which is in the ring already and is never its own quote. It names a member line
+    // only: her own lines have no event key.
+    quoted(groupKey, { refKey = null, answers = null }, at, { showNames = false, current = null, skipEventKey = null } = {}) {
+      // live() excludes no event: her own lines have none, so null would leave them all out.
+      const line = live(groupKey, undefined, at).findLast((i) => (i.own
+        ? answers !== null && i.answers === answers
+        : refKey !== null && i.refKey === refKey && (skipEventKey === null || i.eventKey !== skipEventKey)));
+      return line ? shown(groupKey, line, at, { showNames, current }) : null;
+    },
+
+    // Compare only (owner's decision, 2026-12-24): the newest member line of this ring whose own words equal the given
+    // text, after the one normalization on both sides. Whole texts only, never a part of one. Never her own lines,
+    // never the asking message. The given text is a key and nothing more: what is returned is the line as the ring
+    // holds it, and the text is not kept. equal: how many held member lines were equal. near, on a miss, for the log:
+    // how many held member lines begin with the text or are its beginning (TEXT_KEY_MIN_CHARS), which is what a
+    // shortened text would look like. short: the text has fewer than TEXT_KEY_MIN_CHARS characters and is not used as
+    // a key; no line is returned then, whatever is equal, and equal is still the count, for the log.
+    // A limit that stays: a text of that length or more finds a held line of the same words whether or not that line
+    // is the one that was quoted. When the quoted line is not held (kept out, or gone from the ring) and another
+    // member's line with the same words is, that line is returned, and equal is 1.
+    quotedByText(groupKey, text, at, { showNames = false, current = null, skipEventKey = null } = {}) {
+      const want = comparable(text);
+      if (want === '') return { line: null, equal: 0, near: 0, short: true };
+      const lines = live(groupKey, undefined, at).filter((i) => !i.own && (skipEventKey === null || i.eventKey !== skipEventKey));
+      const equal = lines.filter((i) => i.cmp === want);
+      if (!longEnough(want)) return { line: null, equal: equal.length, near: 0, short: true };
+      if (equal.length === 0) return { line: null, equal: 0, near: lines.filter((i) => beginsWith(i.cmp, want)).length, short: false };
+      return { line: shown(groupKey, equal.at(-1), at, { showNames, current }), equal: equal.length, near: 0, short: false };
+    },
+
+    // For the quote log line when no line was found, counts and a shape only: the member lines held for the group apart
+    // from the asking one, how many of them can be found by an index, and the index shape of the newest of those.
+    memberIndexes(groupKey, at, { skipEventKey = null } = {}) {
+      const lines = live(groupKey, undefined, at).filter((i) => !i.own && (skipEventKey === null || i.eventKey !== skipEventKey));
+      const keyed = lines.filter((i) => i.refKey !== null);
+      return { held: lines.length, keyed: keyed.length, newest: keyed.at(-1)?.refShape ?? null };
     },
 
     // Event keys of this member's lines that came before the given arrival. QQ timestamps are whole seconds, so arrival decides.

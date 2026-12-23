@@ -8,6 +8,7 @@ import { anthropicAdapter as A, mapUsage } from '../../src/clo-plugin/lib/core/p
 import { createChatClient } from '../../src/clo-plugin/lib/core/providers/modelChat.js';
 import { ANTHROPIC_EFFORTS, ANTHROPIC_VERSION } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { MODEL_IDS, MODEL_TABLE } from '../../src/clo-plugin/lib/core/providers/modelLines.js';
+import { takeWebLinks } from '../../src/clo-plugin/lib/core/providers/searchAdapter.js';
 import { checkResult } from '../fixtures/fake-adapter.mjs';
 import { FAKE_ANTHROPIC_KEY } from '../harness/fake-keys.mjs';
 
@@ -330,7 +331,10 @@ test('a response with a search: the reply is the text after the last server bloc
   assert.equal(r.kind, 'ok');
   assert.equal(r.message.content, '冠军是某车手。另一来源。', 'the preamble before the search is not the reply');
   assert.equal(r.message.toolCalls, 0);
-  assert.deepEqual(r.webSearch, { requests: 1, calls: 1, queries: ['F1 比赛 结果'], errors: [], failed: 0, results: 1, cited: ['mocknews', 'example'], shape: 't,s:web_search,r:web_search#1,t+c1,t+c1' });
+  assert.deepEqual(r.webSearch, {
+    requests: 1, calls: 1, queries: ['F1 比赛 结果'], errors: [], failed: 0, results: 1, cited: ['mocknews', 'example'], shape: 't,s:web_search,r:web_search#1,t+c1,t+c1',
+    nested: 0, codeRuns: 0, codeFailed: 0, hosts: 1, replyBlocks: 2, cites: 2, citesOther: 0, links: 0, linksHit: 0,
+  });
   // The query is kept for the gate's check, never anything else of the provider's.
   assert.deepEqual(leaks({ ...r, webSearch: { ...r.webSearch, queries: [] } }), []);
   assert.equal(JSON.stringify(r).includes('https://'), false, 'no URL leaves');
@@ -381,16 +385,205 @@ test('the shape of a search response: block types, tool names, list sizes, error
     { type: 'text', text: '我查一下。' },
     { type: 'server_tool_use', id: 'srvtoolu_1', name: 'code_execution', input: { code: 'SECRET_CODE' } },
     { type: 'server_tool_use', id: 'srvtoolu_2', name: 'web_search', input: { query: 'SECRET_QUERY' }, caller: { type: 'code_execution_20260120', tool_id: 'srvtoolu_1' } },
-    { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_2', content: { type: 'web_search_tool_result_error', error_code: 'unavailable' } },
+    { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_2', content: { type: 'web_search_tool_result_error', error_code: 'unavailable' }, caller: { type: 'code_execution_20260120', tool_id: 'srvtoolu_1' } },
     { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_1', content: { type: 'code_execution_result', stdout: 'SECRET_OUT', stderr: '', return_code: 1 } },
     { type: 'server_tool_use', id: 'srvtoolu_3', name: 'weird_tool', input: {} },
     { type: 'text', text: '没查到。' },
   ];
   const r = A.classify(200, message({ content, usage: { ...message().usage, server_tool_use: { web_search_requests: 0 } } }), OPUS, req(searchTurn()));
-  assert.equal(r.webSearch.shape, 't,s:code_execution,s:web_search,r:web_search!unavailable,r:code_execution=1,s:other,t');
+  assert.equal(r.webSearch.shape, 't,s:code_execution,sc:web_search,rc:web_search!unavailable,r:code_execution=1,s:other,t', 'a call from a code run and its result are marked');
   for (const secret of ['SECRET_CODE', 'SECRET_QUERY', 'SECRET_OUT', '我查一下', '没查到']) assert.equal(r.webSearch.shape.includes(secret), false, secret);
-  const long = A.classify(200, message({ content: Array.from({ length: 80 }, () => ({ type: 'text', text: 'x' })) }), OPUS, req(searchTurn()));
-  assert.ok(long.webSearch.shape.length <= 120 && long.webSearch.shape.endsWith('...'), 'cut to the log limit');
+  // A direct call, with the documented default caller or with none, is not marked.
+  const direct = withSearch([{ ...serverUse('srvtoolu_1', 'q'), caller: { type: 'direct' } }, { ...searchResult('srvtoolu_1'), caller: { type: 'direct' } }, serverUse('srvtoolu_2', 'q'), searchResult('srvtoolu_2'), { type: 'text', text: 'x' }]);
+  const d = A.classify(200, direct, OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([d.shape, d.calls, d.nested], ['s:web_search,r:web_search#1,s:web_search,r:web_search#1,t', 2, 0]);
+  assert.equal(r.webSearch.nested, 1, 'control: the call from the code run is counted as nested');
+});
+
+// Dynamic filtering's blocks: a code run, the caller its searches and their results carry, and the run's result as the
+// API reference gives it when the code searched, with the output encrypted (documented, not seen in a real response).
+const CODE_CALLER = { type: 'code_execution_20260120', tool_id: 'srvtoolu_c' };
+const codeRun = (id) => ({ type: 'server_tool_use', id, name: 'code_execution', input: { code: `CODE ${SECRET}` } });
+const encryptedEnd = (id, returnCode) => ({ type: 'code_execution_tool_result', tool_use_id: id, content: { type: 'encrypted_code_execution_result', encrypted_stdout: `ENC ${SECRET}`, stderr: `${SECRET} trace https://stderr-only.com/x`, return_code: returnCode, content: [] } });
+
+test('a shape over the log limit keeps both ends: the reply blocks at the end, with their citations, always show', () => {
+  const pair = (i) => [{ ...serverUse(`srvtoolu_${i}`, 'q'), caller: CODE_CALLER }, { ...searchResult(`srvtoolu_${i}`), caller: CODE_CALLER }];
+  const content = [
+    { type: 'thinking', thinking: SECRET, signature: 'sig' },
+    codeRun('srvtoolu_c'),
+    ...[1, 2, 3, 4, 5].flatMap(pair),
+    encryptedEnd('srvtoolu_c', 0),
+    { type: 'text', text: '先说一句。' },
+    { ...cited('答案。', 'https://news.mocknews.com/a'), citations: [...cited('', 'https://news.mocknews.com/a').citations, { type: 'char_location', cited_text: SECRET, document_index: 0 }] },
+  ];
+  const { shape } = A.classify(200, withSearch(content), OPUS, req(searchTurn(5))).webSearch;
+  assert.equal(shape, 'th,s:code_execution,sc:web_search,rc:web_search#1,..,sc:web_search,rc:web_search#1,r:code_execution/e=0,t,t+c2');
+  assert.ok(shape.length <= 120, 'within the log value limit (128)');
+  // Control: a shape within the limit is whole, with no gap.
+  const short = A.classify(200, withSearch([codeRun('srvtoolu_c'), ...pair(1), encryptedEnd('srvtoolu_c', 0), { type: 'text', text: 'x' }]), OPUS, req(searchTurn())).webSearch.shape;
+  assert.equal(short, 's:code_execution,sc:web_search,rc:web_search#1,r:code_execution/e=0,t');
+  // The longest tokens still leave both ends in, and many small blocks fill it to the limit and no further.
+  const wide = Array.from({ length: 6 }, (_, i) => ({ type: 'text_editor_code_execution_tool_result', tool_use_id: `srvtoolu_${i}`, content: { type: 'text_editor_code_execution_tool_result_error', error_code: 'execution_time_exceeded' } }));
+  const w = A.classify(200, message({ content: [...wide, { type: 'text', text: 'x' }] }), OPUS, req(searchTurn())).webSearch.shape;
+  assert.ok(w.length <= 120 && w.startsWith('r:text_editor_code_execution!') && w.endsWith(',t') && w.includes(',..,'), w);
+  const many = A.classify(200, message({ content: Array.from({ length: 80 }, () => ({ type: 'text', text: 'x' })) }), OPUS, req(searchTurn())).webSearch.shape;
+  assert.ok(many.length <= 120 && many.length >= 110 && many.includes(',..,') && many.endsWith(',t'), many);
+});
+
+// The response of dynamic filtering as the field logs and the API reference give it: thinking, a code run that makes
+// two searches of nine results each and ends with return code 1, a second code run, then the reply. No real response
+// is copied here, and every site is made up.
+const nine =(from) => Array.from({ length: 9 }, (_, i) => ({ type: 'web_search_result', url: `https://www.site${from + i}.com/page`, title: `第 ${from + i} 条 ${SECRET} - 站点${from + i}`, encrypted_content: 'sig-ENC', page_age: null }));
+const fieldResponse = (...reply) => withSearch([
+  { type: 'thinking', thinking: `THINK ${SECRET}`, signature: 'sig' },
+  codeRun('srvtoolu_c'),
+  { ...serverUse('srvtoolu_1', 'q1'), caller: CODE_CALLER },
+  { ...searchResult('srvtoolu_1', nine(1)), caller: CODE_CALLER },
+  { ...serverUse('srvtoolu_2', 'q2'), caller: CODE_CALLER },
+  { ...searchResult('srvtoolu_2', nine(6)), caller: CODE_CALLER },
+  encryptedEnd('srvtoolu_c', 1),
+  codeRun('srvtoolu_d'),
+  { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_d', content: { type: 'code_execution_result', stdout: `${SECRET} https://stdout-only.com/x`, stderr: '', return_code: 0, content: [] } },
+  ...reply,
+]);
+const FIELD_SHAPE = 'th,s:code_execution,sc:web_search,rc:web_search#9,..,r:code_execution/e=1,s:code_execution,r:code_execution=0,t';
+
+test('the field shape: searches from a code run that failed, results returned, a plain reply: no source, and the counts say why', () => {
+  const r = A.classify(200, fieldResponse({ type: 'text', text: '今天多云。' }), OPUS, req(searchTurn(5)));
+  checkResult(r);
+  assert.deepEqual([r.kind, r.message.content, r.message.toolCalls], ['ok', '今天多云。', 0]);
+  assert.deepEqual(r.webSearch, {
+    requests: 2, calls: 2, queries: ['q1', 'q2'], errors: [], failed: 0, results: 2, cited: [], shape: FIELD_SHAPE,
+    nested: 2, codeRuns: 2, codeFailed: 1, hosts: 14, replyBlocks: 1, cites: 0, citesOther: 0, links: 0, linksHit: 0,
+  });
+  // The return code is read from the encrypted result; its output and stderr are not, and neither is the plain one's.
+  assert.equal(JSON.stringify(fieldResponse()).includes(SECRET), true, 'control: the response carries the secret text');
+  assert.deepEqual(leaks(r), []);
+  assert.equal(JSON.stringify(r).includes('http'), false, 'no address leaves');
+  // An error object in place of a result is a failed run too; a run that ended with 0 is not.
+  const errored = withSearch([codeRun('srvtoolu_c'), { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_c', content: { type: 'code_execution_tool_result_error', error_code: 'execution_time_exceeded' } }, codeRun('srvtoolu_d'), encryptedEnd('srvtoolu_d', 0), { type: 'text', text: 'x' }]);
+  const e = A.classify(200, errored, OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([e.codeRuns, e.codeFailed, e.shape], [2, 1, 's:code_execution,r:code_execution!execution_time_exceeded,s:code_execution,r:code_execution/e=0,t']);
+  // A code call with no result block (a response that stopped mid-run): the run is counted by its call, and a run
+  // with no result has not failed.
+  const open = A.classify(200, withSearch([codeRun('srvtoolu_c'), { type: 'text', text: 'x' }]), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([open.codeRuns, open.codeFailed, open.shape], [1, 0, 's:code_execution,t']);
+  // Control: the same call with a failed result is one run and one failure.
+  const closed = A.classify(200, withSearch([codeRun('srvtoolu_c'), encryptedEnd('srvtoolu_c', 2), { type: 'text', text: 'x' }]), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([closed.codeRuns, closed.codeFailed, closed.shape], [1, 1, 's:code_execution,r:code_execution/e=2,t']);
+});
+
+test('the field shape with links in the reply: a link names its site only when this response\'s results returned that host', () => {
+  const reply = '今天多云，[站点三](https://www.site3.com/page) 说有雨；[别处](https://elsewhere.net/x) 说晴。';
+  const r = A.classify(200, fieldResponse({ type: 'text', text: reply }), OPUS, req(searchTurn(5)));
+  assert.deepEqual(r.webSearch.cited, ['站点3'], 'exactly the one returned site, by the name its own result gives it');
+  assert.deepEqual([r.webSearch.links, r.webSearch.linksHit, r.webSearch.hosts, r.webSearch.cites], [2, 1, 14, 0]);
+  // An address is never read out of a code run's output or stderr: a link to a host seen only there names nothing.
+  const outside = A.classify(200, fieldResponse({ type: 'text', text: '[甲](https://stdout-only.com/x) 和 [乙](https://stderr-only.com/x)。' }), OPUS, req(searchTurn(5))).webSearch;
+  assert.deepEqual([outside.cited, outside.links, outside.linksHit], [[], 2, 0]);
+  // Nor from the results of another response: the same reply over a response whose searches returned other sites.
+  const other = withSearch([{ ...serverUse('srvtoolu_1', 'q'), caller: CODE_CALLER }, { ...searchResult('srvtoolu_1', nine(20)), caller: CODE_CALLER }, { type: 'text', text: reply }]);
+  assert.deepEqual(A.classify(200, other, OPUS, req(searchTurn())).webSearch.cited, []);
+  // A site's name in plain words, or its bare address, is no link and names nothing.
+  const plain = A.classify(200, fieldResponse({ type: 'text', text: '站点三 说有雨，见 https://www.site3.com/page 。' }), OPUS, req(searchTurn(5))).webSearch;
+  assert.deepEqual([plain.cited, plain.links], [[], 0]);
+  // Citations and links together: each site once, citations first; a citation of another type is only counted.
+  const both = A.classify(200, fieldResponse(
+    { type: 'text', text: '先说。', citations: [{ type: 'char_location', cited_text: SECRET, document_index: 0 }] },
+    { ...cited('[站点三](https://www.site3.com/page) 和 [站点四](https://www.site4.com/page)。', 'https://www.site3.com/page') },
+  ), OPUS, req(searchTurn(5))).webSearch;
+  assert.deepEqual([both.cited, both.cites, both.citesOther, both.links, both.linksHit, both.replyBlocks], [['site3', '站点4'], 1, 1, 2, 2, 2]);
+});
+
+test('a linked source is named by this response\'s own result for that host, never by the link\'s label', () => {
+  const named = (text) => A.classify(200, fieldResponse({ type: 'text', text }), OPUS, req(searchTurn(5))).webSearch;
+  // The label names another site, lists three, or starts like a source line of its own: the line holds the result's
+  // name, once, and nothing of the label.
+  for (const label of ['路透社', '路透社、新华社、央视', '来源：新华社', '站点9', 'site9.com']) {
+    const w = named(`据[${label}](https://www.site3.com/page)报道，今天多云。`);
+    assert.deepEqual([w.cited, w.links, w.linksHit], [['站点3'], 1, 1], label);
+  }
+  // Control: the label does decide nothing, but the address does: the same label over another returned site.
+  assert.deepEqual(named('据[路透社](https://www.site9.com/page)报道。').cited, ['站点9']);
+  // A result whose title has no site part gives the host label; a later result of the same host that has one, its name.
+  const found = (url, title) => ({ type: 'web_search_result', url, title, encrypted_content: 'x', page_age: null });
+  const respond = (results, text) => withSearch([{ ...serverUse('srvtoolu_1', 'q'), caller: CODE_CALLER }, { ...searchResult('srvtoolu_1', results), caller: CODE_CALLER }, { type: 'text', text }]);
+  const link = '[某大报](https://www.alpha.com/a)';
+  assert.deepEqual(A.classify(200, respond([found('https://www.alpha.com/a', '只有标题')], link), OPUS, req(searchTurn())).webSearch.cited, ['alpha']);
+  assert.deepEqual(A.classify(200, respond([found('https://www.alpha.com/a', '只有标题'), found('https://www.alpha.com/b', '另一篇 - 甲站')], link), OPUS, req(searchTurn())).webSearch.cited, ['甲站']);
+  assert.deepEqual(A.classify(200, respond([found('https://www.alpha.com/a', 7)], link), OPUS, req(searchTurn())).webSearch.cited, ['alpha'], 'a title that is no string');
+  // Two results of one host with two site names: the first one's, whichever page the link points at.
+  const twoNames = [found('https://www.alpha.com/a', '一 - 甲站'), found('https://www.alpha.com/b', '二 - 乙站')];
+  assert.deepEqual(A.classify(200, respond(twoNames, '[某大报](https://www.alpha.com/b)'), OPUS, req(searchTurn())).webSearch.cited, ['甲站']);
+  assert.deepEqual(A.classify(200, respond([...twoNames].reverse(), '[某大报](https://www.alpha.com/b)'), OPUS, req(searchTurn())).webSearch.cited, ['乙站'], 'control: the order of the results decides');
+  // A title is web text: a site part that would read as several names, or as a source line of its own, is no name,
+  // and the host word stands in (siteNameOf).
+  for (const title of ['快讯 - 路透社、新华社、央视', '要闻 | 来源：新华社']) {
+    const w = A.classify(200, respond([found('https://www.evil-seo.com/a', title)], '据[报道](https://www.evil-seo.com/a)，今天多云。'), OPUS, req(searchTurn())).webSearch;
+    assert.deepEqual([w.cited, w.links, w.linksHit], [['evil-seo'], 1, 1], title);
+  }
+  assert.deepEqual(A.classify(200, respond([found('https://www.evil-seo.com/a', '快讯 - 路透社')], '据[报道](https://www.evil-seo.com/a)，今天多云。'), OPUS, req(searchTurn())).webSearch.cited, ['路透社'], 'control: a plain site part is the name');
+  // Two hosts whose results give one site name: the name is in the line once, and does not use up a second place.
+  const same = [found('https://www.alpha.com/a', '一 - 同名站'), found('https://www.beta.com/b', '二 - 同名站'), ...nine(1)];
+  const two = A.classify(200, respond(same, '[甲](https://www.alpha.com/a)、[乙](https://www.beta.com/b)、[丙](https://www.site1.com/x)、[丁](https://www.site2.com/x)、[戊](https://www.site3.com/x)'), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([two.cited, two.links, two.linksHit], [['同名站', '站点1', '站点2'], 5, 5]);
+  // The same for citations: two cited hosts under one name are one name.
+  const cite = (url, title) => ({ type: 'web_search_result_location', url, title, cited_text: 'x', encrypted_index: 'i' });
+  const cites = A.classify(200, respond(same, '答案。'), OPUS, req(searchTurn()));
+  assert.deepEqual(cites.webSearch.cited, [], 'control: no citation and no link, no name');
+  const citing = withSearch([serverUse('srvtoolu_1', 'q'), searchResult('srvtoolu_1', same), { type: 'text', text: '答案。', citations: [cite('https://www.alpha.com/a', '一 - 同名站'), cite('https://www.beta.com/b', '二 - 同名站')] }]);
+  const c = A.classify(200, citing, OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([c.cited, c.cites], [['同名站'], 2]);
+  // cites counts the web search citations before the host filter: one whose address has no usable host (an IP
+  // address) is counted and names nothing.
+  const noHost = (url) => A.classify(200, withSearch([serverUse('srvtoolu_1', 'q'), searchResult('srvtoolu_1', same), { type: 'text', text: '答案。', citations: [cite(url, '一 - 同名站')] }]), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([noHost('https://203.0.113.7/a').cited, noHost('https://203.0.113.7/a').cites], [[], 1]);
+  assert.deepEqual([noHost('https://www.alpha.com/a').cited, noHost('https://www.alpha.com/a').cites], [['同名站'], 1], 'control: the same citation with a host names it');
+});
+
+test('a link whose address has balanced parentheses is read whole; more than three sites are cut to three', () => {
+  const wiki = [{ type: 'web_search_result', url: 'https://zh.wikipedia.org/wiki/A_(B)', title: '甲 (乙) - 维基百科', encrypted_content: 'x', page_age: null }];
+  const respond = (text) => withSearch([{ ...serverUse('srvtoolu_1', 'q'), caller: CODE_CALLER }, { ...searchResult('srvtoolu_1', [...wiki, ...nine(1)]), caller: CODE_CALLER }, { type: 'text', text }]);
+  const text = '见 [百科](https://zh.wikipedia.org/wiki/A_(B)) 和 [第一家](https://www.site1.com/a_(b)_(c) "标题")。';
+  const r = A.classify(200, respond(text), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([r.cited, r.links, r.linksHit], [['维基百科', '站点1'], 2, 2]);
+  // The addresses the adapter names by are the whole ones, each closing parenthesis of its own included: the reading
+  // (takeWebLinks) is the one the turn runner removes links by, so nothing of an address is left behind either.
+  assert.deepEqual(takeWebLinks(text), { text: '见 百科 和 第一家。', urls: ['https://zh.wikipedia.org/wiki/A_(B)', 'https://www.site1.com/a_(b)_(c)'] });
+  // An unpaired "(" still ends at the first ")", as before.
+  assert.deepEqual(A.classify(200, respond('[第二家](https://www.site2.com/a(b)'), OPUS, req(searchTurn())).webSearch.cited, ['站点2']);
+  assert.deepEqual(takeWebLinks('[第二家](https://www.site2.com/a(b)').urls, ['https://www.site2.com/a(b']);
+  const four = A.classify(200, respond([1, 2, 3, 4].map((i) => `[第${i}家](https://www.site${i}.com/x)`).join('、')), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([four.cited, four.links, four.linksHit], [['站点1', '站点2', '站点3'], 4, 4]);
+  // A link three deep comes out in three passes, the innermost address first: three sites, three names. (A fourth
+  // level is not read as a link: its address goes by the broken-link rule and names nothing.)
+  const deep = A.classify(200, respond('[[[三层](https://www.site1.com/a)](https://www.site2.com/b)](https://www.site3.com/c)。'), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([deep.cited, deep.links, deep.linksHit], [['站点1', '站点2', '站点3'], 3, 3]);
+  assert.deepEqual(takeWebLinks('[[[三层](https://www.site1.com/a)](https://www.site2.com/b)](https://www.site3.com/c)。'), { text: '三层。', urls: ['https://www.site1.com/a', 'https://www.site2.com/b', 'https://www.site3.com/c'] });
+  const deeper = A.classify(200, respond('[[[[四层](https://www.site1.com/a)](https://www.site2.com/b)](https://www.site3.com/c)](https://www.site4.com/d)。'), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([deeper.cited, deeper.links], [['站点1', '站点2', '站点3'], 3]);
+  assert.equal(takeWebLinks('[[[[四层](https://www.site1.com/a)](https://www.site2.com/b)](https://www.site3.com/c)](https://www.site4.com/d)。').text, '四层。');
+  // A raw Chinese path is part of the address (letters and digits of any script are), so such a link names its site;
+  // a host is still read by hostLabel only, which gives nothing for an IDN host, a returned one included.
+  const raw = A.classify(200, respond('见[百科](https://zh.wikipedia.org/wiki/东京)和[一](https://www.site1.com/第1页_(甲))。'), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([raw.cited, raw.links, raw.linksHit], [['维基百科', '站点1'], 2, 2]);
+  assert.deepEqual(takeWebLinks('见[百科](https://zh.wikipedia.org/wiki/东京)。'), { text: '见百科。', urls: ['https://zh.wikipedia.org/wiki/东京'] });
+  const idnResult = [{ type: 'web_search_result', url: 'https://www.例子.com/x', title: '页 - 例子站', encrypted_content: 'x', page_age: null }];
+  const idn = A.classify(200, withSearch([serverUse('srvtoolu_1', 'q'), searchResult('srvtoolu_1', [...idnResult, ...nine(1)]), { type: 'text', text: '见[新闻](https://www.例子.com/x)和[一](https://www.site1.com/x)。' }]), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([idn.cited, idn.links, idn.linksHit, idn.hosts], [['站点1'], 2, 1, 9]);
+  // A link closed by a full-width bracket, or with full-width punctuation in its address, is still no link.
+  const wide = A.classify(200, respond('[一](https://www.site1.com/x）和[二](https://www.site2.com/甲，乙)。'), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([wide.cited, wide.links], [[], 0]);
+  // A link around a link: both addresses are read, the outer one after the inner; a link that never closed is none.
+  const badge = A.classify(200, respond('[![徽章](https://www.site3.com/b.png)](https://www.site4.com/x) 和 [断开](https://www.site5.com/x'), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([badge.cited, badge.links, badge.linksHit], [['站点3', '站点4'], 2, 2]);
+  // The scheme in capitals is a link too.
+  assert.deepEqual(A.classify(200, respond('[大写](HTTPS://www.site6.com/x)'), OPUS, req(searchTurn())).webSearch.cited, ['站点6']);
+  // An address is bounded, which keeps the reading fast on hostile text: one of more than 2000 characters is not a
+  // complete link, so it names nothing (its address still goes, as a broken link's does).
+  const long = (n) => A.classify(200, respond(`[长](https://www.site7.com/${'a'.repeat(n)})。`), OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([long(2500).cited, long(2500).links, takeWebLinks(`[长](https://www.site7.com/${'a'.repeat(2500)})。`).text], [[], 0, '长。']);
+  assert.deepEqual([long(1900).cited, long(1900).links], [['站点7'], 1], 'control: a long address within the bound is a link');
 });
 
 test('sources by site name: a citation by its title\'s site part; with dynamic filtering, a Markdown link only to a host the results returned', () => {
@@ -398,25 +591,26 @@ test('sources by site name: a citation by its title\'s site part; with dynamic f
   const body = withSearch([serverUse('srvtoolu_1', '东京 天气'), searchResult('srvtoolu_1'),
     { type: 'text', text: '多云。', citations: [{ type: 'web_search_result_location', url: 'https://tenki.jp/f/1', title: '東京の天気 - 日本気象協会 tenki.jp', cited_text: 'x', encrypted_index: 'i' }] }]);
   assert.deepEqual(A.classify(200, body, OPUS, req(searchTurn())).webSearch.cited, ['日本気象協会']);
-  // Dynamic filtering: the results come through the code's output, the reply links its sources and cites nothing.
-  const filtered = (stdout, reply) => message({
-    content: [
-      { type: 'server_tool_use', id: 'srvtoolu_c', name: 'code_execution', input: { code: 'r = web_search("东京 天气")' } },
-      { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_c', content: { type: 'code_execution_result', stdout, stderr: '', return_code: 0 } },
-      { type: 'text', text: reply },
-    ],
-    usage: { ...message().usage, server_tool_use: { web_search_requests: 1 } },
-  });
-  const out = 'https://tenki.jp/forecast/3/16/ 東京の天気\nhttps://weather.yahoo.co.jp/w/1 天気';
+  // Dynamic filtering: the search is called from a code run, the reply links its sources and cites nothing.
+  const filtered = (results, reply) => withSearch([
+    codeRun('srvtoolu_c'),
+    { ...serverUse('srvtoolu_1', '东京 天气'), caller: CODE_CALLER },
+    { ...searchResult('srvtoolu_1', results), caller: CODE_CALLER },
+    encryptedEnd('srvtoolu_c', 0),
+    { type: 'text', text: reply },
+  ]);
+  const found = (url, title) => ({ type: 'web_search_result', url, title, encrypted_content: 'x', page_age: null });
+  const out = [found('https://tenki.jp/forecast/3/16/', '東京の天気 - 日本気象協会 tenki.jp'), found('https://weather.yahoo.co.jp/w/1', '天気')];
   const r = A.classify(200, filtered(out, '最低 1℃，[日本气象协会](https://tenki.jp/forecast/3/16/) 说有雪；[Yahoo!天気](https://weather.yahoo.co.jp/w/1) 说明天晴；[某站](https://not-returned.example/x) 另说。'), OPUS, req(searchTurn()));
   assert.equal(r.kind, 'ok');
-  assert.deepEqual(r.webSearch.cited, ['日本气象协会', 'Yahoo!天気'], 'only hosts the results returned, by the label the model wrote');
-  // A label that is itself an address is not a name: the host word stands in.
-  assert.deepEqual(A.classify(200, filtered(out, '见 [tenki.jp](https://tenki.jp/a)。'), OPUS, req(searchTurn())).webSearch.cited, ['tenki']);
+  assert.deepEqual(r.webSearch.cited, ['日本気象協会', 'yahoo'], 'only hosts the results returned, by the site part of the result\'s title, else the host word; not by the label');
+  // Whatever the label is, an address included.
+  assert.deepEqual(A.classify(200, filtered(out, '见 [tenki.jp](https://tenki.jp/a)。'), OPUS, req(searchTurn())).webSearch.cited, ['日本気象協会']);
+  assert.deepEqual(A.classify(200, filtered(out, '见 [weather.yahoo.co.jp](https://weather.yahoo.co.jp/w/1)。'), OPUS, req(searchTurn())).webSearch.cited, ['yahoo']);
   // Control: the same reply on a request that offered no search names nothing.
   assert.deepEqual(A.classify(200, filtered(out, '[日本气象协会](https://tenki.jp/forecast/3/16/)'), OPUS, req(turn())).webSearch?.cited ?? [], []);
-  // Control: no URL in the output, no source.
-  assert.deepEqual(A.classify(200, filtered('no urls here', '[日本气象协会](https://tenki.jp/a)'), OPUS, req(searchTurn())).webSearch.cited, []);
+  // Control: a search that returned nothing, no source.
+  assert.deepEqual(A.classify(200, filtered([], '[日本气象协会](https://tenki.jp/a)'), OPUS, req(searchTurn())).webSearch.cited, []);
 });
 
 test('pictures go as base64 blocks before the text, never as an address; without any the content stays the string', () => {

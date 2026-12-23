@@ -6,13 +6,18 @@
 // Facts marked unverified there are assumptions until the paid probe has seen the real API.
 import { DECISION_OFF_EFFORT, modelRow } from './modelLines.js';
 import { ANTHROPIC_VERSION, blocksText, MODEL_ID_RULES, noteBlocks, userContent, userContentText } from './registry.js';
-import { hostLabel, siteNameOf, sourceOf, SITE_NAME_MAX } from './searchAdapter.js';
+import { hostLabel, siteNameOf, sourceOf, takeWebLinks } from './searchAdapter.js';
 import { SEARCH_INLINE_TOOL } from './searchRegistry.js';
 
 // The server tools an inline search may bring into a response: web_search itself, and the code execution that runs it
 // with dynamic filtering (web_search_20260209 and later). Any other server tool, or any client tool, fails the turn.
-const INLINE_SERVER_TOOLS = new Set(['web_search', 'code_execution', 'bash_code_execution', 'text_editor_code_execution']);
-const INLINE_RESULT_BLOCKS = new Set(['web_search_tool_result', 'code_execution_tool_result', 'bash_code_execution_tool_result', 'text_editor_code_execution_tool_result']);
+const CODE_TOOLS = new Set(['code_execution', 'bash_code_execution', 'text_editor_code_execution']);
+const INLINE_SERVER_TOOLS = new Set(['web_search', ...CODE_TOOLS]);
+const CODE_RESULT_BLOCKS = new Set([...CODE_TOOLS].map((name) => `${name}_tool_result`));
+const INLINE_RESULT_BLOCKS = new Set(['web_search_tool_result', ...CODE_RESULT_BLOCKS]);
+// The content type of a code run's result when the code called web search: the API sends it in place of
+// code_execution_result, with the output encrypted (documented, not seen in a real response).
+const ENCRYPTED_CODE_RESULT = 'encrypted_code_execution_result';
 // At most this many cited source names leave the adapter.
 const MAX_CITED = 3;
 // The error codes a web search result can carry that say the search service failed (the rest are about the request).
@@ -102,13 +107,25 @@ const FINISH = { end_turn: 'stop', max_tokens: 'length', refusal: 'refusal', too
 
 const isServerTool = (b) => b?.type === 'server_tool_use';
 const isServerResult = (b) => typeof b?.type === 'string' && (INLINE_RESULT_BLOCKS.has(b.type) || b.type.endsWith('_tool_result'));
+// A call made from inside a code run, and its result, carry a caller that is not the direct one (the documented
+// default is { type: 'direct' }). With dynamic filtering every search is such a call.
+const isNested = (b) => isObj(b?.caller) && typeof b.caller.type === 'string' && b.caller.type !== 'direct';
+// A code run that ended badly: an error object, or a return code that is not 0. The return code sits in the same
+// field of the plain result and of the encrypted one. Nothing else of either is read: never stdout, encrypted_stdout
+// or stderr.
+const codeRunFailed = (b) => isObj(b?.content) && (typeof b.content.error_code === 'string' || (Number.isInteger(b.content.return_code) && b.content.return_code !== 0));
 
 // What an inline search did in one response: the searches it reports (usage.server_tool_use.web_search_requests, or
 // null when that cannot be read), the queries it sent (kept in memory for the gate's after-the-fact check, never
 // logged), the error codes of failed searches, whether any search came back, and the names of the sources the reply
-// cites, each once, at most MAX_CITED, by host label (never a URL or a title). Null when the request offered no search
-// and nothing of one is in the response.
-function webSearchOf(body, content, offered, replyText = '') {
+// cites, each once, at most MAX_CITED, by site name or host label (never a URL, a whole title or a link's label). Null
+// when the request offered no search and nothing of one is in the response.
+// The rest are counts for the log, there to tell why a reply named no source: nested (searches called from a code
+// run), codeRuns and codeFailed, hosts (distinct sites the results returned), replyBlocks (text blocks after the last
+// server block), cites (web_search_result_location citations on any text block, before the host filter), citesOther
+// (citations of any other type), links (Markdown web links in the reply) and linksHit (those to a returned site).
+// reply: { text, blocks } of the text after the last server block.
+function webSearchOf(body, content, offered, reply = { text: '', blocks: 0 }) {
   const raw = body?.usage?.server_tool_use?.web_search_requests;
   const reported = isCount(raw) && Number.isInteger(raw) ? raw : null;
   const calls = content.filter((b) => isServerTool(b) && b.name === 'web_search');
@@ -121,99 +138,124 @@ function webSearchOf(body, content, offered, replyText = '') {
     if (Array.isArray(b.content)) results += 1;
     else if (isObj(b.content) && typeof b.content.error_code === 'string') errors.push(shortString(b.content.error_code) ?? 'other');
   }
+  // Each site once and each name once, before the cap: two sites that go by one name take one place in the line.
   const cited = [];
   const seen = new Set();
   const add = (src) => {
     if (!src || seen.has(src.key)) return;
     seen.add(src.key);
-    if (cited.length < MAX_CITED) cited.push(src.name);
+    if (cited.length < MAX_CITED && !cited.includes(src.name)) cited.push(src.name);
   };
+  let cites = 0;
+  let citesOther = 0;
   for (const b of content) {
     if (b?.type !== 'text' || !Array.isArray(b.citations)) continue;
     for (const c of b.citations) {
-      if (c?.type === 'web_search_result_location') add(sourceOf(c.title, c.url));
+      if (c?.type !== 'web_search_result_location') {
+        citesOther += 1;
+        continue;
+      }
+      cites += 1;
+      add(sourceOf(c.title, c.url));
     }
   }
-  // With dynamic filtering the results reach the model through its code's output, and the reply may come back with no
-  // citations, its sources written as Markdown links instead (seen once on the real API, 2026-12-21). Such a link counts
-  // only when its host is one this response's tool results returned: a site the search did not give is never named.
-  if (offered) for (const src of linkedSources(replyText, returnedOf(content))) add(src);
-  return { requests: reported, calls: calls.length, queries, errors, failed: errors.filter((e) => SEARCH_FAILURE_CODES.has(e)).length, results, cited, shape: shapeOf(content) };
+  // With dynamic filtering the results reach the model through its code's output, not as blocks it can cite, and no
+  // real turn that searched has come back with a citation that counts (as of 2026-12-24). The other signal is a
+  // Markdown link in the reply, which the turn's notes ask for. Such a link counts only when its host is one this
+  // response's search results returned: a site the search did not give is never named. The link only points at the
+  // site: the name is the one this response's own result gives it, as a citation's is, never the link's label, which
+  // is the model's text and can say anything.
+  const returned = returnedOf(content);
+  const links = linksOf(reply.text, returned);
+  if (offered) for (const l of links) add(l.source);
+  return {
+    requests: reported, calls: calls.length, queries, errors, failed: errors.filter((e) => SEARCH_FAILURE_CODES.has(e)).length, results, cited, shape: shapeOf(content),
+    nested: calls.filter(isNested).length,
+    codeRuns: content.filter((b) => isServerTool(b) && CODE_TOOLS.has(b.name)).length,
+    codeFailed: content.filter((b) => CODE_RESULT_BLOCKS.has(b?.type) && codeRunFailed(b)).length,
+    hosts: returned.size, replyBlocks: reply.blocks, cites, citesOther,
+    links: links.length, linksHit: links.filter((l) => l.source !== null).length,
+  };
 }
 
-// The sites this response's tool results returned, by host label, with the title each first came with (null when the
-// result carried none): web_search results' url and title, and every URL in a code execution result's output, where
-// dynamic filtering puts what the model's code printed. Read only here; nothing of it leaves but the names.
-const URL_IN_TEXT = /https?:\/\/[^\s"'<>()\[\]{}`]+/giu;
+// The sites this response's search results returned, by host label, each with the site name its results give it: the
+// site part of the title (siteNameOf, the function a citation is named by) of the first of its results that has one,
+// null when none has. From the url and title of every web_search result, nested or direct. Read only here; nothing of
+// it leaves but the names. A code run's output is never read for addresses: when the code searched it comes encrypted
+// (documented), and when it did not, an address in it did not come from a search.
 function returnedOf(content) {
   const out = new Map();
-  const put = (url, title = null) => {
-    const key = hostLabel(url);
-    if (key && !out.has(key)) out.set(key, typeof title === 'string' ? title : null);
-    else if (key && out.get(key) === null && typeof title === 'string') out.set(key, title);
-  };
   for (const b of content) {
-    if (!isServerResult(b)) continue;
-    if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
-      for (const r of b.content) if (isObj(r) && typeof r.url === 'string') put(r.url, r.title);
-      continue;
-    }
-    const c = b.content;
-    for (const field of ['stdout', 'content']) {
-      const v = isObj(c) ? c[field] : null;
-      if (typeof v === 'string') for (const m of v.matchAll(URL_IN_TEXT)) put(m[0]);
+    if (b?.type !== 'web_search_tool_result' || !Array.isArray(b.content)) continue;
+    for (const r of b.content) {
+      const key = isObj(r) && typeof r.url === 'string' ? hostLabel(r.url) : null;
+      if (!key) continue;
+      if (out.get(key) == null) out.set(key, siteNameOf(r.title));
     }
   }
   return out;
 }
 
-// The sources a reply links in Markdown, [label](url), whose host is among returned: named by the label when it is a
-// short plain name (the model's own words), else by the result's title, else by the host label.
-const MD_LINK_IN_REPLY = /\[([^\]\n]{1,80})\]\((https?:\/\/[^)\s]+)\)/gu;
-function linkedSources(text, returned) {
-  const out = [];
-  if (typeof text !== 'string' || returned.size === 0) return out;
-  for (const m of text.matchAll(MD_LINK_IN_REPLY)) {
-    const key = hostLabel(m[2]);
-    if (!key || !returned.has(key)) continue;
-    out.push({ key, name: plainLabel(m[1]) ?? siteNameOf(returned.get(key)) ?? key });
-  }
-  return out;
-}
-function plainLabel(label) {
-  const l = String(label).replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/gu, ' ').trim();
-  if (!l || [...l].length > SITE_NAME_MAX || /[a-z0-9-]\.[a-z]{2,}/i.test(l) || /[\/\\<>@\[\]{}()`*#=]/u.test(l) || !/[\p{L}\p{N}]/u.test(l)) return null;
-  return l;
+// The Markdown web links of a reply, in the order takeWebLinks gives them, each with its source when its host is among
+// returned and null when it is not. The source is named by the result's own site name, else by the host label. The
+// label is not read at all: it stays in the reply's text and nowhere else.
+function linksOf(text, returned) {
+  if (typeof text !== 'string') return [];
+  return takeWebLinks(text).urls.map((url) => {
+    const key = hostLabel(url);
+    return { source: key && returned.has(key) ? { key, name: returned.get(key) ?? key } : null };
+  });
 }
 
 // The structure of a response with a search, for the log: one token per block, in order, never any text. t text
-// (t+cN with N citations), th thinking, s:<tool> a server tool call (by its name, if it is one an inline search brings),
-// r:<type> a server tool result (its type without "_tool_result"), with #<n> for a list of n items, !<code> for an
-// error code and =<n> for a return code. Cut to the log's value limit. Added after the first real runs (2026-12-20):
-// the response of dynamic filtering is unverified.
+// (t+cN with N citations of any type), th thinking, s:<tool> a server tool call (by its name, if it is one an inline
+// search brings), r:<type> a server tool result (its type without "_tool_result"), with #<n> for a list of n items,
+// !<code> for an error code, /e for a code run whose output came encrypted and =<n> for a return code. A call made
+// from a code run, and its result, are sc: and rc: instead. Within the log's value limit: a longer one keeps its first
+// and its last tokens with ".." between, so the reply's own blocks at the end always show (until 2026-12-24 the end
+// was what got cut, and the real lines stopped before the reply). Added after the first real runs (2026-12-20).
 const SHAPE_MAX = 120;
+const SHAPE_TOKEN_MAX = 48;
+const SHAPE_GAP = '..';
 function shapeOf(content) {
   const tokens = content.map((b) => {
     const type = typeof b?.type === 'string' ? b.type : '?';
     if (type === 'text') return Array.isArray(b.citations) && b.citations.length > 0 ? `t+c${b.citations.length}` : 't';
     if (type === 'thinking' || type === 'redacted_thinking') return 'th';
-    if (type === 'server_tool_use') return `s:${INLINE_SERVER_TOOLS.has(b.name) ? b.name : 'other'}`;
+    const from = isNested(b) ? 'c' : '';
+    if (type === 'server_tool_use') return `s${from}:${INLINE_SERVER_TOOLS.has(b.name) ? b.name : 'other'}`;
     if (isServerResult(b)) {
-      let t = `r:${(shortString(type) ?? 'other').replace(/_tool_result$/, '')}`;
+      let t = `r${from}:${(shortString(type) ?? 'other').replace(/_tool_result$/, '')}`;
       const c = b.content;
       if (isObj(c)) {
         const code = shortString(c.error_code);
         if (code) t += `!${code}`;
+        if (c.type === ENCRYPTED_CODE_RESULT) t += '/e';
         if (Number.isInteger(c.return_code)) t += `=${c.return_code}`;
       } else if (Array.isArray(c)) {
         t += `#${c.length}`;
       }
-      return t;
+      return t.slice(0, SHAPE_TOKEN_MAX);
     }
     return (shortString(type) ?? 'other').slice(0, 24);
   });
   const all = tokens.join(',');
-  return all.length <= SHAPE_MAX ? all : `${all.slice(0, SHAPE_MAX - 3)}...`;
+  if (all.length <= SHAPE_MAX) return all;
+  // Whole tokens from each end, the head and the tail each within half of what the gap leaves.
+  const half = Math.floor((SHAPE_MAX - SHAPE_GAP.length) / 2);
+  const take = (list) => {
+    const out = [];
+    let used = 0;
+    for (const t of list) {
+      if (used + t.length + 1 > half) break;
+      out.push(t);
+      used += t.length + 1;
+    }
+    return out;
+  };
+  const head = take(tokens);
+  const tail = take(tokens.slice(head.length).reverse()).reverse();
+  return [...head, SHAPE_GAP, ...tail].join(',');
 }
 
 // A 2xx. Text blocks are joined in order; thinking and redacted_thinking blocks, and any other block, are dropped.
@@ -234,7 +276,7 @@ function classify(status, body, requestedModel, requested = null) {
     if (isServerTool(b) || isServerResult(b)) lastServer = i;
   });
   const texts = body.content.filter((b, i) => i > lastServer && b?.type === 'text' && typeof b.text === 'string').map((b) => b.text);
-  out.webSearch = webSearchOf(body, body.content, offered, texts.join(''));
+  out.webSearch = webSearchOf(body, body.content, offered, { text: texts.join(''), blocks: texts.length });
   const toolCalls = body.content.filter((b) => b?.type === 'tool_use').length;
   // A server tool the request did not offer, or one an inline search never brings, is a tool call like any other.
   const strayServer = body.content.filter((b) => isServerTool(b) && (!offered || !INLINE_SERVER_TOOLS.has(b.name))).length;

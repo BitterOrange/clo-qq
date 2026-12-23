@@ -4,7 +4,8 @@ import { BOT_MEMBER, GROUP_A, MEMBER, MEMBER2 } from '../harness/shared.mjs';
 let serial = 0;
 export const nextId = (prefix = 'MSG') => `${prefix}${String(++serial).padStart(6, '0')}${Date.now().toString(36).toUpperCase()}`;
 
-function base({ id = nextId(), group = GROUP_A, member = MEMBER, bot = false, content = '', timestamp, extra = {}, ext = [], username = 'SENDER-DISPLAY-NAME' } = {}) {
+// msgIdx: the event's own index in message_scene.ext, one of its own for each event; null leaves the entry out.
+function base({ id = nextId(), group = GROUP_A, member = MEMBER, bot = false, content = '', timestamp, extra = {}, ext = [], username = 'SENDER-DISPLAY-NAME', msgIdx = nextId('IDX') } = {}) {
   return {
     id,
     content,
@@ -12,7 +13,7 @@ function base({ id = nextId(), group = GROUP_A, member = MEMBER, bot = false, co
     group_openid: group,
     group_id: group,
     message_type: 0,
-    message_scene: { source: 'default', ext: ['msg_idx=INDEX1', 'auth_token=AUTH1', ...ext] },
+    message_scene: { source: 'default', ext: [...(msgIdx === null ? [] : [`msg_idx=${msgIdx}`]), 'auth_token=AUTH1', ...ext] },
     attachments: [],
     author: { member_openid: member, id: member, bot, ...(username === null ? {} : { username }), member_role: 'member', union_openid: '' },
     ...extra,
@@ -57,6 +58,22 @@ export const image103 = (text, refIdx, o = {}) => ['GROUP_MESSAGE_CREATE', base(
     msg_elements: [{ content: 'QUOTED-ELEMENT-TEXT', message_type: 0, msg_idx: 'ELEMENT-INDEX', attachments: [imageAttachment] }],
     parallel_message: { msg_nodes: [{ content: 'PARALLEL-NODE-TEXT', message_type: 0 }] },
     attachments: [],
+  },
+})];
+// A quote of a text line with a real @, as the official SDK reads type 103: the quoted message is the first element and
+// carries its own index. Not an observed shape: no real quote of a member's text line has been captured.
+// refIdx: the ext ref_msg_idx, elemIdx: the element's msg_idx; either can be left out. elemText: the text QQ attaches,
+// which is what the element's content is taken to be.
+export const quotedText = (text, { refIdx = null, elemIdx = null, elemText = 'QUOTED-ELEMENT-TEXT', ...o } = {}) => ['GROUP_MESSAGE_CREATE', base({
+  ...o,
+  content: `<@${BOT_MEMBER}> ${text}`,
+  ext: refIdx ? [`ref_msg_idx=${refIdx}`] : [],
+  extra: {
+    message_type: 103,
+    mentions: [botMention()],
+    msg_elements: [{ content: elemText, message_type: 0, ...(elemIdx ? { msg_idx: elemIdx } : {}), attachments: [] }],
+    attachments: [],
+    ...o.extra,
   },
 })];
 export const imageOnly = (o = {}) => ['GROUP_MESSAGE_CREATE', base({ ...o, content: '', extra: { attachments: [imageAttachment] } })];

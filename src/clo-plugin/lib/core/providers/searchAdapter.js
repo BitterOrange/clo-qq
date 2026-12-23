@@ -7,6 +7,7 @@
 // the program posts the source line (CLAUDE.md 8.4 leaves political content to the model alone); the user chose site
 // names then, so a short part of a title now goes out, through the exit's checks like the rest of the reply.
 // The field names of the citations are unverified (section 9): all three shapes seen in documentation are read.
+import { findUrls } from '../urls.js';
 import { mapUsage, openrouterAdapter } from './openrouterAdapter.js';
 import { SEARCH_CEILINGS, SEARCH_DEFAULTS, SEARCH_SONAR } from './searchRegistry.js';
 
@@ -44,20 +45,100 @@ export function hostLabel(url) {
 // write them, not the bare host word). Most titles end with the site's name after a separator ("東京の天気 - 日本気象
 // 協会 tenki.jp", "... | Reuters", "..._新浪财经"): that last part is the name, with any word that reads as a host or
 // carries link or tag characters taken out. A title with no separator is the page's headline, not a name, so it gives
-// nothing; neither does a name longer than SITE_NAME_MAX code points. The caller then names the source by its host label.
+// nothing; neither does a name longer than SITE_NAME_MAX code points, nor one that holds a comma, a semicolon, a colon
+// or "、": the names in the source line are joined by "、" after "来源：", so such a name would read as several sites
+// or as a line of its own (a development-time choice, 2026-12-24). The caller then names the source by its host label.
 // The title is free web text: what is kept is short, one line, and goes through the exit's checks with the whole reply.
 export const SITE_NAME_MAX = 20;
 const SITE_SEPARATOR = /\s+[-–—|｜·:：]\s+|\s*[|｜]\s*|\s*_\s*|\s+[-–—]\s*$/u;
 const HOSTISH = /[a-z0-9-]\.[a-z]{2,}/i;
 const LINKISH = /[\/\\<>@\[\]{}()`*#=]|:\/\//u;
+const LISTISH = /[、，,；;：:]/u;
 export function siteNameOf(title) {
   if (typeof title !== 'string') return null;
   const clean = title.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/gu, ' ').trim();
   const parts = clean.split(SITE_SEPARATOR).map((p) => p.trim()).filter(Boolean);
   if (parts.length < 2) return null;
   const name = parts[parts.length - 1].split(' ').filter((w) => !HOSTISH.test(w) && !LINKISH.test(w)).join(' ').trim();
-  if (!name || [...name].length > SITE_NAME_MAX || !/[\p{L}\p{N}]/u.test(name)) return null;
+  if (!name || [...name].length > SITE_NAME_MAX || !/[\p{L}\p{N}]/u.test(name) || LISTISH.test(name)) return null;
   return name;
+}
+
+// A Markdown web link, [label](http...), with an optional "!" before it and an optional "title" after the address.
+// The label is 1 to 200 characters on one line with no bracket of its own; a link with an empty or a longer label does
+// not match, and a "[" that another "[" follows before the "]" starts no label (which also keeps a run of "[" from
+// being read again from every one of them). The scheme is read in any letter case. The address is printable ASCII
+// (0x21 to 0x7e) and letters and digits of any script, so a raw Chinese path is part of it; punctuation, symbols and
+// blanks that are not ASCII are not, so it ends at a full-width bracket or comma and never runs on into the next
+// clause. It may hold one level of balanced parentheses (common on Wikipedia), and one with an unpaired "(" still ends
+// at the first ")". The bounds keep the scan near linear on hostile text: an address of more than 2000 characters is
+// not a complete link, and the broken-link rule below takes it.
+// Each of the two address forms is read inside a lookahead and taken by a back-reference, so it is read once and never
+// shortened: a shorter address would end before a character of the address, where no link can close. The ASCII class
+// and the letters and digits are two classes side by side, which the engine reads several times faster than one.
+// No "i" flag: with "u" it would let a few non-ASCII letters (the Kelvin sign, the long s) into the scheme.
+const LINK_OPEN = String.raw`!?\[([^\[\]\n]{1,200})\]\(\s*`;
+const LINK_SCHEME = String.raw`[Hh][Tt][Tt][Pp][Ss]?:\/\/`;
+const LINK_CHAR = String.raw`(?:[\x21-\x27\x2a-\x7e]|[\p{L}\p{N}])`;
+const LINK_CHAR_OR_OPEN = String.raw`(?:[\x21-\x28\x2a-\x7e]|[\p{L}\p{N}])`;
+export const MD_WEB_LINK = new RegExp(
+  String.raw`${LINK_OPEN}(${LINK_SCHEME}(?:(?=((?:${LINK_CHAR}|\(${LINK_CHAR}*\)){1,2000}))\3|(?=(${LINK_CHAR_OR_OPEN}{1,2000}))\4))(?:\s+"[^"\n]*")?\s*\)`, 'gu');
+
+// What is left of a link once the complete ones are out: "[label](http..." that never closed as the pattern above
+// reads it (cut off at the token limit, closed with a full-width "）", a blank or a character the address cannot hold
+// inside it, an address over the bound, a link still whole after the last pass). The label stays and the address goes:
+// from the scheme to the end of its printable ASCII, or to where the exit's own matcher (findUrls) ends the address
+// that starts there, whichever is further, and then one ")" or "）" straight after it. The exit's end is what keeps a
+// piece of an address from being left behind: in https://www.例子.com/x the ASCII stops inside the host, and with the
+// scheme gone the exit would no longer see the rest as an address. Where the host is complete and what follows holds
+// no dot (an unclosed link followed by Chinese text), the exit ends the address at the ASCII too, so the text after
+// the link is kept. The exit's matcher is asked only when a broken link's ASCII is followed by something that is not a
+// blank, and then once for the whole text: each call compiles its pattern, so one call per link would cost far more.
+// The text is read once: an opening that only forms when a piece comes out here still has its scheme and is left for
+// the exit, which removes an address as it always did.
+const BROKEN_OPEN = new RegExp(String.raw`${LINK_OPEN}(?=${LINK_SCHEME})`, 'gu');
+const ASCII_RUN = /[\x21-\x7e]*/y;
+// A blank ends an address for the exit. U+FEFF is one to "\s", but the exit drops it as a format character first.
+const BLANK = /^[^\S\uFEFF]$/u;
+function dropBrokenLinks(text) {
+  let out = '';
+  let last = 0;
+  let exitEnds = null;
+  BROKEN_OPEN.lastIndex = 0;
+  for (let m = BROKEN_OPEN.exec(text); m; m = BROKEN_OPEN.exec(text)) {
+    const from = m.index + m[0].length;
+    ASCII_RUN.lastIndex = from;
+    let end = from + ASCII_RUN.exec(text)[0].length;
+    if (end < text.length && !BLANK.test(text[end])) {
+      exitEnds ??= new Map(findUrls(text).map((span) => [span.start, span.end]));
+      end = Math.max(end, exitEnds.get(from) ?? 0);
+    }
+    if (text[end] === ')' || text[end] === '）') end += 1;
+    out += text.slice(last, m.index) + m[1];
+    last = end;
+    BROKEN_OPEN.lastIndex = end;
+  }
+  return out + text.slice(last);
+}
+
+// The reply of an inline search without its Markdown web links, and the addresses of the complete ones in the order
+// they came out. One reading for both users, so what one counts the other removes: the Anthropic adapter names the
+// reply's links by urls, the turn runner sends text on to the exit. The complete links are taken out again until the
+// text stops changing, at most LINK_PASSES times, so a link around a link ([![badge](address)](address)) ends as its
+// label; then the broken-link rule runs once. A broken link is in no list: it names nothing.
+const LINK_PASSES = 3;
+export function takeWebLinks(text) {
+  let out = String(text);
+  const urls = [];
+  for (let pass = 0; pass < LINK_PASSES; pass += 1) {
+    const before = urls.length;
+    out = out.replace(MD_WEB_LINK, (_m, label, url) => {
+      urls.push(url);
+      return label;
+    });
+    if (urls.length === before) break;
+  }
+  return { text: dropBrokenLinks(out), urls };
 }
 
 // A source as the line names it: key, the host label, so one site is named once; name, the site name from the title

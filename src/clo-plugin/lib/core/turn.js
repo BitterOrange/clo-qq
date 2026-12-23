@@ -6,6 +6,7 @@ import { checkSentinels } from './contentPolicy.js';
 import { estimateTokens, fitBothEnds } from './context.js';
 import { IMAGE_NOTE_NONE, IMAGE_TOKENS, imageListOf, readImageNote as readImageNoteFile, sentImagesOf } from './images.js';
 import { openrouterAdapter } from './providers/openrouterAdapter.js';
+import { takeWebLinks } from './providers/searchAdapter.js';
 import { SEARCH_PERPLEXITY } from './providers/searchRegistry.js';
 import { readSearchNote as readNoteFile, replyForExit, SOURCE_MARKER_NOTE, wantsSourceMarker } from './search.js';
 
@@ -160,9 +161,12 @@ function imageRejectionOf(r, sent) {
 
 // readSearchNote(eff): the search notes; by default persona/search-notes.zh.md beside the decision prompt.
 // [label](http...) -> label, for the inline search's replies only. A link with an empty label is left whole for the exit.
-const MD_WEB_LINK = /!?\[([^\]\n]+)\]\(\s*https?:\/\/[^)\s]+(?:\s+"[^"\n]*")?\s*\)/gu;
+// The reading is the one the Anthropic adapter counts a reply's links by (takeWebLinks): complete links, a link around
+// a link included, then a link that never closed, which keeps its label and loses its address as far as that runs in
+// ASCII, or as far as the exit's own matcher reads it when that is further (an address whose host is not all ASCII),
+// so no piece of an address is left without its scheme. The text after a broken link stays.
 export function unlinked(text) {
-  return String(text).replace(MD_WEB_LINK, (_m, label) => label);
+  return takeWebLinks(text).text;
 }
 
 export function createTurnRunner({ client, getEffective, readSystemPrompt, getExit, log = () => {}, now = Date.now, ledger = null, addAlert = null, beforeRetry = null, readSearchNote = readNoteFile, readImageNote = readImageNoteFile }) {
@@ -353,10 +357,13 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
 
     const inline = inlineOf(r, webSearch !== null);
     if (inline && r.webSearch) {
-      // Counts only: never a query, a result or a source name.
+      // Counts only: never a query, a result or a source name. The second row says why a reply named no source: how
+      // the searches were called, how the code runs ended, and what the reply carried that could name one.
+      const w = r.webSearch;
       log('search_inline', {
-        eventKey, calls: r.webSearch.calls, requests: r.webSearch.requests, failed: r.webSearch.failed, errors: r.webSearch.errors.length,
-        results: r.webSearch.results, count: r.webSearch.cited.length, shape: r.webSearch.shape,
+        eventKey, calls: w.calls, requests: w.requests, failed: w.failed, errors: w.errors.length, results: w.results, count: w.cited.length, shape: w.shape,
+        nested: w.nested, codeRuns: w.codeRuns, codeFailed: w.codeFailed, hosts: w.hosts, replyBlocks: w.replyBlocks,
+        cites: w.cites, citesOther: w.citesOther, links: w.links, linksHit: w.linksHit,
       });
     }
     if (r.kind === 'not_sent') {
@@ -412,15 +419,18 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     }
     // The source marker comes out first, on every turn and every provider, so it reaches neither the exit nor QQ; what
     // decides the source line is replyForExit's (search.js). A reply that was the marker alone is an empty reply.
-    // An inline search's sources are the ones the reply cites, as the response's citations name them: the line goes on
-    // when the reply cites at least one (decision of 2026-12-20, names only).
+    // An inline search's sources are the ones the reply cites, as the response's citations name them, or its own links
+    // to sites the search returned, each named from the search's own result and never by the link's label: the line
+    // goes on when the reply cites at least one (decision of 2026-12-20, names only).
     const exitTurn = inline ? { ...shown, search: { status: inline.cited.length > 0 ? 'ok' : 'none', items: [] }, searchSources: inline.cited } : shown;
     // On a turn that offered the inline search, a Markdown link the model wrote keeps its label and loses its address
     // (2026-12-21: links to the pages it read showed up as "名称 [链接已移除]"). The source line names the sites. A bare
     // URL is left for the exit, which removes it as before.
-    // Cut off at the token limit: up to its last whole sentence, before the source line goes on.
-    const whole = r.finishReason === 'length' ? upToLastSentence(content) : content;
-    const reply = replyForExit(inline ? unlinked(whole) : whole, exitTurn);
+    // Cut off at the token limit: up to its last whole sentence, before the source line goes on. The links come out
+    // first: an address can hold a "?" that would read as the end of a sentence.
+    const plain = inline ? unlinked(content) : content;
+    const whole = r.finishReason === 'length' ? upToLastSentence(plain) : plain;
+    const reply = replyForExit(whole, exitTurn);
     if (inline) {
       log('turn_source', { eventKey, state: reply.sourceLine ? 'used' : 'not_used', reason: 'citations' });
     } else if (reply.marker || shown.searchProvider === SEARCH_PERPLEXITY) {

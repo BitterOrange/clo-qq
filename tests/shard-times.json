@@ -109,6 +109,7 @@
     "tests/unit/gate-name-window.test.mjs": 1,
     "tests/unit/gate-own-runtime.test.mjs": 1,
     "tests/unit/gate-pending-history.test.mjs": 0.5,
+    "tests/unit/gate-quote-lookup.test.mjs": 1,
     "tests/unit/gate-search-perplexity.test.mjs": 0,
     "tests/unit/gate-search.test.mjs": 0.5,
     "tests/unit/lease-alive.test.mjs": 0,

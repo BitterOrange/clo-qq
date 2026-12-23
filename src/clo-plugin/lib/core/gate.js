@@ -1203,23 +1203,107 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
 
   // The message this one quotes, for a real @, a reply to her or an addressed name: only a line still in this group's
   // memory (user's decision, 2026-12-23), so nothing that was kept out of it, or has left it, comes back by being quoted.
-  // The text QQ attaches to a quote is never read. { found: false }: it quotes something she cannot see. A picture that is
-  // quoted has its own note. Not for a person in danger, whose turn is what it always was.
+  // { found: false }: it quotes something she cannot see. A picture that is quoted has its own note. Not for a person in
+  // danger, whose turn is what it always was.
+  // Three keys, all only ever matched against lines in the ring. The ref_msg_idx of message_scene.ext: her lines through
+  // bot_refs, a member's by the hash of that line's own msg_idx. Then, on type 103 when that found nothing and the
+  // index is not one of hers: the index of the first element that has one, against members' lines only. Then, under
+  // the same conditions and when that found nothing either: the text QQ attaches to the quote, compared whole against
+  // members' own words (owner's decision, 2026-12-24, compare only). That text is a key and nothing more: what the
+  // model gets is the line the ring holds, and the text is never given to the model, logged, stored or put in the
+  // ring. A text under 8 characters is not used as a key: short lines repeat in a group. With a longer one a limit
+  // stays: when the quoted line is not held and another member's held line has exactly the same words, that line is
+  // handed on as the quoted one, under its own speaker; the line that is not held is still never sent. The asking
+  // message is in the ring by now and is never its own quote. That any of the three finds a member's line on real QQ
+  // is not known (docs/group-chat-design.md, "Quoted line"); the log line carries what the next test needs.
   function quotedOf(rec, cls, { showNames, current }) {
     const idx = rec.evt.refMsgIdx;
     if (typeof idx !== 'string' || !idx || !QUOTE_CLASSES.has(cls) || inDanger(rec, cls)) return null;
     try {
+      const at = now();
       const refKey = store.key(idx);
       const answers = store.botRefEvent(refKey, rec.groupKey);
-      const line = context.quoted(rec.groupKey, { refKey, answers }, now(), { showNames, current });
+      const opts = { showNames, current, skipEventKey: rec.eventKey };
+      let line = context.quoted(rec.groupKey, { refKey, answers }, at, opts);
+      let via = line ? 'ext' : null;
+      const elemIdx = quoteElemOf(rec.evt);
+      if (!line && answers === null && elemIdx !== null && elemIdx !== idx) {
+        line = context.quoted(rec.groupKey, { refKey: store.key(elemIdx) }, at, opts);
+        if (line) via = 'elem';
+      }
+      // textCmp short: the attached text is under the length a key needs (context.js TEXT_KEY_MIN_CHARS), so it was
+      // not used and no line came from it; textEq is still how many held member lines were equal, for the field test.
+      let textCmp = 'none';
+      let textEq = null;
+      let textNear = null;
+      const elemText = quoteTextOf(rec.evt);
+      if (!line && answers === null && elemText !== null) {
+        const byText = context.quotedByText(rec.groupKey, elemText, at, opts);
+        line = byText.line;
+        if (line) via = 'text';
+        textCmp = byText.short ? 'short' : line ? 'hit' : 'miss';
+        if (textCmp === 'miss') textNear = byText.near;
+        else textEq = byText.equal;
+      }
       const state = line ? (line.own ? 'own' : 'member') : 'none';
-      log('quote', { eventKey: rec.eventKey, groupKey: rec.groupKey, state, reason: line ? null : answers ? 'own_gone' : 'unknown' });
+      log('quote', {
+        eventKey: rec.eventKey, groupKey: rec.groupKey, state, reason: line ? null : answers ? 'own_gone' : 'unknown', via,
+        textCmp, textEq, textNear,
+        ...quoteFacts(rec, idx, elemIdx, at, line),
+      });
       if (line) return { found: true, own: line.own, newest: line.newest, sender: line.sender, body: line.body };
       // Hers, but not kept: an older answer, or a line the program sent, which never enters the memory.
       return (rec.evt.images ?? []).some((i) => i.from === 'quoted') ? null : { found: false, own: answers !== null };
     } catch {
       log('quote', { eventKey: rec.eventKey, groupKey: rec.groupKey, state: 'none', reason: 'error' });
       return null;
+    }
+  }
+
+  // The element index of a type-103 message, or null. Other types carry none that means a quote.
+  const quoteElemOf = (evt) => (evt.msgType === 103 && typeof evt.quoteElemIdx === 'string' && evt.quoteElemIdx ? evt.quoteElemIdx : null);
+
+  // The text QQ attaches to a type-103 message, for comparing only, or null. normalize.js has left out an empty one
+  // and one over its cap.
+  const quoteTextOf = (evt) => (evt.msgType === 103 && typeof evt.quoteElemText === 'string' && evt.quoteElemText ? evt.quoteElemText : null);
+
+  // What the quote line says beside the result, for telling why a member's line was or was not found: shapes and
+  // counts only, never an index, a hash of a member line, any text or a length of text. kind: the message type. elem:
+  // the element index against the ext value, with elemLen, elemPrefix. held, keyed: the group's other member lines in
+  // memory, and how many have an index; they are about all of those lines, not about the quoted one. ownIdx, refLen,
+  // refPrefix: whether this message, a member's like any other, carries its own msg_idx, and that index's shape.
+  // About the line that was found, and only then: foundIdx, whether that member line has an index of its own, with
+  // foundLen, foundPrefix (null for her own line). When no line was found: newestLen, newestPrefix, the index shape of
+  // the newest held member line that has one, which need not be the quoted line. A failure here leaves the line
+  // without them and the lookup's result as it is.
+  function quoteFacts(rec, idx, elemIdx, at, line) {
+    try {
+      const { evt } = rec;
+      const own = typeof evt.msgIdx === 'string' && evt.msgIdx ? refShape(evt.msgIdx) : null;
+      const elemShape = elemIdx === null ? null : refShape(elemIdx);
+      const { held, keyed, newest } = context.memberIndexes(rec.groupKey, at, { skipEventKey: rec.eventKey });
+      const member = line && !line.own ? line : null;
+      const foundIdx = member ? (member.indexed ? 'present' : 'absent') : null;
+      return {
+        kind: evt.msgType === 103 ? 't103' : evt.msgType === 0 ? 't0' : 'other',
+        elem: elemIdx === null ? 'absent' : elemIdx === idx ? 'same' : 'differs',
+        elemLen: elemShape?.refLen ?? null,
+        elemPrefix: elemShape?.refPrefix ?? null,
+        held,
+        keyed,
+        ownIdx: own ? 'present' : 'absent',
+        refLen: own?.refLen ?? null,
+        refPrefix: own?.refPrefix ?? null,
+        foundIdx,
+        foundLen: member?.idxShape?.refLen ?? null,
+        foundPrefix: member?.idxShape?.refPrefix ?? null,
+        newestLen: line ? null : newest?.refLen ?? null,
+        newestPrefix: line ? null : newest?.refPrefix ?? null,
+        quoteShape: typeof evt.quoteShape === 'string' ? evt.quoteShape : null,
+        extKeys: typeof evt.extKeys === 'string' ? evt.extKeys : null,
+      };
+    } catch {
+      return {};
     }
   }
 
@@ -1898,7 +1982,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
 
       notePicture(rec);
       if (!rec.prerule && evt.hasUserText) {
-        context.push(groupKey, { senderKey: rec.senderKey, text: evt.text, ts: evt.timestampMs, eventKey, displayName: rec.displayName, arrival: rec.arrival, refKey: typeof evt.msgIdx === 'string' && evt.msgIdx ? store.key(evt.msgIdx) : null });
+        context.push(groupKey, { senderKey: rec.senderKey, text: evt.text, said: evt.body, ts: evt.timestampMs, eventKey, displayName: rec.displayName, arrival: rec.arrival, ...(typeof evt.msgIdx === 'string' && evt.msgIdx ? { refKey: store.key(evt.msgIdx), refShape: refShape(evt.msgIdx) } : {}) });
         armSweep();
       }
 

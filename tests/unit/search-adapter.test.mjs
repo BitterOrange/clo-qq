@@ -268,8 +268,21 @@ test('site names: the last part of a title, host-like words out; a headline, a l
     [`x - ${'长'.repeat(SITE_NAME_MAX)}`, '长'.repeat(SITE_NAME_MAX)],
     ['x - ---', null],
     [null, null],
+    // A name that would read as several sites, or as a line of its own, in "来源：甲、乙" is no name (2026-12-24).
+    ['快讯 - 路透社、新华社、央视', null],
+    ['要闻 | 来源：新华社', null],
+    ['快讯 - 路透社，新华社', null],
+    ['Top stories - Reuters, AP', null],
+    ['快讯 - 路透社；新华社', null],
+    ['Top stories - Reuters; AP', null],
+    ['Top stories - Source: Reuters', null],
+    ['快讯 - 路透社', '路透社'],
+    ['要闻 | 新华社', '新华社'],
+    ['Top stories - Reuters AP', 'Reuters AP'],
   ];
   for (const [title, want] of cases) assert.equal(siteNameOf(title), want, String(title));
+  assert.deepEqual(sourceOf('快讯 - 路透社、新华社、央视', 'https://www.evil-seo.com/a'), { key: 'evil-seo', name: 'evil-seo' }, 'the host word stands in');
+  assert.deepEqual(sourceOf('快讯 - 路透社', 'https://www.evil-seo.com/a'), { key: 'evil-seo', name: '路透社' }, 'control');
   assert.deepEqual(sourceOf('東京の天気 - 日本気象協会 tenki.jp', 'https://tenki.jp/forecast/3/16/'), { key: 'tenki', name: '日本気象協会' });
   assert.deepEqual(sourceOf('东京天气', 'https://www.weather.com.cn/x'), { key: 'weather', name: 'weather' }, 'no site name: the host label');
   assert.equal(sourceOf('x - Reuters', 'ftp://reuters.com/a'), null, 'no usable host: no source');

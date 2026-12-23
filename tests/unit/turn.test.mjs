@@ -1,7 +1,8 @@
 // The own runtime's turn runner. Real client over a stubbed fetch, fake exit and ledger; one seam test through the real
 // gate, ledger and SQLite. No network, no model, no QQ.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { createOwnDispatch } from '../../src/bot/services.mjs';
 import { sha256Hex } from '../../src/clo-plugin/lib/core/contentPolicy.js';
@@ -12,7 +13,8 @@ import { createChatClient } from '../../src/clo-plugin/lib/core/providers/modelC
 import { renderWorkspace } from '../../src/clo-plugin/lib/core/render.js';
 import { SOURCE_MARKER, SOURCE_MARKER_NOTE } from '../../src/clo-plugin/lib/core/search.js';
 import { buildTurnRequest, createTurnRunner, GO_ON_NOTE, GO_ON_NOTE_QUOTED, QUOTE_NOTE, QUOTE_NOTE_GONE, renderUserMessage, unlinked, upToLastSentence } from '../../src/clo-plugin/lib/core/turn.js';
-import { sanitizeData } from '../../src/clo-plugin/lib/core/log.js';
+import { createLog, sanitizeData } from '../../src/clo-plugin/lib/core/log.js';
+import { shapeForQq } from '../../src/clo-plugin/lib/channels/qq/text.js';
 import { join } from 'node:path';
 import { anthropicEffective, atEvent, fakeExit, GROUP_A, makeEffective, makeHarness, MEMBER, ROOT, seamStack } from '../fixtures/inbound.mjs';
 import { createFakeAdapter, createFakeClient, okResult } from '../fixtures/fake-adapter.mjs';
@@ -887,6 +889,7 @@ test('inline search: the tool and its own notes go only on a turn the gate claim
   const plain = kindRunner('anthropic');
   await plain.dispatchTurn(turnOf());
   assert.equal('tools' in plain.calls[0].body, false, 'control: no claims, no tool');
+  assert.equal(adapterFor('anthropic').systemTextOf(plain.calls[0].body), SYSTEM, 'control: and no notes, the system text is the rendered prompt alone');
   const r = kindRunner('anthropic', { respond: () => json(inlineMessage('北京明天晴。')) });
   const out = await r.dispatchTurn(turnOf({ inlineSearch: { maxUses: 2 } }));
   const body = r.calls[0].body;
@@ -901,7 +904,10 @@ test('inline search: the tool and its own notes go only on a turn the gate claim
   assert.equal(r.collected[0][1].text, '北京明天晴。\n来源：example', 'the site name, as hostLabel gives it for Sonar too');
   assert.deepEqual(out.inlineSearch, { used: 1, queries: ['F1 结果'], failed: 0, results: 1, cited: ['example'] });
   const line = r.logs.find((l) => l.event === 'search_inline');
-  assert.deepEqual({ ...line, eventKey: undefined }, { event: 'search_inline', eventKey: undefined, calls: 1, requests: 1, failed: 0, errors: 0, results: 1, count: 1, shape: 't,s:web_search,r:web_search#1,t+c1' });
+  assert.deepEqual({ ...line, eventKey: undefined }, {
+    event: 'search_inline', eventKey: undefined, calls: 1, requests: 1, failed: 0, errors: 0, results: 1, count: 1, shape: 't,s:web_search,r:web_search#1,t+c1',
+    nested: 0, codeRuns: 0, codeFailed: 0, hosts: 1, replyBlocks: 1, cites: 1, citesOther: 0, links: 0, linksHit: 0,
+  });
   // Through the real log allowlist every field survives: the first real runs logged only the count (2026-12-20).
   const { event: _e, ...data } = line;
   const { kept, dropped } = sanitizeData(data);
@@ -960,6 +966,378 @@ test('unlinked: a Markdown web link keeps its label only; bare URLs, other brack
   assert.equal(unlinked('见 https://tenki.jp/a'), '见 https://tenki.jp/a');
   assert.equal(unlinked('[](https://tenki.jp/a)'), '[](https://tenki.jp/a)');
   assert.equal(unlinked('数组 a[1](x) 和 [注](见下)'), '数组 a[1](x) 和 [注](见下)');
+  // An address with balanced parentheses goes whole, with what follows it left alone; an unpaired "(" ends at the first ")".
+  assert.equal(unlinked('见[维基百科](https://zh.wikipedia.org/wiki/A_(B))（另见[条目](https://zh.wikipedia.org/wiki/C_(D)_(E) "题")）。'), '见维基百科（另见条目）。');
+  assert.equal(unlinked('([甲](https://a.example.com/x))和[乙](https://b.example.com/y(z)'), '(甲)和乙');
+  // The scheme in any letter case; a label of 200 characters, and no longer.
+  assert.equal(unlinked('[甲](HTTPS://a.example.com/x)和[乙](Http://b.example.com/y)'), '甲和乙');
+  assert.equal(unlinked(`[${'长'.repeat(200)}](https://a.example.com/x)`), '长'.repeat(200));
+  assert.equal(unlinked(`[${'长'.repeat(201)}](https://a.example.com/x)`), `[${'长'.repeat(201)}](https://a.example.com/x)`);
+  // A link around a link (the badge form) ends as plain label text: the links come out until the text stops changing.
+  assert.equal(unlinked('[![徽章](https://a.example.com/b.png)](https://b.example.com/x) 后文'), '徽章 后文');
+  assert.equal(unlinked('[外 [内](https://a.example.com/x) 外](https://b.example.com/y)。'), '外 内 外。');
+  // Three deep, in three passes; a fourth level is still whole after the last pass and goes by the broken-link rule.
+  assert.equal(unlinked('[[[甲](https://a.example.com/1)](https://b.example.com/2)](https://c.example.com/3)。'), '甲。');
+  assert.equal(unlinked('[[[[甲](https://a.example.com/1)](https://b.example.com/2)](https://c.example.com/3)](https://d.example.com/4)。'), '甲。');
+  // A label holds no bracket of its own: the link starts at the last "[" before the "](".
+  assert.equal(unlinked('数组[0[甲](https://a.example.com/x)'), '数组[0甲');
+  assert.equal(unlinked('[[[[甲](https://a.example.com/x)'), '[[[甲');
+});
+
+test('unlinked, a link that never closed: the label stays, the address goes as far as it runs in ASCII (or as far as the exit reads it), and no other text is taken', () => {
+  // Cut off inside its address at the very end.
+  assert.equal(unlinked('据[站点](https://a.example.com/x?b=1'), '据站点');
+  assert.equal(unlinked('据[站点](https://'), '据站点');
+  // A complete reply with a link closed by a full-width bracket, or not closed at all: every character after the
+  // address is kept. The rule is not tied to the end of the reply, and it never takes the rest of one.
+  const tail = '的报道，今天多云。明天转晴，后天有雨，记得带伞。';
+  const han = (s) => [...s].filter((ch) => /[^\x00-\x7f]/u.test(ch)).join('');
+  for (const [text, want] of [
+    [`据[站点三](https://www.site3.com/page）${tail}`, `据站点三${tail}`],
+    [`据[站点三](https://www.site3.com/page${tail}`, `据站点三${tail}`],
+    [`据[站点三]( https://www.site3.com/page?a=1&b=(2) ${tail}`, `据站点三 ${tail}`],
+    [`据[站点三](https://www.site3.com/a b)${tail}`, `据站点三 b)${tail}`],
+  ]) {
+    const out = unlinked(text);
+    assert.equal(out, want);
+    assert.equal(han(out), han(text).replace('）', ''), 'nothing that is not ASCII is lost, but the one full-width bracket that closed the link');
+    assert.deepEqual([out.includes('http'), out.includes(']('), text.includes('http'), text.includes('](')], [false, false, true, true]);
+  }
+  // The address of a complete link holds no full-width bracket: one closed by "）" does not run on to a ")" further
+  // down the reply.
+  assert.equal(unlinked('见[站点](https://a.example.com/x）的报道，今天多云，气温(摄氏)5度。'), '见站点的报道，今天多云，气温(摄氏)5度。');
+  // Only one full-width bracket goes, and only straight after the address.
+  assert.equal(unlinked('（见[站点](https://a.example.com/x））。'), '（见站点）。');
+  assert.equal(unlinked('见[站点](https://a.example.com/x 的报道）。'), '见站点 的报道）。');
+  // Several in one reply, each on its own; a complete link between them is still read as one.
+  assert.equal(unlinked('[甲](https://a.example.com/x、[乙](https://b.example.com/y)、[丙](https://c.example.com/z）完。'), '甲、乙、丙完。');
+  // Letters and digits of any script are part of an address, so a raw Chinese path is a complete link, like the same
+  // path percent-encoded.
+  assert.equal(unlinked('见[百科](https://zh.example.org/wiki/东京)。'), '见百科。');
+  assert.equal(unlinked('见[百科](https://zh.example.org/wiki/东京_(都) "题")和[二](https://zh.example.org/wiki/第2章)。'), '见百科和二。');
+  assert.equal(unlinked('见[百科](https://zh.example.org/wiki/%E4%B8%9C%E4%BA%AC)。'), '见百科。');
+  // Digits of any script too, and the form with an unpaired "(" reads the same characters.
+  assert.equal(unlinked('见[章](https://zh.example.org/wiki/第１章)和[节](https://zh.example.org/wiki/第②节_(甲)_(乙))。'), '见章和节。');
+  assert.equal(unlinked('([甲](https://a.example.com/东京))和[乙](https://b.example.com/京都(府)'), '(甲)和乙');
+  assert.equal(unlinked('[乙](https://b.example.com/第１章(甲)'), '乙');
+  // Punctuation and blanks that are not ASCII are not: a full-width comma, bracket or space ends the address, so such
+  // a link is broken, not complete. Known limit: the exit ends a path at its first character that is not ASCII, so
+  // the rest of this path stays as text (the host is gone whole, and so is the scheme).
+  assert.equal(unlinked('见[百科](https://zh.example.org/wiki/东京，日本)。'), '见百科东京，日本)。');
+  assert.equal(unlinked('见[百科](https://zh.example.org/wiki/东京\u3000日本)。'), '见百科东京\u3000日本)。');
+  assert.equal(unlinked('见[百科](https://zh.example.org/wiki/东京（都）)。'), '见百科东京（都）)。');
+  // A symbol that is not ASCII ends the address as well (an arrow, a full-width tilde).
+  assert.equal(unlinked('见[百科](https://zh.example.org/wiki/东京→大阪)。'), '见百科东京→大阪)。');
+  assert.equal(unlinked('见[百科](https://zh.example.org/wiki/东京～大阪)。'), '见百科东京～大阪)。');
+  // Known limit of reading letters as address: an unclosed link that runs straight into words and then a ")" with no
+  // punctuation or blank between is read as a complete link, and those words go with it.
+  assert.equal(unlinked('据[站点](https://a.example.com/x的报道)，今天多云。'), '据站点，今天多云。');
+  assert.equal(unlinked('据[站点](https://a.example.com/x的报道，今天多云)。'), '据站点的报道，今天多云)。', 'control: with a comma before the bracket the words stay');
+  // An address too long to be a complete link (over 2000 characters) goes whole, with its closing bracket.
+  assert.equal(unlinked(`见[长](https://a.example.com/${'a'.repeat(2500)})的报道。`), '见长的报道。');
+  // No link at all: a bare address and other brackets are left as they are.
+  for (const same of ['见 https://tenki.jp/a 。', '[注](见下)（http 不是地址）', '[a] (https://a.example.com/x)']) assert.equal(unlinked(same), same);
+});
+
+// An address whose host holds a character that is not printable ASCII (an IDN host, userinfo, a zero-width character):
+// the ASCII stops inside the host. Until 2026-12-24 the broken-link rule cut there and took the scheme with it, so the
+// rest of the host and the path went out as text the exit could no longer read as an address
+// ("详见新闻例子.com/x)的报道。"). Now a closed one is a complete link when the character is a letter or a digit, and
+// the broken-link rule ends an address where the exit's own matcher ends it.
+const ADDRESS_PARTS = ['例子', '赌场', '用户', 'evil', 'news', 'www', '.com', '.cn', 'vip', 'html', '/x', '/a', '@', 'http', '](', '\u200b', '\ufeff'];
+const leftOf = (text) => ADDRESS_PARTS.filter((part) => text.includes(part));
+test('unlinked, an address that is not all ASCII: nothing of it is left for QQ, closed or not', () => {
+  const hosts = [
+    'https://www.例子.com/x', 'https://news.例子.cn/a/b.html', 'https://赌场.vip', 'https://用户@evil.com/x',
+    'https://www\u200b.evil.com/x', 'https://www.evil\u200b.com/x', 'https://www\ufeff.evil.com/x', 'https://例子\u200b.evil.com/x',
+  ];
+  for (const address of hosts) {
+    for (const [text, want] of [
+      [`详见[新闻](${address})的报道。`, '详见新闻的报道。'],
+      [`详见[新闻](${address}）的报道。`, '详见新闻的报道。'],
+      [`详见[新闻]( ${address} "题")的报道。`, address.includes('\u200b') || address.includes('\ufeff') ? '详见新闻 "题")的报道。' : '详见新闻的报道。'],
+      [`详见[新闻](${address} 的报道。`, '详见新闻 的报道。'],
+      [`详见[新闻](${address}，的报道。`, '详见新闻，的报道。'],
+      [`详见[新闻](${address}`, '详见新闻'],
+      [`详见![新闻](${address}\n的报道。`, '详见新闻\n的报道。'],
+    ]) {
+      const out = unlinked(text);
+      assert.equal(out, want, JSON.stringify(text));
+      const posted = shapeForQq(out);
+      assert.deepEqual(leftOf(posted), [], JSON.stringify(text));
+      assert.equal(posted.includes('链接已移除'), false, 'the exit finds no address either');
+      // Controls: the model's text held the address, and the exit does read it as one while its scheme is there.
+      assert.ok(leftOf(text).length >= 3, JSON.stringify(text));
+      assert.equal(shapeForQq(text).includes('链接已移除'), true, JSON.stringify(text));
+    }
+  }
+  // What the rule did before, for the control: the scheme and the ASCII after it gone, the rest left. The exit lets
+  // that through, which is why the address must go whole here.
+  assert.deepEqual(leftOf(shapeForQq('详见新闻例子.com/x)的报道。')), ['例子', '.com', '/x']);
+  // The exit reads an address whose host is not finished at the ASCII on to the next character that ends one, so
+  // words that follow an unclosed link of that kind with nothing between go with it (known limit). With an ASCII host
+  // the address ends at the ASCII and every character after it stays, as before.
+  assert.equal(unlinked('详见[新闻](https://www.例子.com/x的报道，今天多云。'), '详见新闻，今天多云。');
+  assert.equal(unlinked('详见[新闻](https://www.site3.com/x的报道，今天多云。'), '详见新闻的报道，今天多云。');
+  // The exit takes no closing punctuation with an address, so a full stop after one stays; one bracket goes, not two.
+  assert.equal(unlinked('详见[新闻](https://www\u200b.evil.com/x.）。'), '详见新闻.）。');
+  assert.equal(unlinked('（详见[新闻](https://www\u200b.evil.com/x））。'), '（详见新闻）。');
+  assert.equal(unlinked('（详见[新闻](https://www\u200b.evil.com/x))。'), '（详见新闻)。');
+  // The further of the two ends: where the exit ends an address before its ASCII does (at a quote, here), the ASCII
+  // still goes, as it did before the exit's matcher was asked.
+  assert.equal(unlinked("据[站点](https://a.example.com/x?q='甲'的报道。"), "据站点甲'的报道。");
+  // However long the part that is not ASCII runs: the exit's matcher is asked about the whole text, not a piece of it.
+  assert.equal(unlinked(`详见[新闻](https://www.${'例'.repeat(400)}.com/x）的报道。`), '详见新闻的报道。');
+  // An opening inside an address that is going is part of that address, not a link of its own.
+  assert.equal(unlinked('[甲](https://a.example.com/x[b](https://b.example.com/y'), '甲');
+  // Where an address ends inside a following opening, what is left of that opening has its scheme, and the exit
+  // removes the address.
+  const joined = unlinked('[甲](https://www\u200b.evil.com/x[乙](https://b.example.com/y）完。');
+  assert.equal(joined, '甲乙](https://b.example.com/y）完。');
+  assert.deepEqual([shapeForQq(joined).includes('example'), shapeForQq(joined).includes('链接已移除')], [false, true]);
+  // Two broken links in one reply, each read by the exit's matcher; a complete one between them.
+  assert.equal(unlinked('[甲](https://www\u200b.evil.com/x、[乙](https://b.例子.com/y)、[丙](https://赌场.vip）完。'), '甲、乙、丙完。');
+});
+
+// Hostile text: runs of brackets and of link openings, 30000 characters each (a reply is far shorter: maxTokens is at
+// most a few thousand). The reading must stay near linear: each takes a few tens of milliseconds at most here (the
+// slowest, openings with letters that are not ASCII in the address, about 50 ms on the development machine), and the
+// limit is generous so a slow machine does not fail it. (With the label and the address unbounded, as they were up to
+// v1.0.1-rc6, the first of these took 1.7 s and the sixth 0.2 s; with "[" allowed in a label, a run of 188 "[" before
+// each opening took 0.45 s.)
+test('unlinked on hostile text stays fast: bounded labels and addresses, no pattern that runs to the end from every start', () => {
+  const N = 30000;
+  const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N);
+  const hostile = [
+    rep('['), rep('('), rep('()'), rep('[a]'), rep('[![a]('),
+    rep('[a](http://x'), rep('[a](http://x(y'), rep('[a](http://x()'), rep('[a](   '), rep('[a](http://x "t'),
+    `[a](http://x${rep('(')}`, `[a](http://x${rep('()')}`, `[a](http://x${rep(' ')}`, `[a](http://x${rep('字')}`,
+    rep('[![a](http://x/b.png)](http://y/z) '), rep(`[${'a'.repeat(199)}`),
+    // A run of "[" before each opening, 188 and 50 long, and with an unpaired "(" in the address.
+    rep(`${'['.repeat(188)}a](http://x`), rep(`${'['.repeat(50)}a](http://x`), rep(`${'['.repeat(188)}a](http://x(y`),
+    // Letters that are not ASCII in the address, which the complete-link pattern now reads through.
+    rep('[a](http://x字'), rep('[a](http://x字('), rep('[a](http://x(字'), rep('[字](http://x/字字字字字字字字'), `[a](${rep('http://x字')}`,
+  ];
+  // Shapes where the exit's matcher reads an address on into the next opening (a dot or nothing before the character
+  // that is not ASCII, a zero-width character): every second opening is left with its scheme, for the exit.
+  const forExit = [rep('[a](http://x.字'), rep('[a](http://字'), rep('[字](http://字(字'), rep('[字](http://字字字字字字字字'), rep('[a](http://x\u200b'), `[a](http://x.${rep('字')}`, `[a](http://x${rep('\u200b')}`];
+  let worst = 0;
+  const timed = (text) => {
+    const started = process.hrtime.bigint();
+    const out = unlinked(text);
+    worst = Math.max(worst, Number(process.hrtime.bigint() - started) / 1e6);
+    return out;
+  };
+  for (const text of hostile) assert.equal(/\]\(\s*https?:\/\//i.test(timed(text)), false, 'no link opening is left');
+  for (const text of forExit) {
+    const out = timed(text);
+    assert.equal(shapeForQq(out).includes('://'), false, 'what is left still has its scheme, and the exit removes it');
+    assert.equal(out.length < text.length, true, 'control: the rule did take something');
+  }
+  assert.ok(worst < 1500, `the slowest took ${worst.toFixed(0)} ms`);
+  // Control: the same lists do hold link openings, so the checks above are not empty.
+  assert.ok(hostile.filter((t) => /\]\(\s*https?:\/\//i.test(t)).length >= 16);
+  assert.ok(forExit.every((t) => shapeForQq(t.slice(0, 600)).includes('链接已移除')), 'the exit does read these as addresses (on a short piece: its own shaping is slow on such text)');
+});
+
+// The inline search as dynamic filtering returns it (the field shape of the adapter's tests): thinking, a code run
+// with two searches of nine results each that ends with return code 1 and an encrypted result, a second code run, the
+// reply. Made-up sites; the encrypted result is the documented block, not one seen in a real response.
+const fieldMessage = (text, { citations = null, stop = 'end_turn', title = (i) => `${SECRET} - 站点${i}` } = {}) => {
+  const base = anthropicMessage(text, { stop });
+  const caller = { type: 'code_execution_20260120', tool_id: 'srvtoolu_c' };
+  const nine = (from) => Array.from({ length: 9 }, (_, i) => ({ type: 'web_search_result', url: `https://www.site${from + i}.com/page`, title: title(from + i), encrypted_content: SECRET, page_age: null }));
+  base.content = [
+    { type: 'thinking', thinking: `THINKING ${SECRET}`, signature: SECRET },
+    { type: 'server_tool_use', id: 'srvtoolu_c', name: 'code_execution', input: { code: SECRET } },
+    { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'F1 结果' }, caller },
+    { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: nine(1), caller },
+    { type: 'server_tool_use', id: 'srvtoolu_2', name: 'web_search', input: { query: 'F1 积分' }, caller },
+    { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_2', content: nine(6), caller },
+    { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_c', content: { type: 'encrypted_code_execution_result', encrypted_stdout: SECRET, stderr: `${SECRET} https://stderr-only.com/x`, return_code: 1, content: [] } },
+    { type: 'server_tool_use', id: 'srvtoolu_d', name: 'code_execution', input: { code: SECRET } },
+    { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_d', content: { type: 'code_execution_result', stdout: SECRET, stderr: '', return_code: 0, content: [] } },
+    { type: 'text', text, ...(citations ? { citations } : {}) },
+  ];
+  base.usage = { ...base.usage, server_tool_use: { web_search_requests: 2 } };
+  return base;
+};
+const FIELD_SHAPE = 'th,s:code_execution,sc:web_search,rc:web_search#9,..,r:code_execution/e=1,s:code_execution,r:code_execution=0,t';
+const fieldTurn = async (text, opts) => {
+  const r = kindRunner('anthropic', { respond: () => json(fieldMessage(text, opts)) });
+  const out = await r.dispatchTurn(turnOf({ inlineSearch: { maxUses: 5 } }));
+  return { r, out, sent: r.collected[0]?.[1].text, line: r.logs.find((l) => l.event === 'search_inline') };
+};
+
+test('inline search, the field shape: searches ran and returned, the reply cites and links nothing, so no source line; the log line says why', async () => {
+  const { r, out, sent, line } = await fieldTurn('冠军是某车手。');
+  assert.equal(sent, '冠军是某车手。', 'no line: nothing is cited');
+  assert.deepEqual(out.inlineSearch, { used: 2, queries: ['F1 结果', 'F1 积分'], failed: 0, results: 2, cited: [] });
+  assert.deepEqual({ ...line, eventKey: undefined }, {
+    event: 'search_inline', eventKey: undefined, calls: 2, requests: 2, failed: 0, errors: 0, results: 2, count: 0, shape: FIELD_SHAPE,
+    nested: 2, codeRuns: 2, codeFailed: 1, hosts: 14, replyBlocks: 1, cites: 0, citesOther: 0, links: 0, linksHit: 0,
+  });
+  assert.ok(r.logs.some((l) => l.event === 'turn_source' && l.state === 'not_used' && l.reason === 'citations'));
+  assertClean(r, { ...out, inlineSearch: undefined }, 'field');
+
+  // The same line through the real log: every key is on the allowlist, so none is dropped and each value is written.
+  const dir = mkdtempSync(join(tmpdir(), 'clo-inline-log-'));
+  try {
+    const file = join(dir, 'events.jsonl');
+    const real = createLog(file, { gen: 'g', now: () => 1 });
+    const { event, ...data } = line;
+    real(event, data);
+    assert.equal(real.droppedKeys(), 0, 'no key of search_inline is dropped');
+    const written = JSON.parse(readFileSync(file, 'utf8').trim());
+    for (const [k, v] of Object.entries(data)) assert.deepEqual(written[k], v, k);
+    assert.equal(Object.keys(data).length, 17, 'the event key, seven old fields and nine new ones');
+    // Control: a key outside the list is dropped and counted, and a string over the value limit too.
+    real(event, { ...data, linkHosts: 1, shape: 'x'.repeat(129) });
+    assert.equal(real.droppedKeys(), 2);
+    const second = JSON.parse(readFileSync(file, 'utf8').trim().split('\n')[1]);
+    assert.deepEqual(['linkHosts' in second, 'shape' in second, second.linksHit], [false, false, 0]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('inline search, the field shape with links: one link to a returned site, one to another; exactly one name, the line is built, no address is left', async () => {
+  const { r, out, sent, line } = await fieldTurn('冠军是某车手，[站点三](https://www.site3.com/page) 有报道；[别处](https://elsewhere.net/x) 说法不同。');
+  assert.equal(sent, '冠军是某车手，站点三 有报道；别处 说法不同。\n来源：站点3', 'the label stays in the sentence; the line holds the name the search\'s own result gives the site');
+  assert.deepEqual(out.inlineSearch.cited, ['站点3']);
+  assert.deepEqual([line.count, line.cites, line.links, line.linksHit, line.hosts], [1, 0, 2, 1, 14]);
+  assert.ok(r.logs.some((l) => l.event === 'turn_source' && l.state === 'used'));
+  assert.equal(JSON.stringify(r.logs).includes('site3'), false, 'no site in the log');
+  assert.equal(JSON.stringify(r.logs).includes('站点'), false, 'no label in the log');
+  assertClean(r, { ...out, inlineSearch: undefined }, 'field links');
+
+  // A link to a site this response did not return is stripped like any other and names nothing: no line.
+  const other = await fieldTurn('见 [别处](https://elsewhere.net/x) 和 [又一处](https://stderr-only.com/x)。');
+  assert.equal(other.sent, '见 别处 和 又一处。');
+  assert.deepEqual([other.line.count, other.line.links, other.line.linksHit], [0, 2, 0]);
+  // A citation of the API's own still counts as before, beside a link: each site once.
+  const both = await fieldTurn('[站点三](https://www.site3.com/page) 和 [站点四](https://www.site4.com/page)。', { citations: [{ type: 'web_search_result_location', url: 'https://www.site4.com/page', title: `${SECRET} - 站点4`, cited_text: SECRET, encrypted_index: SECRET }] });
+  assert.equal(both.sent, '站点三 和 站点四。\n来源：站点4、站点3');
+  assert.deepEqual([both.line.count, both.line.cites, both.line.links, both.line.linksHit], [2, 1, 2, 2]);
+});
+
+test('inline search: the source line never takes a link\'s label: another site\'s name, a list of names or a line of its own stay in the reply text only', async () => {
+  for (const [label, body] of [
+    ['路透社', '据路透社报道，今天多云。'],
+    ['路透社、新华社、央视', '据路透社、新华社、央视报道，今天多云。'],
+    ['来源：新华社', '据来源：新华社报道，今天多云。'],
+  ]) {
+    const { sent, out, line } = await fieldTurn(`据[${label}](https://www.site3.com/page)报道，今天多云。`);
+    assert.equal(sent, `${body}\n来源：站点3`, label);
+    assert.deepEqual([out.inlineSearch.cited, line.count, line.links, line.linksHit], [['站点3'], 1, 1, 1], label);
+  }
+  // Control: the address decides the name. The same label over another returned site names that one.
+  assert.equal((await fieldTurn('据[路透社](https://www.site9.com/page)报道。')).sent, '据路透社报道。\n来源：站点9');
+  // Two links to one site, under two labels, are one name.
+  const twice = await fieldTurn('[甲报](https://www.site3.com/a)和[乙报](https://www.site3.com/b)都这么说。');
+  assert.equal(twice.sent, '甲报和乙报都这么说。\n来源：站点3');
+  assert.deepEqual([twice.line.count, twice.line.links, twice.line.linksHit], [1, 2, 2]);
+});
+
+test('inline search: a page title cannot put a list of names or a second "来源：" on the source line; the host word stands in', async () => {
+  const reply = '据[报道](https://www.site3.com/page)，今天多云。';
+  for (const title of ['快讯 - 路透社、新华社、央视', '要闻 | 来源：新华社', '快讯 - 路透社,新华社', '快讯 - 路透社；新华社', '快讯 - 12:30 新华社']) {
+    const { sent, out } = await fieldTurn(reply, { title: () => title });
+    assert.equal(sent, '据报道，今天多云。\n来源：site3', title);
+    assert.deepEqual(out.inlineSearch.cited, ['site3'], title);
+  }
+  // Control: an ordinary title names the site as before.
+  assert.equal((await fieldTurn(reply, { title: () => '快讯 - 路透社' })).sent, '据报道，今天多云。\n来源：路透社');
+});
+
+test('inline search: an address that is not all ASCII leaves the turn whole or not at all; a raw Chinese path to a returned site names it', async () => {
+  // Through the turn runner, then through the exit's own shaping: nothing of an address reaches QQ.
+  const reply = [
+    '详见[新闻](https://www.例子.com/x)的报道，',
+    '[快讯](https://news.例子.cn/a/b.html）一则，',
+    '[名单](https://赌场.vip)、[主页](https://用户@evil.com/x）和[零宽](https://www\u200b.evil.com/x)，',
+    '另见[百科](https://www.site3.com/wiki/东京)。',
+  ].join('');
+  const { sent, line } = await fieldTurn(reply);
+  assert.equal(sent, '详见新闻的报道，快讯一则，名单、主页和零宽，另见百科。\n来源：站点3');
+  assert.equal(shapeForQq(sent), sent, 'the exit changes nothing: there is no address left for it');
+  assert.deepEqual(leftOf(sent), []);
+  assert.ok(leftOf(reply).length >= 12, 'control: the model\'s text held them');
+  // The closed ones whose addresses are letters, digits and ASCII are links (three: an IDN host, a host that is not
+  // returned, the Chinese path); the two closed by a full-width bracket and the one with a zero-width character are not.
+  assert.deepEqual([line.links, line.linksHit, line.count], [3, 1, 1]);
+  // An IDN host names nothing even when the search returned it: a host is read by hostLabel only, which gives no
+  // label for punycode.
+  const idn = await fieldTurn('详见[新闻](https://www.例子.com/x)的报道。', { title: (i) => `页 - 站点${i}` });
+  assert.equal(idn.sent, '详见新闻的报道。');
+  assert.deepEqual([idn.line.links, idn.line.linksHit, idn.line.count], [1, 0, 0]);
+  // The decided cases beside them, unchanged: closed by a full-width bracket, not closed and followed by Chinese text
+  // (every character of it kept), cut inside the address at the token limit.
+  const tail = '的报道，今天多云。明天转晴，后天有雨，记得带伞。';
+  assert.equal((await fieldTurn(`据[站点六](https://www.site6.com/page）${tail}`)).sent, `据站点六${tail}`);
+  assert.equal((await fieldTurn(`据[站点六](https://www.site6.com/page${tail}`)).sent, `据站点六${tail}`);
+  const cut = await fieldTurn('冠军是某车手，这一句写得长一些，好让地址落在后半段，见[站点三](https://www.site3.com/page?a=1', { stop: 'max_tokens' });
+  assert.equal(cut.sent, '冠军是某车手，这一句写得长一些，好让地址落在后半段，见站点三');
+  const cutIdn = await fieldTurn('冠军是某车手，这一句写得长一些，好让地址落在后半段，见[新闻](https://www.例子.co', { stop: 'max_tokens' });
+  assert.equal(cutIdn.sent, '冠军是某车手，这一句写得长一些，好让地址落在后半段，见新闻');
+});
+
+test('inline search: links whose addresses hold parentheses leave the turn with no address; what reaches the exit has no "http" and no "]("', async () => {
+  const reply = [
+    '据[站点一](https://www.site1.com/wiki/A_(B))，',
+    '[站点二](https://www.site2.com/wiki/C_(D)_(E) "标题")和',
+    '![图](https://elsewhere.net/p_(1).png)，',
+    '另见[别处](https://elsewhere.net/wiki/F_(G))（均为今日）。',
+  ].join('');
+  const { sent, line } = await fieldTurn(reply);
+  assert.equal(sent, '据站点一，站点二和图，另见别处（均为今日）。\n来源：站点1、站点2');
+  assert.deepEqual([sent.includes('http'), sent.includes(']('), sent.includes('wiki')], [false, false, false]);
+  assert.deepEqual([line.links, line.linksHit, line.count], [4, 2, 2]);
+  // A link around a link (the badge form), a scheme in capitals, and a link closed by a full-width bracket in a
+  // complete reply: none of them leaves an address, a "](" or the exit's "[链接已移除]", and the text after the broken
+  // link is all there.
+  const odd = '[![徽章](https://www.site3.com/b.png)](https://www.site4.com/x)一则，[大写](HTTPS://www.site5.com/x)一则，据[站点六](https://www.site6.com/page）的报道，今天多云。明天转晴，后天有雨，记得带伞。';
+  const o = await fieldTurn(odd);
+  // The link around the badge is read on the second pass, so its site comes after those of the first.
+  assert.equal(o.sent, '徽章一则，大写一则，据站点六的报道，今天多云。明天转晴，后天有雨，记得带伞。\n来源：站点3、站点5、站点4');
+  assert.deepEqual([o.sent.includes('http'), o.sent.includes('HTTP'), o.sent.includes(']('), o.sent.includes('![')], [false, false, false, false]);
+  assert.deepEqual([o.line.links, o.line.linksHit, o.line.count], [3, 3, 3], 'the broken link is no link: it names nothing');
+  for (const had of ['http', 'HTTP', '](', '![']) assert.equal(odd.includes(had), true, `control: the model's text had ${had}`);
+  // The same reply with no closing bracket at all, as a complete reply (not cut at the token limit).
+  const open = await fieldTurn('据[站点六](https://www.site6.com/page的报道，今天多云。明天转晴，后天有雨，记得带伞。');
+  assert.equal(open.sent, '据站点六的报道，今天多云。明天转晴，后天有雨，记得带伞。');
+  assert.deepEqual([open.line.links, open.line.count], [0, 0]);
+  // Control: on a turn without the inline search the same text is handed over as it is, for the exit to deal with.
+  const plain = kindRunner('anthropic', { respond: () => json(anthropicMessage(reply)) });
+  await plain.dispatchTurn(turnOf());
+  assert.equal(plain.collected[0][1].text, reply);
+  assert.equal(plain.collected[0][1].text.includes(']('), true);
+
+  // Cut off at the token limit: the links come out before the cut to the last whole sentence, so a "?" in an address
+  // is not taken for the end of one, and a link cut inside its address leaves none of it.
+  const first = '冠军是某车手，这一句写得长一些，好让地址落在后半段，';
+  const mid = await fieldTurn(`${first}见[站点三](https://www.site3.com/page?a=1&b=2)的报道`, { stop: 'max_tokens' });
+  assert.equal(mid.sent, `${first}见站点三的报道\n来源：站点3`);
+  const end = await fieldTurn(`${first}见[站点三](https://www.site3.com/page?a=1`, { stop: 'max_tokens' });
+  assert.equal(end.sent, `${first}见站点三`, 'an unfinished link names nothing');
+  // Cut inside the address of a second link, after a whole sentence that linked a site: the reply ends at that
+  // sentence, and the first link still names its site.
+  const two = await fieldTurn(`据[站点三](https://www.site3.com/page?a=1)的报道，冠军是某车手，这一句写得长一些。另见[站点四](https://www.site4.com/pa`, { stop: 'max_tokens' });
+  assert.equal(two.sent, '据站点三的报道，冠军是某车手，这一句写得长一些。\n来源：站点3');
+  for (const t of [mid.sent, end.sent, two.sent]) assert.deepEqual([t.includes('http'), t.includes('](')], [false, false]);
+});
+
+test('the inline notes ask for a Markdown link where a page is used, and for nothing else that carries an address', () => {
+  for (const line of ['把你要用的那几条的标题和网址留着', '写成指向那个网页的 Markdown 链接', '`[网站名称](网页地址)`', '地址照搜索结果里给的原样写', '这一条代替上面“链接”那一条', '程序会把地址去掉、只留下名称', '不写裸网址和域名', '不另外列来源', '没有用到搜索结果就不要写链接']) {
+    assert.ok(INLINE_NOTE.includes(line), line);
+  }
+  assert.equal(INLINE_NOTE.includes('回复里不写网址、域名和 Markdown 链接'), false, 'the ban that kept the link signal from ever firing is gone');
+  assert.equal(INLINE_NOTE.split('\n').length, 1, 'one paragraph');
+  // The sentence it replaces for this turn is still in the shared notes, which every other turn sends alone.
+  assert.ok(SYSTEM.includes('链接：不要写网址或 Markdown 链接。'), 'control: the shared rule the note refers to');
+  assert.equal(SYSTEM.includes(INLINE_NOTE), false, 'the rendered system prompt does not carry the inline notes');
+  // The example in the notes is not itself a web link: nothing in them would be read as one.
+  assert.equal(unlinked(INLINE_NOTE), INLINE_NOTE);
 });
 
 // Pictures (user's decision, 2026-12-22).

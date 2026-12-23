@@ -11,10 +11,22 @@ export const LOG_KEYS = new Set([
   'status', 'error_type', 'provider_name', 'provider_code',
   'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens',
   'refState', 'refKey', 'refLen', 'refPrefix',
+  // The quoted-line lookup (quote): which key found the line, the element index against the ext value and its shape,
+  // counts of member lines held and of those with an index, whether the asking message has its own index, flags about
+  // msg_elements, and the names in message_scene.ext. About the line that was found: whether it has an index of its
+  // own, and that index's shape (found*). When none was found: the shape of the newest held index (newest*). What the
+  // text comparison did (textCmp), with the count of equal lines on a hit (textEq) and of lines that begin alike on a
+  // miss (textNear). Never an index, any text or a length of text.
+  'via', 'elem', 'elemLen', 'elemPrefix', 'held', 'keyed', 'ownIdx', 'foundIdx', 'foundLen', 'foundPrefix', 'newestLen', 'newestPrefix',
+  'textCmp', 'textEq', 'textNear', 'quoteShape', 'extKeys',
   // The price fetcher's price_changed alert: which rate, and its old and new USD per million tokens.
   'field', 'oldRate', 'newRate',
   // The inline search's counts (search_inline) and the structure of its response: block types only, never text.
   'calls', 'requests', 'failed', 'errors', 'results', 'shape',
+  // More counts on the same line, to tell why a searched reply named no source: searches called from a code run, code
+  // runs and failed ones, distinct sites returned, reply text blocks, citations (web search ones, others), and the
+  // reply's Markdown links (all, those to a returned site). Counts only: never a site, an address or a label.
+  'nested', 'codeRuns', 'codeFailed', 'hosts', 'replyBlocks', 'cites', 'citesOther', 'links', 'linksHit',
   // One picture read (image_read): its size and QQ's media host name, never an address or a file name.
   'host', 'bytes',
 ]);

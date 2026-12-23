@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalize } from '../../src/clo-plugin/lib/channels/qq/normalize.js';
 import { classify } from '../../src/clo-plugin/lib/core/gate.js';
-import { ambiguousBot, atAll, atBotAndAll, atImage, atOther, dm, fullAt, groupAtOff, image103, imageOnly, plain, quoted } from '../fixtures/qq-events.mjs';
+import { ambiguousBot, atAll, atBotAndAll, atImage, atOther, dm, fullAt, groupAtOff, image103, imageOnly, plain, quoted, quotedText } from '../fixtures/qq-events.mjs';
 import { BOT_MEMBER, GROUP_A, MEMBER, MEMBER2 } from '../harness/shared.mjs';
 
 const run = ([type, raw]) => normalize(type, structuredClone(raw), { receivedAt: 1000 });
@@ -70,22 +70,29 @@ test('a hand-typed @ or a name word is not a real @', () => {
   assert.equal(classOf(run(plain('include this'))), 'ordinary', 'word boundary');
 });
 
-test('type 103, @ plus image: real @, placeholder, quoted element and parallel node never read', () => {
+test('type 103, @ plus image: real @, placeholder; the element\'s text is never in the text, and the parallel node is never read', () => {
   const e = run(atImage('看这个'));
   assert.equal(e.isRealAt, true);
   assert.equal(e.msgType, 103);
   assert.deepEqual(e.placeholders, ['[图片]']);
   assert.equal(e.text, '看这个 [图片]');
   assert.equal(e.hasUserText, true);
-  assert.ok(!e.text.includes('QUOTED-ELEMENT-TEXT'));
+  assert.ok(!e.text.includes('QUOTED-ELEMENT-TEXT') && !e.body.includes('QUOTED-ELEMENT-TEXT'));
   assert.ok(!e.text.includes('PARALLEL-NODE-TEXT'));
+  // The first element's text is on the event for comparing only (quoteElemText); a parallel node's is nowhere.
+  assert.ok(JSON.stringify(e).includes('QUOTED-ELEMENT-TEXT'), 'positive control: a text held on the event shows in this read');
+  assert.ok(!JSON.stringify(e).includes('PARALLEL-NODE-TEXT'));
   assert.ok(!e.text.includes('multimedia'));
   assert.equal(classOf(e), 'at');
 });
 
-test('type 103 is not reply-to-bot unless ref_msg_idx matches, and msg_elements[].msg_idx is not the quote', () => {
+// What is known: in the one captured sample, an @ with a picture in one message, the element index was not a quoted
+// message. Whether it is one on a real quote of a text line is not known. So it never decides reply-to-bot, and it is
+// passed on beside refMsgIdx, as an index only, for the quoted-line lookup to try second.
+test('type 103 is not reply-to-bot unless ref_msg_idx matches; the element index is passed on apart, and never as refMsgIdx', () => {
   const e = run(image103('这个呢', null));
   assert.equal(e.refMsgIdx, null, 'the SDK would have reported the element index here');
+  assert.equal(e.quoteElemIdx, 'ELEMENT-INDEX');
   assert.equal(classOf(e, new Set(['ELEMENT-INDEX'])), 'ordinary');
   const quoting = run(image103('这个呢', 'REAL-REF'));
   assert.equal(quoting.refMsgIdx, 'REAL-REF');
@@ -94,10 +101,97 @@ test('type 103 is not reply-to-bot unless ref_msg_idx matches, and msg_elements[
 });
 
 test('type 0 with a ref: matched verbatim, and msg_idx is parsed too', () => {
-  const e = run(quoted('你刚才说的', 'REF=WITH=EQUALS'));
+  const e = run(quoted('你刚才说的', 'REF=WITH=EQUALS', { msgIdx: 'OWN=INDEX' }));
   assert.equal(e.refMsgIdx, 'REF=WITH=EQUALS');
-  assert.equal(e.msgIdx, 'INDEX1');
+  assert.equal(e.msgIdx, 'OWN=INDEX');
   assert.equal(classOf(e, new Set(['REF=WITH=EQUALS'])), 'reply_bot');
+  assert.equal(run(plain('没有序号', { msgIdx: null })).msgIdx, null);
+  const [a, b] = [run(plain('一')), run(plain('二'))];
+  assert.ok(a.msgIdx && b.msgIdx && a.msgIdx !== b.msgIdx, 'the fixture gives each event its own index');
+});
+
+test('quoteElemIdx and quoteShape: type 103 with an element list only, the first element that has an index, flags and no text', () => {
+  const q = run(quotedText('这句对吗', { refIdx: 'REF-ONE', elemIdx: 'ELEM-ONE' }));
+  assert.deepEqual([q.msgType, q.refMsgIdx, q.quoteElemIdx, q.quoteShape], [103, 'REF-ONE', 'ELEM-ONE', 'n1,i0,c1,a0,x0']);
+  assert.equal(q.text, '这句对吗');
+  assert.ok(JSON.stringify(run(atImage('看这个'))).includes('ELEMENT-INDEX'), 'positive control: an element index is on the event');
+  // The element text is on the event in one field, for comparing only, and in no other.
+  assert.equal(q.quoteElemText, 'QUOTED-ELEMENT-TEXT');
+  assert.ok(!JSON.stringify({ ...q, quoteElemText: undefined }).includes('QUOTED-ELEMENT-TEXT'), 'the element text is in no other field');
+  assert.equal(run(atImage('看这个')).quoteShape, 'n1,i0,c1,a1,x0');
+
+  const shaped = (over) => {
+    const [type, raw] = quotedText('x', { refIdx: 'R' });
+    return normalize(type, { ...raw, ...over }, { receivedAt: 1000 });
+  };
+  const second = shaped({ msg_elements: [{ content: '', attachments: 'no' }, { msg_idx: '' }, { msg_idx: 'SECOND' }, { msg_idx: 'THIRD' }] });
+  assert.deepEqual([second.quoteElemIdx, second.quoteShape], ['SECOND', 'n4,i2,c0,a0,x0'], 'an empty index is no index');
+  const nested = shaped({ msg_elements: [{ content: 7, msg_idx: 12345, msg_elements: [] }] });
+  assert.deepEqual([nested.quoteElemIdx, nested.quoteShape], [null, 'n1,i-,c0,a0,x1'], 'an index that is not a string is none');
+  assert.deepEqual([shaped({ msg_elements: [] }).quoteElemIdx, shaped({ msg_elements: [] }).quoteShape], [null, 'n0,i-,c0,a0,x0']);
+  const many = shaped({ msg_elements: [...Array(11).fill(null), { msg_idx: 'LATE' }] });
+  assert.deepEqual([many.quoteElemIdx, many.quoteShape], ['LATE', 'n9,i9,c0,a0,x0'], 'counts stop at 9');
+
+  // Not type 103, or no element list: nothing is read.
+  for (const over of [{ message_type: 0 }, { message_type: undefined }, { msg_elements: undefined }, { msg_elements: { 0: { msg_idx: 'X' } } }]) {
+    const e = shaped(over);
+    assert.deepEqual([e.quoteElemIdx, e.quoteShape, e.quoteElemText], [null, null, null], JSON.stringify(over));
+  }
+  const direct = run(dm('私聊'));
+  assert.equal('quoteElemIdx' in direct, false);
+  assert.equal('quoteElemText' in direct, false);
+  assert.equal('extKeys' in direct, false);
+});
+
+// Compare only (owner's decision, 2026-12-24): the text of element 0 leaves normalize in one field, which the gate uses
+// as a key into the group's memory and nothing else.
+test('quoteElemText: the text of element 0 on type 103, tags stripped as the body\'s are, trimmed; null when empty or over the cap', () => {
+  const textOf = (elements, over = {}) => {
+    const [type, raw] = quotedText('x', { refIdx: 'R' });
+    return normalize(type, { ...raw, msg_elements: elements, ...over }, { receivedAt: 1000 }).quoteElemText;
+  };
+  assert.equal(textOf([{ content: '  明天  下雨\n吗  ' }]), '明天  下雨\n吗', 'trimmed at the ends, the inside as it came');
+  // The same stripping as the body: the tag of the bot goes, another member's becomes the neutral word, no ID stays.
+  assert.equal(textOf([{ content: `<@${BOT_MEMBER}> 你看 <@OTHER-MEMBER-ID> 说的` }]), '你看 @群友 说的');
+  assert.equal(run(quotedText(`你看 <@OTHER-MEMBER-ID> 说的`, { refIdx: 'R' })).body, '你看 @群友 说的', 'positive control: the body of a message with the same tags reads the same');
+  assert.equal(textOf([{ content: '<@all> 开会' }]), '@所有人 开会');
+  // Element 0 only, and only a string.
+  assert.equal(textOf([{ content: '第一段' }, { content: '第二段' }]), '第一段');
+  assert.equal(textOf([{ msg_idx: 'X' }, { content: '第二段' }]), null, 'the second element is never used');
+  // The text is element 0's also when a later element is the one that carries the index.
+  const [splitType, splitRaw] = quotedText('x', { refIdx: 'R' });
+  const split = normalize(splitType, { ...splitRaw, msg_elements: [{ content: 'FIRST' }, { content: 'SECOND', msg_idx: 'E2' }] }, { receivedAt: 1000 });
+  assert.deepEqual([split.quoteElemText, split.quoteElemIdx, split.quoteShape], ['FIRST', 'E2', 'n2,i1,c1,a0,x0']);
+  for (const content of [undefined, null, 7, ['数组'], { text: '对象' }, '', '   \n ', `<@${BOT_MEMBER}>`]) assert.equal(textOf([{ content }]), null, JSON.stringify(content));
+  assert.equal(textOf([]), null);
+  assert.equal(textOf([null]), null);
+  // The cap: 4000 characters after stripping and trimming.
+  assert.equal(textOf([{ content: `  ${'长'.repeat(4000)}  ` }])?.length, 4000, 'positive control: at the cap it is kept');
+  assert.equal(textOf([{ content: '长'.repeat(4001) }]), null);
+  // Not type 103, or no element list: nothing is read.
+  assert.equal(textOf([{ content: '第一段' }], { message_type: 0 }), null);
+  assert.equal(textOf({ 0: { content: '第一段' } }), null);
+  // Nothing else of the event changes with it: the body, the text and the placeholders are what they were.
+  const [type, raw] = quotedText('问一句', { refIdx: 'R' });
+  const withText = normalize(type, raw, { receivedAt: 1000 });
+  const without = normalize(type, { ...raw, msg_elements: [{ ...raw.msg_elements[0], content: undefined }] }, { receivedAt: 1000 });
+  assert.deepEqual({ ...withText, quoteElemText: null, quoteShape: null }, { ...without, quoteShape: null });
+  assert.equal(withText.text, '问一句');
+});
+
+test('extKeys: the names of message_scene.ext entries, never a value, short enough for one log value', () => {
+  assert.equal(run(quoted('你刚才说的', 'REF-VALUE-CANARY', { msgIdx: 'OWN-VALUE-CANARY' })).extKeys, 'msg_idx,auth_token,ref_msg_idx');
+  assert.equal(run(plain('没有序号', { msgIdx: null })).extKeys, 'auth_token');
+  const withExt = (ext) => {
+    const [type, raw] = plain('x');
+    return normalize(type, { ...raw, message_scene: ext === undefined ? undefined : { ext } }, { receivedAt: 1000 }).extKeys;
+  };
+  // Only what looks like a field name, in order, a repeated name as often as it came.
+  assert.equal(withExt(['msg_idx=', 'msg_idx=A', 'NoName=VALUE-CANARY', 'VALUE-CANARY', '=VALUE-CANARY', 'has space=1', 'a1=2', `${'n'.repeat(25)}=1`, 7, null, 'ok_name=VALUE=CANARY']), 'msg_idx,msg_idx,ok_name');
+  assert.equal(withExt(['a=1', 'b=2', 'c=3', 'd=4', 'e=5', 'f=6', 'g=7']), 'a,b,c,d,e,f', 'six at most');
+  const long = withExt(Array.from({ length: 6 }, (_, i) => `${String.fromCharCode(97 + i).repeat(24)}=1`));
+  assert.ok(long.length <= 96 && long.split(',').length === 3, long);
+  for (const none of [undefined, [], 'msg_idx=A', { 0: 'msg_idx=A' }]) assert.equal(withExt(none), '', JSON.stringify(none));
 });
 
 test('an image with no text is placeholder-only', () => {

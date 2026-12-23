@@ -1,7 +1,7 @@
 // The context buffer's caps: a very long line must not empty a turn's history, and caps can change while it runs.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createContextBuffer, estimateTokens, OWN_IDLE_MS, OWN_LABEL } from '../../src/clo-plugin/lib/core/context.js';
+import { createContextBuffer, TEXT_KEY_MIN_CHARS, estimateTokens, OWN_IDLE_MS, OWN_LABEL } from '../../src/clo-plugin/lib/core/context.js';
 import { atEvent, decisionOf, inbound, makeHarness, MEMBER, MEMBER2, T0 } from '../fixtures/inbound.mjs';
 
 const buffer = (over = {}) => createContextBuffer({ maxItems: 40, maxAgeMs: 3600000, maxTokens: 3000, ...over });
@@ -251,12 +251,162 @@ test('quoted: only a line still held in the same group, hers by the event it ans
   say(c, 'a', '第一句', { refKey: 'ra' });
   c.pushOwn('g', { text: '她的回答', ts: T0, answers: 'a' });
   const find = (o, at = T0, g = 'g') => c.quoted(g, o, at);
-  assert.deepEqual(find({ refKey: 'ra' }), { own: false, newest: false, sender: 'U1', body: '第一句' });
-  assert.deepEqual(find({ refKey: 'rx', answers: 'a' }), { own: true, newest: true, sender: OWN_LABEL, body: '她的回答' });
+  // indexed, idxShape: for the log line, whether a member's line has an index of its own and that index's shape.
+  assert.deepEqual(find({ refKey: 'ra' }), { own: false, newest: false, sender: 'U1', body: '第一句', indexed: true, idxShape: null });
+  assert.deepEqual(find({ refKey: 'rx', answers: 'a' }), { own: true, newest: true, sender: OWN_LABEL, body: '她的回答', indexed: null, idxShape: null });
   assert.equal(find({ refKey: 'rx' }), null);
   assert.equal(find({}), null, 'lines with no index of their own never match nothing');
   assert.equal(find({ refKey: 'ra' }, T0, 'other'), null, 'another group holds nothing of it');
   assert.equal(find({ answers: 'a' }, T0 + OWN_IDLE_MS + 1), null, 'gone with the idle limit');
   for (const k of ['b', 'c', 'd']) say(c, k, k);
   assert.equal(find({ refKey: 'ra' }), null, 'gone with the count');
+});
+
+test('quoted: the asking message is never its own quote, and skipping it leaves her lines and the others alone', () => {
+  const c = buffer();
+  say(c, 'a', '第一句', { refKey: 'ra' });
+  c.pushOwn('g', { text: '她的回答', ts: T0, answers: 'a' });
+  say(c, 'ask', '问这句', { refKey: 'rask' });
+  const find = (o, skipEventKey) => c.quoted('g', o, T0, { skipEventKey });
+  assert.equal(find({ refKey: 'rask' }).body, '问这句', 'positive control: found when nothing is skipped');
+  assert.equal(find({ refKey: 'rask' }, 'ask'), null);
+  assert.equal(find({ refKey: 'ra' }, 'ask').body, '第一句');
+  assert.equal(find({ refKey: 'rx', answers: 'a' }, 'ask').own, true);
+  // An older line with the same index is what the skip leaves.
+  say(c, 'twin', '同一个序号的旧话', { refKey: 'rtwin' });
+  say(c, 'ask2', '又问', { refKey: 'rtwin' });
+  assert.equal(find({ refKey: 'rtwin' }).body, '又问', 'positive control: the newest wins');
+  assert.equal(find({ refKey: 'rtwin' }, 'ask2').body, '同一个序号的旧话');
+});
+
+test('memberIndexes: counts of member lines, of those with an index, and the newest index shape; never hers, never the skipped one', () => {
+  const c = buffer({ maxAgeMs: 1000 });
+  assert.deepEqual(c.memberIndexes('g', T0), { held: 0, keyed: 0, newest: null });
+  say(c, 'a', '没有序号');
+  assert.deepEqual(c.memberIndexes('g', T0), { held: 1, keyed: 0, newest: null });
+  say(c, 'b', '有序号', { refKey: 'rb', refShape: { refLen: 20, refPrefix: 'REFIDX_' } });
+  say(c, 'c', '也有', { refKey: 'rc', refShape: { refLen: 9, refPrefix: null } });
+  c.pushOwn('g', { text: '她的回答', ts: T0, answers: 'a' });
+  assert.deepEqual(c.memberIndexes('g', T0), { held: 3, keyed: 2, newest: { refLen: 9, refPrefix: null } });
+  assert.deepEqual(c.memberIndexes('g', T0, { skipEventKey: 'c' }), { held: 2, keyed: 1, newest: { refLen: 20, refPrefix: 'REFIDX_' } });
+  assert.deepEqual(c.memberIndexes('other', T0), { held: 0, keyed: 0, newest: null }, 'per group');
+  // A shape with no key is not kept: there is nothing it could be found by.
+  say(c, 'd', '只有形状', { refShape: { refLen: 5, refPrefix: null } });
+  assert.deepEqual(c.memberIndexes('g', T0).newest, { refLen: 9, refPrefix: null });
+  assert.deepEqual(c.memberIndexes('g', T0 + 2000), { held: 0, keyed: 0, newest: null }, 'gone with the age cap');
+});
+
+// Compare only (owner's decision, 2026-12-24): a text is a key into the ring, and what comes back is the held line.
+test('quotedByText: the newest member line whose own words are equal after collapsing whitespace; whole texts only', () => {
+  const c = buffer();
+  const find = (text, opts) => c.quotedByText('g', text, T0, opts);
+  assert.deepEqual(find('明天下雨的概率是八成'), { line: null, equal: 0, near: 0, short: false }, 'an empty ring');
+  say(c, 'a', '  明天\n下雨  的概率是八成 [图片]', { said: '  明天\n下雨  的概率是八成', refKey: 'ra', refShape: { refLen: 20, refPrefix: 'REFIDX_' } });
+  say(c, 'b', '另一句话，没有序号');
+  // Whitespace runs are one space on both sides; the line comes back as the ring holds it, placeholder and all.
+  const hit = find('明天 下雨\t\t的概率是八成\u3000');
+  assert.deepEqual(hit, { line: { own: false, newest: false, sender: 'U1', body: '  明天\n下雨  的概率是八成 [图片]', indexed: true, idxShape: { refLen: 20, refPrefix: 'REFIDX_' } }, equal: 1, near: 0, short: false });
+  assert.deepEqual(find('另一句话，没有序号').line, { own: false, newest: false, sender: 'U1', body: '另一句话，没有序号', indexed: false, idxShape: null }, 'a line with no index is found, and said to have none');
+  // Nothing fuzzy: one character more or less, a part of a line, another case, and no whitespace at all are misses.
+  // Each is long enough to be a key (short: false), so it is the words that miss.
+  for (const text of ['明天 下雨 的概率是八成。', '明天 下雨 的概率是八', '下雨 的概率是八成', '明天下雨的概率是八成', '另一句话，没有序号 [图片]']) {
+    assert.deepEqual({ ...find(text), near: 0 }, { line: null, equal: 0, near: 0, short: false }, JSON.stringify(text));
+  }
+  for (const text of ['', '   ']) assert.deepEqual(find(text), { line: null, equal: 0, near: 0, short: true }, JSON.stringify(text));
+  say(c, 'c', 'Hello World');
+  assert.equal(find('hello world').line, null, 'case is not folded');
+  assert.equal(find('Hello  World').line.body, 'Hello World', 'positive control');
+  // Nor are full-width forms folded into the ordinary ones.
+  say(c, 'd', 'ＡＢＣ１２３４５');
+  assert.deepEqual(find('ABC12345'), { line: null, equal: 0, near: 0, short: false });
+  assert.equal(find('ＡＢＣ１２３４５').line.body, 'ＡＢＣ１２３４５', 'positive control: the exact text finds it');
+  // Without said, the stored text is what is compared.
+  assert.equal(find('另一句话，没有序号').equal, 1);
+  assert.equal(find('明天 下雨 的概率是八成 [图片]').line, null, 'with said, the placeholder is not part of the words');
+});
+
+test('quotedByText: never her own lines, never the asking message, never another group; two equal lines give the newest and a count of 2', () => {
+  const c = buffer({ maxAgeMs: 1000 });
+  const find = (text, opts, at = T0, g = 'g') => c.quotedByText(g, text, at, opts);
+  c.pushOwn('g', { text: '她说过的一句完整的话', ts: T0, answers: 'q' });
+  assert.deepEqual(find('她说过的一句完整的话'), { line: null, equal: 0, near: 0, short: false }, 'her line is not compared, and is not counted as near either');
+  say(c, 'm', '她说过的一句完整的话');
+  assert.equal(find('她说过的一句完整的话').line.own, false, 'positive control: a member saying the same words is found');
+  assert.equal(find('她说过的一句完整的话').equal, 1);
+
+  say(c, 'ask', '问的就是上面这一句');
+  assert.equal(find('问的就是上面这一句').line.body, '问的就是上面这一句', 'positive control: found when nothing is skipped');
+  assert.deepEqual(find('问的就是上面这一句', { skipEventKey: 'ask' }), { line: null, equal: 0, near: 0, short: false });
+  assert.equal(find('她说过的一句完整的话', { skipEventKey: 'ask' }).line.body, '她说过的一句完整的话', 'the skip leaves the others');
+  assert.equal(find('她说过的一句完整的话', {}, T0, 'other').line, null, 'another group holds nothing of it');
+
+  c.push('g', { senderKey: 's1', text: '重复说了两遍的话', ts: T0, eventKey: 'old', refKey: 'rold', refShape: { refLen: 9, refPrefix: null } });
+  c.push('g', { senderKey: 's2', text: '重复说了两遍的话', ts: T0, eventKey: 'new' });
+  const twice = find('重复说了两遍的话');
+  assert.deepEqual([twice.equal, twice.line.sender, twice.line.indexed], [2, 'U2', false], 'the newest of the two');
+  assert.deepEqual([find('重复说了两遍的话', { skipEventKey: 'new' }).equal, find('重复说了两遍的话', { skipEventKey: 'new' }).line.sender], [1, 'U1']);
+  // Names, when the group shows them, as for a line found by index.
+  c.push('g', { senderKey: 's3', text: '带着名字说的一句话', ts: T0, eventKey: 'named', displayName: '小明' });
+  assert.match(find('带着名字说的一句话', { showNames: true }).line.sender, /小明/);
+  assert.equal(find('带着名字说的一句话').line.sender, 'U3');
+  assert.deepEqual(find('重复说了两遍的话', {}, T0 + 2000), { line: null, equal: 0, near: 0, short: false }, 'gone with the age cap');
+});
+
+test('quotedByText: on a miss, near counts the member lines that begin alike, from 8 characters; a count and nothing else', () => {
+  const c = buffer();
+  const near = (text, opts) => c.quotedByText('g', text, T0, opts).near;
+  say(c, 'a', '这是一句相当长的群友说的话，后面还有很多内容');
+  say(c, 'b', '这是一句相当长的群友说的话');
+  say(c, 'c', '短的一句');
+  c.pushOwn('g', { text: '这是一句相当长的群友说的话，她也说过', ts: T0 });
+  // The given text is the beginning of two held lines (a shortened text), her line not counted.
+  assert.equal(near('这是一句相当长的'), 2);
+  assert.equal(near('这是一句相当长的', { skipEventKey: 'a' }), 1, 'the asking message is not counted');
+  // A held line is the beginning of the given text (a text with something added).
+  assert.equal(near('这是一句相当长的群友说的话，后面还有很多内容，再加一点'), 2);
+  // Under 8 characters on the shorter side nothing counts, whichever side is shorter. A given text that short is not
+  // used at all (short), so the floor itself shows on held lines: 7 characters against 8.
+  assert.deepEqual(c.quotedByText('g', '这是一句相当长', T0), { line: null, equal: 0, near: 0, short: true }, '7 characters');
+  assert.equal(near('短的一句，再加上后面的话'), 0, 'the held line is the shorter one, 4 characters');
+  say(c, 'd', '只有七个字的话');
+  say(c, 'e', '恰好八个字的一句');
+  assert.equal(near('只有七个字的话，后面加了话'), 0, 'the held line is the shorter one, 7 characters');
+  assert.equal(near('恰好八个字的一句，后面加了话'), 1, 'positive control: 8 characters');
+  // Characters are code points: seven of an astral one are 14 UTF-16 units and still 7.
+  say(c, 'f', '😀'.repeat(7));
+  say(c, 'g', '😀'.repeat(8));
+  assert.equal(near(`${'😀'.repeat(8)}后面加了话`), 1, 'the line of 8 counts, the line of 7 does not');
+  assert.equal(near('完全不相干的另外一句话'), 0);
+  // An equal line is a hit, with no near count.
+  assert.deepEqual([c.quotedByText('g', '这是一句相当长的群友说的话', T0).equal, near('这是一句相当长的群友说的话')], [1, 0]);
+});
+
+// Short common lines repeat in a group, so equal words do not show which line was quoted (TEXT_KEY_MIN_CHARS).
+test('quotedByText: a text under 8 characters is not used as a key and finds nothing; equal is still the count', () => {
+  assert.equal(TEXT_KEY_MIN_CHARS, 8);
+  const c = buffer();
+  const find = (text, opts) => c.quotedByText('g', text, T0, opts);
+  say(c, 'a', '好的');
+  c.push('g', { senderKey: 's2', text: '好的', ts: T0, eventKey: 'b' });
+  c.pushOwn('g', { text: '好的', ts: T0, answers: 'a' });
+  assert.deepEqual(find('好的'), { line: null, equal: 2, near: 0, short: true }, 'two members said it, her own line is not counted');
+  assert.deepEqual(find('好的', { skipEventKey: 'b' }), { line: null, equal: 1, near: 0, short: true }, 'nor is the asking message');
+  assert.deepEqual(find('好吧'), { line: null, equal: 0, near: 0, short: true });
+  // 7 characters against 8.
+  say(c, 'c', '一二三四五六七');
+  say(c, 'd', '一二三四五六七八');
+  assert.deepEqual(find('一二三四五六七'), { line: null, equal: 1, near: 0, short: true });
+  const eight = find('一二三四五六七八');
+  assert.deepEqual([eight.line.body, eight.equal, eight.short], ['一二三四五六七八', 1, false], 'positive control: 8 characters are a key');
+  // Counted after the normalization: whitespace runs are one character, the ends none.
+  say(c, 'e', '甲乙丙 丁戊己');
+  say(c, 'f', '甲乙丙丁 戊己庚');
+  assert.deepEqual(find('  甲乙丙 \t\n 丁戊己  '), { line: null, equal: 1, near: 0, short: true }, '13 characters as given, 7 as compared');
+  assert.equal(find(' 甲乙丙丁\n戊己庚 ').line.body, '甲乙丙丁 戊己庚', 'positive control: 8 as compared');
+  // Counted in code points: an astral character is one, though it is two UTF-16 units.
+  say(c, 'g', '😀'.repeat(7));
+  say(c, 'h', '😀'.repeat(8));
+  assert.equal('😀'.repeat(7).length, 14, 'positive control: 14 units');
+  assert.deepEqual(find('😀'.repeat(7)), { line: null, equal: 1, near: 0, short: true });
+  assert.equal(find('😀'.repeat(8)).line.body, '😀'.repeat(8), 'positive control: 8 of them are a key');
 });
