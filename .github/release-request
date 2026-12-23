@@ -1,2 +1,7 @@
-# The release request file (user decision of 2026-12-23, see DECISIONS.md). Nothing reads it yet.
+# Release request, read by src/tools/release-request.mjs in .github/workflows/release.yml (DECISIONS.md, 2026-12-23).
+# A commit on the working branch that changes only this file to the three lines
+#   version: vX.Y.Z or vX.Y.Z-rcN
+#   kind: prerelease or final
+#   parent: the full SHA of that commit's parent
+# asks CI to test that commit, tag it and publish the release. "version: none" asks for nothing.
 version: none

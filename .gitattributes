@@ -20,3 +20,6 @@ tests/fixtures/server/clo-qq.xdg.service -text
 
 # The notice texts are pinned by their hash.
 persona/group-notice-lines.zh.json -text
+
+# The release request is read strictly: LF only.
+.github/release-request text eol=lf

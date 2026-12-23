@@ -145,6 +145,10 @@ const INVENTORY = [
   ['tests/unit/release-server.test.mjs', 'a symlink never ships: a committed link, a tracked file turned into a link, and a linked module are refused', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'no shipped file reads a file the release lacks, outside the paths the server layout skips', 'LINUX_ONLY'],
   ['tests/unit/release-server.test.mjs', 'the built console runs in the server layout and refuses a config that names openclaw, with and without the marker', 'LINUX_ONLY'],
+  ['tests/unit/release-request.test.mjs', 'on a repository: an ordinary commit is quiet, a request prints its version, a defect fails', 'LINUX_ONLY'],
+  ['tests/unit/release-request.test.mjs', 'on a repository: a request bundled with code, a merge, a removed or renamed file, CRLF in the commit', 'LINUX_ONLY'],
+  ['tests/unit/release-request.test.mjs', 'a checkout too shallow to hold the parent fails; with depth 2 it reads the request', 'LINUX_ONLY'],
+  ['tests/unit/release-request.test.mjs', 'run as a program: only the version on stdout with the same line in the summary, and exit 1 for a refused request', 'LINUX_ONLY'],
   ['tests/unit/release-workflow.test.mjs', 'run through bash: only vX.Y.Z and vX.Y.Z-rcN pass the tag and version checks, and only -rcN is created with --prerelease', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'first install from --file: the tree of the layout with its modes, npm ci in the release, the clo link, the steps; no .env, no start', 'LINUX_ONLY'],
   ['tests/unit/server-install.test.mjs', 'a wrong, missing or malformed checksum file stops with 4 before anything is unpacked', 'LINUX_ONLY'],
@@ -310,7 +314,7 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // And 6 for clo move in server layout 2: 4 in cli-move (export from and import into an xdg install, the import that
   // did not finish, clo install --move from a layout 1 unit), 1 in move-bundle (the place an import record names) and
   // 1 in move-release-e2e (the whole move from a layout 1 directory to a new install).
-  assert.equal(count('LINUX_ONLY'), 149);
+  assert.equal(count('LINUX_ONLY'), 153);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

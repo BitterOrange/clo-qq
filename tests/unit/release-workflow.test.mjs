@@ -3,7 +3,8 @@
 // secret, nothing from the event written into a script, the tag checked against the release tool's pattern, the tests
 // (a job of their own, in the shards of tests.yml) and the smoke test before the release, and no way to replace an
 // existing release. One test runs the tag check, the version check, the shard command and the release command of the
-// workflow through bash, with a stub gh and a stub node; nothing is asked of GitHub.
+// workflow through bash, with a stub gh and a stub node; nothing is asked of GitHub. The same test runs the tag step
+// of a release request (2026-12-23) against the answers gh gave in the two probe runs of that day.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -84,7 +85,7 @@ test('the reader finds block and single-line scripts, and an expression inside o
   assert.match(jobText(sample, 'b'), /echo ok/);
 });
 
-test('triggers: a version tag publishes; the working branch, a pull request on release files and a run by hand only build', () => {
+test('triggers: a version tag or a release request publishes; any other branch push, a pull request on release files and a run by hand only build', () => {
   const on = WORKFLOW.slice(WORKFLOW.indexOf('\non:\n'), WORKFLOW.indexOf('\npermissions:\n'));
   assert.ok(on.includes("\n  push:\n    # GitHub's filter patterns, not regular expressions: + is \"one or more of the character before\", . is a dot.\n    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+']\n    branches: [claude/elegant-ptolemy-hofhze]\n"));
   assert.doesNotMatch(on, /v\*/, 'no wildcard tag filter');
@@ -92,14 +93,18 @@ test('triggers: a version tag publishes; the working branch, a pull request on r
   for (const p of ['.github/workflows/release.yml', 'scripts/release-server.sh', 'server/**', 'src/**', 'persona/**', 'policy/**', 'tests/smoke/**', 'package-lock.json']) assert.ok(on.includes(`      - ${p}\n`), p);
   assert.match(on, /^ {2}workflow_dispatch:$/m);
   assert.doesNotMatch(on, /pull_request_target|workflow_run|schedule|release:/);
-  // The publish job is tied to a pushed tag, and it needs the build job (the smoke test) and the tests job (every
-  // shard). The tests job runs for any tag ref, so wherever the publish job runs, the tests ran.
+  // The publish job runs for a push that gave the build job a version: a tag, or a release request at the head of a
+  // branch push (the build job's first script decides, and gives none for anything else). It needs the build job (the
+  // smoke test) and the tests job (every shard); the tests job runs on the same condition, so wherever the publish job
+  // runs, the tests ran.
   const publish = jobText(WORKFLOW, 'publish');
   assert.match(publish, /^ {4}needs: \[build, tests\]$/m);
-  assert.equal([...WORKFLOW.matchAll(/^\s+needs:/gm)].length, 1, 'no other job waits for anything');
-  assert.match(publish, /^ {4}if: github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m);
-  assert.match(jobText(WORKFLOW, 'tests'), /^ {4}if: startsWith\(github\.ref, 'refs\/tags\/'\)$/m);
-  assert.ok('refs/tags/v1.0.0'.startsWith('refs/tags/') && !'refs/heads/v1.0.0'.startsWith('refs/tags/'), 'a tag ref the publish job takes is one the tests job takes');
+  assert.match(jobText(WORKFLOW, 'tests'), /^ {4}needs: build$/m);
+  assert.equal([...WORKFLOW.matchAll(/^\s+needs:/gm)].length, 2, 'no other job waits for anything');
+  assert.match(publish, /^ {4}if: github\.event_name == 'push' && needs\.build\.outputs\.version != ''$/m);
+  assert.match(jobText(WORKFLOW, 'tests'), /^ {4}if: needs\.build\.outputs\.version != ''$/m);
+  assert.match(jobText(WORKFLOW, 'build'), /^ {6}version: \$\{\{ steps\.tag\.outputs\.version \}\}$/m, 'the output both conditions read');
+  assert.match(jobText(WORKFLOW, 'build'), /^ {8}id: tag$/m);
   assert.doesNotMatch(jobText(WORKFLOW, 'build'), /^ {4}if:/m, 'the build job runs for every trigger');
   assert.doesNotMatch(WORKFLOW, /always\(\)|failure\(\)|cancelled\(\)|!cancelled/, 'no status function: a failed or skipped needed job skips the publish job');
   assert.deepEqual([...WORKFLOW.matchAll(/^ {2}([A-Za-z_-]+):$/gm)].map((m) => m[1]).filter((n) => !['push', 'pull_request', 'workflow_dispatch', 'contents', 'run', 'group'].includes(n)), ['tests', 'build', 'publish'], 'three jobs');
@@ -128,6 +133,9 @@ test('actions: only actions/checkout at the full SHA tests.yml uses, without sto
   const inTests = [...new Set([...TESTS_YML.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]))];
   assert.deepEqual(inTests, [CHECKOUT], 'the same pin as tests.yml');
   assert.equal([...WORKFLOW.matchAll(/uses: \S+ # v[0-9.]+\n {8}with:\n {10}persist-credentials: false\n/g)].length, 3);
+  // The request tool compares the commit with its parent, so the build job alone fetches two commits.
+  assert.equal(WORKFLOW.split('fetch-depth:').length - 1, 1);
+  assert.match(jobText(WORKFLOW, 'build'), /^ {10}persist-credentials: false\n {10}# [^\n]*\n {10}fetch-depth: 2$/m);
   assert.doesNotMatch(WORKFLOW, /docker:\/\/|container:|services:/);
 });
 
@@ -148,11 +156,15 @@ test('nothing from the event is written into a script: expressions sit in env, i
   // The tag reaches the script as $REF and is checked there against the release tool's pattern; the publish job
   // checks the version it was handed the same way.
   const check = `=~ ${VERSION_RE.source} ]]`;
-  assert.equal(WORKFLOW.split(check).length - 1, 2);
+  assert.equal(WORKFLOW.split(check).length - 1, 3);
   const build = jobText(WORKFLOW, 'build');
   assert.match(build, /^ {10}REF: \$\{\{ github\.ref \}\}$/m);
   assert.ok(build.includes(`if ! [[ "$version" ${check}; then`));
   assert.ok(build.includes('version="${REF#refs/tags/}"'));
+  // A release request: only on a push, only on a branch ref, read by the tool from the commit, checked again here.
+  assert.ok(build.includes(['            refs/heads/*)', '              if [ "$GITHUB_EVENT_NAME" = push ]; then', '                version="$(.runtime/node/bin/node src/tools/release-request.mjs)"',
+    `                if [ -n "$version" ] && ! [[ "$version" ${check}; then`].join('\n')));
+  assert.equal(WORKFLOW.split('release-request.mjs').length - 1, 2, 'once in the header, once in the script');
   assert.ok(jobText(WORKFLOW, 'publish').includes(`if ! [[ "$VERSION" ${check}; then`));
   for (const tag of ['v1.0.0', 'v1.0.0-rc1', 'v0.1.0-rc12']) assert.ok(VERSION_RE.test(tag), tag);
   for (const tag of ['v01.2.3', 'v1.2.3-rc0', 'v1.2.3-rc01']) assert.ok(!VERSION_RE.test(tag), `${tag} passes the tag filter and stops at the check`);
@@ -227,7 +239,7 @@ test('the tests job: the shards of the own-linux job of tests.yml, row for row, 
 
 test('before publishing: the offline tests on a tag, the build from a clean commit, the smoke test; then the same bytes are published', () => {
   const build = jobText(WORKFLOW, 'build');
-  assert.deepEqual(stepNames(build), ['Read and check the tag', 'Install the private Node and the SDK', 'Build the release assets', 'Smoke test in a Debian 12 container']);
+  assert.deepEqual(stepNames(build), ['Install the private Node and the SDK', 'Read and check the tag or the release request', 'Build the release assets', 'Smoke test in a Debian 12 container']);
   assert.doesNotMatch(build, /run-files|--tests/, 'the tests are not in the build job');
   assert.equal(WORKFLOW.split('tests/run-files.mjs').length - 1, 1, 'the tests run in one place');
   assert.ok(build.includes('        run: bash scripts/setup.sh\n'));
@@ -258,7 +270,23 @@ test('before publishing: the offline tests on a tag, the build from a clean comm
     assert.equal(/-rc[1-9][0-9]*$/.test(tag), pre, tag);
     assert.equal(isPrerelease(tag), pre, tag);
   }
-  assert.doesNotMatch(WORKFLOW, /--clobber|gh release (upload|edit|delete)|--draft|--latest|git push|git tag/);
+  assert.doesNotMatch(WORKFLOW, /--clobber|gh release (upload|edit|delete)|--draft|--latest|git push|git tag|--target|--force|--method (PATCH|PUT|DELETE)|-X /);
+  // The tag of a release request: made in this step, between the "release exists" stop and the create block, for a
+  // branch ref only, on the run's own commit. Reads go to the single-ref address (git/ref/); the listing address
+  // (git/refs/) matches every name that begins with the version, and is used for the one creation only.
+  const step = publish.slice(publish.indexOf('gh release view "$VERSION"'));
+  const order = ['gh release view "$VERSION"', 'if [[ "$GITHUB_REF" == refs/heads/* ]]; then', 'want="commit $GITHUB_SHA"', 'if [ "$(ref_of "tags/$VERSION")" != "$want" ]; then',
+    'if [ "$(ref_of "heads/${GITHUB_REF#refs/heads/}")" != "$want" ]; then', 'gh api --method POST "repos/$REPO/git/refs" -f "ref=refs/tags/$VERSION" -f "sha=$GITHUB_SHA"', 'if [ "$(ref_of "tags/$VERSION")" != "$want" ]; then', 'gh release create'];
+  let at = -1;
+  for (const part of order) {
+    const next = step.indexOf(part, at + 1);
+    assert.ok(next > at, part);
+    at = next;
+  }
+  assert.equal(WORKFLOW.split('gh api').length - 1, 2, 'one read helper and one creation');
+  assert.equal(WORKFLOW.split('git/refs').length - 1, 1);
+  assert.ok(step.includes(`gh api "repos/$REPO/git/ref/$1" --jq '.object.type + " " + .object.sha'`));
+  assert.equal(WORKFLOW.split('--method').length - 1, 1);
   assert.match('gh release upload v1 x --clobber', /--clobber|gh release (upload|edit|delete)/, 'positive control');
 });
 
@@ -284,10 +312,32 @@ test('run through bash: only vX.Y.Z and vX.Y.Z-rcN pass the tag and version chec
     mkdirSync(join(base, 'assets'));
     // The private Node of the shard command: it records its arguments, one per bracket, and fails when told to.
     mkdirSync(join(base, '.runtime', 'node', 'bin'), { recursive: true });
-    writeFileSync(join(base, '.runtime', 'node', 'bin', 'node'), '#!/bin/bash\nprintf \'[%s]\' "$@" >> "$STUB_NODE_LOG"\nprintf \'\\n\' >> "$STUB_NODE_LOG"\nexit "${STUB_NODE_EXIT:-0}"\n');
+    // For the request tool it prints what it is told to on stdout.
+    writeFileSync(join(base, '.runtime', 'node', 'bin', 'node'), '#!/bin/bash\nprintf \'[%s]\' "$@" >> "${STUB_NODE_LOG:-/dev/null}"\nprintf \'\\n\' >> "${STUB_NODE_LOG:-/dev/null}"\nprintf \'%s\' "${STUB_NODE_OUT:-}"\nexit "${STUB_NODE_EXIT:-0}"\n');
     chmodSync(join(base, '.runtime', 'node', 'bin', 'node'), 0o755);
-    // gh: "release view" finds nothing; anything else is recorded, one argument per bracket.
-    writeFileSync(join(bin, 'gh'), '#!/bin/bash\nif [ "$1 $2" = "release view" ]; then exit 1; fi\nprintf \'[%s]\' "$@" >> "$STUB_GH_LOG"\nprintf \'\\n\' >> "$STUB_GH_LOG"\n');
+    // gh: "release view" finds nothing unless told to; anything else is recorded, one argument per bracket. The api
+    // answers are the ones the probe runs of 2026-12-23 printed (gh 2.106.0 on the runner): a ref that is there gives
+    // "<type> <sha>" through --jq; one that is not gives the 404 body on stdout and exit 1; a second creation of a
+    // name is refused with exit 1. The listing address answers with an array, as GitHub does for a prefix.
+    writeFileSync(join(bin, 'gh'), `#!/bin/bash
+if [ "$1 $2" = "release view" ]; then [ -n "\${STUB_RELEASE:-}" ] && exit 0; exit 1; fi
+printf '[%s]' "$@" >> "$STUB_GH_LOG"
+printf '\\n' >> "$STUB_GH_LOG"
+[ "$1" = api ] || exit 0
+missing() { echo '{"message":"Not Found","documentation_url":"https://docs.github.com/rest/git/refs#get-a-reference","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+if [ "$2" = --method ]; then
+  [ -n "\${STUB_POST_FAILS:-}" ] && { echo '{"message":"Reference already exists","status":"422"}'; echo 'gh: Reference already exists (HTTP 422)' >&2; exit 1; }
+  [ -n "\${STUB_TAG_AFTER:-}" ] && echo "$STUB_TAG_AFTER" > "$STUB_STATE"
+  echo '{"ref":"x"}'
+  exit 0
+fi
+case "$2" in
+  */git/refs/*) echo '[{"ref":"refs/tags/v1.0.1-rc1"},{"ref":"refs/tags/v1.0.1-rc2"}]'; exit 0 ;;
+  */git/ref/tags/*) if [ -s "$STUB_STATE" ]; then cat "$STUB_STATE"; exit 0; fi; missing ;;
+  */git/ref/heads/*) if [ -n "\${STUB_HEAD:-}" ]; then echo "$STUB_HEAD"; exit 0; fi; missing ;;
+esac
+exit 1
+`);
     chmodSync(join(bin, 'gh'), 0o755);
     const run = (script, env) => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { cwd: base, encoding: 'utf8', timeout: 60000, env: { PATH: `${bin}:${process.env.PATH}`, ...env } });
     const output = join(base, 'output');
@@ -309,10 +359,34 @@ test('run through bash: only vX.Y.Z and vX.Y.Z-rcN pass the tag and version chec
       assert.equal(b.status, 1, JSON.stringify(tag));
       assert.match(b.stdout, ok ? /^::error::No sha256 of the tested assets/ : /^::error::No valid version came from the build job/, JSON.stringify(tag));
     }
-    // A branch push or a run by hand has no version, and that is not an error in the build job.
-    writeFileSync(output, '');
-    assert.equal(run(tagCheck, { REF: 'refs/heads/v1.0.0-rc.1', GITHUB_OUTPUT: output }).status, 0);
-    assert.equal(readFileSync(output, 'utf8'), 'version=\n');
+    // A branch push with no release request, a pull request and a run by hand have no version, and that is not an
+    // error in the build job. The request tool is asked on a branch push only.
+    const nodeCalls = join(base, 'request.log');
+    const branch = (env) => {
+      writeFileSync(output, '');
+      rmSync(nodeCalls, { force: true });
+      const r = run(tagCheck, { REF: 'refs/heads/claude/some-branch', GITHUB_EVENT_NAME: 'push', GITHUB_OUTPUT: output, STUB_NODE_LOG: nodeCalls, ...env });
+      let asked = '';
+      try {
+        asked = readFileSync(nodeCalls, 'utf8');
+      } catch {
+        asked = '';
+      }
+      return { status: r.status, out: readFileSync(output, 'utf8'), stdout: r.stdout, asked };
+    };
+    assert.deepEqual(branch({}), { status: 0, out: 'version=\n', stdout: '', asked: '[src/tools/release-request.mjs]\n' });
+    assert.deepEqual(branch({ GITHUB_EVENT_NAME: 'workflow_dispatch', STUB_NODE_OUT: 'v1.0.0' }), { status: 0, out: 'version=\n', stdout: '', asked: '' }, 'a run by hand never reads a request');
+    assert.deepEqual(branch({ REF: 'refs/pull/7/merge', GITHUB_EVENT_NAME: 'pull_request', STUB_NODE_OUT: 'v1.0.0' }), { status: 0, out: 'version=\n', stdout: '', asked: '' });
+    // A release request gives its version; the tool's failure is the step's failure; what it prints is checked again.
+    for (const tag of good) assert.deepEqual(branch({ STUB_NODE_OUT: `${tag}\n` }), { status: 0, out: `version=${tag}\n`, stdout: '', asked: '[src/tools/release-request.mjs]\n' }, tag);
+    assert.deepEqual({ ...branch({ STUB_NODE_EXIT: '1' }), asked: undefined }, { status: 1, out: '', stdout: '', asked: undefined });
+    for (const tag of ['v1.0.0-rc0', 'v1.0.0 --prerelease', 'none', 'v1.0.0\nv2.0.0']) {
+      const b = branch({ STUB_NODE_OUT: tag });
+      assert.equal(b.status, 1, tag);
+      assert.equal(b.out, '', tag);
+      assert.match(b.stdout, /^::error::The release request does not name a version/);
+    }
+    assert.notEqual(run(tagCheck, { REF: 'refs/heads/x', GITHUB_OUTPUT: output }).status, 0, 'set -u: the event name must be there');
     // The shard command, for every row of the matrix: the runner gets the provider, K/N and each path as its own
     // argument, and its failure is the step's failure.
     const nodeLog = join(base, 'node.log');
@@ -328,16 +402,65 @@ test('run through bash: only vX.Y.Z and vX.Y.Z-rcN pass the tag and version chec
       const { PATHS: _, ...unset } = env;
       assert.notEqual(run(shard, unset).status, 0, 'set -u: a missing value stops the step');
     }
-    // The release command, for the versions that pass.
+    // The release command, for the versions that pass. On a tag ref it is the one call it always was.
     const log = join(base, 'gh.log');
+    const state = join(base, 'tag-state');
+    const SHA = 'a'.repeat(40);
+    const OTHER = 'b'.repeat(40);
+    const createLine = (tag) => `[release][create][${tag}][--repo][owner/name][--verify-tag]${isPrerelease(tag) ? '[--prerelease]' : ''}[--title][clo-server ${tag}][--notes-file][${ASSET_NOTES}][${ASSET_TARBALL}][${ASSET_TARBALL}.sha256][${ASSET_INSTALLER}]\n`;
     for (const tag of good) {
       rmSync(log, { force: true });
-      const c = run(create, { VERSION: tag, REPO: 'owner/name', GH_TOKEN: 'stub', RUNNER_TEMP: base, STUB_GH_LOG: log });
+      const c = run(create, { VERSION: tag, REPO: 'owner/name', GH_TOKEN: 'stub', RUNNER_TEMP: base, STUB_GH_LOG: log, STUB_STATE: state, GITHUB_REF: `refs/tags/${tag}`, GITHUB_SHA: SHA });
       assert.equal(c.status, 0, c.stderr);
-      const flag = isPrerelease(tag) ? '[--prerelease]' : '';
-      assert.equal(readFileSync(log, 'utf8'), `[release][create][${tag}][--repo][owner/name][--verify-tag]${flag}[--title][clo-server ${tag}][--notes-file][${ASSET_NOTES}][${ASSET_TARBALL}][${ASSET_TARBALL}.sha256][${ASSET_INSTALLER}]\n`, tag);
+      assert.equal(readFileSync(log, 'utf8'), createLine(tag), tag);
     }
     assert.ok(isPrerelease('v1.0.0-rc1') && !isPrerelease('v1.0.0'), 'both branches were taken');
+    // A release request (a branch ref). tagBefore: what the tag ref reads as before the step; tagAfter: what a
+    // successful creation leaves there.
+    const REF = 'refs/heads/claude/some-branch';
+    const request = (tag, { tagBefore = '', tagAfter = `commit ${SHA}`, head = `commit ${SHA}`, env = {} } = {}) => {
+      rmSync(log, { force: true });
+      writeFileSync(state, tagBefore ? `${tagBefore}\n` : '');
+      const c = run(create, { VERSION: tag, REPO: 'owner/name', GH_TOKEN: 'stub', RUNNER_TEMP: base, STUB_GH_LOG: log, STUB_STATE: state, GITHUB_REF: REF, GITHUB_SHA: SHA, STUB_HEAD: head, STUB_TAG_AFTER: tagAfter, ...env });
+      let calls = '';
+      try {
+        calls = readFileSync(log, 'utf8');
+      } catch {
+        calls = '';
+      }
+      return { status: c.status, stdout: c.stdout, calls };
+    };
+    const readTag = (tag) => `[api][repos/owner/name/git/ref/tags/${tag}][--jq][.object.type + " " + .object.sha]\n`;
+    const readHead = '[api][repos/owner/name/git/ref/heads/claude/some-branch][--jq][.object.type + " " + .object.sha]\n';
+    const post = (tag) => `[api][--method][POST][repos/owner/name/git/refs][-f][ref=refs/tags/${tag}][-f][sha=${SHA}]\n`;
+    // The whole path, for a pre-release and for a final (whose name is the beginning of its -rcN tags): the tag is
+    // read, the branch head is read, the ref is created on the run's commit, read back, and the release is created.
+    for (const tag of ['v1.0.1-rc6', 'v1.0.1']) {
+      assert.deepEqual(request(tag), { status: 0, stdout: '', calls: readTag(tag) + readHead + post(tag) + readTag(tag) + createLine(tag) }, tag);
+    }
+    // A tag already on this commit is an earlier attempt: no head check, no creation, even with the branch moved on.
+    assert.deepEqual(request('v1.0.1', { tagBefore: `commit ${SHA}`, head: `commit ${OTHER}` }), { status: 0, stdout: '', calls: readTag('v1.0.1') + createLine('v1.0.1') });
+    // Every stop: exit 1, an error line, no release, and no creation unless creating was the thing refused.
+    const stops = [
+      ['the branch moved on', { head: `commit ${OTHER}` }, /^::error::The branch has moved on/, false],
+      ['the branch ref cannot be read', { head: '' }, /^::error::The branch has moved on/, false],
+      ['the tag is on another commit and the branch moved on', { tagBefore: `commit ${OTHER}`, head: `commit ${OTHER}` }, /^::error::The branch has moved on/, false],
+      ['the tag is on another commit', { tagBefore: `commit ${OTHER}`, env: { STUB_POST_FAILS: '1' } }, /^::error::The tag could not be created/, true],
+      ['an annotated tag of that name', { tagBefore: `tag ${SHA}`, env: { STUB_POST_FAILS: '1' } }, /^::error::The tag could not be created/, true],
+      ['the creation is refused', { env: { STUB_POST_FAILS: '1' } }, /^::error::The tag could not be created/, true],
+      ['after the creation the tag is elsewhere', { tagAfter: `commit ${OTHER}` }, /^::error::The tag is not on this commit/, true],
+      ['after the creation the tag cannot be read', { tagAfter: '' }, /^::error::The tag is not on this commit/, true],
+    ];
+    for (const [name, opts, message, posted] of stops) {
+      const r = request('v1.0.1', opts);
+      assert.equal(r.status, 1, name);
+      assert.match(r.stdout, message, name);
+      assert.ok(!r.calls.includes('[release]'), `${name}: nothing is published`);
+      assert.equal(r.calls.includes('[--method]'), posted, name);
+    }
+    // An existing release stops both paths before any call.
+    assert.deepEqual(request('v1.0.1', { env: { STUB_RELEASE: '1' } }), { status: 1, stdout: '::error::A release for this tag already exists. It is left as it is; delete it by hand first if it must be replaced.\n', calls: '' });
+    assert.notEqual(run(create, { VERSION: 'v1.0.1', REPO: 'owner/name', GH_TOKEN: 'stub', RUNNER_TEMP: base, STUB_GH_LOG: log, STUB_STATE: state }).status, 0, 'set -u: the ref and the commit must be there');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

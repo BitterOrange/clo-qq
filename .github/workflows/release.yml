@@ -1,4 +1,4 @@
-# Builds the server release and, for a version tag only, publishes it as a GitHub release. The assets keep the same
+# Builds the server release and, for a version tag or a release request, publishes it as a GitHub release. The assets keep the same
 # names in every release (clo-server.tar.gz, clo-server.tar.gz.sha256, clo-server-install.sh), so
 # https://github.com/<owner>/<repo>/releases/latest/download/<name> gives the latest final release.
 #
@@ -13,10 +13,19 @@
 # what goes into a release, and a run by hand do the build and the smoke test and publish nothing, so the pipeline is
 # exercised before any tag exists.
 #
-# The tests are a job of their own, in the same four shards as the own-linux job of tests.yml, and they run beside the
-# build and the smoke test, not before them (the owner asked for this on 2026-12-15: unsharded, inside the build job,
-# they took most of the 27 minutes of the first release). The publish job needs every shard and the build job, so a
-# failed or cancelled shard publishes nothing.
+# The one push to the working branch that does publish is a release request (the owner's decision of 2026-12-23): a
+# head commit that changes .github/release-request, and nothing else, to a version, its kind and the SHA of its own
+# parent (src/tools/release-request.mjs reads it from the commit; the event's own text is not used). Such a run takes
+# the same path as a tag: the tests, the build, the smoke test, the rebuild. Then the publish job creates the tag
+# ref on that very commit through the API, with the run's token, and publishes as for a pushed tag. By GitHub's rule a ref
+# made with that token starts no run, so nothing should run twice (not yet seen here). The tag is made only while the branch still ends at the
+# requested commit: any later push withdraws the request. Nothing here moves or removes a tag.
+#
+# The tests are a job of their own, in the same four shards as the own-linux job of tests.yml (the owner asked for
+# this on 2026-12-15: unsharded, inside the build job, they took most of the 27 minutes of the first release). Since
+# 2026-12-23 they wait for the build job, which says whether there is a version to release at all; the build and the
+# smoke test take well under a minute. The publish job needs every shard and the build job, so a failed or cancelled
+# shard publishes nothing.
 #
 # What a green run means: the offline tests passed (mock QQ, mock models), and in a debian:12 container the installer
 # verified the tarball and made a first install (program, configuration and state apart, under a temporary home
@@ -69,16 +78,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The gate for a tag: the same files, in the same shards, as the own-linux job of tests.yml, on this commit
-  # (tests/unit/release-workflow.test.mjs holds the two lists to the same lines). Other runs skip it; tests.yml runs
-  # them for branches and pull requests. The matrix values reach the script through env, like everything else.
+  # The gate for a release, by tag or by request: the same files, in the same shards, as the own-linux job of
+  # tests.yml, on this commit (tests/unit/release-workflow.test.mjs holds the two lists to the same lines). It runs
+  # when the build job found a version. Other runs skip it; tests.yml runs them for branches and pull requests. The matrix values reach the script through env, like everything else.
   # The name holds no expression: GitHub does not evaluate the matrix of a skipped job, and showed the expression
   # itself on every branch push. Without one a skipped run is listed as "Release · tests", and GitHub appends the
   # matrix values to the name of each shard that runs. The label list is there for that suffix; each include row
   # below matches one label and adds its other values to it.
   tests:
     name: Release · tests
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    if: needs.build.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -119,9 +129,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The version is the tag, and only a tag gives one. The pattern is the release tool's VERSION_RE; the tag filter
-      # above is looser (it lets v01.2.3 and v1.2.3-rc0 through), and those stop here.
-      - name: Read and check the tag
+          # The request tool compares the commit with its parent.
+          fetch-depth: 2
+      - name: Install the private Node and the SDK
+        run: bash scripts/setup.sh
+      # The version is the tag, or the version of a release request at the head of a branch push; nothing else gives
+      # one. The pattern is the release tool's VERSION_RE; the tag filter above is looser (it lets v01.2.3 and
+      # v1.2.3-rc0 through), and those stop here. The request tool prints a version, or nothing, or fails; what it
+      # prints is checked here once more, as the tag is.
+      - name: Read and check the tag or the release request
         id: tag
         env:
           REF: ${{ github.ref }}
@@ -136,10 +152,17 @@ jobs:
                 exit 1
               fi
               ;;
+            refs/heads/*)
+              if [ "$GITHUB_EVENT_NAME" = push ]; then
+                version="$(.runtime/node/bin/node src/tools/release-request.mjs)"
+                if [ -n "$version" ] && ! [[ "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$ ]]; then
+                  echo '::error::The release request does not name a version like v1.0.0 or v1.0.0-rc1. Nothing is built.'
+                  exit 1
+                fi
+              fi
+              ;;
           esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Install the private Node and the SDK
-        run: bash scripts/setup.sh
       # With a version the tool refuses a tree with uncommitted changes, so a release is always a commit.
       - name: Build the release assets
         id: build
@@ -167,7 +190,7 @@ jobs:
   publish:
     name: Release · publish
     needs: [build, tests]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && needs.build.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -203,6 +226,11 @@ jobs:
             exit 1
           fi
       # gh is preinstalled on the runner. An existing release for this tag stops the run: assets are never replaced.
+      # For a release request (a branch ref) the tag does not exist yet and is made here, on the commit this run
+      # checked out and tested. A tag already on this commit is an earlier attempt of this release, and the run goes
+      # on. Otherwise the branch must still end at this commit, the ref is created (a name that exists is refused,
+      # wherever it points), and it is read back. Every other outcome stops the run before anything is published. Reads
+      # use the single-ref address: the listing address also matches names that only begin with the version.
       # A tag with the -rcN suffix becomes a pre-release, so it is not what releases/latest serves; a tag without it
       # is a normal release. The version was checked against the full pattern in the step above.
       - name: Create the release
@@ -216,6 +244,27 @@ jobs:
           if gh release view "$VERSION" --repo "$REPO" > /dev/null 2>&1; then
             echo '::error::A release for this tag already exists. It is left as it is; delete it by hand first if it must be replaced.'
             exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/heads/* ]]; then
+            want="commit $GITHUB_SHA"
+            ref_of() {
+              local found
+              if found="$(gh api "repos/$REPO/git/ref/$1" --jq '.object.type + " " + .object.sha' 2> /dev/null)"; then printf '%s' "$found"; fi
+            }
+            if [ "$(ref_of "tags/$VERSION")" != "$want" ]; then
+              if [ "$(ref_of "heads/${GITHUB_REF#refs/heads/}")" != "$want" ]; then
+                echo '::error::The branch has moved on since this request, or the request was withdrawn. Nothing is published.'
+                exit 1
+              fi
+              if ! gh api --method POST "repos/$REPO/git/refs" -f "ref=refs/tags/$VERSION" -f "sha=$GITHUB_SHA" > /dev/null; then
+                echo '::error::The tag could not be created: it exists on another commit, or the run token was refused. Nothing is published.'
+                exit 1
+              fi
+              if [ "$(ref_of "tags/$VERSION")" != "$want" ]; then
+                echo '::error::The tag is not on this commit after it was created. Nothing is published.'
+                exit 1
+              fi
+            fi
           fi
           if [[ "$VERSION" =~ -rc[1-9][0-9]*$ ]]; then
             gh release create "$VERSION" --repo "$REPO" --verify-tag --prerelease --title "clo-server $VERSION" --notes-file release-notes.md clo-server.tar.gz clo-server.tar.gz.sha256 clo-server-install.sh
