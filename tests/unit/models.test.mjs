@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ANTHROPIC_CAPABILITY_LEAVES, anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromPriceBook, priceBookProblems, priceFor, resolveSelector, searchLockUsable, searchPriceBookProblems, validateModels } from '../../src/clo-plugin/lib/core/models.js';
+import { ANTHROPIC_CAPABILITY_LEAVES, anthropicModelChecks, callWorstMicros, CATALOG_TIMEOUT_MS, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromPriceBook, networkCodeOf, priceBookProblems, priceFor, resolveSelector, searchLockUsable, searchPriceBookProblems, validateModels } from '../../src/clo-plugin/lib/core/models.js';
 import { computeMicros, worstCaseMicros } from '../../src/clo-plugin/lib/core/providers/cost.js';
 import { ANTHROPIC_VERSION } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { MODEL_IDS } from '../../src/clo-plugin/lib/core/providers/modelLines.js';
@@ -206,6 +206,94 @@ test('fetchCatalog reads /models with no key, and refuses a failure or a bad sha
   assert.equal(calls[0].init.headers, undefined, 'the catalog needs no key');
   await assert.rejects(fetchCatalog({ baseUrl: 'x', fetch: async () => ({ ok: false, status: 503 }) }), /HTTP 503/);
   await assert.rejects(fetchCatalog({ baseUrl: 'x', fetch: async () => ({ ok: true, json: async () => ({}) }) }), /unexpected shape/);
+});
+
+// A request that got no answer: the message and `networkCode` hold a fixed code and nothing else. The planted text
+// stands for what a real cause carries (an address, a path, the other side's words).
+const LEAK = 'CAUSETEXTLEAKMARKER 203.0.113.7:8443';
+const failedFetch = (cause) => async () => { throw new TypeError('fetch failed', { cause }); };
+const catalogError = async (fetch, opts = {}) => {
+  try {
+    await fetchCatalog({ baseUrl: 'http://mock/api/v1', fetch, ...opts });
+  } catch (e) {
+    return e;
+  }
+  return null;
+};
+
+test('fetchCatalog: a request that got no answer gives the network code of the error or of its causes', async () => {
+  const withCode = (code, message = LEAK) => Object.assign(new Error(message), { code });
+  const cases = [
+    ['the cause', withCode('ECONNRESET'), 'ECONNRESET'],
+    ['undici\'s own code', withCode('UND_ERR_SOCKET'), 'UND_ERR_SOCKET'],
+    ['a cause two levels down', new Error(LEAK, { cause: new Error(LEAK, { cause: withCode('EAI_AGAIN') }) }), 'EAI_AGAIN'],
+    ['several addresses tried: the first error of the list', new AggregateError([withCode('ECONNREFUSED'), withCode('ETIMEDOUT')], LEAK), 'ECONNREFUSED'],
+    ['a list that has a code of its own', Object.assign(new AggregateError([withCode('ETIMEDOUT')], LEAK), { code: 'ECONNREFUSED' }), 'ECONNREFUSED'],
+    ['a code that is not a token is passed over for the next one', Object.assign(new Error(LEAK, { cause: withCode('ENOTFOUND') }), { code: `bad code ${LEAK}` }), 'ENOTFOUND'],
+    ['a code that is not a token, and no other', withCode(`econnreset ${LEAK}`), 'UNKNOWN'],
+    ['a number for a code', withCode(104), 'UNKNOWN'],
+    ['no cause at all', undefined, 'UNKNOWN'],
+    ['a cause that is not an object', LEAK, 'UNKNOWN'],
+  ];
+  for (const [name, cause, want] of cases) {
+    const e = await catalogError(failedFetch(cause));
+    assert.ok(e, name);
+    assert.equal(e.message, `model catalog read failed: network (${want})`, name);
+    assert.equal(e.networkCode, want, name);
+    assert.equal(e.cause, undefined, `${name}: the original error is not carried along`);
+    assert.doesNotMatch(`${e.message} ${e.stack} ${JSON.stringify(e)}`, /CAUSETEXTLEAKMARKER|203\.0\.113|fetch failed/, `${name}: no text of the error or its cause`);
+  }
+  // The code on the thrown error itself counts too, and a chain deeper than four causes is not followed.
+  assert.equal((await catalogError(async () => { throw withCode('ENOTFOUND'); })).networkCode, 'ENOTFOUND');
+  let deep = withCode('ECONNRESET');
+  for (let i = 0; i < 5; i += 1) deep = new Error(LEAK, { cause: deep });
+  assert.equal(networkCodeOf(deep), 'UNKNOWN', 'five causes down: not followed');
+  assert.equal(networkCodeOf(deep.cause), 'ECONNRESET', 'control: four causes down is read');
+  const loop = new Error(LEAK);
+  loop.cause = loop;
+  assert.equal(networkCodeOf(loop), 'UNKNOWN', 'a cause that points at itself ends');
+  for (const v of [null, undefined, 'ECONNRESET', 7]) assert.equal(networkCodeOf(v), 'UNKNOWN');
+  // A refusal by the caller's own fetch (the console's test-mode guard: an error with an exit code) passes as it is.
+  const refusal = Object.assign(new Error('refused by the caller'), { exitCode: 1 });
+  assert.equal(await catalogError(async () => { throw refusal; }), refusal);
+});
+
+test('fetchCatalog: its own time limit gives TIMEOUT and keeps the name TimeoutError; HTTP and shape errors keep their wording', async () => {
+  assert.equal(CATALOG_TIMEOUT_MS, 15000);
+  // The real thing: a fetch that never answers, ended by the call's own signal.
+  const hang = (url, init) => new Promise((_, reject) => { init.signal.addEventListener('abort', () => reject(init.signal.reason)); });
+  const real = await catalogError(hang, { timeoutMs: 20 });
+  assert.equal(real.message, 'model catalog read failed: network (TIMEOUT)');
+  assert.equal(real.networkCode, 'TIMEOUT');
+  assert.equal(real.name, 'TimeoutError');
+  // A fetch that reports the timeout by name only, and one whose cause has a code as well: still TIMEOUT.
+  for (const name of ['TimeoutError', 'AbortError']) {
+    const e = await catalogError(async () => { throw Object.assign(new Error(LEAK, { cause: Object.assign(new Error(LEAK), { code: 'ECONNRESET' }) }), { name }); });
+    assert.equal(e.networkCode, 'TIMEOUT', name);
+    assert.equal(e.name, 'TimeoutError', name);
+    assert.doesNotMatch(e.message, /CAUSETEXTLEAKMARKER/);
+  }
+  // Control: an error with a code is not a timeout, and has the plain name.
+  const reset = await catalogError(failedFetch(Object.assign(new Error(LEAK), { code: 'ECONNRESET' })));
+  assert.deepEqual([reset.networkCode, reset.name], ['ECONNRESET', 'Error']);
+  // An answer that arrived keeps the old wording and has no network code.
+  const http = await catalogError(async () => ({ ok: false, status: 503 }));
+  assert.deepEqual([http.message, http.networkCode], ['model catalog read failed: HTTP 503', undefined]);
+  const shape = await catalogError(async () => ({ ok: true, json: async () => ({ models: [] }) }));
+  assert.deepEqual([shape.message, shape.networkCode], ['model catalog read failed: unexpected shape', undefined]);
+});
+
+test('fetchCatalog: a body that is not JSON is the wrong shape, a body that stops arriving is the network; neither error\'s text is kept', async () => {
+  // A parse error quotes the body it could not read.
+  const notJson = await catalogError(async () => new Response(`<html>${LEAK}</html>`, { status: 200 }));
+  assert.equal(notJson.message, 'model catalog read failed: unexpected shape');
+  assert.equal(notJson.networkCode, undefined);
+  assert.doesNotMatch(`${notJson.message} ${notJson.stack}`, /CAUSETEXTLEAKMARKER|html/);
+  const cut = await catalogError(async () => ({ ok: true, json: async () => { throw new TypeError('terminated', { cause: Object.assign(new Error(LEAK), { code: 'UND_ERR_SOCKET' }) }); } }));
+  assert.equal(cut.message, 'model catalog read failed: network (UND_ERR_SOCKET)');
+  assert.equal(cut.networkCode, 'UND_ERR_SOCKET');
+  // Control: the same route with a JSON body of the right shape reads.
+  assert.deepEqual(await fetchCatalog({ baseUrl: 'x', fetch: async () => new Response(JSON.stringify({ data: [HAIKU] }), { status: 200 }) }), [HAIKU]);
 });
 
 // ---- Anthropic direct ----

@@ -1,5 +1,6 @@
 // Loopback OpenAI-compatible model endpoint. Records every request. Replies are scripted per test.
 import { createServer } from 'node:http';
+import { holdKeepAlive } from './keep-alive.mjs';
 
 const CHAT = /\/chat\/completions$/;
 
@@ -203,11 +204,16 @@ export async function startMockOpenRouter() {
     }));
   }
 
+  // Idle connections stay open for two minutes, not Node's 5 seconds (keep-alive.mjs says why).
+  const kept = holdKeepAlive(server);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return {
     base: `http://127.0.0.1:${server.address().port}/api/v1`,
     requests,
     other,
+    /** The server's keep-alive settings, and how many connections were opened (keep-alive.mjs). */
+    timeouts: kept.timeouts,
+    connections: kept.connections,
     /**
      * `fn(record, nthRequest)` for agent requests. A step may carry `text`, `toolCall`, `delayMs`, `usage`
      * (merged into the default, or null for none), `error: { status, body }`, `refusal`, `midStreamError`, `finishReason`.

@@ -1211,9 +1211,39 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     return monthly && lines.daysLeft > 1 && lines.monthSpentBefore + before >= lines.monthly ? 'out' : 'day';
   }
 
+  // For the usage warning (owner's decision, 2026-12-24): what today has used before this event, and what it is
+  // compared with. usedMicros: every row of today that is not this event's, settled rows at what they cost, unsettled ones
+  // at their hold, without the hold of any turn still running; on OpenRouter the chat part is the larger of that and the
+  // Key's own figure. It is quotaOut's figure except for this event's own hold, which is always open when the gate asks:
+  // it is left out before the larger of the two is taken, because the Key's figure has no holds in it, and taking the
+  // hold off that would make the day look less used than it is. quotaOut runs for a turn refused before its reply was
+  // reserved and is left as it is; tests/unit/usage-warn.test.mjs holds the two to the same number where they agree.
+  // lineMicros is today's @ line. warnLineMicros is what the warning's percent is taken of: on OpenRouter the smaller
+  // of that line and budget.keyDailyLimitUsd when one is written above 0, since the Key's limit is then what stops her
+  // first (it counts a UTC day, the figure a Shanghai day: the two are compared as they are); on Anthropic the @ line,
+  // and a cap on the provider's side is not seen.
+  // Read-only. Null when nothing can be said: no effective file, no provider, or an @ line of 0.
+  function usedBefore({ eventKey = null } = {}) {
+    const eff = getEffective();
+    const p = eff ? provider(eff) : null;
+    if (!p || !eff.budget) return null;
+    const at = now();
+    const lines = linesOf(eff, at);
+    if (!(lines.addressed > 0)) return null;
+    const day = shanghaiDay(at);
+    const search = localMicros(day, `status<>'held' AND provider='${SEARCH_ROW_PROVIDER}'`);
+    const chat = Math.max(localMicros(day, "status<>'held'") - search, providerMicros(at));
+    const own = q(`SELECT COALESCE(SUM(CASE status WHEN 'settled' THEN actual_micros WHEN 'unsettled' THEN held_micros ELSE 0 END), 0) AS m
+                   FROM reservations WHERE local_day=? AND event_key=?`).get(day, eventKey ?? '').m;
+    const usedMicros = chat + search - own;
+    const keyLimit = p.kind === 'openrouter' && Number.isFinite(eff.budget.keyDailyLimitUsd) && eff.budget.keyDailyLimitUsd > 0 ? usdToMicros(eff.budget.keyDailyLimitUsd) : null;
+    return { usedMicros, lineMicros: lines.addressed, warnLineMicros: keyLimit === null ? lines.addressed : Math.min(lines.addressed, keyLimit) };
+  }
+
   return {
     reserve,
     quotaOut,
+    usedBefore,
     // Whether paid work is paused because the provider's limit or balance is used up, for /clo usage.
     quotaPaused: () => QUOTA_PAUSES.includes(store.getControl('paid_paused')),
     holdMicros,

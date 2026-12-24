@@ -365,11 +365,15 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
       eventKey, kind: r.kind, reason: r.reason, state: stopOf(r.finishReason), status: r.status, model: usage?.model ?? null, durationMs: now() - started,
       error_type: r.info?.error_type, provider_name: r.info?.provider_name ?? r.servedBy ?? undefined, provider_code: r.info?.provider_code,
     });
-    // Numbers only, in the line the Q5 tooling reads.
+    // Numbers only, in the line the Q5 tooling reads. maxUses and notes are the shape of the request that was sent, for
+    // clo report --cost to say why a turn wrote the prompt cache again: the max_uses of the web_search tool (0 when
+    // the request had no tool) and whether a note block followed the cached system block (1 or 0). Never a text or a
+    // length of one. The tool is read off the body: an adapter that builds none (OpenRouter) sent none.
     if (usage) {
+      const toolSent = webSearch !== null && typeof adapter.requestInfo === 'function' && adapter.requestInfo(body)?.webSearch === true;
       log('turn_usage', {
         eventKey, inputTokens: usage.input, outputTokens: usage.output, cacheReadTokens: usage.cacheRead, cacheWriteTokens: usage.cacheWrite,
-        model: usage.model, durationMs: now() - started,
+        model: usage.model, durationMs: now() - started, maxUses: toolSent ? webSearch.maxUses : 0, notes: note ? 1 : 0,
       });
     }
 

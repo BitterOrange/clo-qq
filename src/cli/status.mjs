@@ -4,13 +4,15 @@ import { basename } from 'node:path';
 import { LAYOUT_XDG, providerOfConfig, providerOfEffective, runtimeOf } from '../clo-plugin/lib/core/config.js';
 import { hardCapPauseKey } from '../clo-plugin/lib/core/providers/registry.js';
 import { SEARCH_CAP_PAUSE, searchCapAckProblems, searchCapsOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
-import { isQuietHours, shanghaiDay } from '../clo-plugin/lib/core/ids.js';
+import { isQuietHours, shanghaiDay, usageWarnCounter, usageWarnHoldCounter } from '../clo-plugin/lib/core/ids.js';
 import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutAt } from '../clo-plugin/lib/core/moved.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
 import { createLedger } from '../clo-plugin/lib/core/ledger.js';
 import { budgetLinesOf } from '../clo-plugin/lib/core/budgetLines.js';
 import { DIRECT_PER_HOUR } from '../clo-plugin/lib/core/contentPolicy.js';
-import { botNoticeCovers, d3SetsOf, maskId, readConfig, readEffective } from './common.mjs';
+import { botNoticeCovers, d3SetsOf, maskId, noticeToldOf, readConfig, readEffective, readNoticeLines, toldWords } from './common.mjs';
+import { groupReach, withJournal } from './journal.mjs';
+import { noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
 import { upgradeStatusLines } from './upgrade.mjs';
 import { localRulesReport } from './policy-rules.mjs';
@@ -41,6 +43,54 @@ function localRulesShown(ctx, effective) {
   if (!effective?.contentPolicy?.rulesFile) return null;
   const rep = localRulesReport(ctx, effective.contentPolicy);
   return !rep.ok || rep.exists ? rep : null;
+}
+
+// The once-a-day usage warning (budget.warnAtPercent, owner's decision of 2026-12-24), read-only: the threshold the
+// running process reads from the effective file, today's used share by the figure the gate compares (ledger.usedBefore
+// with no message of its own: holds of turns still running are left out), how many groups have had the line today, and
+// whether the day-wide hold is set. byKeyLimit: the share is of the chat Key's daily limit, which is below the @ line.
+function usageWarnStatus(store, effective, at) {
+  const percent = effective?.budget?.warnAtPercent;
+  const out = { percent: Number.isInteger(percent) ? percent : null, on: Number.isInteger(percent) && percent >= 1 && percent <= 99, usedPercent: null, byKeyLimit: false, groupsWarned: 0, held: false };
+  try {
+    const suffix = `:${shanghaiDay(at)}`;
+    const prefix = usageWarnCounter('', at).slice(0, -suffix.length);
+    out.groupsWarned = store.q('SELECT key FROM counters WHERE value>0 AND expires_at>?').all(at).filter((r) => r.key.startsWith(prefix) && r.key.endsWith(suffix)).length;
+    out.held = store.peekCounter(usageWarnHoldCounter(at)) > 0;
+    const used = createLedger({ store, getEffective: () => effective, fetch: null, getKey: () => null, now: () => at, setTimer: () => null, clearTimer: () => {} }).usedBefore();
+    if (used) {
+      out.usedPercent = Math.floor((used.usedMicros * 100) / used.warnLineMicros);
+      out.byKeyLimit = used.warnLineMicros < used.lineMicros;
+    }
+  } catch {
+    // What could not be read is left out of the line.
+  }
+  return out;
+}
+
+// The one line of clo status about it. Nothing of it is sent anywhere; the percent shown is for the console only.
+export function usageWarnLine(w, providerKind) {
+  if (!w) return null;
+  if (w.percent === null) return '用量提醒：关（effective.json 里没有 budget.warnAtPercent；运行 clo apply 之后默认 80）';
+  if (!w.on) return w.percent === 0 ? '用量提醒：关（budget.warnAtPercent 是 0）' : `用量提醒：关（effective.json 里的 budget.warnAtPercent 是 ${w.percent}，不在 1 到 99 之间）`;
+  const base = w.byKeyLimit ? '对话 Key 的日限额（它比 @ 那条线低，按它算）' : '今日额度（@ 那条线）';
+  const used = w.usedPercent === null ? '' : `；现在已用 ${w.usedPercent}%（不算还在进行的回合的预留）`;
+  const held = w.held ? '；今天有一段带提醒的回复被 QQ 判定内容违规，今天所有群都不再加' : '';
+  const unseen = providerKind === 'anthropic' ? '。直连 Anthropic 时提醒看不到服务方的上限：工作区月度上限或预付额度先用完的话，她会没有提醒就停' : '';
+  return `用量提醒：今天的用量到${base}的 ${w.percent}% 之后，每个群的下一次回答末尾加一句提示，每群每天一次${used}；今天已提醒 ${w.groupsWarned} 个群${held}${unseen}`;
+}
+
+// How a group was told (common.mjs noticeToldOf), read through the open store. A record that cannot be read is no record.
+function toldIn(store, effective, lines, id, group) {
+  let record = null;
+  let variant = null;
+  try {
+    record = store.noticeOf(store.key(id));
+    variant = effective ? noticeVariantOf(effective, id) : null;
+  } catch {
+    record = null;
+  }
+  return noticeToldOf(group, record, variant, lines);
 }
 
 export function collectStatus(ctx) {
@@ -80,6 +130,9 @@ export function collectStatus(ctx) {
     d3: d3StatusOf(ctx, cfg),
     pid: gateway.record?.pid ?? null,
     pidState: gateway.state,
+    // When the process the PID record names was started (milliseconds), only while that process is running: her group
+    // memory lives in that process and starts there.
+    processStartedAt: null,
     // Only for a process matched to its record: a PID that is gone or reused says nothing about the bot.
     scopeWarning: gateway.state === 'running' ? scopeWarningOf(ctx, gateway.record.pid, recordRuntime(gateway.record)) : null,
     quietHoursNow: cfg?.quietHours ? isQuietHours(at, cfg.quietHours) : null,
@@ -110,7 +163,11 @@ export function collectStatus(ctx) {
   const p = cfg ? providerOfConfig(cfg) : (effective ? providerOfEffective(effective) : null);
   if (p) report.provider = { name: p.name, kind: p.kind, implicit: p.implicit, keyReadable: p.caps.keyReadable === true, hardCapPaused: null };
   else if (cfg) report.provider = { name: null, kind: null, implicit: false, keyReadable: false, hardCapPaused: null };
+  const startedMs = gateway.state === 'running' ? Date.parse(gateway.record?.startedAt ?? '') : NaN;
+  if (Number.isFinite(startedMs)) report.processStartedAt = startedMs;
   const groups = cfg?.qq?.groups ?? {};
+  // The notice texts in force, to say whether a group told by /clo notice was told this text.
+  const noticeLinesNow = readNoticeLines(effective);
   if (existsSync(paths.db)) {
     const store = openStore(paths.db, { now });
     try {
@@ -120,11 +177,18 @@ export function collectStatus(ctx) {
       // The hard-cap pause of the active kind. It is not a paid_paused reason, so statusSnapshot does not show it.
       if (report.provider?.kind) report.provider.hardCapPaused = store.getControl(hardCapPauseKey(report.provider.kind));
       const owned = cfg?.qq?.owner?.groupMember ?? {};
-      report.groups = Object.entries(groups).map(([id, g]) => ({
-        label: g.label, idMasked: maskId(id), paused: snap.paused.groups.includes(store.key(id)),
-        interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, images: g.images === true, noticeGiven: g.noticeGiven,
-        noticeSent: botNoticeCovers(store, effective, id), owners: owned[id]?.length ?? 0,
-      }));
+      report.groups = Object.entries(groups).map(([id, g]) => {
+        const told = toldIn(store, effective, noticeLinesNow, id, g);
+        return {
+          label: g.label, idMasked: maskId(id), paused: snap.paused.groups.includes(store.key(id)),
+          interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, images: g.images === true, noticeGiven: g.noticeGiven,
+          noticeSent: botNoticeCovers(store, effective, id), owners: owned[id]?.length ?? 0,
+          // own_words, same, changed or unknown (noticeToldOf), null when not told; noticeStamped: a /clo notice record
+          // that holds a stamp of its text.
+          noticeText: told.text, noticeStamped: told.stamped,
+          lastOrdinaryAt: null, lastAnswerAt: null,
+        };
+      });
       report.day = shanghaiDay(at);
       // Today's lines as the ledger draws them (budgetLines.js): with a month's budget they follow what is left of it.
       if (effective?.budget) {
@@ -134,6 +198,7 @@ export function collectStatus(ctx) {
           report.lines = null;
         }
       }
+      report.usageWarn = usageWarnStatus(store, effective, at);
       // On the Anthropic kind: which prices the bot counts with, and how the price fetcher last went.
       report.prices = priceStatusOf(store, effective, at);
     } finally {
@@ -144,7 +209,26 @@ export function collectStatus(ctx) {
     report.groups = Object.entries(groups).map(([id, g]) => ({
       label: g.label, idMasked: maskId(id), paused: false,
       interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, images: g.images === true, noticeGiven: g.noticeGiven, noticeSent: false, owners: owned[id]?.length ?? 0,
+      noticeText: g.noticeGiven === true ? 'own_words' : null, noticeStamped: false, lastOrdinaryAt: null, lastAnswerAt: null,
     }));
+  }
+  // Per group, from the rows still kept and read-only (journal.mjs groupReach, which doctor's group_reach reads too): the
+  // newest plain message and the newest answer confirmed sent. groupRecordsRead: whether the rows could be read at all.
+  report.groupRecordsRead = false;
+  try {
+    const eventDays = effective?.retention?.eventDays ?? cfg?.retention?.eventDays;
+    const reach = withJournal(ctx, (db) => (db ? groupReach(db, cfg, { at, eventDays }) : null));
+    if (reach) {
+      Object.keys(groups).forEach((id, i) => {
+        const r = reach.get(id);
+        if (!r || !report.groups[i]) return;
+        report.groups[i].lastOrdinaryAt = r.lastOrdinaryAt;
+        report.groups[i].lastAnswerAt = r.lastAnswerAt;
+      });
+      report.groupRecordsRead = true;
+    }
+  } catch {
+    report.groupRecordsRead = false;
   }
   // /readyz and the ready log line depend on channel state (observed), so neither is used.
   const heartbeatAt = report.db?.heartbeatAt ?? null;
@@ -207,6 +291,33 @@ export function movedOutLines(m) {
 export const RESIDUAL_EXIT = 'Key 上有本地记录解释不了的花费，先核对 OpenRouter 账单。这笔花费按上海日累计，之后的读数和充值都不会让它减少，通常要到上海时间零点后的第一次 Key 读取才解除，没有命令能提前解除。';
 export const residualBehind = (reason, over) => (reason !== null && reason !== 'residual' && Number(over ?? 0) >= 2 ? `除了这个原因，还有 residual，解除这个原因也不会恢复付费工作。${RESIDUAL_EXIT}` : '');
 
+// Her group memory lives in the bot process, so it starts when that process did. One sentence.
+function memoryLine(s) {
+  if (s.pidState === 'running') {
+    return s.processStartedAt === null || s.processStartedAt === undefined
+      ? '内存：可洛进程在运行，启动时间读不出来；她记得的群聊最早从启动时算起（重启就清空）。'
+      : `内存：可洛进程 ${clock(s.processStartedAt)} 启动，她记得的群聊最早从那时算起（重启就清空）。`;
+  }
+  if (s.pidState === 'unknown') return '内存：查不到可洛进程在不在运行，她记得的群聊从什么时候算起不知道。';
+  return '内存：可洛进程没有在运行，她的群聊记忆是空的。';
+}
+
+// The words after "已告知" for a group of the report. A report built before the text state existed has only the two flags.
+function toldShown(g) {
+  if (g.noticeGiven === true) return toldWords({ told: true, by: 'owner' }, g.label);
+  if (g.noticeSent) return toldWords({ told: true, by: 'bot', text: g.noticeText ?? 'unknown', stamped: g.noticeStamped === true }, g.label);
+  return '否（live 下只回 owner 命令和 /clo notice）';
+}
+
+// From the rows still kept: the newest plain message and the newest reply confirmed sent in this group.
+function reachLine(g) {
+  const plain = g.lastOrdinaryAt === null || g.lastOrdinaryAt === undefined
+    ? '没有普通消息（没有 @ 她、也没有回复她的）'
+    : `最近一条普通消息（没有 @ 她、也没有回复她的）在 ${clock(g.lastOrdinaryAt)}`;
+  const answer = g.lastAnswerAt === null || g.lastAnswerAt === undefined ? '没有她发出的回复' : `她最近一次发出回复（回答或接话）在 ${clock(g.lastAnswerAt)}`;
+  return `  近况（只看还留着的记录）：${plain}；${answer}。`;
+}
+
 export function formatStatus(s) {
   const lines = [];
   if (s.configError) lines.push('config.json 读不了，下面的配置项不可信。');
@@ -230,6 +341,7 @@ export function formatStatus(s) {
   const label = RUNTIME_LABEL[s.pidRuntime ?? s.runtime] ?? 'Gateway';
   const supervised = { systemd: '（由 systemd 管理，用 systemctl --user stop clo-qq 停止）', foreground: '（clo run 在前台运行）' }[s.supervisor] ?? '';
   lines.push(`${label}：${pidText}${s.pidState === 'running' ? supervised : ''}；心跳新鲜：${yn(s.heartbeatFresh)}；判定存活：${yn(s.alive)}`);
+  lines.push(memoryLine(s));
   if (s.scopeWarning) lines.push(s.scopeWarning);
   const p = s.provider;
   // Shown once a providers block exists, or whenever the provider is not the implicit OpenRouter one.
@@ -248,7 +360,8 @@ export function formatStatus(s) {
   if (s.pidRuntime && s.pidRuntime !== 'own') lines.push(`运行时：配置为 ${s.runtime}，记录的进程是 ${s.pidRuntime}，clo stop 再 clo start 才会切换`);
   if (s.groups.length === 0) lines.push('群：无（空列表表示全部关闭）');
   for (const g of s.groups) {
-    lines.push(`群 ${g.label}（${g.idMasked}）：暂停 ${yn(g.paused)}，插话 ${yn(g.interject)}，点名 ${yn(g.nameMention)}，显示名 ${yn(g.displayNames)}，看图 ${yn(g.images)}，已告知 ${g.noticeGiven ? '是' : g.noticeSent ? '是（/clo notice）' : '否（live 下只回 owner 命令和 /clo notice）'}，owner ${g.owners} 人`);
+    lines.push(`群 ${g.label}（${g.idMasked}）：暂停 ${yn(g.paused)}，插话 ${yn(g.interject)}，点名 ${yn(g.nameMention)}，显示名 ${yn(g.displayNames)}，看图 ${yn(g.images)}，已告知 ${toldShown(g)}，owner ${g.owners} 人`);
+    if (s.groupRecordsRead) lines.push(reachLine(g));
   }
   if (!s.db) {
     lines.push('数据库：还没创建（首次启动时创建）');
@@ -274,6 +387,8 @@ export function formatStatus(s) {
     lines.push(`月度预算：$${(L.monthly / 1e6).toFixed(2)}，本期 ${L.start} 起，${L.next} 重置；今天之前本期已花 ${us(L.monthSpentBefore)}，还剩 ${L.daysLeft} 天（含今天）；今日额度 ${line('daily')}（剩下的平均分到剩下的天，今天定了就不变）`);
   }
   lines.push(`今日花费（上海日）：插话 ${us(d.spendToday.interject)}${L ? `/${line('interject')}` : ''}，点名 ${us(d.spendToday.named)}${L ? `（全部到 ${line('named')} 停）` : ''}，@ ${us(d.spendToday.addressed)}${L ? `（全部到 ${line('addressed')} 停）` : ''}，未归属 ${us(d.spendToday.none)}。当天已花的没到线就放行，最后一个回合可能越线一点，月度预算下之后几天会扣回来`);
+  const warnLine = usageWarnLine(s.usageWarn ?? null, s.provider?.kind ?? null);
+  if (warnLine) lines.push(warnLine);
   // Search: shown while it is on, and while anything of it is left (a pause, today's spend).
   const sr = s.search ?? { on: false };
   if (sr.on || d.searchPaused || (d.spendToday.search ?? 0) > 0) {

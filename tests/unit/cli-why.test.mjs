@@ -9,6 +9,7 @@ import {
   ALERT_TEXT, CALL_REASONS, CODE_ERR_TEXT, DECISION_REASONS, FOLDED_ALERT, IMAGE_REASONS, IMAGE_STATES, LINE_TEXT, outcomeText, SEARCH_REASONS, SEND_REASONS,
   SOURCE_BY_TEXT,
 } from '../../src/cli/reasons.mjs';
+import { FUNNEL_STAGE, FUNNEL_STAGE_TEXT, FUNNEL_STAGES, funnelStageOf, QUOTE_REPORT_STATE, QUOTE_REPORT_VIA } from '../../src/cli/reasons.mjs';
 import { CODE_ERR_CODES } from '../../src/clo-plugin/lib/core/providers/anthropicAdapter.js';
 import { FIXED_LINE_KEYS } from '../../src/clo-plugin/lib/core/contentPolicy.js';
 import { TEXT_KEY_MIN_CHARS } from '../../src/clo-plugin/lib/core/context.js';
@@ -649,4 +650,54 @@ test('no step says a thing that may be false: an uncertain line, a quoted pictur
   assert.match((await why(root, '1')).out, /现在已经不在暂停/, 'control');
   withDb(root, (store) => store.setControl('terminal_close', '4914', 'test'));
   assert.match((await why(root, '1')).out, /clo ack terminal/);
+});
+
+// ---- clo report: every reason has its step in the block on ordinary messages ----
+
+// Reasons no ordinary message ends with. A new reason in the source is in FUNNEL_STAGE (reasons.mjs) or here, and the
+// test below fails until it is in one of the two.
+const NOT_ON_ORDINARY = new Set([
+  'no_timestamp', 'old', 'future', // dropped before a class is known
+  'cmd_owner', 'cmd_usage', 'cmd_notice', 'cmd_non_owner', 'cmd_unknown', 'usage_limited', 'usage_unreadable', 'would_cmd', 'notice_unknown_variant', // commands
+  'would_at', 'would_reply_bot', 'would_name', 'notice_reminded', 'sender_rate', 'name_off', // an @, a reply to her, a name
+  'merged', // counted under the row it was merged into
+]);
+
+test('clo report, ordinary messages: every reason the source can put on a row has a step, or is listed as never ending one', () => {
+  const codes = new Set(EVENT_FILES.flatMap((f) => [...eventReasons(sourceOf(f))]));
+  const unplaced = (list) => [...list].filter((c) => funnelStageOf(c) === null && !NOT_ON_ORDINARY.has(c) && !NOT_IN_A_ROW.has(c));
+  // The scan sees the reasons this is about.
+  for (const known of ['interject_off', 'cooldown', 'decision_skip', 'no_reply', 'would_window', 'notice_pending', 'queue_full', 'merged', 'sender_rate']) assert.ok(codes.has(known), `the scan missed ${known}`);
+  assert.deepEqual(unplaced(codes), []);
+  // Planted: a new reason with neither a step nor a place in the list is caught.
+  assert.deepEqual(unplaced(eventReasons("end(rec, 'queued', 'skipped', flag ? 'new_gate_reason' : 'cooldown'); refuse('new_exit_reason');")), ['new_gate_reason', 'new_exit_reason']);
+  // The table holds real steps only, each with its words; every reason in it has a sentence; and no reason is both
+  // given a step and listed as never ending an ordinary message.
+  const states = new Set([...TERMINAL_STATES, ...NON_TERMINAL_STATES]);
+  for (const [reason, stage] of Object.entries(FUNNEL_STAGE)) {
+    assert.ok(FUNNEL_STAGES.includes(stage) && stage !== 'other', `${reason}: ${stage}`);
+    assert.doesNotMatch(outcomeText('skipped', reason), /代码/, reason);
+    assert.ok(!NOT_ON_ORDINARY.has(reason), `${reason} is in both lists`);
+    // No entry for a reason that is gone from the source (a state's own name stands in for a missing reason).
+    assert.ok(codes.has(reason) || states.has(reason), `${reason} is in the table and nowhere in the source`);
+  }
+  for (const reason of NOT_ON_ORDINARY) assert.ok(codes.has(reason), `${reason} is listed and nowhere in the source`);
+  assert.deepEqual(FUNNEL_STAGES.filter((s) => typeof FUNNEL_STAGE_TEXT[s] !== 'string' || FUNNEL_STAGE_TEXT[s] === ''), []);
+  assert.equal(funnelStageOf('toString'), null, 'an inherited name is no reason');
+});
+
+test('clo report, the quote line: every state and every key of a found line the gate can log has its words', () => {
+  const found = { state: new Set(), via: new Set() };
+  walk(treeOf(sourceOf('core/gate.js')), (node, parents) => {
+    if (!parents.some((p) => p.type === 'FunctionDeclaration' && p.id.name === 'quotedOf')) return;
+    const take = (name, value) => { if (Object.hasOwn(found, name ?? '')) strings(value).forEach((s) => found[name].add(s)); };
+    if (node.type === 'Property' && !node.computed) take(node.key.name, node.value);
+    if (node.type === 'VariableDeclarator') take(node.id.name, node.init);
+    if (node.type === 'AssignmentExpression') take(node.left.name, node.right);
+  });
+  assert.deepEqual([...found.state].sort(), ['attached', 'attached_own', 'member', 'none', 'own']);
+  assert.deepEqual([...found.via].sort(), ['attached', 'elem', 'ext', 'text']);
+  assert.deepEqual([...found.state].filter((s) => !Object.hasOwn(QUOTE_REPORT_STATE, s)), []);
+  // via "attached" goes with the two attached states, which the line counts by state.
+  assert.deepEqual([...found.via].filter((v) => v !== 'attached' && !Object.hasOwn(QUOTE_REPORT_VIA, v)), []);
 });

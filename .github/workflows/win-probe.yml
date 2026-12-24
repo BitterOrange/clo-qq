@@ -1,0 +1,176 @@
+# TEMPORARY. A measurement, not a test: delete this file once its numbers are recorded (rc9, item 4; the owner agreed
+# to it on 2026-12-24). On a push to the working branch it runs tests/e2e-own/qq-model-live.test.mjs 40 times on
+# Windows, through tests/run-files.mjs as tests.yml does, and prints one line per run: the run's number, PASS or FAIL,
+# how long the file's 5th test took (the one that failed twice in tests.yml with "fetch failed"), and on a failure the
+# first line of the error. The job ends green whatever the tests did; only a failed setup makes it red.
+# Two legs, so one push gives both numbers on the same runner image:
+#   as pushed      the tree as it is, with the mocks keeping idle connections for two minutes
+#   baseline       the same tree, but in the runner's own checkout tests/harness/keep-alive.mjs is set back to
+#                  Node's default of 5 seconds first. Nothing is pushed, uploaded or cached. A failure in this leg is
+#                  the old behaviour, not a failure of the change; delete the matrix row to drop the leg.
+# How to read it: before the change a run could only fail when its 5th test took about 5 seconds or more, so the
+# summary counts those runs apart. No secret is used, the token can only read, and the setup steps are the ones of
+# the Windows jobs of tests.yml.
+name: win-probe
+
+on:
+  push:
+    branches: [claude/elegant-ptolemy-hofhze]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Windows · qq-model-live x40 · ${{ matrix.label }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: as pushed, keepalive: '' }
+          - { label: 'baseline, mocks at 5 s', keepalive: '5000' }
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show line-ending settings
+        run: |
+          git config --show-origin --get-all core.autocrlf
+          git ls-files --eol CLAUDE.md persona scripts/setup.sh
+      - name: Install the private Node and the locked packages
+        run: ./scripts/setup.ps1 -Tests
+      - name: Run qq-model-live 40 times and print each run
+        # Temp on the checkout's volume, as in tests.yml.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          PROBE_RUNS: '40'
+          PROBE_KEEPALIVE_MS: ${{ matrix.keepalive }}
+        run: |
+          $script = @'
+          // The probe. Run from the repository root with the private Node. It always exits 0.
+          import { spawnSync } from 'node:child_process';
+          import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join, resolve } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+
+          const FILE = process.env.PROBE_FILE || 'tests/e2e-own/qq-model-live.test.mjs';
+          const RUNS = Number(process.env.PROBE_RUNS || 40);
+          const NTH = 5;                      // the test that failed in tests.yml
+          const AT_RISK_MS = 5000;            // Node's default keep-alive time
+          const FILE_TIMEOUT_S = 300;         // per run; the file takes about 10 s
+          const BUDGET_MS = 50 * 60 * 1000;   // no new run starts after this; the job's own limit is above it
+          const KEEP_FILE = 'tests/harness/keep-alive.mjs';
+          // run-files.mjs gets these and nothing else of the job's environment; it builds the tests' own from them.
+          const CHILD_VARS = ['SystemRoot', 'windir', 'ComSpec', 'PATHEXT', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS', 'TEMP', 'TMP', 'USERPROFILE',
+            'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'CommonProgramFiles', 'PSModulePath', 'PATH', 'HOME', 'TMPDIR'];
+          const childEnv = Object.fromEntries(CHILD_VARS.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+          const outRoot = join(process.env.RUNNER_TEMP || tmpdir(), 'win-probe');
+          const sec = (ms) => (ms === null ? 'not reported' : (ms / 1000).toFixed(2) + ' s');
+          const pad = (n) => String(n).padStart(String(RUNS).length, '0');
+
+          // The baseline leg only: put Node's defaults back in this checkout, to measure the test as it was.
+          const keep = Number(process.env.PROBE_KEEPALIVE_MS || 0);
+          if (keep > 0) {
+            const src = readFileSync(KEEP_FILE, 'utf8');
+            const next = src
+              .replace(/(export const MOCK_KEEP_ALIVE_MS = )\d+;/, (m, a) => a + keep + ';')
+              .replace(/(export const MOCK_HEADERS_TIMEOUT_MS = )\d+;/, (m, a) => a + '60000;');
+            if (next === src) console.log('win-probe: ' + KEEP_FILE + ' was not changed (constants not found, or already at this value)');
+            writeFileSync(KEEP_FILE, next);
+          }
+          const held = await import(pathToFileURL(resolve(KEEP_FILE)).href);
+          console.log('win-probe: ' + RUNS + ' runs of ' + FILE + ', Node ' + process.version + ', ' + process.platform);
+          console.log('win-probe: the mocks keep an idle connection for ' + held.MOCK_KEEP_ALIVE_MS + ' ms in this checkout'
+            + (keep > 0 ? ' (BASELINE leg: set back to this for the measurement; the pushed tree has another value)' : ' (as pushed)'));
+
+          // The top-level tests of a node:test TAP report: number, verdict, duration, first line of the error.
+          function parseTap(text) {
+            const lines = text.split(/\r?\n/);
+            const tests = [];
+            for (let i = 0; i < lines.length; i += 1) {
+              const m = /^(not ok|ok) (\d+) - (.*)$/.exec(lines[i]);
+              if (!m) continue;
+              const t = { ok: m[1] === 'ok', n: Number(m[2]), name: m[3], ms: null, error: '' };
+              for (let j = i + 1; j < lines.length && lines[j].startsWith('  '); j += 1) {
+                const d = /^ {2}duration_ms: ([0-9.]+)$/.exec(lines[j]);
+                if (d) t.ms = Number(d[1]);
+                const e = /^ {2}error: (.*)$/.exec(lines[j]);
+                if (e && e[1].startsWith('|')) {
+                  for (let k = j + 1; k < lines.length && lines[k].startsWith('    '); k += 1) {
+                    if (lines[k].trim() !== '') { t.error = lines[k].trim(); break; }
+                  }
+                } else if (e) t.error = e[1];
+              }
+              tests.push(t);
+            }
+            return tests;
+          }
+          // A network code as the console and models.js print it: in full-width brackets (U+FF08, U+FF09), or "network (CODE)".
+          const codeOf = (line) => { const m = /(?:network \(|\uFF08)([A-Z][A-Z0-9_]{2,40})(?:\)|\uFF09)/.exec(line); return m ? m[1] : null; };
+
+          const started = Date.now();
+          const rows = [];
+          for (let i = 1; i <= RUNS; i += 1) {
+            if (Date.now() - started > BUDGET_MS) {
+              console.log('win-probe: stopped before run ' + pad(i) + ': ' + Math.round(BUDGET_MS / 60000) + ' minutes used');
+              break;
+            }
+            const out = join(outRoot, 'run-' + pad(i));
+            const row = { i, pass: false, ms: null, note: '', code: null, seconds: 0 };
+            const t0 = Date.now();
+            try {
+              mkdirSync(out, { recursive: true });
+              const r = spawnSync(process.execPath, ['tests/run-files.mjs', '--timeout', String(FILE_TIMEOUT_S), '--out', out, FILE],
+                { cwd: process.cwd(), env: childEnv, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+              row.seconds = Math.round((Date.now() - t0) / 1000);
+              const tapName = readdirSync(out).find((n) => n.endsWith('.tap'));
+              const tap = tapName ? readFileSync(join(out, tapName), 'utf8') : '';
+              const tests = parseTap(tap);
+              const nth = tests.find((t) => t.n === NTH);
+              row.ms = nth ? nth.ms : null;
+              const bad = tests.filter((t) => !t.ok);
+              row.pass = r.status === 0 && tests.length > 0 && bad.length === 0;
+              if (!row.pass) {
+                const first = bad[0];
+                const summary = (r.stdout || '').split(/\r?\n/).filter((l) => /^(PASS|FAIL) /.test(l)).pop() || '';
+                row.note = first
+                  ? 'failed tests: ' + bad.map((t) => t.n).join(', ') + '; test ' + first.n + ': ' + (first.error || 'no error line in the report')
+                  : 'no failed test in the report; run-files exit ' + (r.error ? (r.error.code || 'error') : r.status) + (summary ? '; ' + summary : '');
+                row.code = bad.map((t) => codeOf(t.error)).find(Boolean) || null;
+              }
+            } catch (e) {
+              row.seconds = Math.round((Date.now() - t0) / 1000);
+              row.note = 'the probe itself could not finish this run: ' + (e && e.code ? e.code : (e && e.name) || 'error');
+            }
+            rows.push(row);
+            console.log('run ' + pad(i) + '/' + RUNS + '  ' + (row.pass ? 'PASS' : 'FAIL') + '  test ' + NTH + ': ' + sec(row.ms)
+              + '  (whole file ' + row.seconds + ' s)' + (row.pass ? '' : '  ' + row.note));
+          }
+
+          const failed = rows.filter((r) => !r.pass);
+          const timed = rows.filter((r) => r.ms !== null).map((r) => r.ms).sort((a, b) => a - b);
+          const atRisk = rows.filter((r) => r.ms !== null && r.ms >= AT_RISK_MS);
+          const codes = {};
+          for (const r of failed) { const c = r.code || 'no code in the error line'; codes[c] = (codes[c] || 0) + 1; }
+          console.log('');
+          console.log('=== win-probe summary' + (keep > 0 ? ' (BASELINE leg, mocks at ' + held.MOCK_KEEP_ALIVE_MS + ' ms)' : ' (as pushed, mocks at ' + held.MOCK_KEEP_ALIVE_MS + ' ms)'));
+          console.log('runs ' + rows.length + ' of ' + RUNS + ': passed ' + (rows.length - failed.length) + ', failed ' + failed.length);
+          if (timed.length) {
+            console.log('test ' + NTH + ' took: shortest ' + sec(timed[0]) + ', middle ' + sec(timed[Math.floor(timed.length / 2)]) + ', longest ' + sec(timed[timed.length - 1]));
+            console.log('runs whose test ' + NTH + ' took ' + sec(AT_RISK_MS) + ' or more: ' + atRisk.length + ', of which failed: ' + atRisk.filter((r) => !r.pass).length);
+          }
+          if (failed.length) console.log('failures by code: ' + Object.entries(codes).map(([c, n]) => c + ' x' + n).join(', '));
+          console.log('This job is a measurement and ends green whatever the runs did.');
+          '@
+          $file = Join-Path $env:RUNNER_TEMP 'win-probe.mjs'
+          Set-Content -LiteralPath $file -Value $script -Encoding utf8
+          .\.runtime\node\node.exe $file
+          Write-Host "win-probe: the probe ended with exit code $LASTEXITCODE (not used for the job's verdict)"
+          exit 0

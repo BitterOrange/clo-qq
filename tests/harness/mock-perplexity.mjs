@@ -13,6 +13,7 @@
 // search request is answered 400 when it is not exactly what the adapter may send: a Bearer Key, a JSON body with the
 // two keys `query` (one string) and `max_results` (a small integer), and nothing else.
 import { createServer } from 'node:http';
+import { holdKeepAlive } from './keep-alive.mjs';
 
 export const BODY_KEYS = Object.freeze(['query', 'max_results']);
 // A marker a test can look for: provider error text must never reach QQ, a log, the database or an Error.
@@ -105,6 +106,8 @@ export async function startMockPerplexity() {
       return send(res, 200, { id: `${PERPLEXITY_ID_MARKER}-${n}`, results: step.results ?? [] });
     });
   });
+  // Idle connections stay open for two minutes, not Node's 5 seconds (keep-alive.mjs says why).
+  const kept = holdKeepAlive(server);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return {
     kind: 'perplexity',
@@ -112,6 +115,9 @@ export async function startMockPerplexity() {
     base: `http://127.0.0.1:${server.address().port}`,
     requests,
     violations,
+    /** The server's keep-alive settings, and how many connections were opened (keep-alive.mjs). */
+    timeouts: kept.timeouts,
+    connections: kept.connections,
     /**
      * `fn(record, nthRequest)` for search requests. A step is one of: `results` (a list, [] for a billed empty answer),
      * `body` (another JSON body with status 200), `rawBody` (bytes with status 200), `hang: true` (never answered),

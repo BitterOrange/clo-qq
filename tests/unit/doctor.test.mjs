@@ -561,3 +561,198 @@ test('local_rules: the owner\'s rules file is counted when it is fine, and fails
   assert.ok(failedIds(doctor(root)).includes('local_rules'));
   assert.match((await clo(root, ['status'])).out, /本地规则：rules\.local\.json 读不了或格式不对，可洛进程不会启动/);
 });
+
+// ---- group_reach and notice_text: two reminders read from clo.db, read-only (decisions of 2026-12-24) ----
+
+const REACH_DAY = 24 * 3600000;
+const fullDoctor = (root) => doctor(root, { level: FULL_LEVEL });
+const GROUP_IDS = (n) => Array.from({ length: n }, (_, i) => `FAKEGROUPOPENID0REACH${String(i).padStart(2, '0')}`);
+// A config with these groups; each entry is [label, switches].
+function configWithGroups(groups) {
+  const cfg = enabledConfig();
+  const ids = GROUP_IDS(groups.length);
+  cfg.qq.allowedGroupIds = ids;
+  cfg.qq.groups = Object.fromEntries(groups.map(([label, over], i) => [ids[i], { label, interject: false, nameMention: false, noticeGiven: false, ...over }]));
+  cfg.qq.owner.groupMember = Object.fromEntries(ids.map((id) => [id, [OWNER_ID]]));
+  return { cfg, ids };
+}
+let rowSerial = 0;
+// One event row as the gate leaves it: claimed, classed (null: never sorted, as a stale message), ended.
+function addRow(store, groupId, cls, at) {
+  rowSerial += 1;
+  const eventKey = store.key(`REACHMESSAGE${rowSerial}`);
+  store.claimEvent({ eventKey, groupKey: store.key(groupId), receivedAt: at });
+  if (cls) store.setClass(eventKey, cls);
+  store.transition(eventKey, 'received', cls ? 'dry_run' : 'stale', { reason: cls ? 'would_reply' : 'stale' });
+}
+
+test('group_reach: reminds, as an inference, for a group with name call or interjection on that got only real @ in 7 days; every other case stays quiet in the same run; never a failure', async () => {
+  const { cfg, ids } = configWithGroups([
+    ['只有艾特', { nameMention: true }],
+    ['艾特太少', { interject: true }],
+    ['有普通消息', { nameMention: true }],
+    ['开关都关', {}],
+    ['艾特太旧', { nameMention: true }],
+    ['接过话', { interject: true }],
+    ['叫过名字', { nameMention: true }],
+    ['名字算数', { interject: true, nameMention: true }],
+    ['回复不算', { interject: true, nameMention: true }],
+    ['没有记录', { nameMention: true }],
+  ]);
+  const root = await prepared('reach', cfg);
+  const db = join(root, '.runtime', 'clo', 'clo.db');
+  rmSync(db, { force: true });
+  let report = fullDoctor(root);
+  assert.deepEqual([checkOf(report, 'group_reach').ok, checkOf(report, 'group_reach').detail], [true, ''], 'no database: nothing to say');
+  assert.equal(existsSync(db), false, 'and the check creates none');
+
+  const now = Date.now();
+  const hour = 3600000;
+  withDb(root, (store) => {
+    const rows = (g, cls, n, at = now - hour) => { for (let i = 0; i < n; i += 1) addRow(store, ids[g], cls, at - i * 1000); };
+    rows(0, 'at', 3);
+    rows(1, 'at', 2);
+    rows(2, 'at', 6);
+    rows(2, 'ordinary', 1, now - 6 * REACH_DAY);
+    rows(3, 'at', 5);
+    rows(4, 'at', 4, now - 8 * REACH_DAY);
+    rows(5, 'at', 3);
+    rows(5, 'interject', 1);
+    rows(6, 'at', 3);
+    rows(6, 'name', 1);
+    rows(7, 'at', 3);
+    rows(7, 'name_addressed', 1);
+    // A reply to her, an owner command and a message that was never sorted prove nothing about plain messages.
+    rows(8, 'at', 4);
+    rows(8, 'reply_bot', 2);
+    rows(8, 'command', 2);
+    rows(8, null, 2);
+  });
+  report = fullDoctor(root);
+  const c = checkOf(report, 'group_reach');
+  assert.deepEqual([c.ok, c.severity], [false, 'warn']);
+  assert.match(c.detail, /：只有艾特（点名开着，3 条 @）、回复不算（插话、点名开着，4 条 @）。/, 'the two groups with only real @, with their switches and counts');
+  for (const quiet of ['艾特太少', '有普通消息', '开关都关', '艾特太旧', '接过话', '叫过名字', '名字算数', '没有记录']) assert.ok(!c.detail.includes(quiet), quiet);
+  assert.match(c.detail, /最近 7 天/);
+  assert.match(c.detail, /这是推断：群主多半没有给她打开“获取群内全部消息”（全量消息），也可能只是这几天没人说别的话。/, 'worded as an inference, with the other explanation');
+  assert.match(c.detail, /程序读不到群的这项设置，只能从收到的消息推断。$/);
+  for (const id of ids) assert.ok(!formatDoctor(report).includes(id), 'no raw id');
+  assert.match(formatDoctor(report), /^\[提醒\] group_reach：/m);
+  assert.equal(report.ok, true, formatDoctor(report));
+  assert.ok(!report.failed.includes('group_reach'));
+  // One plain message in the period is enough to drop the reminder for that group.
+  withDb(root, (store) => addRow(store, ids[0], 'ordinary', now - 2 * hour));
+  assert.doesNotMatch(checkOf(fullDoctor(root), 'group_reach').detail, /只有艾特/);
+  assert.match(checkOf(fullDoctor(root), 'group_reach').detail, /回复不算/, 'positive control: the other group still reminds');
+  // The config level (what clo mode live runs) does not read these two at all.
+  assert.equal(checkOf(doctor(root), 'group_reach'), undefined);
+  assert.equal(checkOf(doctor(root), 'notice_text'), undefined);
+});
+
+test('notice_text: reminds only for a group whose /clo notice text has changed since; a group with no stamp is named in a passing line; "told" is never touched', async () => {
+  const { loadNoticeLines, noticePartsOf, noticeStampOf, noticeVariantOf } = await import('../../src/clo-plugin/lib/core/notice.js');
+  const { effectiveOf } = await import('./_cli-helper.mjs');
+  const { cfg, ids } = configWithGroups([['文字没变', {}], ['文字改过', {}], ['没有标记', {}], ['本人告知', { noticeGiven: true }], ['还没告知', {}]]);
+  const root = await prepared('noticetext', cfg);
+  const eff = effectiveOf(root);
+  const variant = noticeVariantOf(eff, ids[0]);
+  assert.deepEqual(variant.models, { primary: 'claude-opus-5-5', decision: 'claude-haiku-5-5' }, 'the locked models have names to show');
+  const stamp = noticeStampOf(noticePartsOf(loadNoticeLines(eff.contentPolicy.noticeFile), variant).parts);
+  const check = () => checkOf(fullDoctor(root), 'notice_text');
+  assert.deepEqual([check().ok, check().detail], [true, ''], 'nobody told by /clo notice: nothing to say');
+
+  withDb(root, (store) => {
+    store.markNotice(store.key(ids[0]), { ...variant, text: stamp });
+    store.markNotice(store.key(ids[2]), { ...variant });
+    // The owner's own mark comes first: this record's stamp is not looked at.
+    store.markNotice(store.key(ids[3]), { ...variant, text: '0123456789abcdef' });
+  });
+  assert.deepEqual([check().ok, check().detail], [true, '1 个群用 /clo notice 告知时的文字没有记下来（记下来是这个版本才有的），那之后改没改过不知道：没有标记。'], 'no reminder while no text has changed');
+
+  // A group told with a text that is not today's (a later release changed the wording).
+  withDb(root, (store) => store.markNotice(store.key(ids[1]), { ...variant, text: 'fedcba9876543210' }));
+  const before = withDb(root, (store) => ids.map((id) => store.noticeOf(store.key(id))));
+  const report = fullDoctor(root);
+  const c = checkOf(report, 'notice_text');
+  assert.deepEqual([c.ok, c.severity], [false, 'warn']);
+  assert.equal(c.detail, '这些群是用 /clo notice 告知的，那之后告知文字改过：文字改过。已告知的记录没有动，重不重发由你定；clo group notice-show <群> 看现在的文字。1 个群用 /clo notice 告知时的文字没有记下来（记下来是这个版本才有的），那之后改没改过不知道：没有标记。');
+  assert.match(formatDoctor(report), /^\[提醒\] notice_text：/m);
+  assert.equal(report.ok, true, formatDoctor(report));
+  assert.deepEqual(withDb(root, (store) => ids.map((id) => store.noticeOf(store.key(id)))), before, 'no record was changed or cleared');
+  const list = (await clo(root, ['group', 'list'])).out;
+  assert.match(list, /文字改过\t[^\n]*已告知 是（\/clo notice；那之后告知文字改过/, 'the group is still told');
+  assert.match(list, /还没告知\t[^\n]*已告知 否\t/, 'positive control: a group that is not told reads so');
+  for (const id of ids) assert.ok(!formatDoctor(report).includes(id), 'no raw id');
+
+  // The texts cannot be read at all: said, as a reminder.
+  const effFile = join(root, '.runtime', 'clo', 'effective.json');
+  writeFileSync(effFile, JSON.stringify({ ...eff, contentPolicy: { ...eff.contentPolicy, noticeFile: join(root, 'no-such-lines.json') } }));
+  assert.deepEqual([check().ok, check().severity], [false, 'warn']);
+  assert.match(check().detail, /^告知文字读不了/);
+});
+
+test('the reminders change nothing else: with config_drift, group_reach and notice_text all reminding, doctor fails exactly what it failed without them', async () => {
+  const { mkdirSync: mk } = await import('node:fs');
+  const { dbOf } = await import('./_cli-helper.mjs');
+  const { noticeVariantOf } = await import('../../src/clo-plugin/lib/core/notice.js');
+  const { effectiveOf } = await import('./_cli-helper.mjs');
+  // Search on, as `clo search enable` leaves it, so that config_drift has something to read.
+  const make = async (label, search) => {
+    const cfg = enabledConfig();
+    cfg.runtime = 'own';
+    cfg.searchProvider = 'openrouter-sonar';
+    cfg.acks = { ...cfg.acks, search: { provider: 'openrouter-sonar', at: '2000-01-01T00:00:00.000Z' } };
+    cfg.budget.searchKeyDailyLimitUsd = 0.5;
+    cfg.search = { ...cfg.search, ...search };
+    cfg.qq.groups[GROUP_ID].nameMention = true;
+    const r = makeRoot(label, cfg);
+    roots.push(r);
+    mk(dirname(dbOf(r.root)), { recursive: true });
+    withDb(r.root, (store) => store.setControl('search_enabled', 'openrouter-sonar', 'test'));
+    const res = await clo(r.root, ['model', 'refresh'], { fetch: fakeProvider().fetch });
+    assert.equal(res.code, 0, res.err);
+    return r.root;
+  };
+  const quiet = await make('reminders-off', {});
+  const loud = await make('reminders-on', { perAnswer: 2, perDay: 10 });
+  withDb(loud, (store) => {
+    for (let i = 0; i < 3; i += 1) addRow(store, GROUP_ID, 'at', Date.now() - 3600000);
+    store.markNotice(store.key(GROUP_ID), { ...noticeVariantOf(effectiveOf(loud), GROUP_ID), text: 'fedcba9876543210' });
+  });
+  const a = fullDoctor(quiet);
+  const b = fullDoctor(loud);
+  const three = ['config_drift', 'group_reach', 'notice_text'];
+  assert.deepEqual(three.map((id) => [checkOf(a, id).ok, checkOf(a, id).severity]), [[true, 'warn'], [true, 'warn'], [true, 'warn']], 'control: none reminds in the quiet install');
+  assert.deepEqual(three.map((id) => [checkOf(b, id).ok, checkOf(b, id).severity]), [[false, 'warn'], [false, 'warn'], [false, 'warn']], 'all three remind');
+  assert.deepEqual(b.failed, a.failed, 'the failed checks are the same with and without the reminders');
+  assert.equal(b.ok, a.ok);
+  assert.deepEqual(b.checks.filter((c) => !c.ok && c.severity === 'error').map((c) => c.id), a.checks.filter((c) => !c.ok && c.severity === 'error').map((c) => c.id));
+  for (const id of three) assert.ok(!b.failed.includes(id), id);
+});
+
+test('clo mode live is entered with group_reach and notice_text both reminding, and the group stays told by its /clo notice', async () => {
+  const { readyForLive, configOf, effectiveOf } = await import('./_cli-helper.mjs');
+  const { noticeVariantOf } = await import('../../src/clo-plugin/lib/core/notice.js');
+  const r = makeRoot('reminders-live');
+  roots.push(r);
+  const provider = fakeProvider();
+  await readyForLive(r.root, provider);
+  // Told by /clo notice (not by the owner's mark), with a text that has changed since; name call on, only real @.
+  const cfg = configOf(r.root);
+  cfg.qq.groups[GROUP_ID].noticeGiven = false;
+  cfg.qq.groups[GROUP_ID].nameMention = true;
+  writeFileSync(join(r.root, 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`);
+  assert.equal((await clo(r.root, ['apply'])).code, 0);
+  withDb(r.root, (store) => {
+    for (let i = 0; i < 3; i += 1) addRow(store, GROUP_ID, 'at', Date.now() - 3600000);
+    store.markNotice(store.key(GROUP_ID), { ...noticeVariantOf(effectiveOf(r.root), GROUP_ID), text: 'fedcba9876543210' });
+  });
+  const report = fullDoctor(r.root);
+  assert.deepEqual(['group_reach', 'notice_text'].map((id) => checkOf(report, id).ok), [false, false], 'positive control: both remind');
+  const live = await clo(r.root, ['mode', 'live'], { fetch: provider.fetch });
+  assert.equal(live.code, 0, `${live.out}${live.err}`);
+  assert.equal(configOf(r.root).mode, 'live');
+  assert.doesNotMatch(live.out, /还没告知/, 'the group counts as told: a changed text clears nothing');
+  assert.doesNotMatch(`${live.out}${live.err}`, /group_reach|notice_text/, 'mode live does not read the two reminders');
+  assert.notEqual(withDb(r.root, (store) => store.noticeOf(store.key(GROUP_ID))), null, 'the record is still there');
+});

@@ -422,7 +422,9 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     }
     log('notice_send', { eventKey: rec.eventKey, groupKey: rec.groupKey, state: out?.sent === true ? 'sent' : 'not_sent', reason: out?.reason ?? null });
     if (out?.sent !== true) return end(rec, 'received', 'failed', `notice_${out?.reason ?? 'failed'}`.slice(0, 64));
-    store.markNotice(rec.groupKey, variant);
+    // text: the stamp of the text that went out, for the console to say later whether the text has changed. The store
+    // keeps it only when it is a stamp: a missing or bad one never stops the group from being marked told.
+    store.markNotice(rec.groupKey, { ...variant, text: out.textSha });
     return end(rec, 'received', 'completed', 'cmd_notice');
   }
 
@@ -696,6 +698,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
             aborted: hostRefused || result?.aborted === true || stopAborts(),
             ownerStopped,
             quotaLine: quotaLineOf(rec, turn, result, eff),
+            usageWarn: !hostRefused && wantsUsageWarn(rec, turn, result, eff),
           });
         } catch {
           fin = { state: 'failed', reason: 'exit_refused' };
@@ -723,6 +726,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     store.transition(rec.eventKey, ['dispatching', 'delivering'], state, { reason });
     log('turn_end', { eventKey: rec.eventKey, groupKey: rec.groupKey, state, reason, tier: turn.tier, durationMs: now() - started });
     if (turn.memberLine === true && fin?.memberLineSent === true) tryQuietly(() => store.markMemberNoticed(rec.groupKey, rec.evt.conversationId, rec.evt.senderId));
+    // The usage warning was on this answer: what became of the part that carried it (exit.js settleUsageWarn).
+    if (typeof fin?.usageWarn === 'string') log('usage_warn', { eventKey: rec.eventKey, groupKey: rec.groupKey, state: fin.usageWarn });
     noteOwnTurn(rec, result, fin);
     if (retryRefused) {
       if (await noteRetryRefused(rec, turn, retryRefused.reason, ownerStopped())) rec.spoke = true;
@@ -1375,6 +1380,27 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     if (group?.memberLine !== true || !noticedNow(rec, eff, group)) return false;
     try {
       return !store.memberNoticed(rec.groupKey, rec.evt.conversationId, rec.evt.senderId);
+    } catch {
+      return false;
+    }
+  }
+
+  // The once-a-day usage warning (owner's decision, 2026-12-24): whether this answer should end with it. Only an answer
+  // someone asked for (a real @, a reply to her, a name judged addressed to her), never an interjection and never an
+  // answer to a person in danger. Due when today's usage has reached budget.warnAtPercent of the line it is compared
+  // with (ledger.usedBefore): what was used before this message, plus what this answer's own model call has just
+  // reported, so the answer that crosses the threshold carries the line itself. The worst-case holds of turns still
+  // running, this one's included, are not usage. The percent is read now, so clo config set takes effect at once; an
+  // effective file without the key, or with 0, means off. A failed read gives no line. The exit places and claims it.
+  function wantsUsageWarn(rec, turn, result, eff) {
+    if (turn.required !== true || inDanger(rec, turn.cls)) return false;
+    try {
+      const percent = getEffective()?.budget?.warnAtPercent;
+      if (!Number.isInteger(percent) || percent < 1 || percent > 99) return false;
+      const used = ledger.usedBefore?.({ eventKey: rec.eventKey }) ?? null;
+      if (!used || !(used.warnLineMicros > 0)) return false;
+      const own = replyCost(result?.usage, eff)?.micros ?? 0;
+      return (used.usedMicros + own) * 100 >= percent * used.warnLineMicros;
     } catch {
       return false;
     }

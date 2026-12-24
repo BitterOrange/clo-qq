@@ -116,7 +116,7 @@ QQ 开放平台 ⇄ WebSocket（官方 SDK，只订阅意图 1 << 25）
 | 模型 | `claudeModel`、`decisionModel`；直连 Anthropic 时型号在 `providers.anthropic.models` | Claude 5.x 的 Fable、Opus、Sonnet、Haiku，默认 Opus 5.5 和 Haiku 5.5，见第 6 节 |
 | 模型接口 | `providers`、`activeProvider` | 不写就是 OpenRouter。只能用 `clo provider use` 换，见第 6 节 |
 | 搜索 | `searchProvider`、`search`、`qq.groups[id].search` | 默认 `none`。`openrouter-sonar` 和 `perplexity-search` 同一时间只用一个；后者可以 live（用户定的，2026-12-05），机器人在测试群里用它跑过一次（2026-12-09，一次样本，三条消息），真实群没有跑过。第三个接口 `anthropic-web-search`（Claude 内联搜索，用户定的，2026-12-20）只配直连 Anthropic，在测试群里跑过几次，来源行没有出现过（第 6 节）。只能用 `clo search enable --provider` 换，见第 6 节 |
-| 预算和超时 | `budget`、`timeouts` | 见第 8 节。`budget.monthlyUsd`、`budget.monthResetDay` 是月度预算（模板 $90、每月 1 号，用户定的，2026-12-21） |
+| 预算和超时 | `budget`、`timeouts` | 见第 8 节。`budget.monthlyUsd`、`budget.monthResetDay` 是月度预算（模板 $90、每月 1 号，用户定的，2026-12-21）；`budget.warnAtPercent` 是用量提醒的线（默认 80，0 关掉，用户定的，2026-12-24） |
 | 价格抓取 | `prices.fetchCron` | 只在模型接口是 Anthropic 时用。不写或写 `"default"` 是每天上海时间 4 点的某一分（分钟按安装固定），`""` 关掉，也可以写五段 cron 表达式（上海时间，分钟只能是一个数）。默认时间是用户确认的（2026-12-15，“都按你的建议”）。见第 6 节 |
 | 插话 | `interject`、`groups[id].interject`、`names` | 每群默认关 |
 | 看图 | `qq.groups[id].images`、`images.hosts` | 每群默认关，`clo group set <群> --images on` 打开，live 下不能打开，打开后这个群要重新告知；`images.hosts` 是另外允许的 QQ 图片域名。见第 5.2 节 |
@@ -363,6 +363,8 @@ gate 在自写通道里，模型调用之前运行，不给任何上游代码打
 | 搜索（Anthropic 内联搜索，搜索接口是 `anthropic-web-search` 时） | 每次搜索 $0.01，搜到的内容另按主模型的输入价计。没有单独的 Key 或限额，硬上限就是上面那一行的工作区月度上限 | 用户在 Anthropic 那边设。本地按每次 $0.01 加 2 万个输入 token 预留（2 万是估计），回合结束按返回的搜索次数结算 |
 | 预付余额（Perplexity，搜索接口是 `perplexity-search` 时） | 关闭了自动充值的预付余额，金额要小。用户说的是余额 $20、自动充值关闭、最低充值 $10。用 `clo ack search-cap perplexity-search` 声明，绑定搜索 Key 的指纹。这个接口不用 `budget.searchKeyDailyLimitUsd` | 用户在 Perplexity 那边设，只有它能拒绝搜索请求。程序读不到余额，只靠用户的声明；余额是同一个 Perplexity 项目下所有 Key 共用的 |
 | 分层上限 | 插话 $0.75（当天总花费到 $2.10 也停），搜索 $2.10（启用后才用），点名 $2.25，@ $2.5 | 本机账本，依次先停插话、搜索、点名，最后停 @。当天在这个回合之前已花的没到线就放行（用户定的，2026-12-21），最后一个回合可能越线约一份预留 |
+
+**用量提醒**（用户定的，2026-12-24，见 `DECISIONS.md` 的“用户定的（2026-12-24，rc9：用量提醒、追问、六项控制台改动）”，只做了离线测试）：所有群共用一份额度；当天用量到今日额度的 80%（`budget.warnAtPercent`）之后，每个群当天第一次由她回答别人（真实 @、回复她、被判定为对她说话的点名）时，程序在回答最后一行加一句固定的“提示：我今天的用量额度快用完了，用完之后要等额度恢复才能再回答。”每群每个上海日一次，不单独发消息，不写金额、百分比和型号；危险路线、插话、固定句、命令回执和告知都不带。用 OpenRouter 时和今日额度、Key 日限额里低的那个比；直连 Anthropic 时看不到服务方那边的上限。这一句不进她的内存上下文。
 
 Key 限额低于本地预算不算错误，只是每天实际花费先碰到它。`budget.keyDailyLimitUsd` 按实际限额写；实际限额和配置不符时 `clo mode live` 拒绝、读 Key 时告警，这条已经实现，只在模拟环境验证过。没写 `budget.searchKeyDailyLimitUsd` 就不能打开 `openrouter-sonar` 的搜索。搜索接口是 `perplexity-search` 时，搜索花费只是本地计数，没法对账，出错时最多可能把声明的余额花完，`status` 和 `budget` 要照实写；声明绑定的 Key 换了、或没有声明，就不搜索（回答照常），只有重新 `clo ack search-cap` 才解除；余额用完（402）单独暂停搜索，owner 解除。这些只离线验证过。
 

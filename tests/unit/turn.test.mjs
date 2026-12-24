@@ -1633,3 +1633,65 @@ test('a turn that does not fit and quotes an attached text: after the cut it is 
   assert.ok(memory.events.includes('turn_trimmed'));
   assert.deepEqual([{ ...memory.quoted, text: undefined }, cut(memory.quoted.text), memory.notes], [{ who: 'U2', text: undefined }, true, [QUOTE_NOTE]]);
 });
+
+// clo report --cost reads these two to say why a turn wrote the prompt cache again. They describe the request that
+// left: the web_search tool's max_uses, and whether a note block followed the cached system block.
+test('turn_usage carries the shape of the request: maxUses and notes, and the log allowlist keeps both', async () => {
+  const shapeOf = async (r, turn) => {
+    await r.dispatchTurn(turn);
+    const line = r.logs.find((l) => l.event === 'turn_usage');
+    assert.ok(line, 'the turn logged its usage');
+    return { line, shape: [line.maxUses, line.notes], body: r.calls[0].body };
+  };
+  // A plain turn: no tool, no note block.
+  const plain = await shapeOf(kindRunner('anthropic'), turnOf());
+  assert.deepEqual(plain.shape, [0, 0]);
+  assert.equal('tools' in plain.body, false);
+  assert.equal(plain.body.system.length, 1, 'the cached prompt alone');
+  // Three inline searches claimed: the tool with max_uses 3, and its notes after the prompt.
+  const three = await shapeOf(kindRunner('anthropic', { respond: () => json(inlineMessage('北京明天晴。')) }), turnOf({ inlineSearch: { maxUses: 3 } }));
+  assert.deepEqual(three.shape, [3, 1]);
+  assert.equal(three.body.tools[0].max_uses, 3, 'the number on the line is the one in the request');
+  assert.equal(three.body.system.length, 2);
+  // A quote note only: a note block, no tool.
+  const quoted = await shapeOf(kindRunner('anthropic'), turnOf({ quoted: { found: true, own: false, newest: false, sender: 'U2', body: '上一句' } }));
+  assert.deepEqual(quoted.shape, [0, 1]);
+  assert.equal(quoted.body.system.length, 2);
+  // Claims but no notes file: the tool is not offered, so the line says 0 whatever the gate claimed.
+  const eff = kindEffective('anthropic');
+  const logs = [];
+  const calls = [];
+  const client = createChatClient({
+    adapter: adapterFor('anthropic'), fetch: async (url, init) => { calls.push(JSON.parse(init.body)); return json(anthropicMessage('我答。')); },
+    getKey: () => FAKE_ANTHROPIC_KEY, getBaseUrl: () => eff.apiProvider.baseUrl, retryDelayMs: 0,
+  });
+  const noNotes = createTurnRunner({
+    client, getEffective: () => eff, readSystemPrompt: () => SYSTEM, getExit: () => ({ collect: () => {} }),
+    log: (event, data) => logs.push({ event, ...data }), readSearchNote: () => { throw new Error('gone'); },
+  });
+  await noNotes(turnOf({ inlineSearch: { maxUses: 2 } }));
+  const bare = logs.find((l) => l.event === 'turn_usage');
+  assert.deepEqual([bare.maxUses, bare.notes, 'tools' in calls[0]], [0, 0, false]);
+  // The OpenRouter adapter builds no tool, so a claim handed to it still reads 0: the line says what was sent.
+  const openrouter = await shapeOf(runner(), turnOf({ inlineSearch: { maxUses: 2 } }));
+  assert.equal(openrouter.shape[0], 0);
+  assert.equal('tools' in openrouter.body, false);
+
+  // Through the real allowlist: a key added in turn.js and not in LOG_KEYS is dropped without a sound (as on rc1).
+  const { event: _event, ...data } = three.line;
+  const { kept, dropped } = sanitizeData(data);
+  assert.equal(dropped, 0, 'no field of turn_usage is dropped by LOG_KEYS');
+  assert.deepEqual([kept.maxUses, kept.notes], [3, 1]);
+  assert.deepEqual(Object.keys(kept).sort(), Object.keys(data).sort());
+  assert.equal(sanitizeData({ maxUses: 3, notAKey: 1 }).dropped, 1, 'control: a key outside the list is dropped');
+  // And through a real log file, as the bot writes it.
+  const dir = mkdtempSync(join(tmpdir(), 'clo-turn-usage-'));
+  try {
+    const file = join(dir, 'events.jsonl');
+    createLog(file, { gen: 'g', now: () => 7 })('turn_usage', data);
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual([written.maxUses, written.notes, written.inputTokens], [3, 1, three.line.inputTokens]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});

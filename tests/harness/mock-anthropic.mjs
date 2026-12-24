@@ -9,6 +9,7 @@
 // outside the adapter's whitelist. The real API accepts some of these (an OAuth bearer, a valid beta); refusing them
 // here makes a regression fail loudly.
 import { createServer } from 'node:http';
+import { holdKeepAlive } from './keep-alive.mjs';
 
 const MESSAGES = /^\/v1\/messages$/;
 const MODEL_ROUTE = /^\/v1\/models\/([^/?#]+)$/;
@@ -364,6 +365,8 @@ export async function startMockAnthropic() {
       return send(res, 200, message);
     });
   });
+  // Idle connections stay open for two minutes, not Node's 5 seconds (keep-alive.mjs says why).
+  const kept = holdKeepAlive(server);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const noKeyRoute = () => { throw new Error('the Anthropic mock has no Key route: a test that sets the Key is OpenRouter-only'); };
   return {
@@ -373,6 +376,9 @@ export async function startMockAnthropic() {
     requests,
     other,
     modelReads,
+    /** The server's keep-alive settings, and how many connections were opened (keep-alive.mjs). */
+    timeouts: kept.timeouts,
+    connections: kept.connections,
     /**
      * `fn(record, nthRequest)` for agent requests. A step may carry what a mock-openrouter step carries (`text`,
      * `toolCall`, `delayMs`, `usage` merged into the default or null for none, `error: { status, body }`, `refusal`,

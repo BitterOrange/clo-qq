@@ -37,6 +37,10 @@ const PLAN_FIXED_LINES = {
   missed: '刚才消息太多，这条没赶上。需要的话，请再 @ 我说一次。\n如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。',
   // The one line a private message gets (the owner's decision of 2026-12-24, in the lead's wording).
   noPrivateChat: '我暂未支持私聊功能，请到群里 @ 我。\n如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。',
+  // The once-a-day usage warning (the owner's decision of 2026-12-24, in the lead's final wording: no /clo usage
+  // sentence). A line added to the end of an answer, never sent on its own, so it carries no sentence for a person in
+  // danger: an answer to such a person never carries it (tests/unit/usage-warn.test.mjs).
+  usageWarn: '提示：我今天的用量额度快用完了，用完之后要等额度恢复才能再回答。',
 };
 const section = (a, b) => CLAUDE.slice(CLAUDE.indexOf(a), CLAUDE.indexOf(b));
 const effective = {

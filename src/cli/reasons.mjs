@@ -124,6 +124,11 @@ export const SEND_REASONS = Object.freeze({
   member_line_unreadable: '末尾的提示行读不了，没有加',
   member_line_policy: '末尾的提示行没通过内容检查，没有加',
   member_line_no_room: '末尾的提示行放不下，没有加',
+  usage_warn_no_room: '用量提醒放不下，没有加（这个群下一次回答再加）',
+  usage_warn_policy: '用量提醒没通过内容检查，没有加',
+  usage_warn_unreadable: '用量提醒的文字读不了，没有加',
+  usage_warn_hold: '用量提醒今天不再加：今天有一段带它的回复被 QQ 判定内容违规，所有群都等到上海时间的第二天',
+  usage_warn_error: '用量提醒没有加：加的时候程序出错',
   notice_unreadable: '告知文字读不了',
   unknown_variant: '没有对应现在接口的告知文字',
   unknown_model: '告知文字里填不出现在的型号名',
@@ -315,7 +320,49 @@ export const ALERT_TEXT = Object.freeze({
   send_rate: '到了发送上限',
   send_uncertain: '发送结果不确定',
   terminal_close: 'QQ 关闭了机器人的连接',
+  usage_warn_violation: '带用量提醒的一段回复被 QQ 判定内容违规，今天所有群都不再加用量提醒',
 });
+
+// ---- clo report: the block on ordinary messages ----
+// Five steps an ordinary message can end at, in the order the gate takes them, and "其他" for a reason with no step.
+// A row keeps only the step that stopped it, so these are counts of endings and never pass rates.
+export const FUNNEL_STAGES = Object.freeze(['unhandled', 'blocked', 'declined', 'quiet', 'spoke', 'other']);
+export const FUNNEL_STAGE_TEXT = Object.freeze({
+  unhandled: '没有处理', blocked: '被开关、时段、次数、本地检查或额度挡下', declined: '判定模型说不用回', quiet: '主模型没说话，或没有确认发出', spoke: '接了话', other: '其他',
+});
+// events.reason -> step. Every reason the source can put on a row is here or is listed in tests/unit/cli-why.test.mjs
+// as one an ordinary message never ends with; that test parses the source and fails on a reason that is in neither.
+// exit_refused and gate_error are written before a turn and after one: report.mjs counts them as 'quiet' on a row that
+// had a turn. A state that names its own step (completed, silent, dry_run, paused ...) is read before this table.
+export const FUNNEL_STAGE = Object.freeze({
+  // Never looked at for an interjection.
+  paused: 'unhandled', notice_pending: 'unhandled', would_window: 'unhandled', dry_run: 'unhandled', admission: 'unhandled', no_effective: 'unhandled',
+  restart: 'unhandled', owner_stop: 'unhandled', queue_full: 'unhandled', expired_before_dispatch: 'unhandled', exit_refused: 'unhandled', gate_error: 'unhandled',
+  // Looked at, and stopped before any model was asked, or by money.
+  interject_off: 'blocked', interject_latch: 'blocked', quiet: 'blocked', cooldown: 'blocked', hour: 'blocked', day: 'blocked', inflight: 'blocked', rule: 'blocked',
+  decision_cap: 'blocked', decision_paused: 'blocked', budget: 'blocked', paid_paused: 'blocked',
+  // The decision model was asked.
+  decision_skip: 'declined', decision_invalid: 'declined',
+  // The decision said yes; the primary model's turn or the sending gave nothing.
+  model: 'quiet', policy_sentinel: 'quiet', input_bound: 'quiet', unavailable: 'quiet', not_sent: 'quiet', ingress: 'quiet', aborted: 'quiet', host_error: 'quiet',
+  required_no_text: 'quiet', no_reply: 'quiet', deadline: 'quiet', send_rate: 'quiet', send_not_connected: 'quiet', send_uncertain: 'quiet', passive_expired: 'quiet',
+  platform_violation: 'quiet', group_error: 'quiet', silent: 'quiet', failed: 'quiet',
+  sent: 'spoke', completed: 'spoke',
+});
+/** The step a reason belongs to, or null. */
+export const funnelStageOf = (reason) => own(FUNNEL_STAGE, reason);
+
+// ---- clo report: the quote line (the `quote` log line's state and via) ----
+export const QUOTE_REPORT_STATE = Object.freeze({
+  own: '在内存里找到她自己的话', member: '在内存里找到群友的话', attached: '内存里没有、读了 QQ 附带的文字', attached_own: '内存里没有、读了 QQ 附带的文字，当作她自己以前发的', none: '没找到',
+});
+export const QUOTE_REPORT_VIA = Object.freeze({ ext: '按引用序号', elem: '按消息里附带的那一段的序号', text: '按文字比对' });
+
+// ---- clo report --cost ----
+// How long after the previous primary call a call began. The prompt cache is kept for 5 minutes (cacheRetention short).
+export const CACHE_GAP_MS = Object.freeze({ short: 5 * 60000, long: 60 * 60000 });
+export const CACHE_GAPS = Object.freeze(['short', 'middle', 'long', 'first']);
+export const CACHE_GAP_TEXT = Object.freeze({ short: '不到 5 分钟', middle: '5 到 60 分钟', long: '超过 60 分钟', first: '日志里的第一次（前面没有可比的调用）' });
 
 /** A code's sentence, or the code itself. */
 export const say = (table, value) => own(table, value) ?? `代码 ${code(value)}`;

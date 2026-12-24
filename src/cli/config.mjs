@@ -4,8 +4,8 @@
 // set and unset write a backup first (config.json.bak), change only that one key, check the whole file and apply it.
 import { chmodSync, copyFileSync, existsSync } from 'node:fs';
 import { MONTH_RESET_DAY_DEFAULT } from '../clo-plugin/lib/core/budgetLines.js';
-import { searchDefaultOf, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
-import { REPLIES_PER_PERSON_DEFAULT } from '../clo-plugin/lib/core/config.js';
+import { searchDefaultOf, searchOnInConfig, searchProviderOf } from '../clo-plugin/lib/core/providers/searchRegistry.js';
+import { REPLIES_PER_PERSON_DEFAULT, USAGE_WARN_PERCENT_DEFAULT } from '../clo-plugin/lib/core/config.js';
 import { PICTURES_PER_PERSON_DEFAULT } from '../clo-plugin/lib/core/images.js';
 import { DEFAULT_LOG_DAYS } from '../clo-plugin/lib/core/logRotate.js';
 import { CliError, readConfig } from './common.mjs';
@@ -23,6 +23,7 @@ const FIELDS = [
   { path: 'budget.namedUsd', type: 'number', def: null, desc: '当天总花费到这条线就不再回点名' },
   { path: 'budget.addressedUsd', type: 'number', def: null, desc: '当天总花费到这条线就不再回 @ 和回复她的消息，等于 dailyUsd。要求：插话 ≤ 搜索 ≤ 点名 ≤ @ = 每日。当天已花的没到线就放行，最后一个回合可能越线一点' },
   { path: 'budget.keyDailyLimitUsd', type: 'number', def: '不写', desc: '只在对话接口是 OpenRouter 时用：你在 OpenRouter 上给对话 Key 设的每日限额，照实写，程序会核对' },
+  { path: 'budget.warnAtPercent', type: 'int', def: `${USAGE_WARN_PERCENT_DEFAULT}`, desc: '用量提醒：今天的用量到今日额度的百分之几时开始提醒，1–99 的整数，0 关掉。到了之后，每个群的下一次回答末尾加一句“我今天的用量额度快用完了”，每群每个上海日一次；只加在本来就要发的回答上（@ 她、回复她、叫到她名字的回答），不单独发消息，不写金额和百分比。各群共用一份额度，别的群用掉的也算。按 @ 那条线算；对话接口是 OpenRouter 且写了 keyDailyLimitUsd 时，按这条线和 Key 日限额里小的那个算。直连 Anthropic 时，服务方那边的上限它看不到' },
   { path: 'budget.searchKeyDailyLimitUsd', type: 'number', def: '不写', desc: '只在搜索接口是 openrouter-sonar 时用：搜索 Key 在 OpenRouter 上的每日限额，照实写' },
   { path: 'budget.maxOutputUsdPerMtok', type: 'number', def: '30', desc: '锁定型号时，输出价高于这个数（每百万 token，美元）要加 --confirm-price' },
   { path: 'claudeModel.id', set: 'clo model set-primary <id> 或 clo model lock --provider anthropic', desc: '主模型（OpenRouter 上用；直连 Anthropic 时型号在 providers.anthropic.models.primary）' },
@@ -172,3 +173,49 @@ export function cmdConfig(ctx, { positional }, deps) {
 }
 
 export const CONFIG_FIELDS = FIELDS;
+
+// Values the template (config.example.json) once wrote and no longer does, where the default is now another one. A
+// config.json copied from the old template still has the old value written, and a written value wins over the
+// default, so the owner keeps it without having chosen it. This is the whole history of the template's changed
+// values (git log -p config.example.json, read 2026-12-24): search.perAnswer 2 was taken out when the inline search
+// got a default of 5, and search.perDay went from 10 to 20 (both 2026-12-21). Only reported, by clo doctor
+// (config_drift, a reminder): nothing rewrites config.json, and a value kept on purpose is reported for as long as
+// it is written. tests/unit/cli-config-drift.test.mjs fails when the template changes a value, to ask for a row here.
+//   old: the template's former values. on: whether the key is in use at all. now: today's default for this config.
+const searchNow = (field) => (cfg) => searchDefaultOf(searchProviderOf(cfg), field);
+export const CONFIG_DRIFT = Object.freeze([
+  {
+    path: 'search.perAnswer', old: Object.freeze([2]), on: searchOnInConfig, now: searchNow('perAnswer'), fix: 'clo config unset search.perAnswer',
+    say: (v, now, cfg) => `现在的搜索接口（${searchProviderOf(cfg)}）默认 ${now}；写着 ${v}，每次回答就最多搜 ${v} 次`,
+  },
+  {
+    path: 'search.perDay', old: Object.freeze([10]), on: searchOnInConfig, now: searchNow('perDay'), fix: 'clo config unset search.perDay',
+    say: (v, now) => `现在默认 ${now}；写着 ${v}，每天就最多搜 ${v} 次`,
+  },
+].map(Object.freeze));
+
+/**
+ * One line per CONFIG_DRIFT row that holds for this config.json (as written, not the rendered one): the key is in
+ * use, its written value is one the old template had, and today's default is another. Each line names the key, says
+ * what the written value does now, and ends with the command that goes back to the default. [] when none.
+ */
+export function configDriftLines(cfg) {
+  const lines = [];
+  for (const row of CONFIG_DRIFT) {
+    if (!row.on(cfg)) continue;
+    const v = getAt(cfg, row.path);
+    if (!row.old.includes(v)) continue;
+    const now = row.now(cfg);
+    if (v === now) continue;
+    lines.push(`${row.path} = ${shown(v)}：${row.say(v, now, cfg)}。要用默认值：${row.fix}`);
+  }
+  return lines;
+}
+
+/** doctor's config_drift, a reminder only: true, or the sentence with the lines above. Nothing to say without a config. */
+export function configDriftCheck(cfg) {
+  if (cfg === null || typeof cfg !== 'object') return true;
+  const lines = configDriftLines(cfg);
+  if (lines.length === 0) return true;
+  return `config.json 有 ${lines.length} 项的值和以前的模板（config.example.json）一样、和现在的默认值不一样。这不算错，是你有意这样写的就不用管：\n${lines.map((l) => `  ${l}`).join('\n')}`;
+}

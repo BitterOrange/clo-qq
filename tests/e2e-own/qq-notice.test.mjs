@@ -72,6 +72,12 @@ test('pending, then /clo notice, then replies with the line once per member, kep
   const { openStore } = await import('../../src/clo-plugin/lib/core/store.js');
   const store = openStore(s.paths.db);
   try {
+    // The record the real process wrote holds the stamp of exactly the parts QQ received.
+    const { noticeStampOf, noticeTextState } = await import('../../src/clo-plugin/lib/core/notice.js');
+    const rec = store.noticeOf(store.key(GROUP_A));
+    assert.equal(rec.text, noticeStampOf(PARTS));
+    assert.match(rec.text, /^[0-9a-f]{16}$/);
+    assert.equal(noticeTextState(rec, LINES), 'same');
     store.clearNotices(null);
   } finally {
     store.close();

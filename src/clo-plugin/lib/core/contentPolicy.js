@@ -201,3 +201,14 @@ export function loadFixedLines(file) {
   }
   return Object.fromEntries(FIXED_LINE_KEYS.map((k) => [k, parsed[k]]));
 }
+
+// Lines the program adds to the end of an answer she is sending anyway. They are in the same file and are never sent
+// on their own: loadFixedLines does not return them, so sendFixed knows no such line. usageWarn (owner's decision,
+// 2026-12-24): today's usage is nearly used up. Read apart from the fixed lines, so a file without one, or with one
+// that is no text, loses only that tail line and every fixed line still loads.
+export const USAGE_WARN_LINE_KEY = 'usageWarn';
+export const TAIL_LINE_KEYS = Object.freeze([USAGE_WARN_LINE_KEY]);
+export function loadTailLines(file) {
+  const parsed = JSON.parse(readFileSync(file, 'utf8'));
+  return Object.fromEntries(TAIL_LINE_KEYS.filter((k) => typeof parsed?.[k] === 'string' && parsed[k]).map((k) => [k, parsed[k]]));
+}

@@ -8,7 +8,7 @@ import { activeKindOf, ConfigError, livePreconditions, notCurrentRefusal, OPENRO
 import { checkSentinels, loadPolicy, sha256Hex } from '../clo-plugin/lib/core/contentPolicy.js';
 import { shanghaiDay } from '../clo-plugin/lib/core/ids.js';
 import { createLedger, SEARCH_LAST_READ } from '../clo-plugin/lib/core/ledger.js';
-import { anthropicModelChecks, callWorstMicros, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromCatalog, lockSearchFromPriceBook, resolveSelector, searchLockUsable, validateModels } from '../clo-plugin/lib/core/models.js';
+import { anthropicModelChecks, callWorstMicros, CATALOG_TIMEOUT_MS, checkAnthropicModels, fetchCatalog, lockFromCatalog, lockFromPriceBook, lockSearchFromCatalog, lockSearchFromPriceBook, NETWORK_TIMEOUT, resolveSelector, searchLockUsable, validateModels } from '../clo-plugin/lib/core/models.js';
 import { GEO_US_MULTIPLIER, searchHoldMicros } from '../clo-plugin/lib/core/providers/cost.js';
 import {
   SEARCH_CAP_CODES, SEARCH_CAP_PAUSE, SEARCH_CAPS, SEARCH_CHILD_KEY, SEARCH_DEFAULTS, SEARCH_ENABLED_CONTROL, SEARCH_HOLD_INPUT_TOKENS, SEARCH_KEY_CONTROL, SEARCH_KEY_ENVS,
@@ -18,7 +18,7 @@ import {
 } from '../clo-plugin/lib/core/providers/searchRegistry.js';
 import { ACTIVE_PROVIDER_CONTROL, hardCapAckProblems, hardCapAckRefusal, hardCapControlKey, KEY_ENV, liveStartCheck, providerRecord, providerRulesRecorded } from '../clo-plugin/lib/core/providers/registry.js';
 import { extractPolicySection, writeAtomic } from '../clo-plugin/lib/core/render.js';
-import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetsOf, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, settleD3Config, runningSearchRecord, searchModelName, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
+import { addGroupTo, addOwnerTo, apply as applyRender, clearBotNotices, untoldGroups, assertApplicable as checkApplicable, assertNoEnvProxy, assertValid, CliError, d3SetOfConfig, d3SetsOf, forceEffectiveDryRun, groupByLabel, isTestMode, lockMatches, makeContext, maskId, readConfig, readEffective, readModelsLock, readPricedEffective, readPriceBook, readSearchLock, recordSearchChange, renderAll, requiredHoldMicros, settleD3Config, runningSearchRecord, searchModelName, toldWords, usableLock, usd, withStore, withStoreAsync, writeConfig, writeModelsLock, writeSearchLock } from './common.mjs';
 import { CONFIG_LEVEL, formatDoctor, FULL_LEVEL, releaseIntact, runDoctor } from './doctor.mjs';
 import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectStartLock, noteBotDown, parseEnvFile, readPidRecord, recordRuntime, renamedEnvNames, renamedKeyHint, requireSecrets, RUNTIME_LABEL, scopeWarningOf, sharedSecretNames, startLockFile, startOwn, stopGateway, transientError, withLockFile, withStartLock } from './lifecycle.mjs';
 import { isServerLayout, mayRunWhenNotCurrent, nodeGateMessage, nodeInEngines } from './layout.mjs';
@@ -28,6 +28,9 @@ import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind, shownAlerts
 import { cmdAlerts } from './alerts.mjs';
 import { cmdWhy } from './why.mjs';
 import { cmdReport } from './report.mjs';
+import { clock as journalClock, noticeTold } from './journal.mjs';
+import { SEND_REASONS } from './reasons.mjs';
+import { noticeFits, noticePartsOf, noticeStampOf, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
 import { IS_WINDOWS, isEntryPath } from './platform.mjs';
 import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
 import { INSTALL_REFUSED, LIVE_REFUSED, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
@@ -56,11 +59,13 @@ const USAGE = `用法：clo <命令>
          push                        把新告警的种类和时间发到故障 webhook（.env 里的 CLO_ALERT_WEBHOOK_URL，没有就不发）
   why [--n 20] [--unanswered] [--group <群>] | <编号或标记>
                                      最近的消息各是怎么结束的、花了多少；写编号看那一条的经过。只读
-  report [--days 7]                  最近几天的花费、回答、搜索、看图和告警的统计。只读
+  report [--days 7]                  最近几天的花费、回答、普通消息各停在哪一步、搜索、看图、引用和告警的统计。只读
+  report --cost [--days 7]           只看主模型的费用拆分：按种类、缓存、花了钱但没有确认发出回复的。都是本机估算。只读
   group list | add <群> --id <群ID> | remove <群>
         pair <群> [--minutes <n>]            打印配对码并等着：在新群里 @可洛 发 /clo pair <码>，群和你（owner）一起加上
         set <群> [--interject on|off] [--name-mention on|off] [--display-names on|off] [--search on|off] [--images on|off] [--member-line on|off]
         notice-done <群>                    你本人告知后记为已告知（也可以在群里 @可洛 发 /clo notice）
+        notice-show [<群>]                  只看不发：现在发 /clo notice 她会回的文字，和这个群是怎么告知的
   owner add <群> --id <成员ID>
   targets arm --minutes <n> | list [--reveal] | clear
   budget show | accept-unsettled | clear-pause | clear-search-pause
@@ -103,7 +108,7 @@ const USAGE = `用法：clo <命令>
           --continue | --abort | --status   切换停在半路时：接着做、撤回、看现在在哪一步
           --prune [--confirm]        列出不在用的旧版本；加 --confirm 才删（在用的和上一个版本不删）`;
 
-const BOOLEAN_FLAGS = new Set(['--all', '--unanswered', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback', '--prune', '--alert-webhook', '--no-alert-webhook', '--dry-run']);
+const BOOLEAN_FLAGS = new Set(['--all', '--unanswered', '--reveal', '--confirm-price', '--qq-platform-notified', '--json', '--ack', '--config-only', '--confirm', '--prepaid-no-reload', '--start', '--move', '--stale-ok', '--bundle-gone', '--check', '--rollback', '--continue', '--abort', '--status', '--confirm-model-change', '--accept-no-rollback', '--prune', '--alert-webhook', '--no-alert-webhook', '--dry-run', '--cost']);
 
 export function parseArgs(argv) {
   const positional = [];
@@ -615,6 +620,72 @@ function cmdStatus(ctx, { flags }) {
 
 // --- group, owner ---
 
+// How the group was told, as the last line of clo group notice-show. shownStamp: the stamp of the parts printed above
+// it, or null when none were. A /clo notice record whose stamp is that one sent exactly those parts. "same" with another
+// stamp can only be a group told while its search or pictures were on and since turned off (noticeCovers allows no
+// other difference): it was sent that variant's text, which has not changed.
+function noticeToldSentence(t, shownStamp) {
+  if (!t?.told) return '这个群：还没有告知（live 下只回 owner 命令和 /clo notice）。';
+  if (t.by === 'owner') return '这个群：已告知（你本人告知的，用的是你自己的话，程序不知道内容）。';
+  const how = `这个群：已告知（/clo notice${t.at === null ? '' : `，${journalClock(t.at)}`}）。`;
+  if (shownStamp && t.stamp === shownStamp) return `${how}当时发的就是上面这几段。`;
+  if (t.text === 'same') return shownStamp
+    ? `${how}当时这个群的搜索或看图开着，发的是那种设置下的文字，和上面的不同；那一版文字之后没有改过。`
+    : `${how}告知文字那之后没有改过。`;
+  if (t.text === 'changed') return `${how}那之后告知文字改过，当时发的和现在的不一样。已告知的记录没有动，重不重发由你定。`;
+  if (t.stamped) return `${how}现在的告知文字读不出来，那之后改没改过比不了。`;
+  return `${how}当时发的文字没有记下来（记下来是这个版本才有的），那之后改没改过不知道。`;
+}
+
+// clo group notice-show [<群>]: what /clo notice would send in a group now, part by part, and how the group was told.
+// The parts come from noticePartsOf, the function the exit sends from, on the effective file the bot reads, so what is
+// printed is what would go out. Read-only: nothing is sent, written or logged, and clo.db is opened read-only. The
+// exit's content check, its send limits and the passive window are not run here; the last line says so.
+function cmdGroupNoticeShow(ctx, cfg, positional) {
+  const entries = positional[1] === undefined
+    ? Object.entries(cfg.qq.groups ?? {})
+    : [groupByLabel(cfg, positional[1])].map(({ id, group }) => [id, group]);
+  if (entries.length === 0) {
+    ctx.out('没有群。空列表表示全部关闭。');
+    return 0;
+  }
+  const { effective: eff, lines, groups: toldOf } = noticeTold(ctx, cfg);
+  for (const [id, g] of entries) {
+    let shownStamp = null;
+    const cannot = (why) => ctx.out(`群 ${g.label}：现在发不出告知：${why}。`);
+    const inEffective = Boolean(eff?.qq?.enabled && eff.qq.groups && Object.hasOwn(eff.qq.groups, id));
+    const variant = inEffective ? noticeVariantOf(eff, id) : null;
+    const filled = !lines ? { parts: null, reason: 'notice_unreadable' } : !variant ? { parts: null, reason: 'unknown_variant' } : noticePartsOf(lines, variant);
+    // The most parts one notice may have, as the exit counts it (sendNotice): a reply's parts, and what a group and
+    // the account may be sent in a minute.
+    const maxParts = inEffective ? Math.min(eff.qq.maxPartsGroup, eff.limits.sendGroupPerMin, eff.limits.sendAccountPerMin) : 0;
+    if (!eff) cannot('读不到运行配置（还没有生成，或这个版本读不了），先 clo apply');
+    else if (!inEffective) cannot('运行配置里没有这个群（QQ 没有启用，或改了 config.json 之后还没有 clo apply）');
+    else if (!filled.parts) cannot(SEND_REASONS[filled.reason] ?? filled.reason);
+    else if (!noticeFits(filled.parts, { maxParts, maxPartChars: eff.qq.maxPartChars })) {
+      cannot(`${SEND_REASONS.notice_too_long}（现在是 ${filled.parts.length} 段，最长的一段 ${Math.max(...filled.parts.map((p) => [...p].length))} 字；最多 ${maxParts} 段，每段最多 ${eff.qq.maxPartChars} 字）`);
+    } else {
+      const { parts } = filled;
+      shownStamp = noticeStampOf(parts);
+      const setting = `对话接口 ${variant.chat}，这个群的搜索 ${variant.search === 'none' ? '关' : variant.search}，看图 ${variant.images ? '开' : '关'}；主模型 ${displayNameOf(variant.models.primary)}，判定模型 ${displayNameOf(variant.models.decision)}`;
+      ctx.out(eff.mode === 'live'
+        ? `群 ${g.label}：现在 owner 在群里 @可洛 发 /clo notice，她会回下面 ${parts.length} 段（${setting}）。文字标记 ${shownStamp}。`
+        : `群 ${g.label}：现在是 dry-run，/clo notice 不会发出。到了 live，按现在的设置她会回下面 ${parts.length} 段（${setting}）。文字标记 ${shownStamp}。`);
+      parts.forEach((p, i) => {
+        ctx.out(`—— 第 ${i + 1} 段（${[...p].length} 字，上限 ${eff.qq.maxPartChars}）——`);
+        ctx.out(p);
+      });
+      ctx.out(`—— 以上 ${parts.length} 段 ——`);
+      ctx.out(eff.qq.groups[id].memberLine === true
+        ? `每个成员第一次得到她的回答时，那条回复末尾另加一行：${lines.memberLine}`
+        : `这个群的提示行关着：成员第一次得到她的回答时，回复末尾不加那一行（clo group set ${g.label} --member-line on 打开）。`);
+    }
+    ctx.out(noticeToldSentence(toldOf.get(id), shownStamp));
+  }
+  ctx.out('这些告知文字还是草稿，你还没有确认过。真发的时候还要过内容检查、发送限额和 QQ 的回复期限，这里都没有查；这条命令什么都不发，什么都不改。');
+  return 0;
+}
+
 function cmdGroup(ctx, { positional, flags }) {
   const sub = positional[0];
   const cfg = readConfig(ctx);
@@ -623,13 +694,15 @@ function cmdGroup(ctx, { positional, flags }) {
   if (sub === 'list') {
     const entries = Object.entries(qq.groups ?? {});
     if (entries.length === 0) ctx.out('没有群。空列表表示全部关闭。');
-    const untold = new Set(entries.length ? untoldGroups(ctx, cfg) : []);
+    // How each group was told, and whether the text /clo notice sent has changed since (journal.mjs noticeTold, read-only).
+    const toldOf = entries.length ? noticeTold(ctx, cfg).groups : new Map();
     for (const [id, g] of entries) {
-      const told = g.noticeGiven ? '是' : untold.has(g.label) ? '否' : '是（/clo notice）';
+      const told = toldWords(toldOf.get(id), g.label) ?? '否';
       ctx.out(`${g.label}\t${maskId(id)}\t插话 ${g.interject ? '开' : '关'}\t点名 ${g.nameMention ? '开' : '关'}\t显示名 ${g.displayNames === true ? '开' : '关'}\t搜索 ${g.search === true ? '开' : '关'}\t看图 ${g.images === true ? '开' : '关'}\t已告知 ${told}\t提示行 ${g.memberLine === false ? '关' : '开'}\towner ${(qq.owner?.groupMember?.[id] ?? []).length}`);
     }
     return 0;
   }
+  if (sub === 'notice-show') return cmdGroupNoticeShow(ctx, cfg, positional);
   if (sub === 'pair') return cmdGroupPair(ctx, cfg, positional, flags);
   if (sub === 'add') {
     if (cfg.mode === 'live') throw new CliError('live 下不能加群：新群会立刻被准入，而告知还没做。先 clo mode dry-run。');
@@ -1023,7 +1096,13 @@ async function loadCatalog(ctx, cfg) {
   try {
     return await fetchCatalog({ fetch: ctx.fetch, baseUrl: cfg.openrouter?.baseUrl ?? OPENROUTER_BASE_URL });
   } catch (e) {
-    throw new CliError(e.exitCode ? e.message : `读不到模型目录：${e.message}`);
+    if (e.exitCode) throw new CliError(e.message);
+    // No answer at all: only the fixed code is shown (models.js networkCodeOf), never the error's own text.
+    if (e.networkCode) {
+      const what = e.networkCode === NETWORK_TIMEOUT ? `${CATALOG_TIMEOUT_MS / 1000} 秒没有答复（${NETWORK_TIMEOUT}）` : `网络错误（${e.networkCode}）`;
+      throw new CliError(`读不到模型目录：${what}。再运行一次；一直这样，就检查这台机器能不能连上 OpenRouter。`);
+    }
+    throw new CliError(`读不到模型目录：${e.message}`);
   }
 }
 

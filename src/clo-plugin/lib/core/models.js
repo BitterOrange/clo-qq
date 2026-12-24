@@ -12,10 +12,57 @@ const ANTHROPIC_ID = /^anthropic\/[^:\s~]+$/;
 const DEFAULT_MAX_OUTPUT_PER_M = 30;
 const MANDATORY_REASONING_MIN_TOKENS = 2000;
 
-export async function fetchCatalog({ fetch, baseUrl, timeoutMs = 15000 }) {
-  const res = await fetch(`${baseUrl}/models`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
+export const CATALOG_TIMEOUT_MS = 15000;
+export const NETWORK_TIMEOUT = 'TIMEOUT';
+export const NETWORK_UNKNOWN = 'UNKNOWN';
+const NETWORK_CODE = /^[A-Z][A-Z0-9_]{2,40}$/;
+const CAUSE_DEPTH = 4;
+
+// The fixed code of a request that got no answer: the first `code` on the error or down its cause chain that looks
+// like one of Node's or undici's (ECONNRESET, UND_ERR_SOCKET, ENOTFOUND ...), for a list of errors (several addresses
+// tried) the first of them. Only the code is taken: an error's message may hold an address or the other side's text.
+export function networkCodeOf(err) {
+  let e = err;
+  for (let depth = 0; depth <= CAUSE_DEPTH && e !== null && typeof e === 'object'; depth += 1) {
+    if (typeof e.code === 'string' && NETWORK_CODE.test(e.code)) return e.code;
+    e = Array.isArray(e.errors) && e.errors.length > 0 ? e.errors[0] : e.cause;
+  }
+  return NETWORK_UNKNOWN;
+}
+
+// A request that was not answered throws `model catalog read failed: network (<CODE>)`, with the code also on the
+// error as `networkCode`: TIMEOUT when this call's own time limit ended it, else networkCodeOf. A timeout keeps the
+// name TimeoutError, which callers already read.
+function catalogNetworkError(e, signal) {
+  const timedOut = signal.aborted || e?.name === 'TimeoutError' || e?.name === 'AbortError';
+  const code = timedOut ? NETWORK_TIMEOUT : networkCodeOf(e);
+  const err = new Error(`model catalog read failed: network (${code})`);
+  err.networkCode = code;
+  if (timedOut) err.name = 'TimeoutError';
+  return err;
+}
+
+export async function fetchCatalog({ fetch, baseUrl, timeoutMs = CATALOG_TIMEOUT_MS }) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  let res;
+  try {
+    res = await fetch(`${baseUrl}/models`, { method: 'GET', signal });
+  } catch (e) {
+    // A refusal by the caller's own fetch (the console's test-mode guard throws an error with an exit code) is not a
+    // network failure: it passes as it is.
+    if (e?.exitCode) throw e;
+    throw catalogNetworkError(e, signal);
+  }
   if (!res.ok) throw new Error(`model catalog read failed: HTTP ${res.status}`);
-  const body = await res.json();
+  let body;
+  try {
+    body = await res.json();
+  } catch (e) {
+    // A body that is not JSON is the wrong shape; one that stopped arriving is the network. Neither error's text is
+    // kept: a parse error quotes the body.
+    if (e instanceof SyntaxError) throw new Error('model catalog read failed: unexpected shape');
+    throw catalogNetworkError(e, signal);
+  }
   if (!Array.isArray(body?.data)) throw new Error('model catalog read failed: unexpected shape');
   return body.data;
 }

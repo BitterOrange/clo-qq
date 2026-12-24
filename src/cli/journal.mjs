@@ -1,13 +1,16 @@
 // What clo why and clo report read: clo.db and events.jsonl with its rotated files. Strictly read-only: the database is
 // opened read-only (never created, migrated or narrowed, as openStore would), nothing is logged, and a missing file is a
 // state to say, not an error. Works beside a running bot.
+// Also here, read the same way: what the kept rows say about each listed group (groupReach, for clo status and doctor's
+// group_reach), and how each group was told (noticeTold, for clo group list, clo group notice-show and doctor's notice_text).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { providerOfConfig, providerOfEffective } from '../clo-plugin/lib/core/config.js';
 import { hmacKey } from '../clo-plugin/lib/core/ids.js';
-import { NON_TERMINAL_STATES, SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
-import { CliError, readConfig, readEffective } from './common.mjs';
+import { noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
+import { NON_TERMINAL_STATES, NOTICE_SENT_PREFIX, parseNoticeRecord, SCHEMA_VERSION } from '../clo-plugin/lib/core/store.js';
+import { CliError, noticeToldOf, readConfig, readEffective, readNoticeLines } from './common.mjs';
 
 export const DAY_MS = 24 * 3600000;
 export const EVENT_DAYS_DEFAULT = 14;
@@ -195,4 +198,123 @@ export function wholeFlag(flags, name, { def, min, max, why = '' }) {
   const n = typeof raw === 'string' && /^\d{1,6}$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isInteger(n) || n < min || n > max) throw new CliError(`${name} 要写 ${min} 到 ${max} 的整数。${why}`);
   return n;
+}
+
+// ---- what the kept rows say about a listed group ----
+
+const saltOf = (db) => db.prepare("SELECT value FROM meta WHERE key='hmac_salt'").get()?.value ?? null;
+
+export const GROUP_REACH_DAYS = 7;
+export const GROUP_REACH_MIN_AT = 3;
+// The classes a row takes only when the message reached her with no real @ and was not a reply to her: a plain line, a
+// plain line she took up, her name. QQ delivers such a message only when the group's owner has turned on reading all
+// messages, so one row of these shows that the switch was on at that time. A reply to her (reply_bot) is left out:
+// whether QQ delivers one without an @ while the switch is off is not known.
+export const PLAIN_CLASSES = Object.freeze(['ordinary', 'interject', 'name', 'name_addressed']);
+// The group switches that do nothing unless plain messages arrive. The follow-up switch joins them when it exists.
+const NEEDS_PLAIN = Object.freeze([['interject', '插话'], ['nameMention', '点名']]);
+const PLAIN_SQL = PLAIN_CLASSES.map((c) => `'${c}'`).join(',');
+
+/**
+ * Per listed group, from the rows still kept: when the newest plain message came, when the newest part of a reply was
+ * confirmed sent, and the counts doctor's group_reach reads. Used by clo status and by doctor, so both say the same.
+ * db: a database opened by withJournal. opts.at: now. opts.eventDays: how long event rows are kept.
+ * -> Map of group id -> { label, lastOrdinaryAt, lastAnswerAt, days, atCount, plainCount, switches, suspect }
+ *    lastOrdinaryAt, lastAnswerAt: milliseconds, or null when no kept row says so.
+ *    days: the period the counts cover, GROUP_REACH_DAYS or the event retention when that is shorter.
+ *    atCount: rows of class at in the period; plainCount: rows of PLAIN_CLASSES in the period.
+ *    switches: the names of the group's switches that need plain messages and are on.
+ *    suspect: such a switch is on, at least GROUP_REACH_MIN_AT real @ came in the period and no plain message did.
+ *             That is an inference (the owner of the group may not have turned on reading all messages, or nobody said
+ *             anything else); the program cannot read the group's setting.
+ * The ids are for the caller to look a group up; nothing here is printed.
+ */
+export function groupReach(db, cfg, { at, eventDays = EVENT_DAYS_DEFAULT } = {}) {
+  const out = new Map();
+  const salt = saltOf(db);
+  const days = Math.max(1, Math.min(GROUP_REACH_DAYS, Number.isInteger(eventDays) && eventDays > 0 ? eventDays : EVENT_DAYS_DEFAULT));
+  const since = at - days * DAY_MS;
+  const lastPlain = db.prepare(`SELECT MAX(received_at) AS t FROM events WHERE group_key=? AND cls IN (${PLAIN_SQL})`);
+  const lastAnswer = db.prepare("SELECT MAX(updated_at) AS t FROM sends WHERE group_key=? AND state='sent' AND kind IN ('reply','reply_url_stripped')");
+  const counts = db.prepare(`SELECT COALESCE(SUM(cls='at'), 0) AS n_at, COALESCE(SUM(cls IN (${PLAIN_SQL})), 0) AS n_plain FROM events WHERE group_key=? AND received_at>=? AND received_at<=?`);
+  for (const [id, g] of Object.entries(cfg?.qq?.groups ?? {})) {
+    const key = salt ? hmacKey(salt, id) : null;
+    const c = key ? counts.get(key, since, at) : { n_at: 0, n_plain: 0 };
+    const switches = NEEDS_PLAIN.filter(([name]) => g?.[name] === true).map(([, word]) => word);
+    out.set(id, {
+      label: String(g?.label ?? '没有名字的群'),
+      lastOrdinaryAt: key ? lastPlain.get(key)?.t ?? null : null,
+      lastAnswerAt: key ? lastAnswer.get(key)?.t ?? null : null,
+      days, atCount: Number(c.n_at), plainCount: Number(c.n_plain), switches,
+      suspect: switches.length > 0 && Number(c.n_at) >= GROUP_REACH_MIN_AT && Number(c.n_plain) === 0,
+    });
+  }
+  return out;
+}
+
+/**
+ * doctor's group_reach, a reminder only: true, or the sentence naming the groups groupReach finds suspect. Nothing to
+ * say without a config, a database or such a group.
+ */
+export function groupReachCheck(ctx, cfg) {
+  if (!cfg) return true;
+  const { eventDays } = settingsOf(ctx);
+  const reach = withJournal(ctx, (db) => (db ? groupReach(db, cfg, { at: ctx.now(), eventDays }) : null));
+  const found = reach ? [...reach.values()].filter((r) => r.suspect) : [];
+  if (found.length === 0) return true;
+  const items = found.map((r) => `${r.label}（${r.switches.join('、')}开着，${r.atCount} 条 @）`).join('、');
+  return `这些群打开了插话或点名，可最近 ${found[0].days} 天只记到 @ 她的消息，没有一条普通消息（没有 @ 她、也没有回复她的）：${items}。这是推断：群主多半没有给她打开“获取群内全部消息”（全量消息），也可能只是这几天没人说别的话。没打开的话，不带 @ 的话到不了她：插话和点名在这些群不起作用，那些话她也记不住。程序读不到群的这项设置，只能从收到的消息推断。`;
+}
+
+// ---- how each listed group was told ----
+
+/** group id -> the /clo notice record of that group, or null. db may be null (no database yet). */
+export function noticeRecords(db, cfg) {
+  const out = new Map();
+  const salt = db ? saltOf(db) : null;
+  const row = db ? db.prepare('SELECT value FROM control WHERE key=?') : null;
+  for (const id of Object.keys(cfg?.qq?.groups ?? {})) {
+    out.set(id, salt ? parseNoticeRecord(row.get(`${NOTICE_SENT_PREFIX}${hmacKey(salt, id)}`)?.value ?? null) : null);
+  }
+  return out;
+}
+
+/**
+ * How each listed group counts as told under the effective file, and how the text it was told compares with the text
+ * in force (common.mjs noticeToldOf). Read-only.
+ * -> { effective, lines, groups }: the effective file and the notice texts it names (either may be null), and a Map of
+ *    group id -> noticeToldOf's answer.
+ */
+export function noticeTold(ctx, cfg) {
+  const effective = readEffective(ctx);
+  const lines = readNoticeLines(effective);
+  const records = withJournal(ctx, (db) => noticeRecords(db, cfg));
+  const groups = new Map();
+  for (const [id, g] of Object.entries(cfg?.qq?.groups ?? {})) {
+    let variant = null;
+    try {
+      variant = effective ? noticeVariantOf(effective, id) : null;
+    } catch {
+      variant = null;
+    }
+    groups.set(id, noticeToldOf(g, records.get(id) ?? null, variant, lines));
+  }
+  return { effective, lines, groups };
+}
+
+/**
+ * doctor's notice_text, a reminder only. It reminds for a group told by /clo notice whose text has changed since; a
+ * group whose text was not recorded is named in the detail of a passing line. "Told" is never changed by this.
+ */
+export function noticeTextCheck(ctx, cfg) {
+  if (!cfg) return true;
+  const { effective, lines, groups } = noticeTold(ctx, cfg);
+  if (!effective) return true;
+  if (!lines) return '告知文字读不了（persona/group-notice-lines.zh.json）：/clo notice 现在发不出，clo group notice-show 也看不了。';
+  const labelsOf = (pick) => Object.entries(cfg.qq?.groups ?? {}).filter(([id]) => pick(groups.get(id))).map(([, g]) => String(g.label));
+  const changed = labelsOf((t) => t?.by === 'bot' && t.text === 'changed');
+  const unknown = labelsOf((t) => t?.by === 'bot' && t.text === 'unknown');
+  const unknownText = unknown.length ? `${unknown.length} 个群用 /clo notice 告知时的文字没有记下来（记下来是这个版本才有的），那之后改没改过不知道：${unknown.join('、')}。` : '';
+  if (changed.length === 0) return { ok: true, detail: unknownText };
+  return `这些群是用 /clo notice 告知的，那之后告知文字改过：${changed.join('、')}。已告知的记录没有动，重不重发由你定；clo group notice-show <群> 看现在的文字。${unknownText}`;
 }

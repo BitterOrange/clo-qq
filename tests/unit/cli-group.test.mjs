@@ -240,7 +240,7 @@ test('the notice in the console: list shows how a group was told, --member-line 
     store.markMemberNoticed(store.key(GROUP_ID), GROUP_ID, OWNER_ID);
   });
   list = (await clo(r, ['group', 'list'])).out;
-  assert.match(list, /测试群\t[^\n]*已告知 是（\/clo notice）/);
+  assert.match(list, /测试群\t[^\n]*已告知 是（\/clo notice；当时发的文字没有记下来，记下来是这个版本才有的，那之后改没改过不知道）\t/, 'told by /clo notice, by a record with no stamp of its text');
   assert.match(list, /第二群\t[^\n]*已告知 否/, 'positive control: the other group is still not told');
 
   const off = await clo(r, ['group', 'set', '测试群', '--member-line', 'off']);
@@ -285,4 +285,175 @@ test('--images: off by default, turning it on says what is sent, clears the noti
   assert.equal(refused.code, 1);
   assert.match(refused.err, /live 下不能打开群的看图/);
   assert.notEqual(configOf(r).qq.groups[GROUP_ID].images, true);
+});
+
+// ---- how a group was told, and clo group notice-show (decisions of 2026-12-24) ----
+
+const NOTICE_GROUPS = [
+  ['本人告知', 'FAKEGROUPOPENID0TOLD00'],
+  ['文字没变', 'FAKEGROUPOPENID0TOLD01'],
+  ['文字改过', 'FAKEGROUPOPENID0TOLD02'],
+  ['没有标记', 'FAKEGROUPOPENID0TOLD03'],
+  ['还没告知', 'FAKEGROUPOPENID0TOLD04'],
+  ['关了搜索', 'FAKEGROUPOPENID0TOLD05'],
+];
+// A root with those groups, the models locked (the notice names them), and a /clo notice record for each as its label says.
+async function noticeRoot(label) {
+  const { fakeProvider, withDb } = await import('./_cli-helper.mjs');
+  const { loadNoticeLines, noticePartsOf, noticeStampOf, noticeVariantOf } = await import('../../src/clo-plugin/lib/core/notice.js');
+  const cfg = enabledConfig();
+  cfg.qq.allowedGroupIds = NOTICE_GROUPS.map(([, id]) => id);
+  cfg.qq.groups = Object.fromEntries(NOTICE_GROUPS.map(([name, id]) => [id, { label: name, interject: false, nameMention: false, noticeGiven: name === '本人告知' }]));
+  cfg.qq.owner.groupMember = Object.fromEntries(NOTICE_GROUPS.map(([, id]) => [id, [OWNER_ID]]));
+  const r = root(label, cfg);
+  assert.equal((await clo(r, ['model', 'refresh'], { fetch: fakeProvider().fetch })).code, 0);
+  const eff = effectiveOf(r);
+  const lines = loadNoticeLines(eff.contentPolicy.noticeFile);
+  const idOf = Object.fromEntries(NOTICE_GROUPS);
+  const variant = noticeVariantOf(eff, idOf['文字没变']);
+  const stampOf = (v) => noticeStampOf(noticePartsOf(lines, v).parts);
+  // Told while its search was on (another variant's text), search turned off since: still told, text unchanged.
+  const withSearch = { ...variant, search: 'openrouter-sonar' };
+  withDb(r, (store) => {
+    store.markNotice(store.key(idOf['本人告知']), { ...variant, text: 'fedcba9876543210' });
+    store.markNotice(store.key(idOf['文字没变']), { ...variant, text: stampOf(variant) });
+    store.markNotice(store.key(idOf['文字改过']), { ...variant, text: 'fedcba9876543210' });
+    store.markNotice(store.key(idOf['没有标记']), { ...variant });
+    store.markNotice(store.key(idOf['关了搜索']), { ...withSearch, text: stampOf(withSearch) });
+  });
+  return { r, eff, lines, idOf, variant, stamp: stampOf(variant) };
+}
+const TOLD = {
+  本人告知: '是（你本人告知的，用的是你自己的话，程序不知道内容）',
+  文字没变: '是（/clo notice，告知文字那之后没有改过）',
+  文字改过: '是（/clo notice；那之后告知文字改过，重不重发由你定。看现在的文字：clo group notice-show 文字改过）',
+  没有标记: '是（/clo notice；当时发的文字没有记下来，记下来是这个版本才有的，那之后改没改过不知道）',
+  关了搜索: '是（/clo notice，告知文字那之后没有改过）',
+};
+
+test('clo group list and clo status word how each group was told; a changed text leaves the group told', async () => {
+  const { r, idOf } = await noticeRoot('told-words');
+  const list = (await clo(r, ['group', 'list'])).out;
+  const status = (await clo(r, ['status'])).out;
+  for (const [name, words] of Object.entries(TOLD)) {
+    assert.ok(list.split('\n').some((l) => l.startsWith(`${name}\t`) && l.includes(`\t已告知 ${words}\t`)), `list: ${name}`);
+    assert.ok(status.split('\n').some((l) => l.startsWith(`群 ${name}（`) && l.includes(`，已告知 ${words}，owner`)), `status: ${name}`);
+  }
+  assert.ok(list.split('\n').some((l) => l.startsWith('还没告知\t') && l.includes('\t已告知 否\t')), 'positive control: a group that is not told');
+  assert.ok(status.includes('已告知 否（live 下只回 owner 命令和 /clo notice）'));
+  const json = JSON.parse((await clo(r, ['status', '--json'])).out);
+  assert.deepEqual(Object.fromEntries(json.groups.map((g) => [g.label, g.noticeText])), { 本人告知: 'own_words', 文字没变: 'same', 文字改过: 'changed', 没有标记: 'unknown', 还没告知: null, 关了搜索: 'same' });
+  for (const id of Object.values(idOf)) assert.ok(!`${list}${status}${JSON.stringify(json)}`.includes(id), 'no raw id');
+  // The texts cannot be read now: a record with a stamp cannot be compared, and says that (not "not recorded").
+  const effFile = join(r, '.runtime', 'clo', 'effective.json');
+  const eff = effectiveOf(r);
+  writeFileSync(effFile, JSON.stringify({ ...eff, contentPolicy: { ...eff.contentPolicy, noticeFile: join(r, 'no-such-lines.json') } }));
+  const blind = (await clo(r, ['group', 'list'])).out;
+  assert.ok(blind.split('\n').some((l) => l.startsWith('文字改过\t') && l.includes('已告知 是（/clo notice；现在的告知文字读不出来，那之后改没改过比不了）')));
+  assert.ok(blind.split('\n').some((l) => l.startsWith('没有标记\t') && l.includes(TOLD.没有标记)), 'a record with no stamp still says that nothing was recorded');
+  assert.ok(blind.split('\n').some((l) => l.startsWith('还没告知\t') && l.includes('\t已告知 否\t')));
+});
+
+test('clo group notice-show: read-only, for one group or all, with the stamp, the member line, how the group was told and the two closing sentences', async () => {
+  const { statSync, readdirSync } = await import('node:fs');
+  const { withDb, dbOf } = await import('./_cli-helper.mjs');
+  const { noticePartsOf } = await import('../../src/clo-plugin/lib/core/notice.js');
+  const { r, lines, variant, stamp, idOf } = await noticeRoot('notice-show');
+  await clo(r, ['group', 'set', '还没告知', '--member-line', 'off']);
+  const watched = ['config.json', join('.runtime', 'clo', 'effective.json'), join('.runtime', 'clo', 'clo.db')].map((f) => join(r, f));
+  const snapshot = () => JSON.stringify({
+    files: watched.map((f) => [statSync(f).mtimeMs, statSync(f).size]),
+    runtime: readdirSync(join(r, '.runtime'), { recursive: true }).map(String).filter((n) => !/clo\.db-(wal|shm)$/.test(n)).sort(),
+    rows: withDb(r, (store) => ['events', 'sends', 'control', 'counters', 'alerts'].map((t) => store.q(`SELECT COUNT(*) AS n FROM ${t}`).get().n)),
+    // The event log, when an earlier command made one: not a byte more.
+    log: existsSync(join(r, '.runtime', 'logs', 'events.jsonl')) ? statSync(join(r, '.runtime', 'logs', 'events.jsonl')).size : null,
+  });
+  const before = snapshot();
+  const CLOSING = '这些告知文字还是草稿，你还没有确认过。真发的时候还要过内容检查、发送限额和 QQ 的回复期限，这里都没有查；这条命令什么都不发，什么都不改。';
+  const parts = noticePartsOf(lines, variant).parts;
+  assert.ok(parts.length >= 1, 'positive control: there is a text to show');
+
+  const one = await clo(r, ['group', 'notice-show', '文字没变']);
+  assert.equal(one.code, 0, one.err);
+  const out = one.out.split('\n');
+  assert.equal(out[0], `群 文字没变：现在是 dry-run，/clo notice 不会发出。到了 live，按现在的设置她会回下面 ${parts.length} 段（对话接口 openrouter，这个群的搜索 关，看图 关；主模型 Opus 5.5，判定模型 Haiku 5.5）。文字标记 ${stamp}。`);
+  let at = 1;
+  parts.forEach((p, i) => {
+    assert.equal(out[at], `—— 第 ${i + 1} 段（${[...p].length} 字，上限 1500）——`);
+    const body = p.split('\n');
+    assert.deepEqual(out.slice(at + 1, at + 1 + body.length), body, `part ${i + 1}, unchanged`);
+    at += 1 + body.length;
+  });
+  assert.equal(out[at], `—— 以上 ${parts.length} 段 ——`);
+  assert.equal(out[at + 1], `每个成员第一次得到她的回答时，那条回复末尾另加一行：${lines.memberLine}`);
+  assert.match(out[at + 2], /^这个群：已告知（\/clo notice，\d{4}-\d\d-\d\d \d\d:\d\d:\d\d）。当时发的就是上面这几段。$/);
+  assert.equal(out[at + 3], CLOSING);
+  assert.equal(out.slice(at + 4).join(''), '', 'nothing after the closing sentences');
+
+  // Every group, in the order of the list; each ends with how it was told, and the closing sentences come once.
+  const all = await clo(r, ['group', 'notice-show']);
+  assert.equal(all.code, 0, all.err);
+  assert.deepEqual(all.out.split('\n').filter((l) => /^群 [^：]+：现在/.test(l)).map((l) => /^群 ([^：]+)：/.exec(l)[1]), NOTICE_GROUPS.map(([name]) => name));
+  const toldLines = all.out.split('\n').filter((l) => l.startsWith('这个群：'));
+  assert.deepEqual(toldLines.map((l) => l.replace(/，\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/, '，<时间>')), [
+    '这个群：已告知（你本人告知的，用的是你自己的话，程序不知道内容）。',
+    '这个群：已告知（/clo notice，<时间>）。当时发的就是上面这几段。',
+    '这个群：已告知（/clo notice，<时间>）。那之后告知文字改过，当时发的和现在的不一样。已告知的记录没有动，重不重发由你定。',
+    '这个群：已告知（/clo notice，<时间>）。当时发的文字没有记下来（记下来是这个版本才有的），那之后改没改过不知道。',
+    '这个群：还没有告知（live 下只回 owner 命令和 /clo notice）。',
+    '这个群：已告知（/clo notice，<时间>）。当时这个群的搜索或看图开着，发的是那种设置下的文字，和上面的不同；那一版文字之后没有改过。',
+  ]);
+  assert.equal(all.out.split(CLOSING).length, 2, 'the closing sentences, once');
+  assert.match(all.out, /这个群的提示行关着：成员第一次得到她的回答时，回复末尾不加那一行（clo group set 还没告知 --member-line on 打开）。/);
+  for (const id of [...Object.values(idOf), OWNER_ID]) assert.ok(!all.out.includes(id), 'no raw id');
+  assert.equal(snapshot(), before, 'nothing was written or logged: the files, the rows, the folder and the event log are as they were');
+  // Positive control: the snapshot does see a write.
+  await clo(r, ['group', 'set', '还没告知', '--member-line', 'on']);
+  assert.notEqual(snapshot(), before);
+
+  const unknown = await clo(r, ['group', 'notice-show', '没有这个群']);
+  assert.equal(unknown.code, 1);
+  assert.equal(unknown.out, '');
+});
+
+test('clo group notice-show says why a notice could not be sent now, and still exits 0', async () => {
+  const { r, eff } = await noticeRoot('notice-show-cannot');
+  const effFile = join(r, '.runtime', 'clo', 'effective.json');
+  const show = async () => {
+    const res = await clo(r, ['group', 'notice-show', '文字没变']);
+    assert.equal(res.code, 0, res.err);
+    return res.out;
+  };
+  assert.match(await show(), /^群 文字没变：现在是 dry-run，\/clo notice 不会发出。到了 live，/, 'positive control: it can be shown');
+  const write = (over) => writeFileSync(effFile, JSON.stringify({ ...eff, ...over }));
+
+  write({ models: { ...eff.models, primary: { ...eff.models.primary, id: 'anthropic/fake-opus' } } });
+  let out = await show();
+  assert.match(out, /^群 文字没变：现在发不出告知：告知文字里填不出现在的型号名。$/m);
+  assert.doesNotMatch(out, /—— 第 1 段/, 'no part is printed, so no placeholder is');
+  assert.doesNotMatch(out, /[{}]/);
+  assert.match(out, /这个群：还没有告知/, 'and the record no longer covers the models in use');
+
+  write({ qq: { ...eff.qq, maxPartChars: 100 } });
+  assert.match(await show(), /现在发不出告知：告知文字太长（现在是 2 段，最长的一段 \d+ 字；最多 4 段，每段最多 100 字）。/);
+
+  write({ contentPolicy: { ...eff.contentPolicy, noticeFile: join(r, 'no-such-lines.json') } });
+  assert.match(await show(), /现在发不出告知：告知文字读不了。/);
+
+  // An effective file this build cannot read (a provider kind it does not know) is no effective file.
+  write({ apiProvider: { kind: 'other', name: 'x' } });
+  assert.match(await show(), /现在发不出告知：读不到运行配置（还没有生成，或这个版本读不了），先 clo apply。/);
+
+  write({ qq: { ...eff.qq, groups: {} } });
+  assert.match(await show(), /现在发不出告知：运行配置里没有这个群（QQ 没有启用，或改了 config\.json 之后还没有 clo apply）。/);
+
+  write({ mode: 'live' });
+  assert.match(await show(), /^群 文字没变：现在 owner 在群里 @可洛 发 \/clo notice，她会回下面 2 段（/, 'live words it as what she sends now');
+
+  // No effective file at all: said for the group, with how it was told as far as that can be known.
+  const { rmSync } = await import('node:fs');
+  rmSync(effFile);
+  out = await show();
+  assert.match(out, /现在发不出告知：读不到运行配置（还没有生成，或这个版本读不了），先 clo apply。/);
+  assert.match(out, /这些告知文字还是草稿/);
 });

@@ -170,6 +170,35 @@ test('an unreadable catalog is reported and changes nothing', async () => {
   assert.deepEqual(snapshot(r), before);
 });
 
+// A catalog request that got no answer: the console names the fixed network code and what to do, and none of the
+// error's own text. A second run that reads the catalog works (the control).
+test('a catalog read that got no answer names the network code, not the error text, and changes nothing', async () => {
+  const r = root('netdown');
+  const before = snapshot(r);
+  const LEAK = 'CAUSETEXTLEAKMARKER';
+  const reset = async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error(`read ECONNRESET ${LEAK}`), { code: 'ECONNRESET' }) }); };
+  for (const args of [['model', 'refresh'], ['model', 'check'], ['model', 'set-primary', 'anthropic/claude-opus-5.5']]) {
+    const res = await clo(r, args, { fetch: reset });
+    assert.equal(res.code, 1, args.join(' '));
+    assert.equal(res.err.trim(), '读不到模型目录：网络错误（ECONNRESET）。再运行一次；一直这样，就检查这台机器能不能连上 OpenRouter。', args.join(' '));
+    assert.doesNotMatch(`${res.out}${res.err}`, /fetch failed|CAUSETEXTLEAKMARKER|model catalog read failed/, args.join(' '));
+    assert.deepEqual(snapshot(r), before, args.join(' '));
+  }
+  const timeout = async () => { throw Object.assign(new Error(`The operation was aborted due to timeout ${LEAK}`), { name: 'TimeoutError' }); };
+  const slow = await clo(r, ['model', 'refresh'], { fetch: timeout });
+  assert.equal(slow.code, 1);
+  assert.equal(slow.err.trim(), '读不到模型目录：15 秒没有答复（TIMEOUT）。再运行一次；一直这样，就检查这台机器能不能连上 OpenRouter。');
+  const unknown = await clo(r, ['model', 'refresh'], { fetch: async () => { throw new Error(LEAK); } });
+  assert.equal(unknown.err.trim(), '读不到模型目录：网络错误（UNKNOWN）。再运行一次；一直这样，就检查这台机器能不能连上 OpenRouter。');
+  // An answer that arrived keeps its wording.
+  const http = await clo(r, ['model', 'refresh'], { fetch: async () => new Response('', { status: 503 }) });
+  assert.equal(http.err.trim(), '读不到模型目录：model catalog read failed: HTTP 503');
+  assert.deepEqual(snapshot(r), before);
+  const ok = await clo(r, ['model', 'refresh'], { fetch: fakeProvider().fetch });
+  assert.equal(ok.code, 0, `control: ${ok.out}${ok.err}`);
+  assert.notDeepEqual(snapshot(r), before, 'control: a read catalog locks the models');
+});
+
 test('a model edited by hand in config.json stops apply, rather than running on the wrong lock', async () => {
   const r = root('handmodel');
   await clo(r, ['model', 'refresh'], { fetch: fakeProvider().fetch });

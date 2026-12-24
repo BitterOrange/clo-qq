@@ -16,6 +16,8 @@ import { d3InForce } from '../clo-plugin/lib/core/d3Records.js';
 import { d3SetsOf, isTestMode, launcherOf, lockMatches, releaseOwnedLock, OPENCLAW_LEFTOVER_NOTE, openclawLeftovers, privateFiles, readConfig, readModelsLock, readVersionsLock, renderAll, secretFiles } from './common.mjs';
 import { duplicateLinesHint, ensureOwnEnvClean, forbiddenOwnArgs, modelKeyNames, oldLinesHint, ownArgs, ownEntry, ownEnvForCheck, parseEnvFile, privateNode, renamedEnvNames, requireSecrets } from './lifecycle.mjs';
 import { localRulesReport } from './policy-rules.mjs';
+import { configDriftCheck } from './config.mjs';
+import { groupReachCheck, noticeTextCheck } from './journal.mjs';
 import { layoutOf, NODE_ENGINES, nodeInEngines, SERVER_MARKER } from './layout.mjs';
 import { IS_WINDOWS, sameBinary } from './platform.mjs';
 import { ALERT_WEBHOOK_ENV, alertWebhookUrl, webhookUrlProblem } from './alerts.mjs';
@@ -185,6 +187,9 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
     const unpriced = on && !search.price ? `，价格还没锁定，不会搜索（clo search lock${provider === SEARCH_SONAR ? '' : ` --provider ${provider}`}）` : '';
     return { ok: true, detail: on ? `搜索打开（${searchProviderOf(cfg)}）${unpriced}` : '搜索关闭' };
   });
+  // A reminder at both levels, never a failure: values config.json still has from an older template where the
+  // default is now another one (config.mjs CONFIG_DRIFT). Nothing is rewritten.
+  attempt('config_drift', () => configDriftCheck(cfg), 'warn');
   attempt('bot_env', () => {
     if (!kind) return '没有能用的模型接口，不知道该给可洛进程哪个 Key';
     const child = ownEnvForCheck(paths, env, { kind, search: cfg ? searchProviderOf(cfg) : false });
@@ -372,6 +377,12 @@ export function runDoctor(ctx, { level = FULL_LEVEL, packageRoots = null } = {})
     }, 'warn');
     attempt('env_old_names', () => oldLinesHint(paths.envFile) || true, 'warn');
     attempt('env_duplicates', () => duplicateLinesHint(paths.envFile) || true, 'warn');
+    // Two reminders read from clo.db, read-only (journal.mjs). Neither can fail doctor, and clo mode live reads neither.
+    // group_reach: a group with interjection or name call on whose kept rows hold only real @ (an inference that the
+    // group's owner has not turned on reading all messages). notice_text: a group told by /clo notice whose text has
+    // changed since; "told" is never cleared for it (decision of 2026-12-24).
+    attempt('group_reach', () => groupReachCheck(ctx, cfg), 'warn');
+    attempt('notice_text', () => noticeTextCheck(ctx, cfg), 'warn');
   }
 
   const failed = checks.filter((c) => !c.ok && c.severity === 'error');

@@ -1,6 +1,7 @@
 // The group notice that the owner asks for with /clo notice, and the one-line notice for a member's first @. Pure: which
 // text applies to a group, and whether a recorded notice still covers the recipients in use now. The texts live in
 // persona/group-notice-lines.zh.json and never enter the system prompt.
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { groupImagesOn } from './images.js';
 import { canonicalId, displayNameOf, modelRow } from './providers/modelLines.js';
@@ -46,6 +47,48 @@ export function fillNotice(parts, models, media) {
 }
 
 export const noticeKey = (variant) => `${variant.chat}.${variant.search}`;
+
+// What /clo notice sends for a variant, from the file's lines: { parts } with the model names and the media sentence in
+// place, or { parts: null, reason } with the exit's fixed reason (unknown_variant: the file has no text for this pair of
+// providers; unknown_model: a model has no name to show). The exit sends exactly these parts and the console prints
+// exactly these parts (clo group notice-show), so what is previewed is what goes out.
+export function noticePartsOf(lines, variant) {
+  const key = variant && typeof variant === 'object' ? noticeKey(variant) : '';
+  const raw = lines?.variants && Object.hasOwn(lines.variants, key) ? lines.variants[key] : null;
+  if (!Array.isArray(raw) || raw.length === 0) return { parts: null, reason: 'unknown_variant' };
+  const parts = fillNotice(raw, variant.models, variant.images === true ? lines.media?.on : lines.media?.off);
+  return parts ? { parts, reason: null } : { parts: null, reason: 'unknown_model' };
+}
+
+// Whether filled parts can go out as one notice: no more than maxParts of them, none longer than maxPartChars
+// characters. The exit, which owns the send limits, gives the two figures and refuses a notice that does not fit; the
+// console preview asks the same question with the same figures.
+export function noticeFits(parts, { maxParts, maxPartChars }) {
+  return parts.length <= maxParts && parts.every((p) => [...p].length <= maxPartChars);
+}
+
+// The stamp of a filled notice: the first 16 hex of the sha256 of its parts joined by a newline. It is a hash of the
+// program's own fixed text (nothing a member said), kept in the group's notice record so the console can say whether
+// the text has changed since. null for anything that is not a list of non-empty strings.
+export const NOTICE_STAMP = /^[0-9a-f]{16}$/;
+export function noticeStampOf(parts) {
+  if (!Array.isArray(parts) || parts.length === 0 || parts.some((p) => typeof p !== 'string' || !p)) return null;
+  return createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
+}
+
+// Whether the text a recorded /clo notice sent is the text the file gives today: 'same', 'changed' or 'unknown'.
+// Like for like: the recorded variant (its chat and search providers, its pictures sentence, its models) is filled
+// again from today's lines and that stamp is compared with the recorded one. So search or pictures turned off since,
+// which change what a notice sent now would say but not what this group was told, never read as a changed text.
+// 'unknown': the record has no stamp (written by a build before stamps, or the stamp was not usable when it was
+// written), or its variant cannot be filled today. Only something to tell the owner: nothing clears "told" on it.
+export function noticeTextState(record, lines) {
+  if (!record || typeof record !== 'object' || typeof record.text !== 'string' || !NOTICE_STAMP.test(record.text)) return 'unknown';
+  const { parts } = noticePartsOf(lines, { chat: record.chat, search: record.search, images: record.images === true, models: record.models });
+  const stamp = noticeStampOf(parts);
+  if (stamp === null) return 'unknown';
+  return stamp === record.text ? 'same' : 'changed';
+}
 
 // Whether a recorded notice named the models in use now. A record from before the notice named its models (no models
 // field) said "Opus" and "Haiku" with no version: it covers only while the primary is an Opus and the decision a Haiku.

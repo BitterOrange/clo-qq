@@ -2,11 +2,12 @@
 // built it. A reply is buffered for the whole turn, checked once as a whole, then sent as passive parts.
 import { createHash } from 'node:crypto';
 import {
-  DIRECT_GROUP_KEY, DIRECT_KIND, DIRECT_LINE_KEY, DIRECT_PER_HOUR, DIRECT_PER_SENDER_MS, DROPPED_LINE_KEYS, loadFixedLines, QUOTA_LINE_KEYS,
+  DIRECT_GROUP_KEY, DIRECT_KIND, DIRECT_LINE_KEY, DIRECT_PER_HOUR, DIRECT_PER_SENDER_MS, DROPPED_LINE_KEYS, loadFixedLines, loadTailLines, QUOTA_LINE_KEYS,
+  USAGE_WARN_LINE_KEY,
 } from '../../core/contentPolicy.js';
-import { crashpoint, hourBucket, shanghaiDay, usableDirectId } from '../../core/ids.js';
+import { crashpoint, hourBucket, shanghaiDay, usableDirectId, usageWarnCounter, usageWarnExpiry, usageWarnHoldCounter } from '../../core/ids.js';
 import { refShape } from '../../core/log.js';
-import { fillNotice, loadNoticeLines, NOTICE_FAILED_ACK, noticeKey } from '../../core/notice.js';
+import { loadNoticeLines, NOTICE_FAILED_ACK, noticeFits, noticePartsOf, noticeStampOf } from '../../core/notice.js';
 import { isSilentReply } from '../../core/silent.js';
 import { checkFormForQq, clipToSentence, removeUrls, shapeForQq, splitParts } from './text.js';
 
@@ -100,6 +101,18 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       linesFile = file;
     }
     return lines[key];
+  };
+  // The lines added to the end of an answer (the usage warning), from the same file but read apart from the fixed
+  // lines: a file without one gives undefined here and still gives every fixed line above.
+  let tails = null;
+  let tailsFile = null;
+  const tailLine = (eff, key) => {
+    const file = eff.contentPolicy.linesFile;
+    if (tails === null || tailsFile !== file) {
+      tails = loadTailLines(file);
+      tailsFile = file;
+    }
+    return tails[key];
   };
   // The notice texts, read again when the file named changes. A file that fails its checks throws.
   const noticeLines = (eff) => {
@@ -432,22 +445,21 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     if (!accountOk(eff)) return { sent: false, reason: 'account' };
     if (!groupOf(eff, ref.groupId)) return { sent: false, reason: 'not_admitted' };
     if (tooLate(endOfWindow(ref))) return { sent: false, reason: 'deadline' };
-    let parts;
-    let media;
+    let lines;
     try {
-      const lines = noticeLines(eff);
-      parts = lines.variants[noticeKey(variant ?? {})];
-      media = variant?.images === true ? lines.media.on : lines.media.off;
+      lines = noticeLines(eff);
     } catch {
       return fail('notice_unreadable', 'notice_unreadable');
     }
-    if (!Array.isArray(parts) || parts.length === 0) return fail('unknown_variant');
-    // The model names go in here, from the models the gate named; a model the table does not know leaves the notice
-    // unsent, so a placeholder never reaches QQ. Length and policy are checked on the filled text.
-    parts = fillNotice(parts, variant?.models, media);
-    if (!parts) return fail('unknown_model', 'notice_unknown_model');
+    // The parts for the variant with the model names in place, from the models the gate named (noticePartsOf, the
+    // function clo group notice-show prints from); a model the table does not know leaves the notice unsent, so a
+    // placeholder never reaches QQ. Length and policy are checked on the filled text.
+    const filled = noticePartsOf(lines, variant);
+    if (filled.reason === 'unknown_variant') return fail('unknown_variant');
+    if (!filled.parts) return fail('unknown_model', 'notice_unknown_model');
+    const { parts } = filled;
     const maxParts = Math.min(eff.qq.maxPartsGroup, eff.limits.sendGroupPerMin, eff.limits.sendAccountPerMin);
-    if (parts.length > maxParts || parts.some((p) => [...p].length > eff.qq.maxPartChars)) return fail('notice_too_long', 'notice_too_long');
+    if (!noticeFits(parts, { maxParts, maxPartChars: eff.qq.maxPartChars })) return fail('notice_too_long', 'notice_too_long');
     const rawIds = [ref.groupId, ref.messageId, eff.qq.appId].filter(Boolean);
     for (const part of parts) {
       let hit;
@@ -489,7 +501,15 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       if (i > 0 || result.reason !== 'send_uncertain') alertOnce('notice_incomplete', ref);
       return { sent: false, reason: result.reason ?? 'send_failed' };
     }
-    return { sent: true, reason: null };
+    // textSha: the stamp of the text that went out, for the group's notice record (null when it cannot be made; the
+    // notice is sent all the same and the gate marks the group told without it).
+    let textSha = null;
+    try {
+      textSha = noticeStampOf(parts);
+    } catch {
+      textSha = null;
+    }
+    return { sent: true, reason: null, textSha };
   }
 
   // ---- the one line a private message gets ----
@@ -634,6 +654,80 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     const carrier = parts.at(-1);
     const shas = new Set([shaOf(carrier), shaOf(removeUrls(carrier))]);
     return store.sendsForEvent(turn.eventKey).some((r) => r.state === 'sent' && shas.has(r.text_sha));
+  }
+
+  // The once-a-day usage warning (owner's decision, 2026-12-24), asked for by the gate when today's usage has reached
+  // budget.warnAtPercent. It is the last line of the last part when that part has room, and nothing otherwise: never a
+  // part of its own, so it costs no send, and the group's next answer tries again. Checked on its own: a hit drops the
+  // line, never the reply, and the line is never reworded. Nothing is logged when the group has had its line today.
+  // The group's counter for the Shanghai day is claimed last, right before delivery (max 1), so two answers cannot both
+  // carry the line and a crash after the claim leaves it spent. While the day-wide hold is set (settleUsageWarn) no
+  // group gets it. No store or file error here may cost the answer: any of them places nothing.
+  function placeUsageWarn(turn, parts, eff) {
+    // Each reason is written out in its log call, so the scan in tests/unit/cli-why.test.mjs finds it.
+    const { eventKey } = turn;
+    try {
+      const at = now();
+      const key = usageWarnCounter(turn.groupKey, at);
+      if (store.peekCounter(key) > 0) return null;
+      if (store.peekCounter(usageWarnHoldCounter(at)) > 0) {
+        log('exit_drop', { eventKey, reason: 'usage_warn_hold' });
+        return null;
+      }
+      let line = null;
+      try {
+        line = tailLine(eff, USAGE_WARN_LINE_KEY);
+      } catch {
+        // The file could not be read: only this line is lost.
+      }
+      if (typeof line !== 'string' || !line) {
+        log('exit_drop', { eventKey, reason: 'usage_warn_unreadable' });
+        return null;
+      }
+      if (policyHit(line, turn, eff).hit) {
+        log('exit_drop', { eventKey, reason: 'usage_warn_policy' });
+        return null;
+      }
+      const last = parts.length - 1;
+      if ([...parts[last]].length + 1 + [...line].length > eff.qq.maxPartChars) {
+        log('exit_drop', { eventKey, reason: 'usage_warn_no_room' });
+        return null;
+      }
+      if (!store.bumpCounter(key, usageWarnExpiry(at), 1).ok) return null;
+      parts[last] = `${parts[last]}\n${line}`;
+      return { line, key };
+    } catch {
+      log('exit_drop', { eventKey, reason: 'usage_warn_error' });
+      return null;
+    }
+  }
+
+  // After delivery: whether the group's warning of the day stays spent, and what became of it. The rule is over every
+  // send row of this event whose text is the carrying part's, as first reserved or after the URL-free resend (a resend
+  // leaves the first rows aborted beside the new ones). Any such row sent, uncertain, sending or failed: it stays spent,
+  // so an uncertain line counts as given and a part QQ refused is not attached to later answers that day. Every such
+  // row aborted or pending, or no row at all: the part was never posted, and the counter is given back for the next
+  // answer. A carrier QQ judged a violation (40034006) also sets the day-wide hold, for every group until the Shanghai
+  // day ends, with one alert. A store error leaves the counter spent and never changes how the reply itself ended.
+  function settleUsageWarn(turn, warn, parts) {
+    try {
+      const carrier = parts.at(-1);
+      const shas = new Set([shaOf(carrier), shaOf(removeUrls(carrier))]);
+      const rows = store.sendsForEvent(turn.eventKey).filter((r) => shas.has(r.text_sha));
+      const any = (...states) => rows.some((r) => states.includes(r.state));
+      if (rows.some((r) => r.qq_code === CODE_VIOLATION)) {
+        const at = now();
+        if (store.bumpCounter(usageWarnHoldCounter(at), usageWarnExpiry(at)).value === 1) alertOnce('usage_warn_violation', refOf(turn));
+      }
+      if (!any('sent', 'uncertain', 'sending', 'failed')) {
+        store.q('DELETE FROM counters WHERE key=?').run(warn.key);
+        return 'not_sent';
+      }
+      if (any('sent')) return 'sent';
+      return any('uncertain', 'sending') ? 'uncertain' : 'failed';
+    } catch {
+      return 'unknown';
+    }
   }
 
   function refOf(turn) {
@@ -850,7 +944,8 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       return (turns.get(turnId)?.buffer.length ?? 0) > 0;
     },
 
-    async finishTurn(turnId, { hostError = false, aborted = false, ownerStopped = () => false, quotaLine = null } = {}) {
+    // usageWarn: true when the gate found today's usage at the warning threshold for this answer (placeUsageWarn).
+    async finishTurn(turnId, { hostError = false, aborted = false, ownerStopped = () => false, quotaLine = null, usageWarn = false } = {}) {
       const t = turns.get(turnId);
       turns.delete(turnId);
       if (!t || stopped) return refuse('exit_refused');
@@ -886,14 +981,19 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
         : clipToSentence(plain, Math.min(eff.qq.interjectMaxChars, eff.qq.maxPartChars));
       if (parts.length === 0) return finishEmpty(t, failed, quotaLine);
       const placed = turn.required ? placeMemberLine(turn, parts, eff, maxParts) : null;
-      // Her posted words are kept in the group's memory ring, so the gate is told which ones went out. The notice line is
-      // not her words, and stays out of it.
+      // The usage warning: on an answer someone asked for, and never beside the member line (two program lines on one
+      // answer; the group's next answer carries the warning). Claimed here, as the last thing before delivery.
+      const warn = usageWarn === true && turn.required && !placed ? placeUsageWarn(turn, parts, eff) : null;
+      // Her posted words are kept in the group's memory ring, so the gate is told which ones went out. The notice line
+      // and the usage warning are not her words, and stay out of it. At most one of the two is on an answer.
       const posted = [];
       const out = await deliver(turn, parts, 'reply', eff, ownerStopped, posted);
-      const said = placed
-        ? posted.filter((p) => p !== placed.line).map((p) => (p.endsWith(`\n${placed.line}`) ? p.slice(0, -(placed.line.length + 1)) : p))
+      const tail = placed?.line ?? warn?.line ?? null;
+      const said = tail !== null
+        ? posted.filter((p) => p !== tail).map((p) => (p.endsWith(`\n${tail}`) ? p.slice(0, -(tail.length + 1)) : p))
         : posted;
-      const withLine = placed ? { ...out, memberLineSent: memberLineWentOut(turn, placed, parts) } : out;
+      const withMember = placed ? { ...out, memberLineSent: memberLineWentOut(turn, placed, parts) } : out;
+      const withLine = warn ? { ...withMember, usageWarn: settleUsageWarn(turn, warn, parts) } : withMember;
       return said.length > 0 ? { ...withLine, posted: said } : withLine;
     },
 

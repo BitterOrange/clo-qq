@@ -352,6 +352,11 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
   if (cfg.budget?.monthResetDay !== undefined && !(Number.isInteger(cfg.budget.monthResetDay) && cfg.budget.monthResetDay >= 1 && cfg.budget.monthResetDay <= 31)) {
     err('budget.monthResetDay', 'must be an integer from 1 to 31');
   }
+  // The usage warning (owner's decision, 2026-12-24): at this percent of today's allowance each group's next answer
+  // ends with one fixed line, once a day. 0 turns it off. 100 would be the used-up line's own moment.
+  if (cfg.budget?.warnAtPercent !== undefined && !(Number.isInteger(cfg.budget.warnAtPercent) && cfg.budget.warnAtPercent >= 0 && cfg.budget.warnAtPercent <= 99)) {
+    err('budget.warnAtPercent', 'must be an integer from 0 to 99 (0 turns the warning off)');
+  }
   // Left out, models.js uses its own default ceiling.
   if (cfg.budget?.maxOutputUsdPerMtok !== undefined && !isPos(cfg.budget.maxOutputUsdPerMtok)) err('budget.maxOutputUsdPerMtok', 'must be a positive number');
   for (const f of BUDGET_WAITS) {
@@ -492,6 +497,8 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
 // limits: what one person gets in a clock hour, both optional (user's decision, 2026-12-22). A block of its own, not under
 // images: a version from before it ignores the block, so clo upgrade --rollback still reads the file.
 export const REPLIES_PER_PERSON_DEFAULT = 20;
+// budget.warnAtPercent when config.json has none: on, at 80 (owner's decision, 2026-12-24).
+export const USAGE_WARN_PERCENT_DEFAULT = 80;
 const LIMITS_FIELDS = ['repliesPerPersonPerHour', 'picturesPerPersonPerHour'];
 function validateLimits(cfg, err) {
   const l = cfg.limits;
@@ -782,6 +789,8 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
       namedUsd: b.namedUsd,
       addressedUsd: b.addressedUsd,
       keyDailyLimitUsd: b.keyDailyLimitUsd ?? null,
+      // Always written: an effective file without it (an older build's, or a test's own) means the warning is off.
+      warnAtPercent: b.warnAtPercent ?? USAGE_WARN_PERCENT_DEFAULT,
       // Only when written, so every effective file without a month's budget stays as it was.
       ...(b.monthlyUsd !== undefined ? { monthlyUsd: b.monthlyUsd, monthResetDay: b.monthResetDay ?? MONTH_RESET_DAY_DEFAULT } : {}),
       residualMinUsd: 0.25,

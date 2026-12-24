@@ -275,6 +275,12 @@ test('versions compare as releases: a final release is newer than its release ca
 
 test('upgrade, dry-run stays dry-run: the order of the steps, the links flipped, one state untouched in place, nothing written into a release, the unit untouched, acks kept', { skip: LINUX_ONLY }, async () => {
   const m = await installed(machine('happy'));
+  // The effective file as a release from before the usage warning wrote it: no such key, which means off.
+  const older = m.eff();
+  assert.equal(older.budget.warnAtPercent, 80, 'positive control: the key is there to take out');
+  delete older.budget.warnAtPercent;
+  writeFileSync(join(m.cloDir, 'effective.json'), `${JSON.stringify(older, null, 2)}\n`);
+  assert.equal(Object.hasOwn(m.cfg().budget, 'warnAtPercent'), false, 'and config.json does not set it');
   m.db((store) => {
     // Rows of the state that must simply still be there: a reservation still held, a dedupe row, a send in flight, a counter.
     store.q("INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, actual_micros, status, source, event_key, model, run_gen, created_at, settled_at, provider) VALUES ('r-held', '2026-12-01', '2026-12-01', 'addressed', 'reply', 4000, NULL, 'held', NULL, 'e2', 'm', 'g', 5, NULL, NULL)").run();
@@ -340,6 +346,8 @@ test('upgrade, dry-run stays dry-run: the order of the steps, the links flipped,
   assert.equal(cfg.acks.d3, 'test-only decision');
   assert.equal(cfg.qq.groups[GROUP_ID].noticeGiven, true);
   assert.ok(JSON.stringify(m.eff()).includes(m.release(V2)) && !JSON.stringify(m.eff()).includes(m.release(V1)), 'effective.json was rendered again by the target: its paths point into that release');
+  assert.equal(m.eff().budget.warnAtPercent, 80, 'the usage warning is on by default after the upgrade, with nothing written into config.json');
+  assert.equal(Object.hasOwn(cfg.budget, 'warnAtPercent'), false);
   m.db((store) => {
     assert.equal(store.q("SELECT status FROM reservations WHERE id='r-settled'").get().status, 'settled');
     assert.equal(store.getControl('interject_paused'), 'console');

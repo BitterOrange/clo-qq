@@ -113,6 +113,26 @@ export function countPairingRows(db) {
 }
 
 export const NOTICE_SENT_PREFIX = 'notice_sent:';
+// The stamp of the text a /clo notice sent (notice.js noticeStampOf): 16 hex of a hash of the program's own fixed text.
+const NOTICE_TEXT_STAMP = /^[0-9a-f]{16}$/;
+// A notice record as the control row holds it -> {chat, search, images, models, at, text}, or null for anything else.
+// images: whether it said that pictures are read (false for a record from before there was such a switch). models is
+// {primary, decision} (the model ids the text named), or null for a record written before the notice named its models.
+// text: the stamp of the text that was sent, or null for a record without a usable one (a build before stamps).
+// Pure, so a reader that opens the file read-only (clo doctor, clo group notice-show) reads a record the same way.
+export function parseNoticeRecord(raw) {
+  if (typeof raw !== 'string') return null;
+  try {
+    const v = JSON.parse(raw);
+    if (!(v && typeof v === 'object' && typeof v.chat === 'string' && typeof v.search === 'string')) return null;
+    const m = v.models;
+    const models = m && typeof m === 'object' && typeof m.primary === 'string' && typeof m.decision === 'string' ? { primary: m.primary, decision: m.decision } : null;
+    const text = typeof v.text === 'string' && NOTICE_TEXT_STAMP.test(v.text) ? v.text : null;
+    return { chat: v.chat, search: v.search, images: v.images === true, models, at: Number(v.at), text };
+  } catch {
+    return null;
+  }
+}
 const NOTICE_SALT = 'notice_salt';
 
 // Changing the journal mode can report a lock at once, without waiting for busy_timeout (observed
@@ -740,23 +760,13 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
       };
     },
 
-    // The notice a /clo notice sent to a group: {chat, search, images, models, at}, or null. images: whether it said that
-    // pictures are read (false for a record from before there was such a switch). models is {primary, decision} (the
-    // model ids the text named), or null for a record written before the notice named its models.
+    // The notice a /clo notice sent to a group: {chat, search, images, models, at, text} (parseNoticeRecord), or null.
     noticeOf(groupKey) {
-      const raw = getControl(`${NOTICE_SENT_PREFIX}${groupKey}`);
-      if (raw === null) return null;
-      try {
-        const v = JSON.parse(raw);
-        if (!(v && typeof v === 'object' && typeof v.chat === 'string' && typeof v.search === 'string')) return null;
-        const m = v.models;
-        const models = m && typeof m === 'object' && typeof m.primary === 'string' && typeof m.decision === 'string' ? { primary: m.primary, decision: m.decision } : null;
-        return { chat: v.chat, search: v.search, images: v.images === true, models, at: Number(v.at) };
-      } catch {
-        return null;
-      }
+      return parseNoticeRecord(getControl(`${NOTICE_SENT_PREFIX}${groupKey}`));
     },
-    markNotice(groupKey, { chat, search, images = false, models = null }) {
+    // text: the stamp of the text that was sent. Kept only when it is a stamp; anything else (none, a bad value) is
+    // left out and the record is written without it, so the group is told all the same and its text reads "unknown".
+    markNotice(groupKey, { chat, search, images = false, models = null, text = null }) {
       checkToken(chat, 'notice chat');
       checkToken(search, 'notice search');
       const rec = { chat, search, ...(images === true ? { images: true } : {}), at: now() };
@@ -766,6 +776,7 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
         checkToken(models.decision, 'notice model');
         rec.models = { primary: models.primary, decision: models.decision };
       }
+      if (typeof text === 'string' && NOTICE_TEXT_STAMP.test(text)) rec.text = text;
       setControl(`${NOTICE_SENT_PREFIX}${groupKey}`, JSON.stringify(rec), 'gate');
     },
     // One group's notice and member rows, or with null every group's, and a new salt, so no old hash can match again.

@@ -2,12 +2,12 @@
 // 2026-12-14). The gate with a fake exit; the real exit is in tests/seam/notice-exit.test.mjs.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { commandRoute, noticePendingAck, parseCommand } from '../../src/clo-plugin/lib/core/commands.js';
 import { NOTICE_REMIND_MS } from '../../src/clo-plugin/lib/core/gate.js';
-import { fillNotice, loadNoticeLines, NOTICE_CHATS, NOTICE_MAX_PARTS, NOTICE_SEARCHES, noticeCovers, noticeSearchesOf, noticeVariantOf } from '../../src/clo-plugin/lib/core/notice.js';
+import { fillNotice, loadNoticeLines, NOTICE_CHATS, NOTICE_MAX_PARTS, NOTICE_SEARCHES, NOTICE_STAMP, noticeCovers, noticeFits, noticePartsOf, noticeSearchesOf, noticeStampOf, noticeTextState, noticeVariantOf } from '../../src/clo-plugin/lib/core/notice.js';
 import { anthropicEffective, GROUP_A, GROUP_B, loadRealPolicy, makeEffective, makeHarness, MEMBER, MEMBER2, OWNER, perplexityEffective, ROOT, searchEffective, tempDir } from '../fixtures/inbound.mjs';
 
 const NOTICE_FILE = join(ROOT, 'persona', 'group-notice-lines.zh.json');
@@ -410,5 +410,173 @@ test('pictures: turning them on asks for a new notice, the new one covers, turni
   assert.equal(h.state(await h.sendAndFlush(h.at())), 'completed:sent', 'told again');
   h.eff.current = withImages(false);
   assert.equal(h.state(await h.sendAndFlush(h.at())), 'completed:sent', 'less is sent than was said');
+  await h.close();
+});
+
+// ---- the stamp of the text a notice sent (decision of 2026-12-24: a changed text reminds, it never clears "told") ----
+
+// A copy of the lines file with one variant's wording changed, as a later release would change it.
+function changedLinesFile(key, mutate = (t) => t.replace('AI', 'AI 助手')) {
+  const v = JSON.parse(readFileSync(NOTICE_FILE, 'utf8'));
+  const before = JSON.stringify(v.variants[key]);
+  v.variants[key] = v.variants[key].map(mutate);
+  assert.notEqual(JSON.stringify(v.variants[key]), before, 'positive control: the copy differs from the file');
+  const file = join(tempDir(), 'lines.json');
+  writeFileSync(file, JSON.stringify(v));
+  return file;
+}
+
+test('noticePartsOf: the filled parts of the variant, or the exit\'s reason; noticeStampOf: 16 hex of exactly those parts', () => {
+  const lines = loadNoticeLines(NOTICE_FILE);
+  let n = 0;
+  for (const chat of NOTICE_CHATS) {
+    for (const search of noticeSearchesOf(chat)) {
+      for (const images of [false, true]) {
+        const got = noticePartsOf(lines, { chat, search, images, models: OH });
+        assert.deepEqual(got, { parts: fillNotice(lines.variants[`${chat}.${search}`], OH, images ? lines.media.on : lines.media.off), reason: null }, `${chat}.${search}`);
+        assert.ok(got.parts.length >= 1, 'positive control: there are parts');
+        n += 1;
+      }
+    }
+  }
+  assert.equal(n, 14);
+  assert.deepEqual(noticePartsOf(lines, { chat: 'openrouter', search: 'anthropic-web-search', images: false, models: OH }), { parts: null, reason: 'unknown_variant' }, 'no such pair of providers');
+  for (const v of [null, undefined, {}, { chat: 'constructor', search: 'prototype', models: OH }]) assert.deepEqual(noticePartsOf(lines, v), { parts: null, reason: 'unknown_variant' });
+  assert.deepEqual(noticePartsOf(null, { chat: 'openrouter', search: 'none', models: OH }), { parts: null, reason: 'unknown_variant' }, 'no lines');
+  assert.deepEqual(noticePartsOf(lines, { chat: 'openrouter', search: 'none', images: false, models: { primary: 'anthropic/fake-opus', decision: OH.decision } }), { parts: null, reason: 'unknown_model' });
+  assert.deepEqual(noticePartsOf(lines, { chat: 'openrouter', search: 'none', images: false, models: null }), { parts: null, reason: 'unknown_model' });
+
+  const { parts } = noticePartsOf(lines, { chat: 'openrouter', search: 'none', images: false, models: OH });
+  const stamp = noticeStampOf(parts);
+  assert.match(stamp, NOTICE_STAMP);
+  assert.equal(stamp, createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16), 'the parts joined by a newline');
+  assert.equal(noticeStampOf([...parts]), stamp, 'the same parts, the same stamp');
+  assert.notEqual(noticeStampOf(parts.map((p, i) => (i === 0 ? `${p}。` : p))), stamp, 'one character more, another stamp');
+  assert.notEqual(noticeStampOf(noticePartsOf(lines, { chat: 'openrouter', search: 'none', images: true, models: OH }).parts), stamp, 'the pictures sentence is part of the text');
+  for (const bad of [null, undefined, [], [''], ['a', 5], 'text']) assert.equal(noticeStampOf(bad), null, JSON.stringify(bad));
+
+  const room = { maxParts: NOTICE_MAX_PARTS, maxPartChars: makeEffective().qq.maxPartChars };
+  assert.equal(noticeFits(parts, room), true, 'positive control: the notice fits');
+  assert.equal(noticeFits([...parts, 'a', 'b', 'c', 'd'], room), false, 'more parts than a notice may have');
+  assert.equal(noticeFits(['字'.repeat(room.maxPartChars + 1)], room), false, 'a part over the part size');
+  assert.equal(noticeFits(['字'.repeat(room.maxPartChars)], room), true, 'characters are counted, not bytes');
+});
+
+test('noticeTextState: the recorded variant is filled again from today\'s lines; same, changed, or unknown without a stamp', () => {
+  const lines = loadNoticeLines(NOTICE_FILE);
+  const recordOf = (variant, from = lines) => ({ ...variant, at: 1, text: noticeStampOf(noticePartsOf(from, variant).parts) });
+  const plain = { chat: 'openrouter', search: 'none', images: false, models: OH };
+  const withSearch = { chat: 'openrouter', search: 'openrouter-sonar', images: false, models: OH };
+  const withPictures = { chat: 'anthropic', search: 'anthropic-web-search', images: true, models: OH };
+  for (const v of [plain, withSearch, withPictures]) assert.equal(noticeTextState(recordOf(v), lines), 'same', `${v.chat}.${v.search}`);
+
+  // A release changes the wording of one variant: only the groups told that variant read "changed".
+  const changed = loadNoticeLines(changedLinesFile('openrouter.none'));
+  assert.equal(noticeTextState(recordOf(plain), changed), 'changed', 'the text this group was told is no longer the text in force');
+  assert.equal(noticeTextState(recordOf(withSearch), changed), 'same', 'another variant changed, not the one this group was told');
+  assert.equal(noticeTextState(recordOf(plain, changed), changed), 'same', 'told again with the new text');
+  // The media sentence and the model names are part of the text.
+  const media = JSON.parse(readFileSync(NOTICE_FILE, 'utf8'));
+  media.media.on = `${media.media.on}（改过）`;
+  const mediaFile = join(tempDir(), 'media.json');
+  writeFileSync(mediaFile, JSON.stringify(media));
+  assert.equal(noticeTextState(recordOf(withPictures), loadNoticeLines(mediaFile)), 'changed', 'the pictures sentence changed');
+  assert.equal(noticeTextState(recordOf(plain), loadNoticeLines(mediaFile)), 'same', 'a group told that pictures are not read was not told that sentence');
+
+  // Search or pictures turned off afterwards: the group is still told (noticeCovers), and the text it was told has
+  // not changed, although a notice sent now would be another variant's.
+  const searchOffNow = { ...withSearch, search: 'none' };
+  assert.equal(noticeCovers(recordOf(withSearch), searchOffNow), true, 'positive control: still told');
+  assert.notEqual(noticeStampOf(noticePartsOf(lines, searchOffNow).parts), recordOf(withSearch).text, 'positive control: a notice sent now would differ');
+  assert.equal(noticeTextState(recordOf(withSearch), lines), 'same', 'turning search off does not read as changed');
+  const picturesOffNow = { ...withPictures, images: false };
+  assert.equal(noticeCovers(recordOf(withPictures), picturesOffNow), true);
+  assert.notEqual(noticeStampOf(noticePartsOf(lines, picturesOffNow).parts), recordOf(withPictures).text);
+  assert.equal(noticeTextState(recordOf(withPictures), lines), 'same', 'turning pictures off does not read as changed');
+
+  // No stamp, or nothing to compare it with.
+  assert.equal(noticeTextState({ ...plain, at: 1 }, lines), 'unknown', 'a record from before stamps');
+  assert.equal(noticeTextState({ ...plain, at: 1, text: null }, lines), 'unknown');
+  assert.equal(noticeTextState({ ...plain, at: 1, text: 'not-a-stamp' }, lines), 'unknown', 'a bad stamp is no stamp');
+  assert.equal(noticeTextState({ chat: 'openrouter', search: 'none', models: null, at: 1, text: recordOf(plain).text }, lines), 'unknown', 'a record without models cannot be filled again');
+  assert.equal(noticeTextState(recordOf(plain), null), 'unknown', 'no lines to compare with');
+  assert.equal(noticeTextState(null, lines), 'unknown');
+});
+
+test('/clo notice keeps the stamp the exit returned; no stamp or a bad one still marks the group told, without it', async () => {
+  const lines = loadNoticeLines(NOTICE_FILE);
+  const stamp = noticeStampOf(noticePartsOf(lines, { chat: 'openrouter', search: 'none', images: false, models: OH }).parts);
+  const key = (h) => h.store.key(GROUP_A);
+
+  const good = makeHarness({ effective: untold() });
+  good.exit.noticeResult = { sent: true, reason: null, textSha: stamp };
+  assert.equal(good.state(await good.send(cmd(good, '/clo notice'))), 'completed:cmd_notice');
+  assert.equal(good.store.noticeOf(key(good)).text, stamp, 'positive control: a stamp is kept');
+  const sent = good.logs.filter((l) => l.event === 'notice_send');
+  assert.deepEqual(sent.map((l) => Object.keys(l).sort()), [['event', 'eventKey', 'groupKey', 'reason', 'state']], 'the log line holds the keys and a state, never the stamp');
+  assert.equal(noticeTextState(good.store.noticeOf(key(good)), lines), 'same');
+  assert.deepEqual(Object.keys(JSON.parse(good.store.getControl(`notice_sent:${key(good)}`))).sort(), ['at', 'chat', 'models', 'search', 'text'], 'the row holds the variant, the time and the stamp, nothing else');
+  await good.close();
+
+  for (const [what, result] of [
+    ['no stamp', { sent: true, reason: null }],
+    ['null', { sent: true, reason: null, textSha: null }],
+    ['not hex', { sent: true, reason: null, textSha: 'ZZZZZZZZZZZZZZZZ' }],
+    ['too long', { sent: true, reason: null, textSha: 'a'.repeat(64) }],
+    ['a number', { sent: true, reason: null, textSha: 1234567890123456 }],
+    ['an object', { sent: true, reason: null, textSha: { toString: () => { throw new Error('never read'); } } }],
+    ['text', { sent: true, reason: null, textSha: '群里发出的原文' }],
+  ]) {
+    const h = makeHarness({ effective: untold() });
+    h.exit.noticeResult = result;
+    const n = await h.send(cmd(h, '/clo notice'));
+    assert.equal(h.state(n), 'completed:cmd_notice', what);
+    const rec = h.store.noticeOf(key(h));
+    assert.notEqual(rec, null, `${what}: the group is marked told`);
+    assert.equal(rec.text, null, `${what}: the record is written without a stamp`);
+    assert.equal(Object.hasOwn(JSON.parse(h.store.getControl(`notice_sent:${key(h)}`)), 'text'), false, `${what}: nothing of it is stored`);
+    assert.equal(noticeTextState(rec, lines), 'unknown', what);
+    assert.equal(h.state(await h.sendAndFlush(h.at())), 'completed:sent', `${what}: the group answers`);
+    await h.close();
+  }
+});
+
+test('a changed notice text never clears "told": the group keeps answering, and only the text state says so', async () => {
+  const lines = loadNoticeLines(NOTICE_FILE);
+  const h = makeHarness({ effective: untold() });
+  h.exit.noticeResult = { sent: true, reason: null, textSha: noticeStampOf(noticePartsOf(lines, { chat: 'openrouter', search: 'none', images: false, models: OH }).parts) };
+  await h.send(cmd(h, '/clo notice'));
+  assert.equal(h.state(await h.sendAndFlush(h.at())), 'completed:sent', 'positive control: told');
+  // The release that follows changes the wording.
+  const next = untold();
+  next.contentPolicy.noticeFile = changedLinesFile('openrouter.none');
+  h.eff.current = next;
+  const rec = h.store.noticeOf(h.store.key(GROUP_A));
+  assert.equal(noticeTextState(rec, loadNoticeLines(next.contentPolicy.noticeFile)), 'changed', 'the text state says it changed');
+  assert.equal(noticeCovers(rec, noticeVariantOf(next, GROUP_A)), true, 'told stays true');
+  assert.equal(h.state(await h.sendAndFlush(h.at())), 'completed:sent', 'and the group still answers');
+  assert.deepEqual(h.store.noticeOf(h.store.key(GROUP_A)), rec, 'the record is untouched');
+  // Positive control for "not told": a change that does clear it (another model) stops the answers.
+  const other = untold();
+  other.models.primary.id = 'anthropic/claude-fable-5.2';
+  h.eff.current = other;
+  assert.equal(h.state(await h.sendAndFlush(h.at())), 'skipped:notice_reminded');
+  await h.close();
+});
+
+test('store: a notice record with a stamp reads with it; a record from an older build still reads; a bad stamp is left out', async () => {
+  const { parseNoticeRecord } = await import('../../src/clo-plugin/lib/core/store.js');
+  const h = makeHarness({ effective: untold() });
+  const g = h.store.key(GROUP_A);
+  h.store.markNotice(g, { chat: 'anthropic', search: 'none', images: true, models: OH, text: '0123456789abcdef' });
+  assert.deepEqual(h.store.noticeOf(g), { chat: 'anthropic', search: 'none', images: true, models: OH, at: h.now(), text: '0123456789abcdef' });
+  h.store.markNotice(g, { chat: 'anthropic', search: 'none', models: OH, text: '0123456789ABCDEF' });
+  assert.equal(h.store.noticeOf(g).text, null, 'upper case is not the stamp\'s form');
+  assert.equal(h.store.noticeOf(g).chat, 'anthropic', 'the record is written all the same');
+  // What older builds wrote: no text, and before that no models and no images.
+  assert.deepEqual(parseNoticeRecord(JSON.stringify({ chat: 'openrouter', search: 'none', models: OH, at: 5 })), { chat: 'openrouter', search: 'none', images: false, models: OH, at: 5, text: null });
+  assert.deepEqual(parseNoticeRecord(JSON.stringify({ chat: 'openrouter', search: 'none', at: 5 })), { chat: 'openrouter', search: 'none', images: false, models: null, at: 5, text: null });
+  for (const bad of [null, undefined, '', 'not json', '[]', '{"chat":1,"search":"none"}', 5]) assert.equal(parseNoticeRecord(bad), null, String(bad));
+  assert.throws(() => h.store.markNotice(g, { chat: 'bad chat!', search: 'none' }), 'positive control: the variant itself is still checked');
   await h.close();
 });

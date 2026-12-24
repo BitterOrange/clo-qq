@@ -281,6 +281,11 @@ test('start, status, second start, stop under own: private Node, allowlisted env
   assert.equal(report.runtime, 'own');
   assert.equal(report.pidRuntime, 'own');
   assert.match((await s.run(['status'])).out, /可洛进程：进程 \d+ 在运行/);
+  // Her group memory lives in this process: status says when it started, from the PID record.
+  assert.equal(report.processStartedAt, Date.parse(rec.startedAt), 'the start time of the PID record');
+  assert.ok(Number.isFinite(report.processStartedAt));
+  const startedShown = new Date(report.processStartedAt + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 19);
+  assert.ok((await s.run(['status'])).out.includes(`内存：可洛进程 ${startedShown} 启动，她记得的群聊最早从那时算起（重启就清空）。`));
 
   const second = await s.run(['start']);
   assert.equal(second.code, 1);
@@ -292,6 +297,8 @@ test('start, status, second start, stop under own: private Node, allowlisted env
   assert.match(stopped.out, /已停止 可洛进程/);
   await until(() => !alive(info.pid), 'the bot to go', 10000);
   assert.equal(existsSync(pidFileOf(s.root)), false);
+  assert.match((await s.run(['status'])).out, /^内存：可洛进程没有在运行，她的群聊记忆是空的。$/m, 'stopped: the memory went with the process');
+  assert.equal(JSON.parse((await s.run(['status', '--json'])).out).processStartedAt, null);
   assert.equal(alive(other.pid), true, 'another Node process is untouched');
 });
 

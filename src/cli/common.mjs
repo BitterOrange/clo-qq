@@ -9,7 +9,7 @@ import { createLog } from '../clo-plugin/lib/core/log.js';
 import { ensurePrivateDirs, tryNarrowMode } from '../clo-plugin/lib/core/private-fs.js';
 import { renderWorkspace, writeAtomic } from '../clo-plugin/lib/core/render.js';
 import { backupFileOf, openStore } from '../clo-plugin/lib/core/store.js';
-import { noticeCovers, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
+import { loadNoticeLines, noticeCovers, noticeTextState, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
 import { effectivePrices, PRICE_FETCHED_KEY, readFetchedRow } from '../clo-plugin/lib/core/prices.js';
 import { recipientsOf } from '../clo-plugin/lib/core/recipients.js';
 import { d3SetOf, d3Settle, d3SettleLines, sameD3Set } from '../clo-plugin/lib/core/d3Records.js';
@@ -581,6 +581,59 @@ export function botNoticeCovers(store, effective, groupId) {
   } catch {
     return false;
   }
+}
+
+// The notice texts the effective file names, as the exit reads them, or null when there is no file or it fails its checks.
+export function readNoticeLines(effective) {
+  try {
+    const file = effective?.contentPolicy?.noticeFile;
+    return typeof file === 'string' && file ? loadNoticeLines(file) : null;
+  } catch {
+    return null;
+  }
+}
+
+// How a group counts as told now, and how the text it was told compares with the text in force. Pure.
+// group: its entry in config.json; record: its /clo notice record (store.noticeOf) or null; variant: noticeVariantOf for
+// the effective file; lines: readNoticeLines, or null.
+// -> { told, by, text, stamped, stamp, at }
+//    by: 'owner' (the owner's own mark, clo group notice-done), 'bot' (a /clo notice that still covers the group), null.
+//    text: 'own_words' (told by the owner: the program never saw the words), or for a /clo notice 'same', 'changed' or
+//          'unknown' (notice.js noticeTextState); null when not told.
+//          'same' and 'changed' are about the text of the variant the group was told (its providers, its pictures
+//          sentence, its models), which is not always the variant a notice sent now would have: search or pictures
+//          turned off since leave the group told, and its text 'same' while the lines have not changed.
+//    stamped: the record holds a stamp of what was sent (so 'unknown' then means it cannot be compared now, not that
+//             nothing was recorded); stamp: that stamp, or null. at: when the /clo notice was recorded, or null.
+// The owner's mark comes first, as in the gate. Nothing here changes whether a group is told: the text state is only
+// something to show (decision of 2026-12-24: a changed text reminds, it never clears "told").
+export function noticeToldOf(group, record, variant, lines) {
+  if (group?.noticeGiven === true) return { told: true, by: 'owner', text: 'own_words', stamped: false, stamp: null, at: null };
+  let covers = false;
+  try {
+    covers = noticeCovers(record, variant);
+  } catch {
+    covers = false;
+  }
+  if (!covers) return { told: false, by: null, text: null, stamped: false, stamp: null, at: null };
+  let text = 'unknown';
+  try {
+    if (lines) text = noticeTextState(record, lines);
+  } catch {
+    text = 'unknown';
+  }
+  const stamp = typeof record.text === 'string' ? record.text : null;
+  return { told: true, by: 'bot', text, stamped: stamp !== null, stamp, at: Number.isFinite(record.at) ? record.at : null };
+}
+
+// The words after "已告知" for a told group (clo status, clo group list, clo group notice-show); null when not told.
+export function toldWords(told, label) {
+  if (!told?.told) return null;
+  if (told.by === 'owner') return '是（你本人告知的，用的是你自己的话，程序不知道内容）';
+  if (told.text === 'same') return '是（/clo notice，告知文字那之后没有改过）';
+  if (told.text === 'changed') return `是（/clo notice；那之后告知文字改过，重不重发由你定。看现在的文字：clo group notice-show ${label}）`;
+  if (told.stamped) return '是（/clo notice；现在的告知文字读不出来，那之后改没改过比不了）';
+  return '是（/clo notice；当时发的文字没有记下来，记下来是这个版本才有的，那之后改没改过不知道）';
 }
 
 // Labels of the groups not yet told: no owner mark in config.json and no covering /clo notice.

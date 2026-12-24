@@ -33,6 +33,9 @@ export const LOG_KEYS = new Set([
   'codeErr', 'runs',
   // One picture read (image_read): its size and QQ's media host name, never an address or a file name.
   'host', 'bytes',
+  // The shape of a primary request (turn_usage): the web_search tool's max_uses (0 without the tool) and whether a
+  // note block followed the cached system block (1 or 0). Numbers about the request, never text or a length of text.
+  'maxUses', 'notes',
 ]);
 
 const MAX_VALUE_CHARS = 128;

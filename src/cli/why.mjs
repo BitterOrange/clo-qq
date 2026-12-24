@@ -92,6 +92,14 @@ const QUOTE_VIA = {
   text: '按序号没找到，拿消息里附带的那一段文字和内存里群友的话整句比对找到；交给模型的是内存里的那一句，附带的文字只用来比对',
   attached: '内存里没有找到，读的是 QQ 附在消息里的那段文字',
 };
+// The usage warning (budget.warnAtPercent): one line at the end of an answer, once a group a Shanghai day.
+const USAGE_WARN_TEXT = {
+  sent: '回复末尾加了用量提醒（这个群今天的一次）',
+  uncertain: '回复末尾加了用量提醒，带它的那一段发送结果不确定；今天这个群不再加',
+  failed: '回复末尾加了用量提醒，带它的那一段没发出去；今天这个群不再加',
+  not_sent: '回复末尾本来要加用量提醒，带它的那一段没有发，这个群下一次回答再加',
+  unknown: '回复末尾加了用量提醒，带它的那一段发没发出去没查到；今天这个群不再加',
+};
 const QUOTE_KIND = { t103: '消息类型 103', t0: '消息类型 0', other: '消息类型不是 0 也不是 103' };
 const QUOTE_ELEM = { absent: '消息里附带的内容没有带序号', same: '消息里附带的那一段的序号和引用序号相同', differs: '消息里附带的那一段的序号和引用序号不同' };
 // "absent" is also what the gate writes when nothing was looked at: only type 103 with a list of elements is.
@@ -252,13 +260,16 @@ const STEPS = {
   dispatch_error: () => '调用模型这一步出错',
   exit_policy_drop: (l) => `内容检查没通过（规则 ${code(l.ruleId)}）`,
   exit_wait: (l) => `等 QQ 的发送空位${took(l)}（${say(SEND_REASONS, l.reason)}）`,
-  exit_drop: (l) => `没有发出：${say(SEND_REASONS, l.reason)}`,
+  // A usage warning that was not added is not a reply that was not sent: the reply itself went on as usual.
+  exit_drop: (l) => (String(l.reason ?? '').startsWith('usage_warn_') ? `${say(SEND_REASONS, l.reason)}；回复照常` : `没有发出：${say(SEND_REASONS, l.reason)}`),
   // The other states are in the sends below.
   exit_post: (l) => (l.state === 'not_connected' ? `第 ${num(l.attempt)} 次连 QQ 没连上` : null),
   fixed_line: (l) => `固定说明“${LINE_TEXT[l.kind] ?? code(l.kind)}”：${sentOrWhy(l, '已发出')}`,
   command_ack: (l) => `命令回执：${sentOrWhy(l, '已发出')}`,
   notice_send: (l) => `群告知：${l.state === 'sent' ? '已发完' : sentOrWhy(l, '没有发完')}`,
   notice_remind: (l) => `未告知的提醒：${sentOrWhy(l, '已发出')}`,
+  // The once-a-day usage warning was on this answer (gate.js, exit.js settleUsageWarn): what became of its part.
+  usage_warn: (l) => USAGE_WARN_TEXT[l.state] ?? `回复末尾加了用量提醒：代码 ${code(l.state)}`,
   turn_end: (l) => `这一轮结束${took(l) ? `，共 ${seconds(l.durationMs)}` : ''}`,
 };
 
