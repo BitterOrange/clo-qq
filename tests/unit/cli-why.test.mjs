@@ -9,7 +9,7 @@ import {
   ALERT_TEXT, CALL_REASONS, CODE_ERR_TEXT, DECISION_REASONS, FOLDED_ALERT, IMAGE_REASONS, IMAGE_STATES, LINE_TEXT, outcomeText, SEARCH_REASONS, SEND_REASONS,
   SOURCE_BY_TEXT,
 } from '../../src/cli/reasons.mjs';
-import { FUNNEL_STAGE, FUNNEL_STAGE_TEXT, FUNNEL_STAGES, funnelStageOf, QUOTE_REPORT_STATE, QUOTE_REPORT_VIA } from '../../src/cli/reasons.mjs';
+import { FOLLOWUP_CLOSED, FOLLOWUP_NOT, FOLLOWUP_REOPEN, FUNNEL_STAGE, FUNNEL_STAGE_TEXT, FUNNEL_STAGES, funnelStageOf, QUOTE_REPORT_STATE, QUOTE_REPORT_VIA } from '../../src/cli/reasons.mjs';
 import { CODE_ERR_CODES } from '../../src/clo-plugin/lib/core/providers/anthropicAdapter.js';
 import { FIXED_LINE_KEYS } from '../../src/clo-plugin/lib/core/contentPolicy.js';
 import { TEXT_KEY_MIN_CHARS } from '../../src/clo-plugin/lib/core/context.js';
@@ -391,6 +391,56 @@ test('every decision, search, picture and model code has a sentence', () => {
   assert.deepEqual(miss(image(1), IMAGE_REASONS), []);
 });
 
+test('the follow-up step: every code of its log line has a sentence, and none stands for a code that does not exist', () => {
+  const [closed, not, states] = [new Set(['none', 'gone', 'off']), new Set(), new Set()];
+  walk(treeOf(sourceOf('core/followup.js')), (n, parents) => {
+    if (n.type === 'ObjectExpression' && prop(n, 'anchor')) strings(prop(n, 'why')).forEach((s) => closed.add(s));
+    if (n.type === 'ReturnStatement' && parents.some((p) => p.type === 'FunctionDeclaration' && p.id.name === 'notFollowUp')) strings(n.argument).forEach((s) => not.add(s));
+  });
+  const [gate, counts] = [new Set(), new Set()];
+  walk(treeOf(sourceOf('core/gate.js')), (n, parents) => {
+    if (n.type === 'AssignmentExpression' && n.left.name === 'why' && parents.some((p) => p.type === 'FunctionDeclaration' && p.id.name === 'betterPlain')) strings(n.right).forEach((s) => counts.add(s));
+    if (n.type === 'ObjectExpression' && parents.some((p) => p.type === 'FunctionDeclaration' && p.id.name === 'followUpOf')) strings(prop(n, 'why')).forEach((s) => gate.add(s));
+    if (n.type === 'CallExpression' && nameOf(n.callee) === 'logFollowUp') strings(n.arguments[1]).forEach((s) => states.add(s));
+  });
+  assert.deepEqual([...gate].sort(), ['gone', 'off']);
+  assert.deepEqual([...counts].sort(), ['decision_cap', 'sender_rate']);
+  counts.forEach((s) => closed.add(s));
+  assert.deepEqual([...closed].sort(), Object.keys(FOLLOWUP_CLOSED).sort());
+  assert.deepEqual([...not].sort(), Object.keys(FOLLOWUP_NOT).sort());
+  assert.deepEqual([...states].sort(), ['closed', 'judged', 'not_candidate']);
+  const step = (over) => stepOf({ event: 'followup', reason: null, count: null, durationMs: null, ...over });
+  assert.equal(step({ state: 'judged', count: 2, durationMs: 41000 }), '当成追问：她回答这个人 41.0 秒之后说的，连着的第 2 次，交给判定模型看是不是在接着问她');
+  assert.equal(step({ state: 'closed', reason: 'chain', count: 4, durationMs: 1000 }), '没当成追问，按普通消息处理：一次最多连着 3 次，已经用完。要接着问，重新 @ 她或回复她（打开了点名的群也可以叫她名字）');
+  for (const r of closed) assert.equal(/重新 @ 她/.test(step({ state: 'closed', reason: r })), !['earlier', 'sender_rate', 'decision_cap'].includes(r), `${r}: a fresh @ is what helps, or it is not`);
+  for (const r of FOLLOWUP_REOPEN) assert.ok(closed.has(r), r);
+  assert.match(step({ state: 'closed', reason: 'window' }), /已经超过 180 秒/);
+  assert.equal(step({ state: 'not_candidate', reason: 'quote' }), '没当成追问，按普通消息处理：它引用了另一条消息');
+  for (const s of states) for (const r of [null, ...closed, ...not]) assert.doesNotMatch(step({ state: s, reason: r }), /undefined|null|NaN/);
+});
+
+test('a follow-up in clo why: one kind for both classes, answered or not; it is never in --unanswered, and a fixed line on it is not pointed out in the list', async () => {
+  const { root } = seed('why-followup', [
+    { cls: 'followup_addressed', state: 'completed', reason: 'sent', sends: [{ kind: 'reply' }], costs: [{ category: 'reply', actual: 9000, tier: 'named' }] },
+    { cls: 'followup', state: 'completed', reason: 'sent', sends: [{ kind: 'reply' }], costs: [{ category: 'reply', actual: 9000 }] },
+    { cls: 'followup', state: 'skipped', reason: 'decision_skip', costs: [{ category: 'decision', actual: 900 }] },
+    { cls: 'followup_addressed', state: 'silent', reason: 'no_reply' },
+    { cls: 'followup_addressed', state: 'failed', reason: 'host_error' },
+    { cls: 'followup', state: 'failed', reason: 'host_error', sends: [{ kind: 'fixed_line' }] },
+    { cls: 'at', state: 'failed', reason: 'host_error', sends: [{ kind: 'fixed_line' }] },
+  ]);
+  const rows = rowsOf((await why(root)).out).map((l) => l.replace(/^\S+ {2}\S+ \S+/, '').replace(/ {2}\[.*/, ''));
+  assert.equal(rows[0], '  测试群  追问  已回复  $0.0090');
+  assert.equal(rows[0], rows[1], 'one answered on the crisis route reads like any other');
+  assert.match(rows[2], /追问 {2}判定模型认为不用回/);
+  assert.match(rows[3], /追问 {2}模型选择不说话/);
+  assert.equal(rows[4], rows[5]);
+  assert.match(rows[6], /@ 她.*发了一句固定说明/, 'positive control: an @ says its fixed line');
+  const un = (await why(root, '--unanswered')).out;
+  assert.equal(rowsOf(un).length, 1, 'the @ only');
+  assert.match(un, /追问没回答不算/);
+});
+
 test('every alert kind has a sentence, or is one of those folded together', () => {
   const kinds = new Set();
   const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : /\.m?js$/.test(e.name) ? [join(dir, e.name)] : []));
@@ -659,7 +709,7 @@ test('no step says a thing that may be false: an uncertain line, a quoted pictur
 const NOT_ON_ORDINARY = new Set([
   'no_timestamp', 'old', 'future', // dropped before a class is known
   'cmd_owner', 'cmd_usage', 'cmd_notice', 'cmd_non_owner', 'cmd_unknown', 'usage_limited', 'usage_unreadable', 'would_cmd', 'notice_unknown_variant', // commands
-  'would_at', 'would_reply_bot', 'would_name', 'notice_reminded', 'sender_rate', 'name_off', // an @, a reply to her, a name
+  'would_at', 'would_reply_bot', 'would_name', 'notice_reminded', 'sender_rate', 'name_off', 'followup_closed', // an @, a reply to her, a name, a follow-up
   'merged', // counted under the row it was merged into
 ]);
 

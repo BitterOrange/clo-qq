@@ -53,6 +53,23 @@ export function selectNameRecords(records, { nameWindowMax }) {
   return [...last.values()].slice(-(nameWindowMax > 0 ? nameWindowMax : 1));
 }
 
+// The lines of one window worth a decision of their own, in arrival order: the names, then in the places left the last
+// follow-up (cls followup, followup.js) of each other person, newest people kept. Someone who also called her by name
+// is judged on that line, and a follow-up never takes the place of a name. With no follow-up this is selectNameRecords.
+export function selectJudgedRecords(records, { nameWindowMax }) {
+  const names = selectNameRecords(records, { nameWindowMax });
+  const called = new Set(records.filter((r) => r.cls === 'name' && r.evt.hasUserText).map((r) => r.senderKey));
+  const last = new Map();
+  for (const r of records) {
+    if (r.cls !== 'followup' || !r.evt.hasUserText || called.has(r.senderKey)) continue;
+    last.delete(r.senderKey);
+    last.set(r.senderKey, r);
+  }
+  const room = Math.max((nameWindowMax > 0 ? nameWindowMax : 1) - names.length, 0);
+  const goingOn = room > 0 ? [...last.values()].slice(-room) : [];
+  return goingOn.length === 0 ? names : records.filter((r) => names.includes(r) || goingOn.includes(r));
+}
+
 // In the form the outbound guard compares.
 export function extractUrls(text) {
   return [...new Set(findUrls(text).map((u) => u.key))].slice(0, MAX_URLS);

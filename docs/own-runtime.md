@@ -145,6 +145,7 @@ QQ 连接、gate、唯一出口、账本、内容策略、去重和崩溃恢复�
 | `qq-crash-matrix.test.mjs` | 直接移植，真杀进程 | `qq-crash-matrix.test.mjs` |
 | `qq-display-names.test.mjs` | 移植 | `qq-display-names.test.mjs` |
 | `qq-first-run.test.mjs` | 移植：真实控制台，`runtime` 为 own | `qq-first-run.test.mjs` |
+| `qq-followup.test.mjs` | 新：追问不用再 @，判定请求带她那次回答的两端、被动回复、她不接话或接口失败时什么都不发、磁盘上没有正文（两种接口） | 没有 |
 | `qq-group-reply.test.mjs` | 移植：每回合一次直接请求 | `qq-group-reply.test.mjs` |
 | `qq-identity.test.mjs` | 移植：每群一个内存环，代替宿主的每群会话 | `qq-identity.test.mjs` |
 | `qq-images.test.mjs` | 新：看图，自己带的和引用的图片、过期的图片、开关关着的群、下载途中 `/stop`（两种接口） | 没有 |

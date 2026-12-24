@@ -12,7 +12,7 @@ import { adapterFor } from '../../src/clo-plugin/lib/core/providers/index.js';
 import { createChatClient } from '../../src/clo-plugin/lib/core/providers/modelChat.js';
 import { renderWorkspace } from '../../src/clo-plugin/lib/core/render.js';
 import { SOURCE_MARKER, SOURCE_MARKER_NOTE } from '../../src/clo-plugin/lib/core/search.js';
-import { buildTurnRequest, createTurnRunner, GO_ON_NOTE, GO_ON_NOTE_QUOTED, QUOTE_NOTE, QUOTE_NOTE_GONE, renderUserMessage, unlinked, upToLastSentence } from '../../src/clo-plugin/lib/core/turn.js';
+import { buildTurnRequest, createTurnRunner, FOLLOWUP_NOTE, GO_ON_NOTE, GO_ON_NOTE_QUOTED, QUOTE_NOTE, QUOTE_NOTE_GONE, renderUserMessage, unlinked, upToLastSentence } from '../../src/clo-plugin/lib/core/turn.js';
 import { QUOTE_FROM_QQ, QUOTE_NOTE_ATTACHED, QUOTE_NOTE_ATTACHED_OWN, QUOTE_WHO_UNKNOWN } from '../../src/clo-plugin/lib/core/turn.js';
 import { createLog, sanitizeData } from '../../src/clo-plugin/lib/core/log.js';
 import { shapeForQq } from '../../src/clo-plugin/lib/channels/qq/text.js';
@@ -1560,6 +1560,25 @@ test('asked to go on, she is told how, only when something she said is there and
   assert.deepEqual(await notes({ text: '第二点什么意思', history: own, quoted: q({ newest: true }) }), [`${QUOTE_NOTE}\n\n${GO_ON_NOTE}`]);
   assert.deepEqual(await notes({ text: '第二点什么意思', history: own, quoted: q() }), [`${QUOTE_NOTE}\n\n${GO_ON_NOTE_QUOTED}`], 'the older answer that is quoted, not the newest');
   assert.deepEqual(await notes({ text: '继续说这个', history: own, quoted: q({ own: false }) }), [QUOTE_NOTE], 'another member\'s line is not hers to go on with');
+});
+
+test('a follow-up without an @: its frame is class=followup, the note says she may decline, and a decline is silent; no other class gets it', async () => {
+  const over = { cls: 'followup_addressed', required: false, fullAnswer: true };
+  const r = runner({ respond: async () => json(completion('NO_REPLY（在和别人说话）')) });
+  const out = await r.dispatchTurn(turnOf({ ...over, text: '继续', history: [{ sender: '可洛', body: '先说前两点。', own: true }] }));
+  const { messages } = r.calls[0].body;
+  assert.match(messages[1].content.split('\n')[0], /^\[clo-turn class=followup time=/);
+  assert.deepEqual(messages[0].content.slice(1).map((b) => b.text), [`${FOLLOWUP_NOTE}\n\n${GO_ON_NOTE}`]);
+  assert.deepEqual([out.hostError, r.collected.length], [false, 0]);
+  assert.ok(out.usage, 'a silent turn still settles its cost');
+  for (const cls of ['at', 'reply_bot', 'name_addressed', 'crisis', 'interject']) {
+    const c = runner();
+    await c.dispatchTurn(turnOf({ cls, required: cls !== 'interject', text: '今天吃什么' }));
+    assert.equal(c.calls[0].body.messages[0].content.length, 1, cls);
+    assert.equal(c.collected.length, 1, 'positive control');
+  }
+  // What the model is shown, pinned: a change shows in review.
+  assert.equal(FOLLOWUP_NOTE, '追问（只在这一轮有效）：你刚回答过当前发言人，这条消息没有 @ 你，也没有叫你的名字。程序看着像是对方在接着你那次回答说话，但可能看错。先对照 `recent` 里你自己的回答和之后的话：对方确实在接着问你、补充条件、纠正你或让你继续，就照常回答；对方是在和别人说话、只是道谢或收尾，或者说的和你无关，就只回复 `NO_REPLY`，这时什么都不会发出去。拿不准时也回复 `NO_REPLY`。例外：这条消息像是有人正处于危险、想伤害自己时，要先回应，不能只回 `NO_REPLY`。不要问对方是不是在跟你说话，也不要提这件事。');
 });
 
 test('a reply cut off at the token limit ends at its last whole sentence; the log says why the model stopped, text or none', async () => {

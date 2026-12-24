@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { mappedCopy, normalizeCopy } from './contentPolicy.js';
+import { answerExcerpt } from './followup.js';
 import { createOpenRouterClient } from './openrouterChat.js';
 import { settleDearer, settleMicros } from './providers/cost.js';
 import { openrouterAdapter } from './providers/openrouterAdapter.js';
@@ -50,6 +51,9 @@ const SEARCH_SCHEMA = {
 };
 // The addendum the search prompt adds, beside the base prompt, which stays as it is.
 export const SEARCH_ADDENDUM_FILE = 'decision-search-addendum.zh.md';
+// The same for the follow-up question (trigger followup), which is asked with the plain schema. Every other request
+// stays byte for byte what it was.
+export const FOLLOWUP_ADDENDUM_FILE = 'decision-followup-addendum.zh.md';
 
 const clamp = (text, chars) => [...String(text ?? '')].slice(0, chars).join('');
 
@@ -159,13 +163,15 @@ export function shapeCurrentText(eff, text, crisisSpan = null) {
 // The answer's schema, as every adapter takes it.
 const DECISION_SCHEMA = { name: RESPONSE_FORMAT.json_schema.name, schema: RESPONSE_FORMAT.json_schema.schema };
 
-function requestOf(adapter, eff, prompt, { trigger, lines, current }, schema = DECISION_SCHEMA) {
+// lastAnswer: the two ends of her last answer to the person, sent as last_answer with trigger followup and never otherwise.
+function requestOf(adapter, eff, prompt, { trigger, lines, current, lastAnswer = null }, schema = DECISION_SCHEMA) {
   const { decision } = eff.models;
   const { decisionLines, decisionLineChars } = eff.retention;
   const payload = {
     trigger,
     lines: (lines ?? []).slice(-decisionLines).map((l) => ({ sender: l.sender, text: clamp(l.text, decisionLineChars) })),
     current: { sender: current.sender, text: clamp(current.text, currentChars(eff)) },
+    ...(trigger === 'followup' ? { last_answer: answerExcerpt(lastAnswer) } : {}),
   };
   return adapter.decisionBody({
     model: decision.id, effort: decision.effort, maxTokens: decision.maxTokens, system: prompt, user: JSON.stringify(payload), schema,
@@ -177,7 +183,7 @@ export function buildRequest(eff, prompt, args) {
   return requestOf(openrouterAdapter, eff, prompt, args);
 }
 
-// The base prompt with the search addendum after it, as the search request sends it.
+// The base prompt with an addendum after it, as the search request and the follow-up request send it.
 export const searchPrompt = (base, addendum) => `${base.endsWith('\n') ? base : `${base}\n`}${addendum}`;
 
 // The OpenRouter request with search on, for the tests that measure its hold.
@@ -194,6 +200,11 @@ export function buildDecisionBody(adapter, eff, prompt, args, { search = false }
 // The search prompt as the decider reads it: the base prompt, then the addendum beside it.
 export function readSearchPrompt(promptFile, addendumFile = join(dirname(promptFile), SEARCH_ADDENDUM_FILE)) {
   return searchPrompt(readFileSync(promptFile, 'utf8'), readFileSync(addendumFile, 'utf8'));
+}
+
+// The follow-up prompt, the same way.
+export function readFollowUpPrompt(promptFile, addendumFile = join(dirname(promptFile), FOLLOWUP_ADDENDUM_FILE)) {
+  return readSearchPrompt(promptFile, addendumFile);
 }
 
 const costMicros = (usage) => {
@@ -226,6 +237,7 @@ export function createDecider({ client = null, fetch = globalThis.fetch, getKey,
   const adapter = chat.adapter ?? openrouterAdapter;
   let prompt = null;
   let withSearch = null;
+  let forFollowUp = null;
   // The decision price in effect now, for the same model as the call; null when the file reads otherwise.
   const currentDecisionPrice = (eff) => {
     try {
@@ -244,17 +256,21 @@ export function createDecider({ client = null, fetch = globalThis.fetch, getKey,
     withSearch ??= readSearchPrompt(promptFile ?? eff.paths.decisionPromptFile, searchAddendumFile ?? undefined);
     return withSearch;
   };
+  const loadFollowUpPrompt = (eff) => {
+    forFollowUp ??= readFollowUpPrompt(promptFile ?? eff.paths.decisionPromptFile);
+    return forFollowUp;
+  };
 
   // search: true asks with the search schema and prompt (own runtime, search on in the group). Left out or false, the
-  // request is the one it always was.
-  return async function decide({ trigger, lines, current, signal, search = false, eventKey = undefined }) {
+  // request is the one it always was. trigger followup asks with its own prompt and lastAnswer, and never with search.
+  return async function decide({ trigger, lines, current, signal, search = false, eventKey = undefined, lastAnswer = null }) {
     const started = now();
     const eff = getEffective();
     const key = eff ? getKey() : null;
     let text;
     try {
       if (!eff || !key) throw new Error('unavailable');
-      text = search === true ? loadSearchPrompt(eff) : loadPrompt(eff);
+      text = trigger === 'followup' ? loadFollowUpPrompt(eff) : search === true ? loadSearchPrompt(eff) : loadPrompt(eff);
     } catch {
       // No request left this machine, so nothing was spent.
       log('decision', { eventKey, reason: 'unavailable' });
@@ -284,7 +300,7 @@ export function createDecider({ client = null, fetch = globalThis.fetch, getKey,
     try {
       let body;
       try {
-        body = requestOf(adapter, eff, text, { trigger, lines, current }, search === true ? SEARCH_SCHEMA : DECISION_SCHEMA);
+        body = requestOf(adapter, eff, text, { trigger, lines, current, lastAnswer }, search === true ? SEARCH_SCHEMA : DECISION_SCHEMA);
       } catch (err) {
         // A body the adapter will not build, before anything is sent. With a cost report the gate keeps the hold.
         if (reportsCost) throw err;
@@ -327,5 +343,6 @@ export function routeDecision(trigger, d, { takeCrisisCap }) {
   if (d.crisis === true && takeCrisisCap()) return { next: 'crisis' };
   if (d.skipClass !== 'none') return { next: 'skip', reason: 'decision_skip' };
   if (d.action !== 'reply') return { next: 'skip', reason: 'decision_skip' };
-  return { next: trigger === 'name' ? 'name_addressed' : 'interject' };
+  if (trigger === 'name') return { next: 'name_addressed' };
+  return { next: trigger === 'followup' ? 'followup_addressed' : 'interject' };
 }

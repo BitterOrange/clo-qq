@@ -11,6 +11,7 @@ import { fillNotice, loadNoticeLines, NOTICE_CHATS, NOTICE_MAX_PARTS, NOTICE_SEA
 import { anthropicEffective, GROUP_A, GROUP_B, loadRealPolicy, makeEffective, makeHarness, MEMBER, MEMBER2, OWNER, perplexityEffective, ROOT, searchEffective, tempDir } from '../fixtures/inbound.mjs';
 
 const NOTICE_FILE = join(ROOT, 'persona', 'group-notice-lines.zh.json');
+const FOLLOWUP_SENTENCE = '部署者在本群打开“追问”时：它刚回答过你之后的几分钟里，你接着说的话不用再 @；这句话会连同近期发言和它那次回答的开头结尾先发给判定模型，判断是在接着问它，它才会回答，也可能不出声（图片不读）。';
 // The notice names the models in use, so the effective files here run on table ids (the shared fixture's fake ids
 // have no name to show).
 const MODELS = { primary: { id: 'anthropic/claude-opus-5.5' }, decision: { id: 'anthropic/claude-haiku-5.5' } };
@@ -111,6 +112,7 @@ test('every notice variant, filled for several model pairs, passes the real cont
         }
         assert.match(whole, /AI/);
         assert.match(whole, /不是真人/);
+        assert.ok(whole.includes(`发给判定模型。${FOLLOWUP_SENTENCE}`), 'the follow-up sentence, after the one about the decision model');
         if (pictures === 'off') assert.match(whole, /图片、语音、视频和文件不下载。/);
         else assert.match(whole, /已打开看图.*引用的图片.*经过 OpenRouter.*本机不存.*上一条消息.*人脸、聊天截图/);
         assert.ok(whole.includes(`回答用 ${primary}，判断要不要接话用 ${decision}。`), `${chat}.${search}: ${primary}/${decision}`);
@@ -132,6 +134,10 @@ test('every notice variant, filled for several model pairs, passes the real cont
   assert.equal(policy.check(lines.memberLine).hit, false);
   assert.match(lines.memberLine, /AI/);
   assert.match(readFileSync(NOTICE_FILE, 'utf8'), /草稿/, 'marked as a draft until the owner has seen it');
+});
+
+test('the long draft has the follow-up sentence too', () => {
+  assert.ok(readFileSync(join(ROOT, 'persona', 'group-notice.zh.md'), 'utf8').includes(FOLLOWUP_SENTENCE));
 });
 
 test('fillNotice: a model the table does not know, Mythos or 4.x fills nothing', () => {

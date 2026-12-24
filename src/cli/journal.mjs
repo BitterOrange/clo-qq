@@ -121,19 +121,25 @@ export function loadCosts(db) {
   return new Map(rows.map((r) => [r.k, { micros: r.micros, open: r.open > 0, turn: r.turn > 0 }]));
 }
 
-export const KIND_TEXT = { at: '@ 她', reply_bot: '回复她', name: '叫名字', ordinary: '普通消息', interject: '插话', command: '命令', none: '没分类' };
+export const KIND_TEXT = { at: '@ 她', reply_bot: '回复她', name: '叫名字', followup: '追问', ordinary: '普通消息', interject: '插话', command: '命令', none: '没分类' };
 /**
  * The kind shown for a row. name and name_addressed are one: the row takes the second only once she is about to answer.
+ * followup and followup_addressed are one the same way: a follow-up answered on the crisis route keeps the first, and
+ * must not stand out.
  * An ordinary message she took up is an interjection to whoever looks at the group; the row may still say ordinary.
  */
 export function kindOf(ev, cost) {
   if (ev.cls === 'name_addressed') return 'name';
+  if (ev.cls === 'followup_addressed') return 'followup';
   if (ev.cls === 'ordinary' && cost?.turn) return 'interject';
   return Object.hasOwn(KIND_TEXT, ev.cls ?? '') ? ev.cls : 'none';
 }
 
 const ASKED = new Set(['at', 'reply_bot', 'name', 'none']);
-/** An @, a reply to her or her name (or a message dropped before it was sorted) that has ended with no part of an answer. */
+/**
+ * An @, a reply to her or her name (or a message dropped before it was sorted) that has ended with no part of an answer.
+ * Not a follow-up: nobody called her, and she may stay silent.
+ */
 export const isUnanswered = (ev, kind, send) => ASKED.has(kind) && !OPEN.has(ev.state) && ev.state !== 'merged' && ev.state !== 'completed' && send?.replied !== true;
 export const isOpen = (ev) => OPEN.has(ev.state);
 
@@ -207,12 +213,12 @@ const saltOf = (db) => db.prepare("SELECT value FROM meta WHERE key='hmac_salt'"
 export const GROUP_REACH_DAYS = 7;
 export const GROUP_REACH_MIN_AT = 3;
 // The classes a row takes only when the message reached her with no real @ and was not a reply to her: a plain line, a
-// plain line she took up, her name. QQ delivers such a message only when the group's owner has turned on reading all
+// plain line she took up, her name, a follow-up without an @. QQ delivers such a message only when the group's owner has turned on reading all
 // messages, so one row of these shows that the switch was on at that time. A reply to her (reply_bot) is left out:
 // whether QQ delivers one without an @ while the switch is off is not known.
-export const PLAIN_CLASSES = Object.freeze(['ordinary', 'interject', 'name', 'name_addressed']);
-// The group switches that do nothing unless plain messages arrive. The follow-up switch joins them when it exists.
-const NEEDS_PLAIN = Object.freeze([['interject', '插话'], ['nameMention', '点名']]);
+export const PLAIN_CLASSES = Object.freeze(['ordinary', 'interject', 'name', 'name_addressed', 'followup', 'followup_addressed']);
+// The group switches that do nothing unless plain messages arrive.
+const NEEDS_PLAIN = Object.freeze([['interject', '插话'], ['nameMention', '点名'], ['followUp', '追问']]);
 const PLAIN_SQL = PLAIN_CLASSES.map((c) => `'${c}'`).join(',');
 
 /**
@@ -263,7 +269,7 @@ export function groupReachCheck(ctx, cfg) {
   const found = reach ? [...reach.values()].filter((r) => r.suspect) : [];
   if (found.length === 0) return true;
   const items = found.map((r) => `${r.label}（${r.switches.join('、')}开着，${r.atCount} 条 @）`).join('、');
-  return `这些群打开了插话或点名，可最近 ${found[0].days} 天只记到 @ 她的消息，没有一条普通消息（没有 @ 她、也没有回复她的）：${items}。这是推断：群主多半没有给她打开“获取群内全部消息”（全量消息），也可能只是这几天没人说别的话。没打开的话，不带 @ 的话到不了她：插话和点名在这些群不起作用，那些话她也记不住。程序读不到群的这项设置，只能从收到的消息推断。`;
+  return `这些群打开了插话、点名或追问，可最近 ${found[0].days} 天只记到 @ 她的消息，没有一条普通消息（没有 @ 她、也没有回复她的）：${items}。这是推断：群主多半没有给她打开“获取群内全部消息”（全量消息），也可能只是这几天没人说别的话。没打开的话，不带 @ 的话到不了她：插话、点名和追问在这些群不起作用，那些话她也记不住。程序读不到群的这项设置，只能从收到的消息推断。`;
 }
 
 // ---- how each listed group was told ----

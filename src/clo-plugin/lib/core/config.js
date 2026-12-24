@@ -442,6 +442,8 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
         else if (g.search === true && !searchOnInConfig(cfg)) warnings.push({ path: `qq.groups.${g.label}.search`, message: '搜索没有全局打开，这个群的搜索开关现在不起作用' });
         // Optional, off when left out: whether she reads pictures in this group (clo group set --images).
         if (g.images !== undefined && typeof g.images !== 'boolean') err(`qq.groups.${g.label}.images`, 'must be a boolean');
+        // Optional, off when left out: whether the person she has just answered may go on without an @ (followup.js).
+        if (g.followUp !== undefined && typeof g.followUp !== 'boolean') err(`qq.groups.${g.label}.followUp`, 'must be a boolean');
         if (g.cooldownMinutes !== undefined && !isNonNeg(g.cooldownMinutes)) err(`qq.groups.${g.label}.cooldownMinutes`, 'must be non-negative');
         for (const f of ['perHour', 'perDay']) {
           if (g[f] !== undefined && !isPosInt(g[f])) err(`qq.groups.${g.label}.${f}`, 'must be a positive integer');
@@ -847,6 +849,10 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
   if (Object.values(cfg.qq.groups).some((g) => g.images === true)) {
     effective.images = { hosts: [...(cfg.images?.hosts ?? [])] };
     for (const [id, g] of Object.entries(cfg.qq.groups)) groups[id].images = g.images === true;
+  }
+  // Only with a group that has follow-up on, so every other effective file stays as it was.
+  if (Object.values(cfg.qq.groups).some((g) => g.followUp === true)) {
+    for (const [id, g] of Object.entries(cfg.qq.groups)) groups[id].followUp = g.followUp === true;
   }
   // Only with search on, so every effective file written with it off stays as it was.
   if (searchOnInConfig(cfg)) {

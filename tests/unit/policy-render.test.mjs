@@ -127,7 +127,7 @@ test('AGENTS.md states the priority, the AI rule, the group addendum and the rep
   assert.match(agents, /克劳德家族/);
   assert.match(agents, /不要解说设定/);
   assert.ok(agents.indexOf('身份：') < agents.indexOf('说话：'), 'the identity rule comes before the voice rule');
-  assert.ok(agents.includes('class=interject'));
+  assert.ok(agents.includes('除 `class=interject`、`class=followup` 外，这条消息是在问你，必须用文字回答。这两种可以只回 `NO_REPLY` 表示不接话。'), 'who may stay silent: an interjection and a follow-up without an @');
   assert.ok(agents.includes('NO_REPLY'));
   assert.match(agents, /只有第一行算数/);
   assert.match(agents, /不要写网址/);

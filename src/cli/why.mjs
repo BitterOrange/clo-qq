@@ -6,7 +6,7 @@ import {
   readLog, seconds, settingsOf, shortKey, timeOf, wholeFlag, withJournal,
 } from './journal.mjs';
 import {
-  ALERT_TEXT, CALL_REASONS, CODE_ERR_TEXT, DECISION_REASONS, EVENT_REASONS, FOLDED_ALERT, IMAGE_REASONS, IMAGE_STATES, LINE_TEXT, outcomeText, say, SEARCH_REASONS,
+  ALERT_TEXT, CALL_REASONS, CODE_ERR_TEXT, DECISION_REASONS, EVENT_REASONS, FOLDED_ALERT, FOLLOWUP_CLOSED, FOLLOWUP_NOT, FOLLOWUP_REOPEN, IMAGE_REASONS, IMAGE_STATES, LINE_TEXT, outcomeText, say, SEARCH_REASONS,
   SEND_REASONS, SOURCE_BY_TEXT, STOP_TEXT,
 } from './reasons.mjs';
 import { HARD_CAP_PAUSE, hardCapPauseKey, OWNER_CLEARED_PROVIDER_PAUSES } from '../clo-plugin/lib/core/providers/registry.js';
@@ -22,6 +22,7 @@ const USAGE = '用法：clo why [--n 20] [--unanswered] [--group <群>]，或 cl
 // Messages refused before a row is written, and rows already deleted, cannot be explained. Said wherever one is looked for.
 const noRow = (days) => `没有记录就查不到原因：没通过准入检查的消息（群不在名单里、私聊、机器人发的、QQ 已关闭）不留记录，断线和停机期间的消息她收不到。记录默认保留 14 天，现在的设置是 ${days} 天，过期的已经删掉。`;
 
+// Not a follow-up: no fixed line is sent for one, so a line beside it would say that it was taken as danger.
 const ASKED = new Set(['at', 'reply_bot', 'name', 'name_addressed']);
 function outcomeOf(ev, send) {
   if (isOpen(ev)) return '还在处理（排队、判定或回答中）';
@@ -56,7 +57,7 @@ function list(ctx, db, set, { n, unanswered, groupKey }) {
     }
     ctx.out('看一条的经过：clo why <编号>，或 clo why <方括号里的标记>（来了新消息，编号会变，标记不变）。');
   }
-  if (unanswered) ctx.out('只列 @ 她、回复她、叫到名字，或还没分类就丢掉的；普通消息没接话不算，并到另一条一起处理的也不算。');
+  if (unanswered) ctx.out('只列 @ 她、回复她、叫到名字，或还没分类就丢掉的；普通消息没接话、追问没回答不算，并到另一条一起处理的也不算。');
   ctx.out(noRow(set.eventDays));
   return 0;
 }
@@ -182,6 +183,13 @@ function quoteStep(l) {
   const head = counted ? (read ? QUOTE_MISSED_ATTACHED : QUOTE_MISSED) : Object.hasOwn(QUOTE_TEXT, l.state ?? '') ? QUOTE_TEXT[l.state] : `引用：${code(l.state)}`;
   return `${head}${found}${facts.length ? `。查找时看到的：${facts.join('；')}` : ''}`;
 }
+// A line without an @ after she answered this person (gate.js logFollowUp). durationMs: from her answer to this line.
+function followUpStep(l) {
+  if (l.state === 'judged') return `当成追问：她回答这个人${isNum(l.durationMs) ? ` ${seconds(l.durationMs)}` : ''}之后说的${isNum(l.count) ? `，连着的第 ${l.count} 次` : ''}，交给判定模型看是不是在接着问她`;
+  if (l.state === 'closed') return `没当成追问，按普通消息处理：${say(FOLLOWUP_CLOSED, l.reason)}${FOLLOWUP_REOPEN.has(l.reason) ? '。要接着问，重新 @ 她或回复她（打开了点名的群也可以叫她名字）' : ''}`;
+  if (l.state === 'not_candidate') return `没当成追问，按普通消息处理：${say(FOLLOWUP_NOT, l.reason)}`;
+  return `追问：代码 ${code(l.state)}`;
+}
 const SEARCH_STATUS = { no_source: '没有可用的来源', failed: '没搜成', refused: '没搜', stopped: '停下了' };
 
 // Lines that say nothing the result, the sends or another line does not.
@@ -191,6 +199,7 @@ const STEPS = {
   gate_dup: () => 'QQ 又送来一次，按重复丢掉',
   gate_error: () => '程序处理时出错',
   quote: quoteStep,
+  followup: followUpStep,
   decision: (l) => `判定模型：${l.reason ? say(DECISION_REASONS, l.reason) : '答复正常'}${l.reason ? http(l) : ''}${took(l)}`,
   search_decision: (l) => {
     if (l.state === 'search') return '判定要不要搜：要搜';

@@ -56,6 +56,10 @@ export const DECISION_INPUT_TOKENS = 10500;
 // The same measure for the search request (search on in the group): the base prompt with the search
 // addendum, and the larger schema. search-decision.test.mjs holds this to it.
 export const SEARCH_DECISION_INPUT_TOKENS = 11500;
+// The same measure for a follow-up decision: the base prompt with the follow-up addendum, and last_answer (240
+// characters). gate-followup.test.mjs holds this to it.
+export const FOLLOWUP_DECISION_INPUT_TOKENS = 11500;
+const DECISION_HOLDS = Object.freeze({ decision: DECISION_INPUT_TOKENS, search_decision: SEARCH_DECISION_INPUT_TOKENS, followup_decision: FOLLOWUP_DECISION_INPUT_TOKENS });
 
 export const usdToMicros = (usd) => Math.round(usd * 1e6);
 
@@ -300,9 +304,9 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       return searchHoldMicros(search, { inputTokens: SEARCH_HOLD_INPUT_TOKENS });
     }
     const { primary, decision } = eff.models;
-    if (kind === 'decision' || kind === 'search_decision') {
+    if (Object.hasOwn(DECISION_HOLDS, kind)) {
       if (!decision.price) throw new Error('ledger: decision price is not locked');
-      const input = kind === 'decision' ? DECISION_INPUT_TOKENS : SEARCH_DECISION_INPUT_TOKENS;
+      const input = DECISION_HOLDS[kind];
       return geo(Math.ceil(input * decision.price.inputPerM + decision.maxTokens * decision.price.outputPerM));
     }
     return geo(replyHoldMicros(kind, primary));

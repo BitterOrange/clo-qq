@@ -598,6 +598,8 @@ test('group_reach: reminds, as an inference, for a group with name call or inter
     ['名字算数', { interject: true, nameMention: true }],
     ['回复不算', { interject: true, nameMention: true }],
     ['没有记录', { nameMention: true }],
+    ['只开追问', { followUp: true }],
+    ['追问到过', { followUp: true }],
   ]);
   const root = await prepared('reach', cfg);
   const db = join(root, '.runtime', 'clo', 'clo.db');
@@ -627,13 +629,17 @@ test('group_reach: reminds, as an inference, for a group with name call or inter
     rows(8, 'reply_bot', 2);
     rows(8, 'command', 2);
     rows(8, null, 2);
+    rows(10, 'at', 3);
+    rows(11, 'at', 3);
+    rows(11, 'followup', 1);
   });
   report = fullDoctor(root);
   const c = checkOf(report, 'group_reach');
   assert.deepEqual([c.ok, c.severity], [false, 'warn']);
-  assert.match(c.detail, /：只有艾特（点名开着，3 条 @）、回复不算（插话、点名开着，4 条 @）。/, 'the two groups with only real @, with their switches and counts');
-  for (const quiet of ['艾特太少', '有普通消息', '开关都关', '艾特太旧', '接过话', '叫过名字', '名字算数', '没有记录']) assert.ok(!c.detail.includes(quiet), quiet);
+  assert.match(c.detail, /：只有艾特（点名开着，3 条 @）、回复不算（插话、点名开着，4 条 @）、只开追问（追问开着，3 条 @）。/, 'the groups with only real @, with their switches and counts');
+  for (const quiet of ['艾特太少', '有普通消息', '开关都关', '艾特太旧', '接过话', '叫过名字', '名字算数', '没有记录', '追问到过']) assert.ok(!c.detail.includes(quiet), quiet);
   assert.match(c.detail, /最近 7 天/);
+  assert.match(c.detail, /^这些群打开了插话、点名或追问，.*插话、点名和追问在这些群不起作用/);
   assert.match(c.detail, /这是推断：群主多半没有给她打开“获取群内全部消息”（全量消息），也可能只是这几天没人说别的话。/, 'worded as an inference, with the other explanation');
   assert.match(c.detail, /程序读不到群的这项设置，只能从收到的消息推断。$/);
   for (const id of ids) assert.ok(!formatDoctor(report).includes(id), 'no raw id');

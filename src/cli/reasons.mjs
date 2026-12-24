@@ -2,6 +2,7 @@
 // sentence here is shown as itself; tests/unit/cli-why.test.mjs reads the source and fails when one has none.
 // Every code reads the same whoever the message was from and whatever it said: nothing here says more than the row does.
 import { code } from './journal.mjs';
+import { FOLLOWUP_MAX_IN_ROW, FOLLOWUP_WINDOW_MS } from '../clo-plugin/lib/core/followup.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : null);
 
@@ -35,6 +36,7 @@ export const EVENT_REASONS = Object.freeze({
   no_effective: '读不到运行配置，没有处理',
   restart: '可洛停止或重启时它还没处理完，丢掉了，重启后不补答',
   owner_stop: 'owner 发了 /stop，在那之前的消息不再回',
+  followup_closed: '判定成追问之后、回答之前，这个群关掉了追问，或 owner 发了 /new 或 /reset',
   sender_rate: '这个人这个钟点的回答次数用完了',
   queue_full: '这个群排队的消息太多，放不下了',
   expired_before_dispatch: '排队太久，轮到时已经太晚',
@@ -200,6 +202,27 @@ export const SEARCH_REASONS = Object.freeze({
   check_failed: '搜索词没法检查',
   time: '剩下的时间不够搜',
   turn_refused: '这时已经暂停，或搜索已关掉',
+});
+
+// The `followup` log line (gate.js): why a line was not judged as a follow-up. closed: she had answered this person, and
+// that no longer opens the way. not_candidate: it did, and this line was not for her on its face.
+export const FOLLOWUP_CLOSED = Object.freeze({
+  window: `离她上次回答这个人已经超过 ${FOLLOWUP_WINDOW_MS / 1000} 秒`,
+  chain: `一次最多连着 ${FOLLOWUP_MAX_IN_ROW} 次，已经用完`,
+  earlier: '它在她最近那次回答之前就说了，她回答时已经看得到',
+  missed: '这个人之前有一句没被当成追问，或她没有接',
+  gone: '她那次回答已经不在内存里',
+  off: '它等着的时候，这个群的追问关掉了',
+  none: '她那次回答的记录已经不在了（有过 /new、/reset 或 /stop，或已经过时）',
+  sender_rate: '这个人这一小时的回复次数用完了',
+  decision_cap: '这个群这一小时的点名和追问判定次数用完了',
+});
+// Where a fresh @ is what opens the way again. After the others it is still open, or an @ is held to the same count.
+export const FOLLOWUP_REOPEN = Object.freeze(new Set(['window', 'chain', 'missed', 'gone', 'off', 'none']));
+export const FOLLOWUP_NOT = Object.freeze({
+  quote: '它引用了另一条消息',
+  mention: '它 @ 了别人或所有人',
+  rule: '它没有说出什么（没有文字、只有一个字或表情），或碰到本地规则，程序不区分是哪一种',
 });
 
 export const IMAGE_STATES = Object.freeze({

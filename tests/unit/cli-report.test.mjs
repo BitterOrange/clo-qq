@@ -336,6 +336,96 @@ test('ordinary messages per group, by the step that stopped each, from rows the 
   assert.doesNotMatch(out, /代码|undefined|NaN|估算/);
 });
 
+test('follow-ups have a line of their own beside the steps, from rows the real gate wrote; clo why tells each', async () => {
+  const cfg = enabledConfig();
+  cfg.qq.allowedGroupIds = [GROUP_A, GROUP_B];
+  cfg.qq.groups = { [GROUP_A]: { label: '甲群', followUp: true }, [GROUP_B]: { label: '乙群', followUp: true } };
+  cfg.qq.owner.groupMember = { [GROUP_A]: [OWNER], [GROUP_B]: [OWNER] };
+  const r = makeRoot('report-followup', cfg);
+  cleanups.push(r.cleanup);
+  mkdirSync(dirname(dbOf(r.root)), { recursive: true });
+  const clock = { now: () => 0 };
+  let verdict = decisionOf();
+  const on = (label) => groupEntry({ label, interject: false, nameMention: false, followUp: true });
+  const h = await seamStack({
+    dbFile: dbOf(r.root), effective: makeEffective({ qq: { groups: { [GROUP_A]: on('a'), [GROUP_B]: on('b') } } }),
+    decide: async () => verdict, log: createLog(logOf(r.root), { gen: 'seam', now: () => clock.now() }),
+  });
+  clock.now = h.now;
+  const ask = async (over) => {
+    h.nextTurn();
+    h.advance(61000);
+    assert.equal(h.state(await h.sendAndFlush(h.at(over))), 'completed:sent', 'positive control: she answered');
+  };
+  await ask({ text: '周末去哪里好' });
+  // Another member's plain line in the same window is merged into the follow-up.
+  h.nextTurn();
+  const beside = await h.send(h.event({ text: '我先去吃饭了各位', senderId: MEMBER2 }));
+  const yes = await h.sendAndFlush(h.event({ text: '那如果换成下周呢' }));
+  assert.deepEqual([h.state(yes), h.row(yes).cls, h.state(beside)], ['completed:sent', 'followup_addressed', 'merged:merged']);
+  h.nextTurn();
+  h.replyText = null;
+  const silent = await h.sendAndFlush(h.event({ text: '那再下周呢可以吗' }));
+  assert.equal(h.state(silent), 'silent:no_reply');
+  h.replyText = '这是一条普通的回复。';
+  // Her silence closed it: plain chat again, stopped by the interjection switch.
+  const closed = await h.sendAndFlush(h.event({ text: '你觉得哪个更好一些' }));
+  assert.deepEqual([h.state(closed), h.row(closed).cls], ['skipped:interject_off', 'ordinary']);
+  await ask({ text: '再问一个问题' });
+  const quoting = await h.sendAndFlush(h.event({ text: '他说的这个对不对呢', refMsgIdx: 'REFIDX_OTHER_0001' }));
+  assert.equal(h.row(quoting).cls, 'ordinary');
+  verdict = decisionOf({ action: 'skip', skipClass: 'none' });
+  const no = await h.sendAndFlush(h.event({ text: '小王你明天来不来' }));
+  assert.deepEqual([h.state(no), h.row(no).cls], ['skipped:decision_skip', 'followup']);
+  // 乙群: an answer, a follow-up and no other plain message.
+  verdict = decisionOf();
+  await ask({ text: '乙群的一个问题', conversationId: GROUP_B });
+  h.nextTurn();
+  assert.equal(h.state(await h.sendAndFlush(h.event({ text: '那第二种办法呢', conversationId: GROUP_B }))), 'completed:sent');
+  const at = h.now();
+  const keyOf = (e) => h.row(e).event_key;
+  const [kYes, kSilent, kClosed, kQuoting, kNo] = [yes, silent, closed, quoting, no].map(keyOf);
+  await h.close();
+
+  const { code, out, err } = await clo(r.root, ['report', '--days', '1'], { now: () => at });
+  assert.equal(code, 0, err);
+  const block = out.slice(out.indexOf(FUNNEL_HEAD), out.indexOf('主模型用量')).split('\n').slice(2, -1);
+  assert.deepEqual(block, [
+    '  甲群：3 条',
+    '    小计：没有处理 0｜被开关、时段、次数、本地检查或额度挡下 2｜判定模型说不用回 0｜主模型没说话，或没有确认发出 0｜接了话 0',
+    '    2 条  这个群没有打开插话',
+    '    另有 1 条并进了一条“追问”的消息，算在那一条里，不在上面的小计里。',
+    '    另有 3 条按追问处理，不在上面的数里：回答了 1 条，判定模型说不是在问她 1 条，主模型选择不说话 1 条。',
+    '  乙群：0 条。',
+    '    另有 1 条按追问处理，不在上面的数里：回答了 1 条，判定模型说不是在问她 0 条。',
+  ]);
+  assert.match(out, /没有回答的 @、回复她、叫名字：0 条/, 'a follow-up she let go is no unanswered question');
+  assert.match(out, /追问 2/, 'the replies by kind');
+
+  const steps = async (key) => (await clo(r.root, ['why', key.slice(0, 12)], { now: () => at })).out;
+  assert.match(await steps(kYes), /追问\n结果：已回复[^]*当成追问：她回答这个人 .* 秒之后说的，连着的第 1 次，交给判定模型/);
+  assert.match(await steps(kSilent), /结果：模型选择不说话[^]*连着的第 2 次/);
+  assert.match(await steps(kClosed), /普通消息\n[^]*没当成追问，按普通消息处理：这个人之前有一句没被当成追问，或她没有接。要接着问，重新 @ 她/);
+  assert.match(await steps(kQuoting), /没当成追问，按普通消息处理：它引用了另一条消息/);
+  assert.match(await steps(kNo), /追问\n结果：判定模型认为不用回/);
+  for (const raw of ['那如果换成下周呢', '这是一条普通的回复', GROUP_A, MEMBER]) assert.ok(!`${out}${await steps(kYes)}`.includes(raw), raw);
+});
+
+test('the follow-up line: every ending is counted once, and the rare ones are named only when there are any', () => {
+  const ev = (key, over) => ({ key, groupKey: 'g', cls: 'followup', state: 'skipped', reason: 'decision_skip', mergedInto: null, at: NOW, ...over });
+  const rows = [
+    ev('a'), ev('b', { cls: 'followup_addressed', state: 'completed', reason: 'sent' }), ev('c', { state: 'merged', reason: 'merged', mergedInto: 'b' }),
+    ev('d', { reason: 'sender_rate' }), ev('e', { reason: 'decision_invalid' }), ev('f', { cls: 'followup_addressed', state: 'failed', reason: 'host_error' }),
+    ev('g', { state: 'deciding', reason: null }), ev('h', { cls: 'followup_addressed', state: 'silent', reason: 'no_reply' }),
+  ];
+  const g = funnelFigures(rows.map((e) => ({ ev: e, kind: 'followup' })), new Map(rows.map((e) => [e.key, e])), new Map()).get('g');
+  assert.equal(g.total, 0, 'none of them is an ordinary message');
+  assert.deepEqual(Object.fromEntries(g.followUps), { declined: 1, answered: 1, merged: 1, other: 3, open: 1, quiet: 1 });
+  // A part that went out before the rest failed is an answer.
+  const partly = funnelFigures([{ ev: rows[5], kind: 'followup', send: { replied: true } }], new Map(), new Map()).get('g');
+  assert.deepEqual([...partly.followUps], [['answered', 1]]);
+});
+
 test('ordinary messages: a row merged into one that is gone or still open, an unknown reason, and the steps of the endings a turn can have', () => {
   const ev = (key, over = {}) => ({ key, groupKey: 'g', cls: 'ordinary', state: 'skipped', reason: 'cooldown', mergedInto: null, at: NOW, ...over });
   const rows = [

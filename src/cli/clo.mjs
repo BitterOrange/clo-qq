@@ -28,8 +28,9 @@ import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind, shownAlerts
 import { cmdAlerts } from './alerts.mjs';
 import { cmdWhy } from './why.mjs';
 import { cmdReport } from './report.mjs';
-import { clock as journalClock, noticeTold } from './journal.mjs';
+import { clock as journalClock, groupReach, noticeTold, settingsOf, withJournal } from './journal.mjs';
 import { SEND_REASONS } from './reasons.mjs';
+import { FOLLOWUP_MAX_IN_ROW, FOLLOWUP_WINDOW_MS } from '../clo-plugin/lib/core/followup.js';
 import { noticeFits, noticePartsOf, noticeStampOf, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
 import { IS_WINDOWS, isEntryPath } from './platform.mjs';
 import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
@@ -64,6 +65,7 @@ const USAGE = `用法：clo <命令>
   group list | add <群> --id <群ID> | remove <群>
         pair <群> [--minutes <n>]            打印配对码并等着：在新群里 @可洛 发 /clo pair <码>，群和你（owner）一起加上
         set <群> [--interject on|off] [--name-mention on|off] [--display-names on|off] [--search on|off] [--images on|off] [--member-line on|off]
+                 [--follow-up on|off]    她回答某人之后，那个人接着说的话不用再 @（只在群主开了全量消息的群里起作用）
         notice-done <群>                    你本人告知后记为已告知（也可以在群里 @可洛 发 /clo notice）
         notice-show [<群>]                  只看不发：现在发 /clo notice 她会回的文字，和这个群是怎么告知的
   owner add <群> --id <成员ID>
@@ -686,6 +688,32 @@ function cmdGroupNoticeShow(ctx, cfg, positional) {
   return 0;
 }
 
+// What the group's kept rows say about plain messages reaching her, for the text below. It never fails the command: the
+// switch is already saved.
+function plainSeenText(ctx, cfg, groupId) {
+  let reach = null;
+  try {
+    reach = withJournal(ctx, (db) => (db ? groupReach(db, cfg, { at: ctx.now(), eventDays: settingsOf(ctx).eventDays }) : null));
+  } catch {
+    return '这个群的消息记录现在读不了，看不出有没有收到过不带 @ 的消息。';
+  }
+  const last = reach?.get(groupId)?.lastOrdinaryAt ?? null;
+  if (last === null) return '还留着的记录里，这个群没有一条不带 @ 的消息：群主可能没有开，也可能只是没人说话。没开的话，请群主先开。';
+  return `还留着的记录里，这个群最近一条不带 @ 的消息在 ${journalClock(last)}，那时是开着的。`;
+}
+
+// Printed when a group's follow-up switch is turned on: what it does, what it needs, what to tell the members, and that
+// the group stays told.
+function followUpText(ctx, cfg, groupId) {
+  const minutes = FOLLOWUP_WINDOW_MS / 60000;
+  return [
+    `追问已打开：她在这个群回答某人之后 ${minutes} 分钟内，那个人接着说的话不用再 @。像是接着说的话先交给判定模型看是不是在接着问她，是才回答，照常花钱（引用别人、@ 别人、只有表情的不看）。最多连着 ${FOLLOWUP_MAX_IN_ROW} 次；判定说不是，或她自己选择不说话，就要重新 @ 她。不回答、出错或额度不够时都不出声。`,
+    `只在群主开了“获取群内全部消息”（全量消息）的群里起作用：没开时，不带 @ 的话到不了她。${plainSeenText(ctx, cfg, groupId)}`,
+    `可以这样告诉群友：她回答你之后，${minutes} 分钟内直接接着说就行，不用再 @，也不要引用谁的话。`,
+    '打开追问不清除这个群的“已告知”。告知文字里现在多了一句追问的说明，建议在群里 @可洛 再发一次 /clo notice；是你本人告知的，请自己补上这一点。',
+  ];
+}
+
 function cmdGroup(ctx, { positional, flags }) {
   const sub = positional[0];
   const cfg = readConfig(ctx);
@@ -698,7 +726,7 @@ function cmdGroup(ctx, { positional, flags }) {
     const toldOf = entries.length ? noticeTold(ctx, cfg).groups : new Map();
     for (const [id, g] of entries) {
       const told = toldWords(toldOf.get(id), g.label) ?? '否';
-      ctx.out(`${g.label}\t${maskId(id)}\t插话 ${g.interject ? '开' : '关'}\t点名 ${g.nameMention ? '开' : '关'}\t显示名 ${g.displayNames === true ? '开' : '关'}\t搜索 ${g.search === true ? '开' : '关'}\t看图 ${g.images === true ? '开' : '关'}\t已告知 ${told}\t提示行 ${g.memberLine === false ? '关' : '开'}\towner ${(qq.owner?.groupMember?.[id] ?? []).length}`);
+      ctx.out(`${g.label}\t${maskId(id)}\t插话 ${g.interject ? '开' : '关'}\t点名 ${g.nameMention ? '开' : '关'}\t显示名 ${g.displayNames === true ? '开' : '关'}\t搜索 ${g.search === true ? '开' : '关'}\t看图 ${g.images === true ? '开' : '关'}\t追问 ${g.followUp === true ? '开' : '关'}\t已告知 ${told}\t提示行 ${g.memberLine === false ? '关' : '开'}\towner ${(qq.owner?.groupMember?.[id] ?? []).length}`);
     }
     return 0;
   }
@@ -726,10 +754,13 @@ function cmdGroup(ctx, { positional, flags }) {
   }
   if (sub === 'set') {
     const { id: groupId, group } = groupByLabel(cfg, need(positional[1], '群的名称'));
-    if (flags['--interject'] === undefined && flags['--name-mention'] === undefined && flags['--display-names'] === undefined && flags['--search'] === undefined && flags['--images'] === undefined && flags['--member-line'] === undefined) throw new CliError('要指定 --interject、--name-mention、--display-names、--search、--images 或 --member-line。');
+    if (flags['--interject'] === undefined && flags['--name-mention'] === undefined && flags['--display-names'] === undefined && flags['--search'] === undefined && flags['--images'] === undefined && flags['--member-line'] === undefined && flags['--follow-up'] === undefined) throw new CliError('要指定 --interject、--name-mention、--display-names、--search、--images、--member-line 或 --follow-up。');
     if (flags['--member-line'] !== undefined) group.memberLine = onOff(flags['--member-line'], '--member-line');
     if (flags['--interject'] !== undefined) group.interject = onOff(flags['--interject'], '--interject');
     if (flags['--name-mention'] !== undefined) group.nameMention = onOff(flags['--name-mention'], '--name-mention');
+    // Owner's decision, 2026-12-24: allowed in live, and the group stays told (its notice already says that plain messages
+    // may go to the decision model).
+    if (flags['--follow-up'] !== undefined) group.followUp = onOff(flags['--follow-up'], '--follow-up');
     if (flags['--display-names'] !== undefined) group.displayNames = onOff(flags['--display-names'], '--display-names');
     // Decision D7: a group's search switch, on top of the global one. Turning it on sends this group's keywords to a new
     // recipient, so the group's notice is cleared and has to be given again; that cannot happen while live.
@@ -753,7 +784,8 @@ function cmdGroup(ctx, { positional, flags }) {
     }
     saveAndApply(ctx, cfg);
     if (searchTurnedOn || imagesTurnedOn) clearBotNotices(ctx, groupId);
-    ctx.out(`群 ${group.label}：插话 ${group.interject ? '开' : '关'}，点名 ${group.nameMention ? '开' : '关'}，显示名 ${group.displayNames === true ? '开' : '关'}，搜索 ${group.search === true ? '开' : '关'}，看图 ${group.images === true ? '开' : '关'}。`);
+    ctx.out(`群 ${group.label}：插话 ${group.interject ? '开' : '关'}，点名 ${group.nameMention ? '开' : '关'}，显示名 ${group.displayNames === true ? '开' : '关'}，搜索 ${group.search === true ? '开' : '关'}，看图 ${group.images === true ? '开' : '关'}，追问 ${group.followUp === true ? '开' : '关'}。`);
+    if (flags['--follow-up'] === 'on') for (const line of followUpText(ctx, cfg, groupId)) ctx.out(line);
     if (flags['--display-names'] === 'on') ctx.out('这个开关属于决策点 D5（告知和同意）：群友的显示名会发给主模型。开启前请先告知这个群。');
     if (imagesTurnedOn) ctx.out(`已清除这个群的“已告知”：@ 她、回复她或叫她名字的消息里带的图片和引用的图片，会下载到本机内存，再发给模型服务方。图片内容没有本地过滤：群友发了违规的图片，也会用你的 Key 发出去。每张图片最多约 4800 个输入 token。要不要按协议 §4.2 向平台报告，由你判断。要重新告知这个群：在群里 @可洛 发 /clo notice，或你本人按告知草稿告知后 clo group notice-done ${group.label}。`);
     if (searchTurnedOn) ctx.out(`已清除这个群的“已告知”：@ 和点名的消息会先发给判定模型决定要不要搜，检索词发给 ${SEARCH_RECIPIENTS[searchOnInConfig(cfg) ? searchProviderOf(cfg) : SEARCH_SONAR] ?? SEARCH_RECIPIENTS[SEARCH_SONAR]}。要重新告知这个群：在群里 @可洛 发 /clo notice，或你本人按告知草稿告知后 clo group notice-done ${group.label}。${searchOnInConfig(cfg) ? '' : '搜索全局还关着，这个开关现在不起作用（clo search enable）。'}`);

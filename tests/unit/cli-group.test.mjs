@@ -287,6 +287,70 @@ test('--images: off by default, turning it on says what is sent, clears the noti
   assert.notEqual(configOf(r).qq.groups[GROUP_ID].images, true);
 });
 
+test('--follow-up: off by default, allowed in live, leaves the group told, and says where it works, what members do and why to send the notice again', async () => {
+  const { withDb } = await import('./_cli-helper.mjs');
+  // The hint about plain messages, first with no database at all.
+  const none = /没有一条不带 @ 的消息：群主可能没有开，也可能只是没人说话。没开的话，请群主先开。/;
+  const bare = root('follow-up-nodb');
+  await clo(bare, ['group', 'add', '测试群', '--id', GROUP_ID]);
+  assert.match((await clo(bare, ['group', 'set', '测试群', '--follow-up', 'on'])).out, none);
+
+  const r = root('follow-up');
+  const provider = fakeProvider();
+  await readyForLive(r, provider);
+  assert.match((await clo(r, ['group', 'list'])).out, /看图 关\t追问 关\t已告知 是/);
+  assert.match((await clo(r, ['status'])).out, /看图 否，追问 否，已告知 是/);
+  assert.equal(effectiveOf(r).qq.groups[GROUP_ID].followUp, undefined, 'the effective file is as before');
+  assert.equal((await clo(r, ['mode', 'live'], { fetch: provider.fetch })).code, 0);
+
+  const on = await clo(r, ['group', 'set', '测试群', '--follow-up', 'on']);
+  assert.equal(on.code, 0, on.err);
+  assert.equal(effectiveOf(r).mode, 'live', 'still live, where --images on is refused');
+  assert.equal((await clo(r, ['group', 'set', '测试群', '--images', 'on'])).code, 1);
+  assert.deepEqual([configOf(r).qq.groups[GROUP_ID].followUp, configOf(r).qq.groups[GROUP_ID].noticeGiven], [true, true], 'still told');
+  assert.equal(effectiveOf(r).qq.groups[GROUP_ID].followUp, true);
+  assert.match(on.out, /^群 测试群：.*看图 关，追问 开。$/m);
+  assert.match(on.out, /3 分钟内，那个人接着说的话不用再 @.*判定模型.*最多连着 3 次/);
+  assert.match(on.out, /（引用别人、@ 别人、只有表情的不看）.*判定说不是，或她自己选择不说话，就要重新 @ 她。/, 'only a judged no and her own silence close it');
+  assert.match(on.out, /只在群主开了“获取群内全部消息”（全量消息）的群里起作用/);
+  assert.match(on.out, /3 分钟内直接接着说就行，不用再 @，也不要引用谁的话/);
+  assert.match(on.out, /不清除这个群的“已告知”。告知文字里现在多了一句追问的说明，建议在群里 @可洛 再发一次 \/clo notice/);
+  // The hint with only an @ on record, with a plain message, and further down with rows that cannot be read.
+  const row = (id, cls) => withDb(r, (store) => {
+    store.claimEvent({ eventKey: store.key(id), groupKey: store.key(GROUP_ID), receivedAt: Date.UTC(2026, 11, 24, 6, 0, 0) });
+    store.setClass(store.key(id), cls);
+  });
+  const again = async () => (await clo(r, ['group', 'set', '测试群', '--follow-up', 'on'])).out;
+  row('FAKEREACHAT', 'at');
+  assert.match(await again(), none, 'an @ proves nothing');
+  row('FAKEREACHPLAIN', 'ordinary');
+  const seen = await again();
+  assert.match(seen, /最近一条不带 @ 的消息在 2026-12-24 14:00:00，那时是开着的。/);
+  assert.doesNotMatch(seen, none);
+  assert.match((await clo(r, ['group', 'list'])).out, /追问 开/);
+  assert.match((await clo(r, ['status'])).out, /追问 是/);
+
+  const off = await clo(r, ['group', 'set', '测试群', '--follow-up', 'off']);
+  assert.equal(off.code, 0, off.err);
+  assert.match(off.out, /追问 关。$/m);
+  assert.doesNotMatch(off.out, /全量消息|建议/, 'turning it off says nothing more');
+  assert.deepEqual([configOf(r).qq.groups[GROUP_ID].noticeGiven, effectiveOf(r).qq.groups[GROUP_ID].followUp], [true, undefined]);
+  // Another switch alone does not print it, and does not write this one.
+  const other = await clo(r, ['group', 'set', '测试群', '--name-mention', 'on']);
+  assert.match(other.out, /点名 开.*追问 关。/);
+  assert.doesNotMatch(other.out, /全量消息/);
+  assert.equal(effectiveOf(r).mode, 'live');
+  const bad = await clo(r, ['group', 'set', '测试群', '--follow-up', 'maybe']);
+  assert.deepEqual([bad.code, configOf(r).qq.groups[GROUP_ID].followUp], [1, false]);
+  assert.match((await clo(r, ['group', 'set', '测试群'])).err, /--follow-up/);
+
+  // Rows that cannot be read cost only the hint: the switch is saved before they are looked at.
+  withDb(r, (store) => store.q('ALTER TABLE sends RENAME COLUMN updated_at TO gone').run());
+  const broken = await clo(r, ['group', 'set', '测试群', '--follow-up', 'on']);
+  assert.deepEqual([broken.code, configOf(r).qq.groups[GROUP_ID].followUp], [0, true], `saved all the same ${broken.err}`);
+  assert.match(broken.out, /消息记录现在读不了，看不出有没有收到过不带 @ 的消息/);
+});
+
 // ---- how a group was told, and clo group notice-show (decisions of 2026-12-24) ----
 
 const NOTICE_GROUPS = [

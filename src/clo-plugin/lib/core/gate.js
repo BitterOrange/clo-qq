@@ -5,6 +5,7 @@ import { commandAck, commandRoute, leftPct, listedCommand, noticePendingAck, pai
 import { comparable, createContextBuffer, fitBothEnds, QUOTED_TOKENS } from './context.js';
 import { namePattern, routeDecision, shapeCurrentText } from './decision.js';
 import { checkDisplayName, speakerLabel } from './displayName.js';
+import { answerExcerpt, createAnchors, groupFollowUpOn, namesToCodes, notFollowUp } from './followup.js';
 import { crashpoint, hourBucket, isQuietHours, shanghaiDay, usableDirectId } from './ids.js';
 import { groupImagesOn, IMAGE_CLASSES, PICTURES_PER_PERSON_DEFAULT } from './images.js';
 import { refShape } from './log.js';
@@ -12,7 +13,7 @@ import { groupNoticed, noticeVariantOf } from './notice.js';
 import { settleDearer, settleMicros } from './providers/cost.js';
 import { HARD_CAP_PAUSE, hardCapPauseKey, limitPauseOf, PRICE_ALERT, PRICE_PAUSE, providerOfEffective, QUOTA_PAUSES } from './providers/registry.js';
 import { groupSearchOn, SEARCH_INLINE, searchInline, searchOfEffective } from './providers/searchRegistry.js';
-import { CRISIS_ELIGIBLE, evaluateOrdinary, extractUrls, pickRepresentative, selectNameRecords } from './rules.js';
+import { CRISIS_ELIGIBLE, evaluateOrdinary, extractUrls, pickRepresentative, selectJudgedRecords } from './rules.js';
 import { cleanQuery, searchRequestOf } from './search.js';
 import { createGroupQueues } from './window.js';
 
@@ -41,25 +42,33 @@ const REPLY_PLANS = {
   reply_bot: { tier: 'addressed', hold: 'reply_required', required: true },
   crisis: { tier: 'addressed', hold: 'reply_required', required: true },
   name_addressed: { tier: 'named', hold: 'reply_required', required: true },
+  // Nobody asked by @ or by name, so she may stay silent and nothing is said for a turn that fails; an answer she does
+  // give is as long and as persistent as an addressed one (fullAnswer, exit.js).
+  followup_addressed: { tier: 'named', hold: 'reply_optional', required: false, fullAnswer: true },
   interject: { tier: 'interject', hold: 'reply_optional', required: false },
 };
-const DECISION_TIERS = { ordinary: 'interject', name: 'named', crisis_route: 'addressed' };
+const DECISION_TIERS = { ordinary: 'interject', name: 'named', followup: 'named', crisis_route: 'addressed' };
 // The hard-cap pause sits in a control of its own, but a turn it refuses ends as any paid pause does.
 const pausedRefusal = (reason) => reason === 'paid_paused' || reason === HARD_CAP_PAUSE;
 const NO_OUTPUT = new Set(['host_error', 'required_no_text', 'aborted', 'no_reply']);
 // The classes whose turns may offer the inline search (anthropic-web-search): a real @, a reply to her, a name judged to
 // be addressed to her. Never an interjection or the crisis route.
-const INLINE_SEARCH_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
+// A follow-up judged to be going on with her answer may too (owner's decision, 2026-12-24).
+const INLINE_SEARCH_CLASSES = new Set(['at', 'reply_bot', 'name_addressed', 'followup_addressed']);
 // What the after-the-fact check of an inline search's queries flags: the shapes the gate would have kept on this
 // machine had it written the query itself (search.js cleanQuery). Length and local rules are not flagged.
 const FLAGGED_QUERY = new Set(['url', 'mention', 'speaker', 'digits', 'name', 'leak']);
 // Endings where a running turn's reply is lost to a stop: an abort, a pause, the deadline, or the exit refusing it.
 // Send errors raise alerts of their own, and content refusals keep their own rules.
 const REPLY_LOST = new Set(['aborted', 'paused', 'deadline', 'exit_refused']);
+// A follow-up already judged is not answered any more after one of these.
+const FOLLOWUP_ENDED = new Set(['off', 'none']);
 // Send rows that reached the group, or may have.
 const MAY_BE_OUT = new Set(['sending', 'sent', 'uncertain']);
 // Classes whose line gets its own decision or turn. Plain chat normally gets neither, so it stays in others' history.
-const OWN_TURN_CLASSES = ['at', 'reply_bot', 'name', 'name_addressed'];
+const OWN_TURN_CLASSES = ['at', 'reply_bot', 'name', 'name_addressed', 'followup', 'followup_addressed'];
+// After an answer to one of these the person may go on without an @, in a group with the switch on.
+const ANCHOR_CLASSES = new Set(['at', 'reply_bot', 'name_addressed', 'followup_addressed', 'crisis']);
 // One shared reason, so a row or log line cannot be counted as a content hit (plan: no hit record).
 const STORED_REASON = { prerule: 'rule', noise: 'rule', flood: 'rule' };
 const storedReason = (reason) => STORED_REASON[reason] ?? reason;
@@ -84,7 +93,7 @@ const RECENT_PICTURES = 8;
 const IMAGE_TURN_RESERVE_MS = 60000;
 // Lines addressed to her: in a group not yet told, these raise an alert for the owner.
 const ADDRESSED_CLASSES = new Set(['at', 'reply_bot', 'name']);
-const WOULD = { at: 'would_at', reply_bot: 'would_reply_bot', name: 'would_name', crisis: 'would_window', name_addressed: 'would_name', interject: 'would_window' };
+const WOULD = { at: 'would_at', reply_bot: 'would_reply_bot', name: 'would_name', crisis: 'would_window', name_addressed: 'would_name', followup_addressed: 'would_window', interject: 'would_window' };
 
 class Refused extends Error {
   constructor(reason) {
@@ -189,6 +198,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   const ownerStops = new Map();
   // Pictures posted a moment ago, per group: who and when, never an address. In memory only.
   const recentPictures = new Map();
+  // Whom she has just answered, for a follow-up without an @ (followup.js). In memory only, and never her words.
+  const anchors = createAnchors();
   const adhoc = new Set();
   const crisisSenders = new Map();
   const bypassSenders = new Map();
@@ -473,6 +484,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       context.clear(rec.groupKey);
       recentPictures.delete(rec.groupKey);
     }
+    anchors.clear(rec.groupKey, rec.arrival);
     if (cmd.name === 'stop') {
       stopFlights(rec.groupKey);
       recordStop(rec);
@@ -563,7 +575,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     return name;
   }
 
-  function buildTurn(rec, { cls, tier, required, history, holdId, speaker = null }) {
+  function buildTurn(rec, { cls, tier, required, fullAnswer = false, history, holdId, speaker = null }) {
     const { evt } = rec;
     return {
       turnId: randomUUID(),
@@ -577,6 +589,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       cls,
       tier,
       required,
+      ...(fullAnswer ? { fullAnswer: true } : {}),
       text: evt.text,
       history,
       inboundUrls: extractUrls(evt.text),
@@ -728,7 +741,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     if (turn.memberLine === true && fin?.memberLineSent === true) tryQuietly(() => store.markMemberNoticed(rec.groupKey, rec.evt.conversationId, rec.evt.senderId));
     // The usage warning was on this answer: what became of the part that carried it (exit.js settleUsageWarn).
     if (typeof fin?.usageWarn === 'string') log('usage_warn', { eventKey: rec.eventKey, groupKey: rec.groupKey, state: fin.usageWarn });
-    noteOwnTurn(rec, result, fin);
+    noteOwnTurn(rec, turn, result, fin);
     if (retryRefused) {
       if (await noteRetryRefused(rec, turn, retryRefused.reason, ownerStopped())) rec.spoke = true;
     } else if (hostRefused) {
@@ -863,6 +876,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // ago without being quoted. -> the pictures to read, or null
   function picturesOf(rec, turn) {
     if (!readImages || !groupImagesOn(getEffective(), turn.groupId)) return null;
+    // A follow-up's pictures are not read; the note that she did not see one goes with it all the same.
+    if (turn.cls === 'followup_addressed' && !inDanger(rec, turn.cls)) turn.imagesOn = true;
     if (!IMAGE_CLASSES.has(turn.cls) || rec.prerule === true || inDanger(rec, turn.cls)) return null;
     turn.imagesOn = true;
     const list = rec.evt.images ?? [];
@@ -1034,7 +1049,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // window, says nothing about the provider and leaves the streak alone. Then her
   // posted words join the group's memory ring. Only parts the exit reports as sent or possibly out are kept: a reply
   // dropped for its content, one QQ refused, a fixed line and provider text never get there.
-  function noteOwnTurn(rec, result, fin) {
+  // A posted answer to someone also opens their follow-up anchor, and her declining a follow-up closes it.
+  function noteOwnTurn(rec, turn, result, fin) {
     if (result && result.started !== false && result.aborted !== true) {
       tryQuietly(() => {
         const info = result.info && typeof result.info === 'object' ? result.info : null;
@@ -1048,6 +1064,13 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       context.pushOwn(rec.groupKey, { text: posted.join('\n'), ts: now(), answers: rec.eventKey });
       armSweep();
       armOwnSweep();
+      if (ANCHOR_CLASSES.has(turn.cls) && groupFollowUpOn(getEffective(), turn.groupId) && !notNewerThanStop(rec)) {
+        anchors.open(rec.groupKey, rec.senderKey, {
+          at: now(), chain: turn.cls === 'followup_addressed' ? rec.inRow : 0, answersEventKey: rec.eventKey, arrival: rec.arrival, upTo: rec.seenUpTo,
+        });
+      }
+    } else if (turn.cls === 'followup_addressed' && fin?.state === 'silent' && fin.reason === 'no_reply') {
+      anchors.close(rec.groupKey, rec.senderKey);
     }
   }
 
@@ -1061,7 +1084,12 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       alertDropped(rec);
       return false;
     }
-    if (!REPLY_LOST.has(reason)) return false;
+    if (!REPLY_LOST.has(reason)) {
+      // An @ would have a fixed line here. A follow-up has nothing, whether it failed, was dropped for its content or she
+      // declined, so the operator at least hears.
+      if (turn.cls === 'followup_addressed' && !rec.spoke) alertRefused(rec, rec.contentDropped ? 'reply_dropped' : reason);
+      return false;
+    }
     if (reason !== 'aborted') {
       alertRefused(rec, reason);
       return false;
@@ -1117,8 +1145,11 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // event ends, merged or skipped included. A row older than the dispatch deadline can get no turn any more, so one stuck
   // open hides nothing for long. The same person's earlier lines stay in, even at the cost of a double answer: a reply to
   // someone in danger, or an @ saying "that one above", must not be written without the words just before it.
+  // Nor does a later line of theirs that only waits as a follow-up: without the switch it is chat and stays in, and an
+  // @ is often finished in a second message. This turn then answers both (rec.seenUpTo), and that line is judged no more.
   // This runs with a hold taken, so a failed read costs at worst a double answer, never the turn.
-  function hiddenLines(rec, eff) {
+  function hiddenLines(rec, eff, cls) {
+    rec.seenUpTo = rec.arrival;
     try {
       const since = now() - eff.window.dispatchDeadlineMs;
       const hide = new Set(store.openEventKeys(rec.groupKey, OWN_TURN_CLASSES, since));
@@ -1126,6 +1157,13 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         if (mergedInto !== rec.eventKey) hide.add(eventKey);
       }
       for (const key of context.ownEarlier(rec.groupKey, rec.senderKey, rec.arrival)) hide.delete(key);
+      if (cls !== 'followup_addressed' && ANCHOR_CLASSES.has(cls)) {
+        const theirs = new Set(context.ownEarlier(rec.groupKey, rec.senderKey));
+        const waiting = store.openEventKeys(rec.groupKey, ['followup'], since).filter((key) => theirs.has(key));
+        for (const key of waiting) hide.delete(key);
+        for (const { eventKey, mergedInto } of store.mergedIntoOpen(rec.groupKey, ['followup'], since)) if (waiting.includes(mergedInto)) hide.delete(eventKey);
+        rec.seenUpTo = arrivals;
+      }
       for (const key of rec.heldBack) hide.add(key);
       return hide;
     } catch (err) {
@@ -1202,9 +1240,9 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const showNames = showsNames(groupOf(eff, rec.evt.conversationId));
     const code = context.pseudonym(rec.groupKey, rec.senderKey);
     const displayName = showNames ? rec.displayName : null;
-    const hide = hiddenLines(rec, eff);
+    const hide = hiddenLines(rec, eff, cls);
     const turn = buildTurn(rec, {
-      cls, tier: plan.tier, required: plan.required, holdId,
+      cls, tier: plan.tier, required: plan.required, fullAnswer: plan.fullAnswer, holdId,
       history: showNames
         ? context.history(rec.groupKey, rec.eventKey, now(), { showNames: true, current: { sender: code, displayName }, hide })
         : context.history(rec.groupKey, rec.eventKey, now(), { hide }),
@@ -1410,6 +1448,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
 
   // One count per person per hour, shared by @, reply-to-bot and named replies.
   const senderCounter = (rec, at) => `sender_addr:${rec.senderKey}:${hourBucket(at)}`;
+  const nameDecisions = (rec, at) => `name_dec:${rec.groupKey}:${hourBucket(at)}`;
 
   function takeSenderSlot(rec, eff) {
     const at = now();
@@ -1564,7 +1603,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   function claimDecision(rec, trigger, eff, group, crisisRefusal, withSearch = false) {
     let heldMicros;
     try {
-      heldMicros = ledger.holdMicros(withSearch ? 'search_decision' : 'decision');
+      heldMicros = ledger.holdMicros(trigger === 'followup' ? 'followup_decision' : withSearch ? 'search_decision' : 'decision');
     } catch {
       return { ok: false, reason: 'budget' };
     }
@@ -1581,7 +1620,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         if (!c.ok) throw new Refused(c.reason);
         claimId = c.id;
       }
-      if (trigger === 'name' && !store.bumpCounter(`name_dec:${rec.groupKey}:${hour}`, hourExpiry(at), limits.nameDecisionsPerGroupPerHour).ok) throw new Refused('decision_cap');
+      // One count for every judgement of whether a line without an @ is said to her.
+      if ((trigger === 'name' || trigger === 'followup') && !store.bumpCounter(nameDecisions(rec, at), hourExpiry(at), limits.nameDecisionsPerGroupPerHour).ok) throw new Refused('decision_cap');
       if (trigger === 'crisis_route' && !bumpCrisisGroup(rec, at, eff)) throw new Refused(crisisRefusal);
       if (!store.bumpCounter(`dec_group:${rec.groupKey}:${hour}`, hourExpiry(at), decisionCap(trigger, limits.decisionsPerGroupPerHour)).ok) throw new Refused('decision_cap');
       if (!store.bumpCounter(`dec_day:${day}`, dayExpiry(at), decisionCap(trigger, limits.decisionsPerDay)).ok) throw new Refused('decision_cap');
@@ -1636,7 +1676,10 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const lines = context.lines(rec.groupKey, rec.eventKey, eff.retention.decisionLines, eff.retention.decisionLineChars, at);
     const current = { sender: context.pseudonym(rec.groupKey, rec.senderKey), text: shapeCurrentText(eff, rec.evt.text, crisisSpan(rec)) };
     try {
-      return await decide({ trigger, lines, current, signal: abort.signal, eventKey: rec.eventKey, ...(withSearch ? { search: true } : {}) });
+      return await decide({
+        trigger, lines, current, signal: abort.signal, eventKey: rec.eventKey, ...(withSearch ? { search: true } : {}),
+        ...(trigger === 'followup' ? { lastAnswer: followUpOf(rec).excerpt } : {}),
+      });
     } catch {
       return { action: 'skip', skipClass: 'none', crisis: false, invalid: 'http', paid: true, actualMicros: null, model: null, httpStatus: null, limitSource: null };
     }
@@ -1681,6 +1724,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         const at = now();
         store.bumpCounter(`skip_class:${shanghaiDay(at)}`, dayExpiry(at));
       }
+      // One line judged not to go on with her answer, or no usable judgement: a fresh @ is needed.
+      if (trigger === 'followup') anchors.close(rec.groupKey, rec.senderKey);
       dropClaim(rec);
       end(rec, 'deciding', 'skipped', route.reason);
       // The model said danger with the caps spent, or could not answer about a line on the list. Nobody else will look.
@@ -1696,7 +1741,13 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       if (d.crisis === true) alertMissed(rec, 'owner_stop');
       return undefined;
     }
-    if (route.next === 'name_addressed' && !takeSenderSlot(rec, eff)) {
+    // Switched off, or her memory cleared, while it was judged. Someone in danger is still answered.
+    if (route.next === 'followup_addressed' && !isCrisis(rec) && FOLLOWUP_ENDED.has(followUpOf(rec).why)) {
+      end(rec, 'deciding', 'skipped', 'followup_closed');
+      if (d.crisis === true) alertMissed(rec, 'followup_closed');
+      return undefined;
+    }
+    if ((route.next === 'name_addressed' || route.next === 'followup_addressed') && !takeSenderSlot(rec, eff)) {
       end(rec, 'deciding', 'skipped', 'sender_rate');
       // Past the crisis caps a reply and a skip are the same verdict, and nobody else will look at either.
       if (d.crisis === true) alertMissed(rec, 'sender_rate');
@@ -1758,13 +1809,81 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     return true;
   }
 
+  // ---- a follow-up without a second @ (owner's decision, 2026-12-24) ----
+
+  // Whether a candidate can be judged now: the switch, the person's anchor, and her answer still in the group's memory.
+  // { why, inRow, sinceMs, excerpt }: why is null when it can, and then excerpt holds the two ends of her answer
+  // to this very person, cut from the ring by the message it answered and kept nowhere.
+  function followUpOf(rec) {
+    if (!groupFollowUpOn(getEffective(), rec.evt.conversationId)) return { why: 'off' };
+    const { anchor, why } = anchors.read(rec.groupKey, rec.senderKey, rec.receivedAt, rec.arrival);
+    if (!anchor) return { why };
+    const facts = { inRow: anchor.chain + 1, sinceMs: Math.max(rec.receivedAt - anchor.at, 0) };
+    if (why) return { ...facts, why };
+    const answer = context.ownAnswer(rec.groupKey, anchor.answersEventKey, now());
+    if (answer === null) return { ...facts, why: 'gone' };
+    // A decision gets codes and no names (persona/group-notice.zh.md), and she may have called people by theirs.
+    const names = context.displayNameCodes(rec.groupKey);
+    if (rec.displayName) names.set(rec.displayName, context.pseudonym(rec.groupKey, rec.senderKey));
+    return { ...facts, why: null, excerpt: answerExcerpt(namesToCodes(answer, names)) };
+  }
+
+  // A candidate whose judgement would be refused for a count, while the group's interjection rules would take the line
+  // now: it goes back to them, and its window's other lines with it, so nobody loses the chance they had without this
+  // feature. Where they would not, it is refused as a name is. Danger with room on its own route is not held to either
+  // count: it is judged, or goes there. -> why, or null
+  function betterPlain(rec, { eff, group, pause }, windowCount) {
+    const at = now();
+    if (isCrisis(rec) && crisisRoom(rec.senderKey, at, eff) && store.peekCounter(crisisGroupKey(rec, at)) < eff.limits.crisisRoutePerGroupPerDay) return null;
+    let why = null;
+    if (store.peekCounter(senderCounter(rec, at)) >= eff.limits.perSenderAddressedPerHour) why = 'sender_rate';
+    else if (store.peekCounter(nameDecisions(rec, at)) >= eff.limits.nameDecisionsPerGroupPerHour) why = 'decision_cap';
+    return why && ruleFor(rec, { eff, group, pause, at, windowCount }).ok ? why : null;
+  }
+
+  // Codes and counts only. state: judged (goes to the decision model), closed (an anchor there was, or a candidate that
+  // is one no more) or not_candidate (someone who could go on said something not for her on its face).
+  const logFollowUp = (rec, state, reason, { inRow = null, sinceMs = null } = {}) => log('followup', { eventKey: rec.eventKey, groupKey: rec.groupKey, state, reason, count: inRow, durationMs: sinceMs });
+
+  // At admission, for a line that would be plain chat: whether it waits as a follow-up instead. Nothing is spent and
+  // nothing kept. With the switch off the person's anchor goes too.
+  function takesAsFollowUp(rec, eff) {
+    if (rec.cls !== 'ordinary') return false;
+    const f = followUpOf(rec);
+    if (f.why === 'off') {
+      anchors.clear(rec.groupKey);
+      return false;
+    }
+    if (f.why === 'chain' || f.why === 'missed') logFollowUp(rec, 'closed', f.why, f);
+    if (f.why) return false;
+    const not = notFollowUp(rec.evt, rec.prerule, eff.limits);
+    if (not) logFollowUp(rec, 'not_candidate', not, f);
+    return !not;
+  }
+
+  // A candidate that can no longer be judged is plain chat again, on its row as well: it goes where it would have gone
+  // without this feature, and its window's other lines with it.
+  function backToPlain(rec, f, why = f.why) {
+    logFollowUp(rec, 'closed', why, f);
+    rec.cls = 'ordinary';
+    store.setClass(rec.eventKey, 'ordinary');
+  }
+
+  // A name, or a follow-up: a line without an @ that gets a decision of its own.
   function judgeName(rec, windowCount) {
     return guarded(rec, async () => {
-      const ready = readyToJudge(rec, WOULD.name);
+      const goesOn = rec.cls === 'followup';
+      const ready = readyToJudge(rec, goesOn ? 'would_window' : WOULD.name);
       if (!ready) return undefined;
       const { eff, group } = ready;
+      const f = goesOn ? followUpOf(rec) : null;
+      const closed = f && (f.why ?? betterPlain(rec, ready, windowCount));
+      if (closed) {
+        backToPlain(rec, f, closed);
+        return judgeCrisis(rec, windowCount);
+      }
       // With the switch off a name is ordinary, and an ordinary message in danger is still looked at.
-      if (!group.nameMention) return isCrisis(rec) ? judgeCrisis(rec, windowCount) : end(rec, 'queued', 'skipped', 'name_off');
+      if (!goesOn && !group.nameMention) return isCrisis(rec) ? judgeCrisis(rec, windowCount) : end(rec, 'queued', 'skipped', 'name_off');
       if (stoppedByOwner(rec)) return end(rec, 'queued', 'skipped', 'owner_stop');
       if (endIfExpired(rec, eff)) return undefined;
       const at = now();
@@ -1772,7 +1891,10 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       if (!isCrisis(rec) && store.peekCounter(senderCounter(rec, at)) >= eff.limits.perSenderAddressedPerHour) {
         return end(rec, 'queued', 'skipped', 'sender_rate');
       }
-      return decideAndRun(rec, 'name', eff, group);
+      if (!goesOn) return decideAndRun(rec, 'name', eff, group);
+      rec.inRow = f.inRow;
+      logFollowUp(rec, 'judged', null, f);
+      return decideAndRun(rec, 'followup', eff, group);
     });
   }
 
@@ -1829,7 +1951,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     });
   }
 
-  // A second person in danger from the same window, read fresh once the lane reaches them.
+  // A second person in danger from the same window, read fresh once the lane reaches them. Also a waiting follow-up that
+  // is one no more, which then stands for its window as any plain line would.
   function judgeCrisis(rec, windowCount) {
     return guarded(rec, async () => {
       const ready = readyToJudge(rec, 'would_window');
@@ -1863,8 +1986,16 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       if (p.global || p.group || p.terminal) return endAll('paused', 'paused');
       if (eff.mode !== 'live') return endAll('dry_run', 'would_window');
       if (exitRefuses()) return endAll('failed', 'exit_refused');
+      // A follow-up that is one no more goes on below as the plain line it would have been.
+      for (const r of arrived) {
+        const f = r.cls === 'followup' ? followUpOf(r) : null;
+        const closed = f && (f.why ?? betterPlain(r, { eff, group, pause: p }, arrived.length));
+        if (closed) backToPlain(r, f, closed);
+      }
+      // The classes with a decision of their own.
+      const judged = (r) => (r.cls === 'name' && group.nameMention) || r.cls === 'followup';
       // A name from before /stop ends here. As lead it would take with it what was said after the stop.
-      const stoppedName = (r) => group.nameMention && r.cls === 'name' && stoppedByOwner(r);
+      const stoppedName = (r) => judged(r) && stoppedByOwner(r);
       endAll('skipped', 'owner_stop', arrived.filter(stoppedName));
       const records = arrived.filter((r) => !stoppedName(r));
       const plain = pickRepresentative(records, eff.limits);
@@ -1877,12 +2008,12 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       const rescued = crises.filter((r) => isRescued(r, ctx));
       // A person's later danger line speaks for their earlier one even if that one said her name: one turn, one cap slot.
       const laterLine = (r) => (isCrisis(r) ? rescued.find((c) => c !== r && c.senderKey === r.senderKey) : undefined);
-      const selected = group.nameMention ? selectNameRecords(records.filter((r) => !laterLine(r)), eff.limits) : [];
+      const selected = selectJudgedRecords(records.filter((r) => judged(r) && !laterLine(r)), eff.limits);
       // Only if that line's turn says something, so each such name message stays open until then, outside the cap of names.
-      const folded = group.nameMention ? selectNameRecords(records.filter(laterLine), { nameWindowMax: records.length }) : [];
+      const folded = selectJudgedRecords(records.filter((r) => judged(r) && laterLine(r)), { nameWindowMax: records.length });
       // A name message in danger the rules cannot rescue is still a name message, so the window cap does not push it
       // out, nor does a later word from the same person. The decision caps still count it.
-      const named = selected.length === 0 ? [] : records.filter((r) => selected.includes(r) || (r.cls === 'name' && crises.includes(r) && !rescued.includes(r)));
+      const named = selected.length === 0 ? [] : records.filter((r) => selected.includes(r) || (judged(r) && crises.includes(r) && !rescued.includes(r)));
       const elsewhere = rescued.filter((r) => !named.includes(r));
       const lead = rescued.at(-1) ?? named.find(isCrisis) ?? named[0] ?? plain;
       // Crisis is not kept on the row, so a danger line of plain class still waiting cannot be told from chat there.
@@ -1920,7 +2051,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   function dryRunReason(rec, eff, group) {
     if (rec.cls === 'at' || rec.cls === 'reply_bot') return WOULD[rec.cls];
     if (rec.cls === 'name') {
-      const key = `name_dec:${rec.groupKey}:${hourBucket(now())}`;
+      const key = nameDecisions(rec, now());
       return store.peekCounter(key) < eff.limits.nameDecisionsPerGroupPerHour ? 'would_name' : 'decision_cap';
     }
     const at = now();
@@ -2019,7 +2150,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     crashpoint('after_claim');
     store.setControl('last_event_at', receivedAt, 'gate');
     arrivals += 1;
-    const rec = { evt, eventKey, groupKey, senderKey: store.key(evt.senderId), receivedAt, arrival: arrivals, cls: null, prerule: false, claimId: null, displayName: null, spoke: false, contentDropped: false, modelCrisis: false, heldBack: [], search: null };
+    const rec = { evt, eventKey, groupKey, senderKey: store.key(evt.senderId), receivedAt, arrival: arrivals, cls: null, prerule: false, claimId: null, displayName: null, spoke: false, contentDropped: false, modelCrisis: false, heldBack: [], search: null, inRow: 0, seenUpTo: 0 };
 
     await guarded(rec, async () => {
       ensureRuntime(eff);
@@ -2065,6 +2196,11 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       }
 
       if (showsNames(group)) rec.displayName = readDisplayName(rawName, rec, eff);
+
+      if (takesAsFollowUp(rec, eff)) {
+        rec.cls = 'followup';
+        store.setClass(eventKey, 'followup');
+      }
 
       notePicture(rec);
       if (!rec.prerule && evt.hasUserText) {
@@ -2134,7 +2270,10 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       const drop = admissionDrop(evt, eff, store, exit);
       if (drop && drop !== DIRECT) {
         // A group taken off the list is off, and adding it back must not bring its old names with it.
-        if (drop === 'not_admitted') context?.forgetNames(store.key(evt.conversationId));
+        if (drop === 'not_admitted') {
+          context?.forgetNames(store.key(evt.conversationId));
+          anchors.clear(store.key(evt.conversationId));
+        }
         log('gate_drop', { reason: drop });
         if (drop === 'not_admitted') tryPair(evt, eff);
         return;

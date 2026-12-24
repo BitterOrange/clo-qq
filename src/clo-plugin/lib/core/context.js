@@ -2,7 +2,8 @@
 // cap. A restart loses it. Senders leave this module as pseudonyms. A sanitized display name rests on the line it came
 // with, so it expires and clears with that line, and leaves only through history() when the caller asks for names.
 // With the own runtime her sent replies share the ring, as own lines under her name. They carry no member key or event
-// key, never reach the decision lines, and leave after OWN_IDLE_MS with no turn in the group.
+// key, never reach the decision lines, and leave after OWN_IDLE_MS with no turn in the group. The one other use of her
+// words is ownAnswer, for the follow-up judgement.
 import { speakerLabel } from './displayName.js';
 
 export const OWN_LABEL = '可洛';
@@ -236,6 +237,12 @@ export function createContextBuffer({ maxItems, maxAgeMs, maxTokens }) {
       return line ? shown(groupKey, line, at, { showNames, current }) : null;
     },
 
+    // Her answer to one event, whole, or null when the ring no longer holds it. For the follow-up judgement only, which
+    // sends its two ends to the decision model (gate.js): the one place her own words go there.
+    ownAnswer(groupKey, answers, at) {
+      return live(groupKey, undefined, at).findLast((i) => i.own && i.answers === answers)?.text ?? null;
+    },
+
     // Compare only (owner's decision, 2026-12-24): the newest member line of this ring whose own words equal the given
     // text, after the one normalization on both sides. Whole texts only, never a part of one. Never her own lines,
     // never the asking message. The given text is a key and nothing more: what is returned is the line as the ring
@@ -264,12 +271,18 @@ export function createContextBuffer({ maxItems, maxAgeMs, maxTokens }) {
       return { held: lines.length, keyed: keyed.length, newest: keyed.at(-1)?.refShape ?? null };
     },
 
-    // Event keys of this member's lines that came before the given arrival. QQ timestamps are whole seconds, so arrival decides.
-    ownEarlier(groupKey, senderKey, arrival) {
+    // Event keys of this member's lines that came before the given arrival, or all of them. QQ timestamps are whole seconds, so arrival decides.
+    ownEarlier(groupKey, senderKey, arrival = Infinity) {
       const g = groups.get(groupKey);
       const sender = g?.names.get(senderKey);
       if (!sender) return [];
       return g.items.filter((i) => !i.own && i.sender === sender && i.arrival < arrival).map((i) => i.eventKey);
+    },
+
+    // The display names the group's lines carry now, each with its speaker's code (the newest line's), for taking them
+    // out of the piece of her answer a follow-up decision gets.
+    displayNameCodes(groupKey) {
+      return new Map((groups.get(groupKey)?.items ?? []).filter((i) => typeof i.displayName === 'string' && i.displayName).map((i) => [i.displayName, i.sender]));
     },
 
     // The display names the group's lines carry now, for the search query check only. Never sent anywhere.

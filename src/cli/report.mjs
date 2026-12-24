@@ -133,12 +133,22 @@ export function quoteLine(q) {
 // ---- ordinary messages, by the step that stopped each ----
 
 const FUNNEL_CLASSES = new Set(['ordinary', 'interject']);
+const FOLLOWUP_CLASSES = new Set(['followup', 'followup_addressed']);
 // States that name their own step, whatever reason stands beside them.
 const QUIET_STATES = new Set(['silent', 'policy_dropped', 'crash_unknown']);
 const UNHANDLED_STATES = new Set(['dry_run', 'paused', 'ignored', 'restart_dropped', 'stale']);
 // Written both before a turn (the exit refuses everything; the gate threw) and after one.
 const TURN_TOO = new Set(['exit_refused', 'gate_error']);
 const MERGE_HOPS = 4;
+
+// A follow-up is no ordinary message: how it ended, for the one line of its own beside the steps.
+function followUpEnd(ev, send) {
+  if (isOpen(ev)) return 'open';
+  if (ev.state === 'merged') return 'merged';
+  if (ev.state === 'completed' || send?.replied) return 'answered';
+  if (ev.reason === 'decision_skip') return 'declined';
+  return ev.reason === 'no_reply' ? 'quiet' : 'other';
+}
 
 /** The step an ordinary message ended at. turn: it had a primary-model turn (kindOf says interject). */
 export function funnelStage(ev, turn) {
@@ -154,18 +164,23 @@ export function funnelStage(ev, turn) {
  * Per group, the ordinary messages of the period (rows of class ordinary, and interject: an ordinary message she took
  * up is re-classed) by the step that stopped each. A merged row counts under the ending of the row it was merged
  * into when that one is an ordinary message too; merged into a row of another class (a name), it is counted apart,
- * outside the steps. rows: { ev, kind } of the period; byKey: every row; costs: journal.mjs loadCosts.
+ * outside the steps. The group's follow-ups are counted apart too. rows: { ev, kind, send } of the period; byKey: every row; costs: journal.mjs loadCosts.
  * -> Map groupKey -> { total, merged, open, gone, elsewhere: Map kind -> n, stages: Map stage -> Map sentence -> n,
- *    ends: Map stage -> Set of the rows the counted ones ended with }. Several messages merged into one end once.
+ *    followUps: Map end -> n, ends: Map stage -> Set of the rows the counted ones ended with }. Several messages merged into one end once.
  */
 export function funnelFigures(rows, byKey, costs) {
   const groups = new Map();
-  for (const { ev, kind } of rows) {
-    if (!FUNNEL_CLASSES.has(ev.cls)) continue;
+  for (const { ev, kind, send } of rows) {
+    const goesOn = FOLLOWUP_CLASSES.has(ev.cls);
+    if (!goesOn && !FUNNEL_CLASSES.has(ev.cls)) continue;
     let g = groups.get(ev.groupKey);
     if (!g) {
-      g = { total: 0, merged: 0, open: 0, gone: 0, elsewhere: new Map(), stages: new Map(), ends: new Map() };
+      g = { total: 0, merged: 0, open: 0, gone: 0, elsewhere: new Map(), followUps: new Map(), stages: new Map(), ends: new Map() };
       groups.set(ev.groupKey, g);
+    }
+    if (goesOn) {
+      add(g.followUps, followUpEnd(ev, send));
+      continue;
     }
     g.total += 1;
     let end = ev;
@@ -210,6 +225,13 @@ const FUNNEL_NONE = '0 条。这段时间没有收到普通消息：可能没人
 // The steps where one answer or one decision can stand for several messages: said when the two numbers differ.
 const FUNNEL_ONCE = { spoke: (n) => `（她说了 ${n} 次）`, declined: (n) => `（判定了 ${n} 次）` };
 
+// The first two are always said; the rest only when there are any.
+const FOLLOWUP_ENDS = [['answered', '回答了'], ['declined', '判定模型说不是在问她'], ['quiet', '主模型选择不说话'], ['merged', '并到另一条一起处理'], ['other', '其他（次数或额度用完、出错等）'], ['open', '还在处理']];
+function followUpLine(ends) {
+  const parts = FOLLOWUP_ENDS.filter(([k], i) => i < 2 || ends.has(k)).map(([k, text]) => `${text} ${ends.get(k) ?? 0} 条`);
+  return `    另有 ${sum([...ends.values()])} 条按追问处理，不在上面的数里：${parts.join('，')}。`;
+}
+
 function funnelSection(ctx, names, figures) {
   ctx.out(FUNNEL_HEAD);
   ctx.out(`  ${FUNNEL_NOTE}`);
@@ -220,6 +242,12 @@ function funnelSection(ctx, names, figures) {
     const name = groupName(names, key);
     if (!g) {
       ctx.out(`  ${name}：${FUNNEL_NONE}`);
+      continue;
+    }
+    // Follow-ups alone: plain messages do arrive here, so nothing is said about full messages.
+    if (g.total === 0) {
+      ctx.out(`  ${name}：0 条。`);
+      ctx.out(followUpLine(g.followUps));
       continue;
     }
     ctx.out(`  ${name}：${g.total} 条${g.merged > 0 ? `（其中 ${g.merged} 条和同一时间的另一条普通消息并在一起处理，算在那一条的结果里）` : ''}`);
@@ -234,6 +262,7 @@ function funnelSection(ctx, names, figures) {
     for (const [kind, n] of g.elsewhere) ctx.out(`    另有 ${n} 条并进了一条“${KIND_TEXT[kind]}”的消息，算在那一条里，不在上面的小计里。`);
     if (g.gone > 0) ctx.out(`    另有 ${g.gone} 条并进了另一条消息，那一条已经不在记录里，结果看不出来。`);
     if (g.open > 0) ctx.out(`    另有 ${g.open} 条还在处理。`);
+    if (g.followUps.size > 0) ctx.out(followUpLine(g.followUps));
   }
 }
 

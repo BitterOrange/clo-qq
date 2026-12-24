@@ -591,6 +591,26 @@ test('the effective reader refuses a runtime it does not know, and reads a file 
   assert.equal(read(), null, 'an unknown runtime is no config');
 });
 
+test('follow-up: a boolean per group, and only a file with a group that has it on carries the switch', () => {
+  const cfg = sample();
+  const id = cfg.qq.allowedGroupIds[0];
+  const build = () => buildEffective(cfg, { paths, modelsLock: null, now: () => 0 });
+  const was = JSON.stringify(build());
+  assert.equal(was.includes('followUp'), false);
+  cfg.qq.groups[id].followUp = false;
+  assert.equal(JSON.stringify(build()), was, 'off is the file as it was');
+  cfg.qq.groups[id].followUp = true;
+  assert.equal(validateBusinessConfig(cfg, { env: {} }).ok, true);
+  const on = build();
+  assert.equal(on.qq.groups[id].followUp, true);
+  delete on.qq.groups[id].followUp;
+  assert.equal(JSON.stringify(on), was, 'and nothing else changes');
+  for (const bad of ['on', 1, null]) {
+    cfg.qq.groups[id].followUp = bad;
+    assert.deepEqual(errorsOf(cfg), [`qq.groups.${cfg.qq.groups[id].label}.followUp`], String(bad));
+  }
+});
+
 test('pictures: a boolean per group; images.hosts only takes exact names under QQ\'s suffixes', () => {
   const cfg = sample();
   const [id] = Object.keys(cfg.qq.groups);

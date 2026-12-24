@@ -12,8 +12,8 @@ const BARE = new RegExp(`^[\\s\\p{P}\\p{S}]*(?:${TOKENS})[\\s\\p{P}\\p{S}]*$`, '
 const WORD = new RegExp(`(?<![A-Za-z0-9_])_{0,2}(?:${TOKENS})_{0,2}(?![A-Za-z0-9_])`, 'iu');
 
 /**
- * Whether a reply is silence. On any turn: the bare token. On an optional turn (required === false, which is an
- * interjection) also a reply that holds a token as a whole word anywhere (a development-time choice of 2026-12-24):
+ * Whether a reply is silence. On any turn: the bare token. On an optional turn (required === false: an
+ * interjection or a follow-up without an @) also a reply that holds a token as a whole word anywhere (a development-time choice of 2026-12-24):
  * the model declines and gives its reason beside the token, and until then that text was posted as her interjection.
  * A required turn is read as before, so a sentence about a token is still an answer there.
  */

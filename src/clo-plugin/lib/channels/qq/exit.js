@@ -730,6 +730,10 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     }
   }
 
+  // An answer to what someone said to her: it keeps the addressed length, its parts and its send retries. A follow-up
+  // has this without being required, so a failure, a refusal or silence says nothing in the group.
+  const fullAnswer = (turn) => turn.required === true || turn.fullAnswer === true;
+
   function refOf(turn) {
     return { eventKey: turn.eventKey, groupKey: turn.groupKey, groupId: turn.groupId, messageId: turn.messageId, receivedAt: turn.receivedAt, msgTs: turn.msgTs };
   }
@@ -793,7 +797,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     return true;
   }
 
-  // The money for a required answer is already spent, so it waits for room inside the passive window.
+  // The money for a full answer is already spent, so it waits for room inside the passive window.
   async function waitForRoom(turn, ref, parts, kind, firstEff, refused, ownerStopped) {
     let eff = firstEff;
     let inserted = refused;
@@ -836,12 +840,12 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
   }
 
   // The refused row and the rows sent before it stay on the rate, so a long reply can need room it does not have yet.
-  // A required answer waits once. Whether QQ counts a refused request is not known, so the row keeps counting.
+  // A full answer waits once. Whether QQ counts a refused request is not known, so the row keeps counting.
   async function reserveResend(turn, ref, parts, ownerStopped) {
     const before = partStop(turn, ref, ownerStopped);
     if (before) return { ok: false, stop: before };
     const inserted = insertParts(ref, 'reply_url_stripped', parts, getEffective());
-    if (inserted.ok || !turn.required) return inserted;
+    if (inserted.ok || !fullAnswer(turn)) return inserted;
     if (!(await waitOutRate(turn, ref, parts.length, getEffective(), inserted.reason, ownerStopped))) return inserted;
     const after = partStop(turn, ref, ownerStopped);
     if (after) return { ok: false, stop: after };
@@ -857,7 +861,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     let inserted;
     try {
       inserted = reserveParts(turn, ref, parts, kind, eff);
-      if (!inserted.ok && turn.required) inserted = await waitForRoom(turn, ref, parts, kind, eff, inserted, ownerStopped);
+      if (!inserted.ok && fullAnswer(turn)) inserted = await waitForRoom(turn, ref, parts, kind, eff, inserted, ownerStopped);
     } catch {
       return refuse('exit_refused');
     }
@@ -872,7 +876,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
         return halt;
       }
       // Nobody asked for an interjection, and one that arrives 45 s late has missed the conversation.
-      const result = await postPart(ref, rows[i], parts[i], { connectAttempts: turn.required ? SEND_CONNECT_ATTEMPTS : 1, ownerStopped });
+      const result = await postPart(ref, rows[i], parts[i], { connectAttempts: fullAnswer(turn) ? SEND_CONNECT_ATTEMPTS : 1, ownerStopped });
       if (result.ok || result.action === 'continue' || result.reason === 'send_uncertain') posted.push(parts[i]);
       if (result.ok || result.action === 'continue') continue;
       abortRest(rows, i + 1);
@@ -976,7 +980,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
 
       // One reply must fit the send rate, or it could never go out at all.
       const maxParts = Math.min(eff.qq.maxPartsGroup, eff.limits.sendGroupPerMin, eff.limits.sendAccountPerMin);
-      const parts = turn.required
+      const parts = fullAnswer(turn)
         ? splitParts(plain, eff.qq.maxPartChars, maxParts)
         : clipToSentence(plain, Math.min(eff.qq.interjectMaxChars, eff.qq.maxPartChars));
       if (parts.length === 0) return finishEmpty(t, failed, quotaLine);
