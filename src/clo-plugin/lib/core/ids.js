@@ -9,6 +9,17 @@ export function hmacKey(salt, value) {
   return createHmac('sha256', salt).update(value, 'utf8').digest('hex').slice(0, 32);
 }
 
+// The sender id of a private message goes into the path of the one request that answers it
+// (/v2/users/{id}/messages). An id that is only dots is not kept as a path segment by the HTTP client, so the request
+// would go to another path. An id with a slash, a backslash, a control character or whitespace, or one longer than
+// this, is refused with it. None of these is a usable identity: the message gets nothing (hardening, 2026-12-24; what
+// a real sender id looks like beyond the ones seen is not known).
+export const DIRECT_ID_MAX_CHARS = 128;
+export function usableDirectId(id) {
+  if (typeof id !== 'string' || id.length === 0 || id.length > DIRECT_ID_MAX_CHARS) return false;
+  return !/^\.+$/.test(id) && !/[/\\\s\p{Cc}]/u.test(id);
+}
+
 export function utcDay(ms) {
   return new Date(ms).toISOString().slice(0, 10);
 }

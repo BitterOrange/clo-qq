@@ -111,19 +111,85 @@ const isServerResult = (b) => typeof b?.type === 'string' && (INLINE_RESULT_BLOC
 // default is { type: 'direct' }). With dynamic filtering every search is such a call.
 const isNested = (b) => isObj(b?.caller) && typeof b.caller.type === 'string' && b.caller.type !== 'direct';
 // A code run that ended badly: an error object, or a return code that is not 0. The return code sits in the same
-// field of the plain result and of the encrypted one. Nothing else of either is read: never stdout, encrypted_stdout
-// or stderr.
+// field of the plain result and of the encrypted one. stdout and encrypted_stdout are never read. stderr is read in
+// one place, codeErrOf below, and only to pick one of this module's own fixed codes.
 const codeRunFailed = (b) => isObj(b?.content) && (typeof b.content.error_code === 'string' || (Number.isInteger(b.content.return_code) && b.content.return_code !== 0));
+
+// Why a failed code run failed, as one of the fixed codes below and nothing else (a development-time choice of
+// 2026-12-24, not confirmed by the owner: every real response so far had a first run end with return code 1 and the
+// log could not say why). Only these constants ever leave: never a piece of stderr, and never its length.
+//   tool      an error object in place of a result (timeout when its documented code says the run ran out of time)
+//   empty     a return code that is not 0 and no stderr
+//   timeout, max_uses, or one of PY_ERRORS: read off the last non-empty line of stderr, which in a Python traceback
+//             names the exception: the class at the very start of the line, after its module path if it has one
+//             (json.decoder.JSONDecodeError), followed by ":" or the end of the line
+//   other     anything else, a stderr that is not a string included
+// What a run that hit the search limit writes to stderr is not documented. The one documented string is the search
+// error code max_uses_exceeded, so that exact word on the last line is the only marker taken for it; a limit that
+// shows up in other words is filed under its exception class or as other.
+const PY_ERRORS = Object.freeze([
+  'KeyError', 'TypeError', 'AttributeError', 'IndexError', 'ValueError', 'JSONDecodeError', 'NameError', 'SyntaxError', 'ImportError',
+  'ModuleNotFoundError', 'RuntimeError', 'ConnectionError', 'URLError', 'OSError', 'AssertionError', 'UnicodeDecodeError',
+]);
+// Every code codeErrOf can give, for the table clo why reads them out by (src/cli/reasons.mjs).
+export const CODE_ERR_CODES = Object.freeze(['timeout', 'max_uses', 'tool', 'empty', 'other', ...PY_ERRORS]);
+const PY_TIMEOUTS = new Set(['TimeoutError', 'TimeoutExpired']);
+const CODE_TIMEOUT_ERROR = 'execution_time_exceeded';
+const MAX_USES_MARK = /(?<![A-Za-z0-9_])max_uses_exceeded(?![A-Za-z0-9_])/;
+const PY_LAST_LINE = /^(?:[A-Za-z_][A-Za-z0-9_]{0,40}\.){0,6}([A-Za-z_][A-Za-z0-9_]{0,40})(?::|$)/;
+// Only this much of the end of stderr is looked at, whatever its size.
+const STDERR_TAIL = 4096;
+function codeErrOf(result) {
+  if (typeof result.error_code === 'string') return result.error_code === CODE_TIMEOUT_ERROR ? 'timeout' : 'tool';
+  const { stderr } = result;
+  if (absent(stderr)) return 'empty';
+  if (typeof stderr !== 'string') return 'other';
+  const lines = stderr.slice(-STDERR_TAIL).split(/\r?\n/);
+  let at = lines.length - 1;
+  while (at >= 0 && lines[at].trim() === '') at -= 1;
+  if (at < 0) return stderr.length > STDERR_TAIL ? 'other' : 'empty';
+  // The first line of the tail may have lost its beginning to the cut, and then nothing starts where it seems to.
+  if (at === 0 && stderr.length > STDERR_TAIL) return 'other';
+  const line = lines[at].trim();
+  if (MAX_USES_MARK.test(line)) return 'max_uses';
+  const name = PY_LAST_LINE.exec(line)?.[1];
+  if (PY_TIMEOUTS.has(name)) return 'timeout';
+  // The list's own entry, not the piece of the line that equals it.
+  return PY_ERRORS.find((e) => e === name) ?? 'other';
+}
+
+// The searches made from inside each code run, in the order of the runs, as digits and commas ("3,0"); null with no
+// code run. A search belongs to the run its caller names, or, when that names none of them, to the last run before it.
+// One run's count stops at 99 and the list at RUNS_MAX runs, so the string stays short.
+const RUNS_MAX = 12;
+function runsOf(content) {
+  const counts = new Map();
+  let last = null;
+  for (const b of content) {
+    if (!isServerTool(b)) continue;
+    if (CODE_TOOLS.has(b.name)) {
+      last = typeof b.id === 'string' && !counts.has(b.id) ? b.id : Symbol('run');
+      counts.set(last, 0);
+    } else if (b.name === 'web_search' && isNested(b)) {
+      const run = counts.has(b.caller.tool_id) ? b.caller.tool_id : last;
+      if (run !== null) counts.set(run, counts.get(run) + 1);
+    }
+  }
+  return counts.size === 0 ? null : [...counts.values()].slice(0, RUNS_MAX).map((n) => Math.min(n, 99)).join(',');
+}
 
 // What an inline search did in one response: the searches it reports (usage.server_tool_use.web_search_requests, or
 // null when that cannot be read), the queries it sent (kept in memory for the gate's after-the-fact check, never
 // logged), the error codes of failed searches, whether any search came back, and the names of the sources the reply
 // cites, each once, at most MAX_CITED, by site name or host label (never a URL, a whole title or a link's label). Null
-// when the request offered no search and nothing of one is in the response.
+// when the request offered no search and nothing of one is in the response. citedBy: which signal put those names
+// there, 'citations', 'links' or 'both'; null with no name.
 // The rest are counts for the log, there to tell why a reply named no source: nested (searches called from a code
 // run), codeRuns and codeFailed, hosts (distinct sites the results returned), replyBlocks (text blocks after the last
 // server block), cites (web_search_result_location citations on any text block, before the host filter), citesOther
 // (citations of any other type), links (Markdown web links in the reply) and linksHit (those to a returned site).
+// And two that are not counts: codeErr, the fixed code of the first failed code run (codeErrOf; null with none), and
+// runs, the searches made inside each code run (runsOf).
 // reply: { text, blocks } of the text after the last server block.
 function webSearchOf(body, content, offered, reply = { text: '', blocks: 0 }) {
   const raw = body?.usage?.server_tool_use?.web_search_requests;
@@ -139,12 +205,17 @@ function webSearchOf(body, content, offered, reply = { text: '', blocks: 0 }) {
     else if (isObj(b.content) && typeof b.content.error_code === 'string') errors.push(shortString(b.content.error_code) ?? 'other');
   }
   // Each site once and each name once, before the cap: two sites that go by one name take one place in the line.
+  // by: the signal that put a name on the list, 'citations' or 'links'. A link to a site a citation already named, or
+  // one past the cap, adds no name and so is no signal here.
   const cited = [];
   const seen = new Set();
-  const add = (src) => {
+  const named = new Set();
+  const add = (src, by) => {
     if (!src || seen.has(src.key)) return;
     seen.add(src.key);
-    if (cited.length < MAX_CITED && !cited.includes(src.name)) cited.push(src.name);
+    if (cited.length >= MAX_CITED || cited.includes(src.name)) return;
+    cited.push(src.name);
+    named.add(by);
   };
   let cites = 0;
   let citesOther = 0;
@@ -156,7 +227,7 @@ function webSearchOf(body, content, offered, reply = { text: '', blocks: 0 }) {
         continue;
       }
       cites += 1;
-      add(sourceOf(c.title, c.url));
+      add(sourceOf(c.title, c.url), 'citations');
     }
   }
   // With dynamic filtering the results reach the model through its code's output, not as blocks it can cite, and no
@@ -167,12 +238,14 @@ function webSearchOf(body, content, offered, reply = { text: '', blocks: 0 }) {
   // is the model's text and can say anything.
   const returned = returnedOf(content);
   const links = linksOf(reply.text, returned);
-  if (offered) for (const l of links) add(l.source);
+  if (offered) for (const l of links) add(l.source, 'links');
+  const failedRuns = content.filter((b) => CODE_RESULT_BLOCKS.has(b?.type) && codeRunFailed(b));
   return {
     requests: reported, calls: calls.length, queries, errors, failed: errors.filter((e) => SEARCH_FAILURE_CODES.has(e)).length, results, cited, shape: shapeOf(content),
+    citedBy: named.size === 0 ? null : named.size === 2 ? 'both' : [...named][0],
     nested: calls.filter(isNested).length,
     codeRuns: content.filter((b) => isServerTool(b) && CODE_TOOLS.has(b.name)).length,
-    codeFailed: content.filter((b) => CODE_RESULT_BLOCKS.has(b?.type) && codeRunFailed(b)).length,
+    codeFailed: failedRuns.length, codeErr: failedRuns.length > 0 ? codeErrOf(failedRuns[0].content) : null, runs: runsOf(content),
     hosts: returned.size, replyBlocks: reply.blocks, cites, citesOther,
     links: links.length, linksHit: links.filter((l) => l.source !== null).length,
   };

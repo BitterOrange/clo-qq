@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GROUP_A, GROUP_B, makeEffective, makeHarness, MEMBER, OWNER, T0 } from '../fixtures/inbound.mjs';
 
+// A private message as the gate receives it. The text is the fixture's: normalize leaves a real one's words behind
+// (unit/normalize), and the gate must not read them even when an event carries some.
+const direct = (h, over = {}) => h.event({ kind: 'direct', eventType: 'C2C_MESSAGE_CREATE', conversationId: over.senderId ?? MEMBER, ...over });
+
 const noWork = (h) => {
   assert.equal(h.decideCalls.length, 0, 'no decision');
   assert.equal(h.dispatched.length, 0, 'no dispatch');
@@ -24,8 +28,12 @@ test('traffic that is not admitted leaves no row and costs nothing', async () =>
     ['not_admitted', h.at({ conversationId: GROUP_A.toLowerCase() })],
     ['not_admitted', h.at({ conversationId: '__proto__' })],
     ['not_admitted', h.at({ conversationId: 'constructor' })],
-    ['dm_closed', h.at({ kind: 'direct', eventType: 'C2C_MESSAGE_CREATE', conversationId: MEMBER })],
-    ['dm_closed', h.at({ kind: 'direct', eventType: 'C2C_MESSAGE_CREATE', conversationId: OWNER, senderId: OWNER })],
+    // A private message that is not from a person with an id: dropped like any other, and never handed to the exit.
+    ['bot', direct(h, { senderIsBot: true })],
+    ['no_identity', direct(h, { senderId: null })],
+    ['no_identity', direct(h, { messageId: '' })],
+    ['no_identity', direct(h, { messageId: 12345 })],
+    ['unknown_kind', h.at({ kind: 'channel' })],
     ['bot', h.at({ senderIsBot: true })],
     ['no_identity', h.at({ senderId: null })],
     ['no_identity', h.at({ messageId: '' })],
@@ -41,11 +49,110 @@ test('traffic that is not admitted leaves no row and costs nothing', async () =>
   noWork(h);
   assert.equal(h.allEvents().length, 0);
   assert.equal(h.store.q('SELECT COUNT(*) AS n FROM reservations').get().n, 0);
-  assert.equal(h.exit.fixed.length + h.exit.acks.length, 0);
+  assert.equal(h.exit.fixed.length + h.exit.acks.length + h.exit.direct.length, 0);
 
   const ok = await h.sendAndFlush(h.at());
   assert.equal(h.dispatched.length, 1, 'the same gate still works');
   assert.equal(h.state(ok), 'completed:sent');
+  await h.send(direct(h));
+  assert.equal(h.exit.direct.length, 1, 'positive control: a private message from a person does reach the exit');
+  await h.close();
+});
+
+// Owner's decision of 2026-12-24: a private message gets one fixed line and nothing else. The gate's half, with a fake
+// exit: what it hands over and what it never does. The line, its limits and QQ's answers are in unit/direct-line.
+test('a private message from a person: no row, no decision, no turn, and exactly one hand-over to the exit for that message and sender', async () => {
+  const h = makeHarness();
+  for (const [sender, text] of [[MEMBER, 'CANARY-PRIVATE-TEXT 帮我查一下'], [OWNER, '/clo pause']]) {
+    const before = h.exit.direct.length;
+    const e = direct(h, { senderId: sender, conversationId: sender, text, body: text, hasUserText: true });
+    await h.send(e);
+    h.advance(4000);
+    await h.gate.idle();
+    assert.equal(h.exit.direct.length, before + 1);
+    assert.deepEqual(h.exit.direct.at(-1), {
+      eventKey: h.store.key(e.messageId), senderKey: h.store.key(sender), userId: sender, messageId: e.messageId, receivedAt: e.receivedAt, msgTs: e.timestampMs,
+    }, 'the sender of that very message, and nothing of what it said');
+    assert.deepEqual(h.logs.at(-1), { event: 'dm_notice', eventKey: h.store.key(e.messageId), state: 'sent', reason: null, httpStatus: 200 });
+  }
+  noWork(h);
+  assert.equal(h.allEvents().length, 0, 'no row');
+  assert.equal(h.store.q('SELECT COUNT(*) AS n FROM reservations').get().n, 0);
+  assert.equal(h.exit.fixed.length + h.exit.acks.length + h.exit.notices.length + h.exit.begun.length, 0, 'no other line, ack or turn: a command in a private message is not one');
+  assert.equal(h.store.pauseState(h.store.key(GROUP_A)).global, false, 'the owner\'s private /clo pause paused nothing');
+  assert.equal(h.store.getControl('last_event_at'), null, 'and it is not an admitted event');
+  const kept = JSON.stringify([h.logs, h.exit.direct, ...['events', 'sends', 'counters', 'control', 'alerts', 'discovery'].map((t) => h.store.q(`SELECT * FROM ${t}`).all())]);
+  assert.ok(kept.includes('dm_notice'), 'positive control: the log line is in what was searched');
+  for (const raw of ['CANARY-PRIVATE-TEXT', '帮我查一下', '/clo pause']) assert.equal(kept.includes(raw), false, raw);
+  await h.close();
+});
+
+test('a private message in dry-run, while globally paused, stale, or with no exit: nothing reaches the exit, and the log says why', async () => {
+  const h = makeHarness();
+  const says = async (evt, reason) => {
+    const before = h.exit.direct.length;
+    await h.send(evt);
+    assert.deepEqual(h.logs.at(-1), { event: 'dm_notice', eventKey: h.store.key(evt.messageId), state: 'skipped', reason });
+    assert.equal(h.exit.direct.length, before, reason);
+  };
+  await says(direct(h, { timestampMs: T0 - 120001 }), 'stale');
+  await says(direct(h, { timestampMs: T0 + 300001 }), 'stale');
+  await says(direct(h, { timestampMs: null }), 'stale');
+  h.store.setControl('global_paused', '1', 'test');
+  await says(direct(h), 'paused');
+  h.store.delControl('global_paused');
+  h.eff.current = makeEffective({ mode: 'dry-run' });
+  await says(direct(h), 'dry_run');
+  h.eff.current = makeEffective();
+  // A paused group is not a global pause, and the edge of the stale window is fresh: both still go to the exit.
+  h.store.setControl(`group_paused:${h.store.key(GROUP_A)}`, '1', 'test');
+  await h.send(direct(h, { timestampMs: T0 - 120000 }));
+  assert.equal(h.exit.direct.length, 1, 'positive control');
+  assert.equal(h.logs.at(-1).state, 'sent');
+  noWork(h);
+  assert.equal(h.allEvents().length, 0);
+  await h.close();
+
+  const bare = makeHarness({ attach: false });
+  await bare.send(direct(bare));
+  assert.deepEqual(bare.logs.at(-1), { event: 'dm_notice', eventKey: bare.logs.at(-1).eventKey, state: 'skipped', reason: 'no_exit' });
+  await bare.close();
+});
+
+test('a private message with no effective config, QQ off, a fatal close or the wrong AppID is dropped before the exit', async () => {
+  const h = makeHarness({ effective: null });
+  const drops = async (reason) => {
+    await h.send(direct(h));
+    assert.deepEqual(h.logs.at(-1), { event: 'gate_drop', reason });
+    assert.equal(h.exit.direct.length, 0, reason);
+  };
+  await drops('no_effective');
+  h.eff.current = makeEffective({ qq: { enabled: false } });
+  await drops('qq_disabled');
+  h.eff.current = makeEffective();
+  h.store.setControl('terminal_close', '4914', 'test');
+  await drops('terminal');
+  h.store.delControl('terminal_close');
+  h.exit.accountOk = () => false;
+  await drops('account');
+  h.exit.accountOk = () => true;
+  await h.send(direct(h));
+  assert.equal(h.exit.direct.length, 1, 'positive control: the same gate hands a private message over once nothing is in the way');
+  await h.close();
+});
+
+test('what the exit answers is logged as it is, with QQ\'s code as a number; an exit that throws is logged as uncertain', async () => {
+  const h = makeHarness();
+  h.exit.directResult = { state: 'failed', reason: 'qq_refused', qqCode: 40034105, httpStatus: 400 };
+  const refused = await h.send(direct(h));
+  assert.deepEqual(h.logs.at(-1), { event: 'dm_notice', eventKey: h.store.key(refused.messageId), state: 'failed', reason: 'qq_refused', qqCode: 40034105, httpStatus: 400 });
+  h.exit.directResult = { state: 'skipped', reason: 'rate_sender', qqCode: null, httpStatus: null };
+  const limited = await h.send(direct(h));
+  assert.deepEqual(h.logs.at(-1), { event: 'dm_notice', eventKey: h.store.key(limited.messageId), state: 'skipped', reason: 'rate_sender' });
+  h.exit.sendDirectLine = async () => { throw new Error('CANARY-EXIT-ERROR'); };
+  const thrown = await h.send(direct(h));
+  assert.deepEqual(h.logs.at(-1), { event: 'dm_notice', eventKey: h.store.key(thrown.messageId), state: 'uncertain', reason: 'exit_error' });
+  assert.equal(JSON.stringify(h.logs).includes('CANARY-EXIT-ERROR'), false);
   await h.close();
 });
 

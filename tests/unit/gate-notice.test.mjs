@@ -80,6 +80,11 @@ test('every notice variant, filled for several model pairs, passes the real cont
   ];
   const OLD = '本机的记录只有编号、判定和费用，不存消息正文和显示名。';
   const NEW = '本机的记录只有编号（含收到过提示的成员的加密编号）、判定和费用，不存消息正文和显示名。';
+  // Since 2026-12-24 the text QQ attaches to a quote is read when her memory has no such line ("允许读附带原文"), and
+  // every variant says so, once, in the part that names who the messages go to. It says the condition too: a line
+  // she still keeps is taken from her own record, and the attached text is sent only when she keeps no such line.
+  const QUOTED = '有人引用一条消息并 @ 它、回复它或叫它名字时，被引用的那句如果还在它留着的近期群消息里，它用自己留着的那一句；如果不在，QQ 附在引用里的那段文字会发给回答模型，不管那句话是谁说的、多久以前说的；在它暂停期间、或这份说明发出之前群里说过的话，被这样引用时也一样。这段文字用完就丢，本机不存。';
+  const QUOTED_UNCONDITIONAL = 'QQ 附在引用里的那段文字也会一起发给回答模型';
   let n = 0;
   for (const chat of NOTICE_CHATS) {
     for (const search of noticeSearchesOf(chat)) {
@@ -90,6 +95,8 @@ test('every notice variant, filled for several model pairs, passes the real cont
       assert.equal(raw.join('\n').split('{decision}').length, 2, 'one {decision}');
       assert.ok(raw.join('\n').includes(NEW), `${chat}.${search}: the records sentence the owner agreed`);
       assert.equal(raw.join('\n').includes(OLD), false, `${chat}.${search}: the old records sentence is gone`);
+      assert.equal(raw[0].split(QUOTED).length, 2, `${chat}.${search}: the sentence about the text attached to a quote, once, in the first part`);
+      assert.equal(raw.join('\n').includes(QUOTED_UNCONDITIONAL), false, `${chat}.${search}: the sentence that said it is sent on every quote is gone`);
       assert.doesNotMatch(raw.join('\n'), /联系方式|邮箱|微信号/, 'no contact method was added');
       for (const [models, primary, decision, pictures] of pairs.flatMap((p) => [[...p, 'off'], [...p, 'on']])) {
         const parts = fillNotice(raw, models, lines.media[pictures]);

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
-import { anthropicAdapter as A, mapUsage } from '../../src/clo-plugin/lib/core/providers/anthropicAdapter.js';
+import { anthropicAdapter as A, CODE_ERR_CODES, mapUsage } from '../../src/clo-plugin/lib/core/providers/anthropicAdapter.js';
 import { createChatClient } from '../../src/clo-plugin/lib/core/providers/modelChat.js';
 import { ANTHROPIC_EFFORTS, ANTHROPIC_VERSION } from '../../src/clo-plugin/lib/core/providers/registry.js';
 import { MODEL_IDS, MODEL_TABLE } from '../../src/clo-plugin/lib/core/providers/modelLines.js';
@@ -333,7 +333,7 @@ test('a response with a search: the reply is the text after the last server bloc
   assert.equal(r.message.toolCalls, 0);
   assert.deepEqual(r.webSearch, {
     requests: 1, calls: 1, queries: ['F1 比赛 结果'], errors: [], failed: 0, results: 1, cited: ['mocknews', 'example'], shape: 't,s:web_search,r:web_search#1,t+c1,t+c1',
-    nested: 0, codeRuns: 0, codeFailed: 0, hosts: 1, replyBlocks: 2, cites: 2, citesOther: 0, links: 0, linksHit: 0,
+    citedBy: 'citations', nested: 0, codeRuns: 0, codeFailed: 0, codeErr: null, runs: null, hosts: 1, replyBlocks: 2, cites: 2, citesOther: 0, links: 0, linksHit: 0,
   });
   // The query is kept for the gate's check, never anything else of the provider's.
   assert.deepEqual(leaks({ ...r, webSearch: { ...r.webSearch, queries: [] } }), []);
@@ -454,9 +454,10 @@ test('the field shape: searches from a code run that failed, results returned, a
   assert.deepEqual([r.kind, r.message.content, r.message.toolCalls], ['ok', '今天多云。', 0]);
   assert.deepEqual(r.webSearch, {
     requests: 2, calls: 2, queries: ['q1', 'q2'], errors: [], failed: 0, results: 2, cited: [], shape: FIELD_SHAPE,
-    nested: 2, codeRuns: 2, codeFailed: 1, hosts: 14, replyBlocks: 1, cites: 0, citesOther: 0, links: 0, linksHit: 0,
+    citedBy: null, nested: 2, codeRuns: 2, codeFailed: 1, codeErr: 'other', runs: '2,0', hosts: 14, replyBlocks: 1, cites: 0, citesOther: 0, links: 0, linksHit: 0,
   });
-  // The return code is read from the encrypted result; its output and stderr are not, and neither is the plain one's.
+  // The return code is read from the encrypted result; its output is not, and neither is the plain one's. Its stderr
+  // only picks a fixed code (the tests further down), and nothing of it leaves.
   assert.equal(JSON.stringify(fieldResponse()).includes(SECRET), true, 'control: the response carries the secret text');
   assert.deepEqual(leaks(r), []);
   assert.equal(JSON.stringify(r).includes('http'), false, 'no address leaves');
@@ -493,6 +494,109 @@ test('the field shape with links in the reply: a link names its site only when t
     { ...cited('[站点三](https://www.site3.com/page) 和 [站点四](https://www.site4.com/page)。', 'https://www.site3.com/page') },
   ), OPUS, req(searchTurn(5))).webSearch;
   assert.deepEqual([both.cited, both.cites, both.citesOther, both.links, both.linksHit, both.replyBlocks], [['site3', '站点4'], 1, 1, 2, 2, 2]);
+  // Which signal put the names there: her links alone, a citation and a link, a citation alone (its own link adds no
+  // name), and nothing.
+  assert.deepEqual([r.webSearch.citedBy, both.citedBy, plain.citedBy, outside.citedBy], ['links', 'both', null, null]);
+  const same = A.classify(200, fieldResponse(cited('[站点三](https://www.site3.com/page)。', 'https://www.site3.com/page')), OPUS, req(searchTurn(5))).webSearch;
+  assert.deepEqual([same.cited, same.citedBy, same.linksHit], [['site3'], 'citations', 1]);
+});
+
+// A code run that failed, with this stderr (or, for a whole content object, that object in place of a result).
+const failedRun = (stderr, over = {}) => withSearch([
+  codeRun('srvtoolu_c'),
+  { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_c', content: { type: 'code_execution_result', stdout: `OUT-CANARY ${SECRET}`, stderr, return_code: 1, content: [], ...over } },
+  { type: 'text', text: 'x' },
+]);
+const codeErrOf = (stderr, over) => A.classify(200, failedRun(stderr, over), OPUS, req(searchTurn())).webSearch.codeErr;
+const traceback = (last) => `Traceback (most recent call last):\n  File "/tmp/run.py", line 3, in <module>\n    ERR-CANARY ${SECRET}\n${last}\n`;
+
+test('a failed code run gets one fixed code: the exception class on the last line of stderr, a timeout, the search limit, a tool error, no stderr, or other', () => {
+  // Every class of the list, bare and after its module path, with a message and with none.
+  const classes = CODE_ERR_CODES.filter((c) => /^[A-Z]/.test(c));
+  assert.equal(classes.length, 16);
+  for (const name of classes) {
+    assert.equal(codeErrOf(traceback(`${name}: 'ERR-CANARY'`)), name, name);
+    assert.equal(codeErrOf(traceback(`some.module.path.${name}: ERR-CANARY`)), name, `${name} with a module path`);
+    assert.equal(codeErrOf(traceback(name)), name, `${name} with no message`);
+  }
+  assert.equal(codeErrOf(traceback('json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\r\n\r\n  ')), 'JSONDecodeError', 'blank lines and a carriage return after it');
+  // A timeout: the exception, or the documented error code of a run that ran out of time.
+  for (const last of ['TimeoutError: timed out', 'asyncio.exceptions.TimeoutError', 'subprocess.TimeoutExpired: Command ERR-CANARY timed out after 5 seconds']) assert.equal(codeErrOf(traceback(last)), 'timeout', last);
+  assert.equal(codeErrOf('ignored', { type: 'code_execution_tool_result_error', error_code: 'execution_time_exceeded', return_code: undefined }), 'timeout');
+  // The search limit: only the documented error code, as a whole word on the last line.
+  assert.equal(codeErrOf(traceback("RuntimeError: {'type': 'web_search_tool_result_error', 'error_code': 'max_uses_exceeded'}")), 'max_uses');
+  assert.equal(codeErrOf(traceback('RuntimeError: not_max_uses_exceeded_yet')), 'RuntimeError', 'control: inside a longer word it is no marker');
+  assert.equal(codeErrOf(`max_uses_exceeded\n${traceback("KeyError: 'results'")}`), 'KeyError', 'control: on an earlier line it is no marker');
+  // An error object in place of a result, whatever else it carries.
+  assert.equal(codeErrOf(traceback('KeyError: x'), { type: 'code_execution_tool_result_error', error_code: 'unavailable' }), 'tool');
+  // No stderr at all.
+  for (const none of ['', ' \n\t\r\n', null, undefined]) assert.equal(codeErrOf(none), 'empty', JSON.stringify(none));
+  // Anything else.
+  for (const last of ['Killed', 'Exception: ERR-CANARY', 'MemoryError', 'KeyErrors: x', 'keyerror: x', 'KeyError - x', 'bash: line 1: python3: command not found', 'httpx.ConnectTimeout: x']) assert.equal(codeErrOf(traceback(last)), 'other', last);
+  // A run that ended with 0, and a response with no code run, have no code.
+  const fine = withSearch([codeRun('srvtoolu_c'), { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_c', content: { type: 'code_execution_result', stdout: '', stderr: traceback('KeyError: x'), return_code: 0, content: [] } }, { type: 'text', text: 'x' }]);
+  assert.deepEqual([A.classify(200, fine, OPUS, req(searchTurn())).webSearch.codeErr, A.classify(200, fine, OPUS, req(searchTurn())).webSearch.codeFailed], [null, 0]);
+  assert.equal(A.classify(200, message(), OPUS, req(searchTurn())).webSearch.codeErr, null);
+  // With two failed runs the code is the first one's; the encrypted result is read the same way as the plain one.
+  const two = withSearch([
+    codeRun('srvtoolu_c'), { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_c', content: { type: 'encrypted_code_execution_result', encrypted_stdout: 'ENC', stderr: traceback("KeyError: 'results'"), return_code: 1, content: [] } },
+    codeRun('srvtoolu_d'), { type: 'code_execution_tool_result', tool_use_id: 'srvtoolu_d', content: { type: 'code_execution_result', stdout: '', stderr: traceback('ValueError: x'), return_code: 1, content: [] } },
+    { type: 'text', text: 'x' },
+  ]);
+  const t = A.classify(200, two, OPUS, req(searchTurn())).webSearch;
+  assert.deepEqual([t.codeFailed, t.codeErr], [2, 'KeyError']);
+});
+
+test('hostile stderr never gets a class it does not start with, and nothing of stderr or stdout leaves, not even a length', () => {
+  // A web page title on the last line that holds a class name, not at its start.
+  for (const last of ['How to fix KeyError: \'x\' in Python - ERR-CANARY Overflow', '  File "x.py", line 1: raise KeyError', '[KeyError]: x', '修复 TypeError: 的办法', 'https://stderr-only.com/KeyError: x']) {
+    assert.equal(codeErrOf(traceback(last)), 'other', last);
+  }
+  assert.equal(codeErrOf(traceback("KeyError: 'x' in Python - ERR-CANARY Overflow")), 'KeyError', 'control: the same words with the class at the start');
+  // 200 KB of it: only the end is looked at, a last line whose start was cut off is not read as starting anywhere,
+  // and a class at the start of a whole last line still counts.
+  const big = 'KeyError: ERR-CANARY '.repeat(10000);
+  assert.ok(big.length > 200000);
+  assert.equal(codeErrOf(big), 'other', 'one long line');
+  assert.equal(codeErrOf(`${big}\n${'ERR-CANARY junk\n'.repeat(3)}`), 'other');
+  assert.equal(codeErrOf(`${big}\nValueError: ERR-CANARY`), 'ValueError', 'control: a whole last line after it');
+  assert.equal(codeErrOf(`${big}${'\n'.repeat(5000)}`), 'other', 'the end is all blank and the rest is out of sight');
+  // stderr that is no string.
+  for (const odd of [7, true, ['KeyError: x'], { toString: 'KeyError: x' }, { length: 3 }]) assert.equal(codeErrOf(odd), 'other', JSON.stringify(odd));
+  // Whatever comes back is one of the fixed codes, and the whole result holds no canary and no number that is a
+  // length of stderr.
+  const inputs = [traceback('KeyError: ERR-CANARY'), traceback('ERR-CANARY'), big, 'ERR-CANARY', '', null, 7, traceback('Zzz.ERR_CANARY: x')];
+  for (const stderr of inputs) {
+    const body = failedRun(stderr);
+    assert.equal(JSON.stringify(body).includes('OUT-CANARY'), true, 'control: the response carries the stdout canary');
+    const r = A.classify(200, body, OPUS, req(searchTurn()));
+    assert.ok(CODE_ERR_CODES.includes(r.webSearch.codeErr), String(r.webSearch.codeErr));
+    const out = JSON.stringify(r);
+    for (const canary of ['ERR-CANARY', 'ERR_CANARY', 'OUT-CANARY', 'Traceback', 'run.py']) assert.equal(out.includes(canary), false, canary);
+    if (typeof stderr === 'string' && stderr.length > 20) assert.equal(out.includes(String(stderr.length)), false, 'no length of stderr');
+    assert.deepEqual(leaks(r), []);
+  }
+  assert.deepEqual(Object.isFrozen(CODE_ERR_CODES) && [...CODE_ERR_CODES].slice(0, 5), ['timeout', 'max_uses', 'tool', 'empty', 'other']);
+});
+
+test('runs: the searches made inside each code run, in order, as digits and commas, within a short length', () => {
+  const runsOf = (content) => A.classify(200, withSearch([...content, { type: 'text', text: 'x' }]), OPUS, req(searchTurn(5))).webSearch.runs;
+  const nestedIn = (run, id) => [{ ...serverUse(id, `Q-CANARY ${id}`), caller: { type: 'code_execution_20260120', tool_id: run } }, { ...searchResult(id), caller: { type: 'code_execution_20260120', tool_id: run } }];
+  assert.equal(runsOf([codeRun('srvtoolu_c'), ...nestedIn('srvtoolu_c', 's1'), ...nestedIn('srvtoolu_c', 's2'), ...nestedIn('srvtoolu_c', 's3'), encryptedEnd('srvtoolu_c', 1), codeRun('srvtoolu_d'), encryptedEnd('srvtoolu_d', 0)]), '3,0');
+  assert.equal(runsOf([codeRun('srvtoolu_c'), encryptedEnd('srvtoolu_c', 1), codeRun('srvtoolu_d'), ...nestedIn('srvtoolu_d', 's1'), encryptedEnd('srvtoolu_d', 0)]), '0,1');
+  // No code run: nothing to list. A direct search belongs to no run.
+  assert.equal(runsOf([serverUse('s1', 'q'), searchResult('s1')]), null);
+  assert.equal(runsOf([codeRun('srvtoolu_c'), serverUse('s1', 'q'), searchResult('s1'), encryptedEnd('srvtoolu_c', 0)]), '0');
+  // By the caller's run when it names one, wherever the block sits; by the last run before it when it names none.
+  assert.equal(runsOf([codeRun('srvtoolu_c'), codeRun('srvtoolu_d'), ...nestedIn('srvtoolu_c', 's1'), ...nestedIn('srvtoolu_x', 's2'), ...nestedIn(undefined, 's3')]), '1,2');
+  // Two runs under one id are still two runs.
+  assert.equal(runsOf([codeRun('srvtoolu_c'), ...nestedIn('srvtoolu_c', 's1'), codeRun('srvtoolu_c'), ...nestedIn('srvtoolu_c', 's2')]).split(',').length, 2);
+  // Bounded: at most 12 runs and 99 a run, so never over 35 characters; only digits and commas.
+  const many = Array.from({ length: 30 }, (_, i) => [codeRun(`srvtoolu_r${i}`), ...(i === 0 ? Array.from({ length: 120 }, (_x, n) => nestedIn('srvtoolu_r0', `s${n}`)).flat() : [])]).flat();
+  const long = runsOf(many);
+  assert.equal(long, `99${',0'.repeat(11)}`);
+  assert.ok(long.length <= 35 && /^\d{1,2}(?:,\d{1,2})*$/.test(long));
+  assert.equal(JSON.stringify(long).includes('CANARY'), false);
 });
 
 test('a linked source is named by this response\'s own result for that host, never by the link\'s label', () => {

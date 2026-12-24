@@ -1,14 +1,15 @@
 // The only module that POSTs messages, and the only one that uses the SDK object after connection.js
 // built it. A reply is buffered for the whole turn, checked once as a whole, then sent as passive parts.
 import { createHash } from 'node:crypto';
-import { DROPPED_LINE_KEYS, loadFixedLines, QUOTA_LINE_KEYS } from '../../core/contentPolicy.js';
-import { crashpoint, hourBucket, shanghaiDay } from '../../core/ids.js';
+import {
+  DIRECT_GROUP_KEY, DIRECT_KIND, DIRECT_LINE_KEY, DIRECT_PER_HOUR, DIRECT_PER_SENDER_MS, DROPPED_LINE_KEYS, loadFixedLines, QUOTA_LINE_KEYS,
+} from '../../core/contentPolicy.js';
+import { crashpoint, hourBucket, shanghaiDay, usableDirectId } from '../../core/ids.js';
 import { refShape } from '../../core/log.js';
 import { fillNotice, loadNoticeLines, NOTICE_FAILED_ACK, noticeKey } from '../../core/notice.js';
+import { isSilentReply } from '../../core/silent.js';
 import { checkFormForQq, clipToSentence, removeUrls, shapeForQq, splitParts } from './text.js';
 
-// The token alone, whatever punctuation or symbols wrap it. Shaping can reveal one from inside backticks, tildes or a code block.
-const SILENT = /^[\s\p{P}\p{S}]*(?:NO_REPLY|HEARTBEAT_OK|ANNOUNCE_SKIP|REPLY_SKIP)[\s\p{P}\p{S}]*$/iu;
 const PASSIVE_WINDOW_MS = 285000;
 // Room kept before every deadline. A check that passes with a few ms left still has the POST ahead of it, and the
 // clocks that set msgTs and decide the window are not this one, so nothing starts closer to the end than this.
@@ -30,6 +31,13 @@ const CODE_VIOLATION = 40034006;
 const CODES_PASSIVE = new Set([40034128, 40034005, 304103]);
 const CODES_GROUP = new Set([40054002, 40034101, 40054003]);
 const CODES_DM = new Set([40034105, 40034100, 40054013]);
+// How a code QQ answered the private line with is named in its log line. The line is never posted again, whatever it is.
+function directRefusal(qqCode) {
+  if (CODES_PASSIVE.has(qqCode)) return 'passive_expired';
+  if (qqCode === CODE_VIOLATION) return 'platform_violation';
+  if (CODES_DM.has(qqCode) || CODES_GROUP.has(qqCode) || qqCode === CODE_URL_REFUSED) return 'qq_refused';
+  return null;
+}
 
 // New TCP connects to the QQ hosts can time out often on a lossy path, while long-lived sockets stay up. Assuming up to
 // about 25% per try, four tries keep the combined failure rate under 0.5%, and take at most about 45 s.
@@ -120,9 +128,11 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
   // True when a send, or a wait of waitMs before one, would start inside the margin before the deadline.
   const tooLate = (deadline, waitMs = 0) => now() + waitMs + SEND_MARGIN_MS >= deadline;
 
+  // The private line's ref names no group, and a key with no value would count as one the log dropped.
   function alertOnce(kind, ref, extra = {}) {
-    store.addAlert(kind, { eventKey: ref.eventKey, groupKey: ref.groupKey, ...extra });
-    log('exit_alert', { eventKey: ref.eventKey, groupKey: ref.groupKey, kind, ...extra });
+    const about = { eventKey: ref.eventKey, ...(ref.groupKey ? { groupKey: ref.groupKey } : {}) };
+    store.addAlert(kind, { ...about, ...extra });
+    log('exit_alert', { ...about, kind, ...extra });
   }
 
   function noteViolation(ref) {
@@ -165,6 +175,10 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
 
   const mayRetrySend = (ref, pausable) => hardStop(ref, pausable) === null;
 
+  // The one POST of this module, for a group part and for the private line alike: a passive text reply. There is no
+  // request without msg_id.
+  const postText = (path, content, messageId, msgSeq) => bot.api.post(path, { content, msg_type: 0, msg_id: messageId, msg_seq: msgSeq });
+
   // One logical POST: durable before and after. Returns what the send table says should happen next. It is posted again,
   // with the same msg_seq, only after an error that shows the earlier attempt never left this machine.
   async function postPart(ref, row, content, { pausable = true, connectAttempts = SEND_CONNECT_ATTEMPTS, ownerStopped = () => false } = {}) {
@@ -180,7 +194,7 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     let res;
     for (let attempt = 1; ; attempt += 1) {
       try {
-        res = await bot.api.post(path, { content, msg_type: 0, msg_id: ref.messageId, msg_seq: row.msgSeq });
+        res = await postText(path, content, ref.messageId, row.msgSeq);
         break;
       } catch (err) {
         crashpoint('after_post');
@@ -373,6 +387,8 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     try {
       const eff = getEffective();
       if (!eff) return { sent: false, reason: 'no_effective' };
+      // The private line has its own way out (sendDirectLine) and is never a group's.
+      if (lineKey === DIRECT_LINE_KEY) return { sent: false, reason: 'unknown_line' };
       text = fixedLine(eff, lineKey);
     } catch {
       log('exit_drop', { eventKey: ref.eventKey, reason: 'fixed_line_unreadable' });
@@ -474,6 +490,114 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       return { sent: false, reason: result.reason ?? 'send_failed' };
     }
     return { sent: true, reason: null };
+  }
+
+  // ---- the one line a private message gets ----
+
+  // Owner's decision of 2026-12-24: a private message is answered with one fixed line saying that private chat is not
+  // supported yet. Nothing else of private chat exists, and the message's own words never reach this module.
+  // ref: { eventKey, senderKey, userId, messageId, receivedAt, msgTs } from the gate; userId is the sender of that very
+  // message, and the only place the line can go.
+  // A passive reply on the C2C route, the request a group part is (SDK 1.0.5: routes.ts messagePath gives
+  // /v2/users/{openid}/messages, messages.ts buildMessageBody the body), through the same client. One POST and never a
+  // second: no connect retry, no wait for send room, no other line in its place, never a proactive message. A result that
+  // is not known is uncertain and stays so.
+  // Limits, spent with the send row and before the POST, so a failure cannot repeat itself: one line to a sender in any
+  // 60 minutes, DIRECT_PER_HOUR in a clock hour over all senders (so up to twice that within one hour across an hour
+  // boundary), and the send limits every row counts toward: the
+  // account's two, and a group's per-minute one for all private lines together, so a burst of private messages cannot
+  // use up the minute that group replies need. One message is answered once, whatever QQ delivers again. After QQ
+  // judged the line a violation (40034006) no more go out that Shanghai day (a development-time choice of 2026-12-24);
+  // no group is paused and the interjection latch is not touched.
+  // Returns { state: 'sent' | 'skipped' | 'failed' | 'uncertain', reason, qqCode, httpStatus }.
+  async function sendDirectLine(ref) {
+    const ended = (state, reason, { qqCode = null, httpStatus = null } = {}) => ({ state, reason, qqCode, httpStatus });
+    const skipped = (reason) => ended('skipped', reason);
+    if (stopped) return skipped('stopped');
+    const eff = getEffective();
+    if (!eff) return skipped('no_effective');
+    if (!eff.qq?.enabled) return skipped('qq_disabled');
+    if (eff.mode !== 'live') return skipped('not_live');
+    if (store.getControl('terminal_close') !== null) return skipped('terminal');
+    if (!accountOk(eff)) return skipped('account');
+    const named = [ref?.eventKey, ref?.senderKey, ref?.userId, ref?.messageId].every((v) => typeof v === 'string' && v);
+    // The sender id is a path segment of the POST below: only dots, a slash, a backslash, a control character,
+    // whitespace or over 128 characters is no identity (ids.js usableDirectId), checked here again after the gate.
+    if (!named || !usableDirectId(ref.userId) || !Number.isFinite(ref.receivedAt)) return skipped('no_identity');
+    if (store.pauseState(null).global) return skipped('paused');
+    if (tooLate(endOfWindow(ref))) return skipped('deadline');
+    let text;
+    try {
+      text = fixedLine(eff, DIRECT_LINE_KEY);
+    } catch {
+      return skipped('fixed_line_unreadable');
+    }
+    if (typeof text !== 'string' || !text) return skipped('unknown_line');
+    // Checked like every fixed text. A hit sends nothing: the line is never reworded, and no other line goes in its place.
+    let hit;
+    try {
+      hit = policy.checkLeak(text, { secrets: currentSecrets(), rawIds: [ref.userId, ref.messageId, eff.qq.appId].filter(Boolean) });
+      if (!hit.hit) hit = policy.check(text);
+    } catch {
+      hit = { hit: true, ruleId: 'check_error' };
+    }
+    if (hit.hit) {
+      alertOnce('dm_notice_policy', ref, { ruleId: hit.ruleId });
+      return skipped('policy');
+    }
+
+    const at = now();
+    const senderCap = `dm_notice_sender:${ref.senderKey}`;
+    const allCap = `dm_notice_all:${hourBucket(at)}`;
+    if (store.sendsForEvent(ref.eventKey).length > 0) return skipped('duplicate');
+    if (store.peekCounter(`dm_notice_violation:${shanghaiDay(at)}`) > 0) return skipped('violation_hold');
+    if (store.peekCounter(senderCap) > 0) return skipped('rate_sender');
+    if (store.peekCounter(allCap) >= DIRECT_PER_HOUR) return skipped('rate_all');
+    // The row and both counts together. All private lines share one key in the group column, so the per-group minute
+    // limit holds them together. A refusal spends neither count.
+    const reserved = store.tx(() => {
+      const r = store.insertSendParts({ eventKey: ref.eventKey, groupKey: DIRECT_GROUP_KEY, kind: DIRECT_KIND, parts: [{ textSha: shaOf(text) }], rate: rateOf(eff), now: at });
+      if (!r.ok) return r;
+      store.bumpCounter(senderCap, at + DIRECT_PER_SENDER_MS);
+      store.bumpCounter(allCap, (hourBucket(at) + 2) * HOUR);
+      return r;
+    });
+    if (!reserved.ok) return skipped(reserved.reason === 'group_minute' ? 'rate_minute' : 'account_rate');
+
+    const row = reserved.rows[0];
+    crashpoint('before_post');
+    store.markSend(row.sendId, 'sending');
+    let res;
+    try {
+      res = await postText(`/v2/users/${encodeURIComponent(ref.userId)}/messages`, text, ref.messageId, row.msgSeq);
+    } catch (err) {
+      crashpoint('after_post');
+      const fail = classifySendError(err);
+      // Never left this machine. Still not tried again: the person can write once more after the hour.
+      if (isDefinitelyNotSent(err)) {
+        store.markSend(row.sendId, 'failed', fail);
+        return ended('failed', 'send_not_connected', fail);
+      }
+      const refusal = directRefusal(fail.qqCode);
+      if (!refusal) {
+        store.markSend(row.sendId, 'uncertain', fail);
+        alertOnce('dm_notice_uncertain', ref, fail);
+        return ended('uncertain', 'send_uncertain', fail);
+      }
+      store.markSend(row.sendId, 'failed', fail);
+      if (fail.qqCode === CODE_VIOLATION) store.bumpCounter(`dm_notice_violation:${shanghaiDay(at)}`, at + 2 * 24 * HOUR);
+      alertOnce('dm_notice_failed', ref, fail);
+      return ended('failed', refusal, fail);
+    }
+    crashpoint('after_post');
+    if (typeof res?.id !== 'string' || !res.id) {
+      store.markSend(row.sendId, 'uncertain', { httpStatus: 200 });
+      alertOnce('dm_notice_uncertain', ref, { httpStatus: 200 });
+      return ended('uncertain', 'send_uncertain', { httpStatus: 200 });
+    }
+    // The answer's ref_idx is not read: a later private message that quotes this line is not looked up anywhere.
+    store.markSend(row.sendId, 'sent', { httpStatus: 200 });
+    return ended('sent', null, { httpStatus: 200 });
   }
 
   // The one-line notice at the end of a member's first reply. It goes into the last part when it fits, or as a part of
@@ -713,7 +837,8 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
         return suppressed('host_error');
       }
       const body = typeof text === 'string' ? text.trim() : '';
-      if (!body || SILENT.test(body)) return suppressed('silent');
+      // A silent token (core/silent.js, the reading the turn runner uses): alone on any turn, anywhere on an optional one.
+      if (!body || isSilentReply(body, t.turn)) return suppressed('silent');
       // What arrives here is the model's text; the checks at the end of the turn apply to all of it.
       t.buffer.push(body);
       log('exit_collect', { eventKey: t.turn.eventKey, count: t.buffer.length });
@@ -742,7 +867,8 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
       if (hit.hit) return dropForPolicy(t, hit);
 
       const plain = shapeForQq(whole, turn.inboundUrls);
-      if (SILENT.test(plain)) return finishEmpty(t, failed, quotaLine);
+      // Shaping can reveal a token from inside backticks, tildes or a code block, so the posted form is asked about too.
+      if (isSilentReply(plain, turn)) return finishEmpty(t, failed, quotaLine);
       // What is posted is what counts: markup inside a phrase or number hid it from the check above.
       const shapedHit = policyHit(plain, turn, eff);
       if (shapedHit.hit) return dropForPolicy(t, shapedHit);
@@ -774,6 +900,8 @@ export function createExit({ bot, store, policy, getEffective, secrets = [], log
     sendFixed,
 
     sendNotice,
+
+    sendDirectLine,
 
     accountOk: () => accountOk(getEffective()),
 

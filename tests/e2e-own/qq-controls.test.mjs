@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, describe, test } from 'node:test';
-import { fullAt, nextId, plain, push } from '../fixtures/qq-events.mjs';
+import { dm, fullAt, nextId, plain, push } from '../fixtures/qq-events.mjs';
 import { assertEveryPostLegal, FAKE_MODEL_KEY, FAKE_QQ_SECRET, GROUP_A, GROUP_B, netAttempts, sleep, startOwnStack, until } from '../harness/own.mjs';
 
 const LINES = JSON.parse(readFileSync(new URL('../../persona/policy-lines.zh.json', import.meta.url), 'utf8'));
@@ -232,6 +232,15 @@ describe('dry-run', () => {
         const row = await s.waitRow(id);
         assert.equal(`${row.state}:${row.reason}`, expected);
       }
+      // A private message in dry-run: its one fixed line is not sent either, and the log says why.
+      const privately = async (text) => {
+        const seen = s.event('dm_notice').length;
+        push(s, dm(text));
+        await until(() => s.event('dm_notice').length > seen, 'the private message\'s log line');
+        const line = s.event('dm_notice').at(-1);
+        return `${line.state}:${line.reason}`;
+      };
+      assert.equal(await privately('私聊一句'), 'skipped:dry_run');
       assert.equal(s.model.requests.length, 0);
       assert.equal(s.model.other.filter((r) => r.url.endsWith('/key')).length, 0, 'no key read in dry-run');
       assert.equal(s.messagePosts().length, 0);
@@ -243,6 +252,9 @@ describe('dry-run', () => {
       const id = push(s, fullAt('现在是正式模式了'));
       await s.waitRow(id);
       assert.notEqual(s.row(id).state, 'dry_run');
+      // And the same sender's next private message gets the line: dry-run spent nothing of their hour.
+      assert.equal(await privately('再私聊一句'), 'sent:null');
+      assert.equal(s.postBodies().filter((p) => p.path.startsWith('/v2/users/')).length, 1);
     } finally {
       await s.stop();
       s.cleanup();

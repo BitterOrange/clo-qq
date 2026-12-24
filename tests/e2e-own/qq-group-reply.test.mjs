@@ -8,7 +8,7 @@ import { atAll, atBotAndAll, atImage, atOther, dm, fullAt, groupAtOff, imageOnly
 import { assertAgentRequest } from '../harness/shared.mjs';
 import { NEVER_SENT } from '../harness/model-view.mjs';
 import {
-  assertEveryPostLegal, BOT_MEMBER, FAKE_ANTHROPIC_KEY, FAKE_MODEL_KEY, FAKE_QQ_SECRET, GROUP_A, GROUP_B, MEMBER, netAttempts, PROVIDER, sleep, startOwnStack, TEST_IDS, until, view,
+  assertEveryPostLegal, BOT_MEMBER, FAKE_ANTHROPIC_KEY, FAKE_MODEL_KEY, FAKE_QQ_SECRET, GROUP_A, GROUP_B, MEMBER, MEMBER2, netAttempts, PROVIDER, sleep, startOwnStack, TEST_IDS, until, view,
 } from '../harness/own.mjs';
 
 const PRIMARY_ID = TEST_IDS.primary;
@@ -22,6 +22,16 @@ const payloadOf = (rec) => {
 };
 
 let s;
+
+// Pushes one private message and waits for its log line.
+const PRIVATE_CANARY = 'CANARYPRIVATE7731';
+async function privately(event) {
+  const seen = s.event('dm_notice').length;
+  const id = push(s, event);
+  await until(() => s.event('dm_notice').length > seen, 'the private message\'s log line');
+  assert.equal(s.event('dm_notice').at(-1).eventKey, s.key(id));
+  return id;
+}
 
 // A positive control for every negative below: this stack replies when it should.
 async function askAndReply(text) {
@@ -100,17 +110,73 @@ describe('real @', () => {
     assert.equal(payloadOf(s.model.agentRequests().at(-1)).text, '全量关着的问题');
   });
 
-  test('@ plus image: real @, placeholder in the text, quoted material never read', async () => {
+  // An @ with a picture in one message, with the fixture exactly as it was captured, nothing changed. It is the only
+  // type-103 payload captured from real QQ, and it quotes nothing. What its element carries on real QQ (which index,
+  // which text) was not recorded, so what such a message gets in the field is not known: it is a field check of this
+  // release. This pins what the program does now: the element's text goes to the model as an attached text of an
+  // unknown speaker, under a note that allows for a text sent with the message and asks for no remark on it.
+  // It runs before the next test, whose message is then held under the very index this element carries.
+  test('@ plus image, the fixture as captured: the element\'s text is read as an attached text; the note does not call it a wrong quote', async () => {
     s.model.setScript(() => ({ text: '看不到图。' }));
     const id = nextId();
+    const lines = s.event('quote').length;
     push(s, atImage('看这个', { id }));
     const row = await s.waitRow(id);
-    assert.equal(row.cls, 'at');
-    const prompt = JSON.stringify(s.model.agentRequests().at(-1).body.messages);
-    assert.ok(prompt.includes('[图片]'), 'placeholder');
-    assert.ok(!prompt.includes('QUOTED-ELEMENT-TEXT'));
+    assert.equal(`${row.cls}:${row.state}:${row.reason}`, 'at:completed:sent');
+    const req = s.model.agentRequests().at(-1);
+    assert.equal(payloadOf(req).text, '看这个 [图片]');
+    assert.deepEqual(payloadOf(req).quoted, { who: '不知道是谁', from: 'QQ 附带的文字', text: 'QUOTED-ELEMENT-TEXT' });
+    const prompt = JSON.stringify(req.body);
+    assert.ok(prompt.includes('它可能是对方引用的那一条（那一条不在你对这个群的记忆里），也可能只是上一条消息，或者就是对方和这句话一起发的。'), 'the note for an attached text');
+    assert.ok(prompt.includes('就当它不在，照对方自己的话回答，不用提它，也不要说对方引用错了'));
+    assert.ok(!prompt.includes('告诉对方你看到的引用'), 'she is not asked to tell the person that the quote looks wrong');
     assert.ok(!prompt.includes('PARALLEL-NODE-TEXT'));
     assert.ok(!prompt.includes('multimedia.example'), 'no attachment URL');
+    const written = s.event('quote').slice(lines);
+    assert.deepEqual(written.map((l) => [l.state, l.reason, l.via, l.kind, l.elem, l.quoteShape]), [['attached', null, 'attached', 't103', 'differs', 'n1,i0,c1,a1,x0']]);
+  });
+
+  test('@ plus image: real @, placeholder in the text; the message attached to itself quotes nothing', async () => {
+    s.model.setScript(() => ({ text: '看不到图。' }));
+    const id = nextId();
+    const lines = s.event('quote').length;
+    // The element carries the message's own index here: the message attached to itself, which is never its own quote.
+    // How the element's index stood against the message's own in the one captured sample is not recorded.
+    push(s, atImage('看这个', { id, msgIdx: 'ELEMENT-INDEX' }));
+    const row = await s.waitRow(id);
+    assert.equal(row.cls, 'at');
+    const req = s.model.agentRequests().at(-1);
+    const prompt = JSON.stringify(req.body.messages);
+    assert.ok(prompt.includes('[图片]'), 'placeholder');
+    assert.ok(!prompt.includes('QUOTED-ELEMENT-TEXT'));
+    // It quotes nothing: no quoted field, and no note about a quote, not even the one for a quote she cannot see.
+    // (Positive control for the notes: the test before this one found the note for an attached text in its request.)
+    assert.equal(payloadOf(req).text, '看这个 [图片]');
+    assert.equal('quoted' in payloadOf(req), false);
+    assert.ok(!JSON.stringify(req.body).includes('引用（只在这一轮有效）'), 'no quote note of any kind');
+    assert.deepEqual(s.event('quote').slice(lines).map((l) => [l.state, l.reason, l.via, l.elem]), [['none', 'unknown', null, 'differs']], 'the log line is that of a miss');
+    assert.ok(!prompt.includes('PARALLEL-NODE-TEXT'));
+    assert.ok(!prompt.includes('multimedia.example'), 'no attachment URL');
+  });
+
+  // Owner's decision, 2026-12-24 ("允许读附带原文"): a quote whose line her memory does not hold is answered from the
+  // text QQ attached to the message, marked as such and with no speaker.
+  test('type 103 with another message attached: its text is the quoted line, marked as QQ\'s attachment; a parallel node is never read', async () => {
+    s.model.setScript(() => ({ text: '看到了。' }));
+    const id = nextId();
+    const [type, payload] = atImage('再看这个', { id });
+    payload.msg_elements[0].msg_idx = 'ANOTHER-ELEMENT-INDEX';
+    push(s, [type, payload]);
+    const row = await s.waitRow(id);
+    assert.equal(`${row.state}:${row.reason}`, 'completed:sent');
+    const req = s.model.agentRequests().at(-1);
+    assert.deepEqual(payloadOf(req).quoted, { who: '不知道是谁', from: 'QQ 附带的文字', text: 'QUOTED-ELEMENT-TEXT' });
+    const prompt = JSON.stringify(req.body);
+    assert.equal(prompt.split('QUOTED-ELEMENT-TEXT').length, 2, 'once, in the quoted field');
+    assert.ok(prompt.includes('QQ 附在这条消息上的那段文字'), 'the note for an attached text is in the request');
+    assert.ok(!prompt.includes('PARALLEL-NODE-TEXT'));
+    assert.ok(!prompt.includes('multimedia.example'), 'no attachment URL');
+    assert.ok(!s.messagePosts().some((p) => JSON.stringify(p).includes('QUOTED-ELEMENT-TEXT')), 'nothing posted holds it');
   });
 
   test('@ with @all alongside is a real @', async () => {
@@ -174,19 +240,50 @@ describe('no model, no reply', () => {
     assert.equal(s.event('gate_drop').at(-1).reason, 'bot');
   });
 
-  test('a DM produces no model call and no reply, and leaves no row', async () => {
+  // Owner's decision of 2026-12-24: a private message gets one fixed line saying that private chat is not supported
+  // yet, and nothing else of private chat exists.
+  test('a private message: exactly one fixed line to its sender as a passive reply; no model call, no group post, no row', async () => {
     const model = s.model.requests.length;
     const posts = s.messagePosts().length;
-    const drops = s.event('gate_drop').length;
-    const id = push(s, dm('私聊一句', { member: MEMBER }));
-    await until(() => s.event('gate_drop').length > drops, 'gate drop');
+    const id = await privately(dm(`私聊一句${PRIVATE_CANARY}`, { member: MEMBER }));
     await sleep(QUIET_MS);
-    assert.equal(s.event('gate_drop').at(-1).reason, 'dm_closed');
-    assert.equal(s.row(id), null);
-    assert.equal(s.model.requests.length, model);
-    assert.equal(s.messagePosts().length, posts);
+    assert.deepEqual(s.postBodies().slice(posts), [{ path: `/v2/users/${MEMBER}/messages`, content: LINES.noPrivateChat, msg_type: 0, msg_id: id, msg_seq: 1 }]);
+    assert.equal(LINES.noPrivateChat, '我暂未支持私聊功能，请到群里 @ 我。\n如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。');
+    const line = s.event('dm_notice').at(-1);
+    assert.deepEqual([line.eventKey, line.state, line.reason, line.httpStatus], [s.key(id), 'sent', null, 200]);
+    assert.equal(s.row(id), null, 'no event row');
+    assert.equal(s.model.requests.length, model, 'no model request and no decision request');
+    assert.deepEqual(s.sends(id).map((r) => [r.kind, r.group_key, r.state, r.msg_seq]), [['dm_notice', 'direct', 'sent', 1]]);
+    assert.equal(s.reservations(id).length, 0);
     assert.ok(s.qq.identifies.length >= 1, 'positive control: the bot identified');
     assert.ok(s.qq.identifies.every((i) => i.intents === 1 << 25));
+  });
+
+  test('the same sender again and the same message delivered again get nothing; a line QQ refuses is posted once and never again', async () => {
+    const model = s.model.requests.length;
+    const posts = s.messagePosts().length;
+    const first = s.postBodies().findLast((p) => p.path === `/v2/users/${MEMBER}/messages`).msg_id;
+    await privately(dm('再说一句', { member: MEMBER }));
+    assert.equal(s.event('dm_notice').at(-1).reason, 'rate_sender');
+    await privately(dm('同一条又送来一次', { member: MEMBER, id: first }));
+    assert.equal(s.event('dm_notice').at(-1).reason, 'duplicate');
+    assert.equal(s.messagePosts().length, posts);
+
+    s.qq.setSendScript(() => ({ status: 400, body: { code: 40034105, message: 'platform says 40034105' } }));
+    const refused = await privately(dm('另一个人', { member: MEMBER2 }));
+    const line = s.event('dm_notice').at(-1);
+    assert.deepEqual([line.state, line.reason, line.qqCode, line.httpStatus], ['failed', 'qq_refused', 40034105, 400]);
+    s.qq.setSendScript(null);
+    await privately(dm('另一个人再说一句', { member: MEMBER2 }));
+    assert.equal(s.event('dm_notice').at(-1).reason, 'rate_sender', 'a refused line is not made up for');
+    await sleep(QUIET_MS);
+    assert.deepEqual(s.postBodies().slice(posts).map((p) => [p.path, p.msg_id]), [[`/v2/users/${MEMBER2}/messages`, refused]], 'one POST, no retry');
+    assert.deepEqual(s.sends(refused).map((r) => [r.kind, r.state, r.qq_code]), [['dm_notice', 'failed', 40034105]]);
+    assert.equal(s.control(`group_paused:${s.key(GROUP_A)}`), null, 'no group is paused over it');
+    assert.equal(s.model.requests.length, model);
+    assert.ok(!readFileSync(s.paths.eventLog, 'utf8').includes('platform says'), 'the platform\'s text is not logged');
+    // Positive control: a group reply in the same run still goes out.
+    await askAndReply('私聊之后群里再问一句');
   });
 
   test('a replayed message id gets no second model call', async () => {
@@ -267,7 +364,8 @@ describe('at rest', () => {
     const botLog = s.logs();
     const dbText = readFileSync(s.paths.db).toString('latin1') + readWal(s.paths.db);
     assert.ok(logText.includes(s.key(id)), 'positive control: the event log names this event by its key');
-    for (const c of [canary, 'CANARYBODY7731', 'CANARYREPLY7731', 'CANARYMESSAGEID7731', GROUP_A, MEMBER, BOT_MEMBER, 'SENDER-DISPLAY-NAME', FAKE_QQ_SECRET, FAKE_MODEL_KEY, FAKE_ANTHROPIC_KEY]) {
+    assert.ok(logText.includes('"event":"dm_notice"') && dbText.includes('dm_notice'), 'positive control: the private messages of this run left their lines and rows');
+    for (const c of [canary, 'CANARYBODY7731', 'CANARYREPLY7731', 'CANARYMESSAGEID7731', PRIVATE_CANARY, MEMBER2, GROUP_A, MEMBER, BOT_MEMBER, 'SENDER-DISPLAY-NAME', FAKE_QQ_SECRET, FAKE_MODEL_KEY, FAKE_ANTHROPIC_KEY]) {
       assert.ok(!logText.includes(c), `${c} in the event log`);
       assert.ok(!botLog.includes(c), `${c} in the bot log`);
       assert.ok(!dbText.includes(c), `${c} in the database`);

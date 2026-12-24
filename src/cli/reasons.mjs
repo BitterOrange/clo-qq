@@ -222,8 +222,42 @@ export const IMAGE_REASONS = Object.freeze({
 
 export const STOP_TEXT = Object.freeze({ stop: '正常说完', length: '到输出上限，被截断', tool: '要调工具', refusal: '拒绝回答', other: '其他' });
 
+// Why a run of the inline search's script failed (search_inline.codeErr): the Anthropic adapter's own fixed codes. The
+// Python ones are the class of the exception the script ended with.
+export const CODE_ERR_TEXT = Object.freeze({
+  timeout: '运行超时',
+  max_uses: '搜索次数超过了这一轮给的上限',
+  tool: '运行环境出错，没有给出运行结果',
+  empty: '没有留下出错信息',
+  other: '认不出是哪一类错误',
+  KeyError: '取了字典里没有的键（KeyError）',
+  TypeError: '数据的类型不对（TypeError）',
+  AttributeError: '用了对象没有的属性（AttributeError）',
+  IndexError: '下标超出范围（IndexError）',
+  ValueError: '值不合适（ValueError）',
+  JSONDecodeError: '内容不是合法的 JSON（JSONDecodeError）',
+  NameError: '用了没有定义的名字（NameError）',
+  SyntaxError: '脚本有语法错误（SyntaxError）',
+  ImportError: '导入模块失败（ImportError）',
+  ModuleNotFoundError: '没有要用的模块（ModuleNotFoundError）',
+  RuntimeError: '运行时出错（RuntimeError）',
+  ConnectionError: '连接失败（ConnectionError）',
+  URLError: '网址打不开（URLError）',
+  OSError: '系统调用出错（OSError）',
+  AssertionError: '脚本自己的检查没通过（AssertionError）',
+  UnicodeDecodeError: '文字的编码读不了（UnicodeDecodeError）',
+});
+
+// Which signal named the sources of an inline search's reply (turn_source.reason).
+export const SOURCE_BY_TEXT = Object.freeze({
+  citations: '按接口标出的引用',
+  links: '按她写的指向搜到的网站的链接',
+  both: '按接口标出的引用和她写的链接',
+});
+
 export const LINE_TEXT = Object.freeze({
   modelFailed: '答不了', policyDropped: '回复被内容规则拦下', quotaDay: '今天额度用完', quotaOut: '额度用完', askedOften: '这个钟点次数用完', missed: '没赶上',
+  noPrivateChat: '暂未支持私聊',
 });
 
 // Alert kinds. The ones about a message nobody answered are left out here on purpose and folded together: clo why must
@@ -242,6 +276,9 @@ export const ALERT_TEXT = Object.freeze({
   crash_unknown: '回复途中中断',
   decision_invalid_streak: '判定答复连续不能用',
   decision_paused: '判定已暂停',
+  dm_notice_failed: '私聊的固定说明被 QQ 拒绝',
+  dm_notice_policy: '私聊的固定说明没通过内容检查',
+  dm_notice_uncertain: '私聊的固定说明发送结果不确定',
   expired_before_dispatch: '有消息排队太久',
   gate_error: '处理消息时出错',
   group_error: 'QQ 拒绝在群里发送',

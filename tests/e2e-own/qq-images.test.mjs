@@ -39,7 +39,13 @@ after(async () => {
 
 const attachment = (path) => ({ content: '', content_type: 'image/png', filename: 'a.png', height: 480, size: 2000, width: 640, url: `${base}${path}?rkey=SECRET-RKEY` });
 const withOwn = (text, path, o = {}) => fullAt(text, { ...o, extra: { attachments: [attachment(path)] } });
-const quoting = (text, path, o = {}) => fullAt(text, { ...o, extra: { message_type: 103, msg_elements: [{ content: 'QUOTED-ELEMENT-TEXT', message_type: 0, attachments: [attachment(path)] }] } });
+// A message that quotes one with a picture and words: type 103, the quoted message as the first element, and, as the
+// one captured type-103 payload has it, a ref_msg_idx in message_scene.ext. ref: false leaves that entry out.
+const quoting = (text, path, { ref = true, ...o } = {}) => fullAt(text, {
+  ...o,
+  ext: ref ? ['ref_msg_idx=REFIDX_QUOTED_PICTURE'] : [],
+  extra: { message_type: 103, msg_elements: [{ content: 'QUOTED-ELEMENT-TEXT', message_type: 0, attachments: [attachment(path)] }] },
+});
 const pictureData = png(640, 480, 2000).toString('base64');
 
 test('pictures in live: own and quoted ones reach the model as base64; an expired one is said; a group with the switch off reads none', { timeout: 300000 }, async () => {
@@ -57,14 +63,24 @@ test('pictures in live: own and quoted ones reach the model as base64; an expire
   const own = await ask(withOwn('这是什么', '/own'), 1);
   assert.deepEqual(own.images, [{ mediaType: 'image/png', data: pictureData }]);
   assert.deepEqual(message(own).images.map((i) => i.status), ['ok']);
+  // The quoted message has a picture and words, and her memory has no such line: the picture is read as before, and
+  // the words go on as the text QQ attached, of a speaker nobody knows (owner's decision, 2026-12-24).
   const quoted = await ask(quoting('这张呢', '/quoted'), 2);
-  assert.equal(quoted.images.length, 1);
-  assert.doesNotMatch(quoted.user, /QUOTED-ELEMENT-TEXT/, 'the quoted words stay unread');
-  const gone = await ask(withOwn('这个呢', '/gone'), 3);
+  assert.deepEqual(quoted.images, [{ mediaType: 'image/png', data: pictureData }]);
+  assert.deepEqual(message(quoted).images, [{ from: 'quoted', status: 'ok' }]);
+  assert.deepEqual(message(quoted).quoted, { who: '不知道是谁', from: 'QQ 附带的文字', text: 'QUOTED-ELEMENT-TEXT' });
+  assert.equal(quoted.user.split('QUOTED-ELEMENT-TEXT').length, 2, 'the words are in the message once, in the quoted field');
+  // The same message with no ref_msg_idx in its ext: a quote is looked up only for a message that carries one, so
+  // nothing is looked up here and the element's words stay unread. The picture is read all the same.
+  const noRef = await ask(quoting('那这张呢', '/noref', { ref: false }), 3);
+  assert.deepEqual([noRef.images.length, message(noRef).images], [1, [{ from: 'quoted', status: 'ok' }]]);
+  assert.equal('quoted' in message(noRef), false, 'no ref_msg_idx, no lookup: no quoted field');
+  assert.doesNotMatch(noRef.user, /QUOTED-ELEMENT-TEXT/, 'with no ref_msg_idx on the message its element text is not read');
+  const gone = await ask(withOwn('这个呢', '/gone'), 4);
   assert.deepEqual([gone.images, message(gone).images.map((i) => i.status)], [[], ['failed']]);
-  const off = await ask(withOwn('这是什么', '/off', { group: GROUP_B }), 4);
+  const off = await ask(withOwn('这是什么', '/off', { group: GROUP_B }), 5);
   assert.deepEqual([off.images, message(off).images], [[], undefined]);
-  assert.deepEqual(asked.map((a) => a.url.split('?')[0]), ['/own', '/quoted', '/gone']);
+  assert.deepEqual(asked.map((a) => a.url.split('?')[0]), ['/own', '/quoted', '/noref', '/gone']);
   for (const a of asked) assert.equal(a.headers.authorization ?? a.headers['x-api-key'] ?? a.headers.cookie, undefined);
 
   // The owner quotes a picture and stops a reply whose picture is still being read.
@@ -81,7 +97,9 @@ test('pictures in live: own and quoted ones reach the model as base64; an expire
 
   const trace = JSON.stringify([s.logs(), s.events()]);
   assert.match(trace, /image_read/, 'positive control');
-  assert.doesNotMatch(trace, /SECRET-RKEY|\/own|\/quoted/);
+  assert.doesNotMatch(trace, /SECRET-RKEY|\/own|\/quoted|\/noref/);
+  assert.doesNotMatch(trace, /QUOTED-ELEMENT-TEXT/, 'the attached text that was read is in no log line');
+  assert.deepEqual(s.events().filter((l) => l.event === 'quote').map((l) => [l.state, l.via]), [['attached', 'attached']], 'one lookup, for the message with a ref_msg_idx, and its line says the text was read');
   assert.equal(trace.includes(pictureData.slice(0, 40)), false);
 });
 

@@ -2,7 +2,8 @@
 // <@...> tags, which hold IDs, never leave this file. Display names stop here too, with one exception: author.username of
 // a group event whose group has the switch on, passed unchecked as displayNameRaw for the gate to sanitize or drop.
 // mentions[].username never leaves. Picture addresses stop here as well, unless the group reads pictures (images).
-// The text QQ attaches to a quote leaves as quoteElemText, for comparing against the group's memory and nothing else.
+// The text QQ attaches to a quote leaves as quoteElemText, for the gate's quoted-line lookup: a key for comparing
+// against the group's memory, and, when the memory has no such line, the quoted line itself for the primary turn.
 const TAG = /<@!?([^<>\s]*)>/g;
 const ALL_WORD = '@所有人';
 const OTHER_WORD = '@群友';
@@ -64,11 +65,13 @@ function sceneValue(raw, name) {
 // official SDK takes for the quoted message; a second key for the quoted-line lookup, never for reply-to-bot.
 // quoteShape: fixed flags for the log, as "n2,i0,c1,a0,x0": the count of elements (9 at most), the place of that first
 // element or "-", and whether element 0 has content, attachments and a nested element list. Presence only.
-// quoteElemText: the text of element 0, for comparing and nothing else (owner's decision, 2026-12-24, compare only):
-// the gate may use it as a key to find a member's line in the group's memory when both indexes miss. It stays on the
-// event in memory. It is never given to the model, logged, stored or put in the memory, and it is not measured for the
-// log. The same tag stripping as the body, trimmed; null when empty or over QUOTE_TEXT_MAX characters. Nothing else of
-// an element's text is used.
+// quoteElemText: the text of element 0, for the quoted-line lookup alone (gate.js quotedOf). First as a key to find a
+// member's line in the group's memory when both indexes miss (owner's decision, 2026-12-24, compare only). Then, when
+// the memory has no such line, as the quoted line itself (owner's decision, 2026-12-24: "允许读附带原文"): the gate
+// checks it against the local rules and gives it to the primary turn, marked as QQ's attachment. It stays on the event
+// in memory. It is never logged, stored or put in the group's memory, it is not measured for the log, and the decision
+// model never gets it. The same tag stripping as the body, trimmed; null when empty or over QUOTE_TEXT_MAX characters.
+// Nothing else of an element's text is used.
 const QUOTE_TEXT_MAX = 4000;
 function quoteElemTextOf(first, mentions, eventType) {
   if (typeof first?.content !== 'string') return null;
@@ -184,7 +187,10 @@ export function normalize(eventType, raw, { receivedAt = Date.now(), keepDisplay
   }
   if (eventType === 'C2C_MESSAGE_CREATE') {
     const senderId = raw.author?.user_openid;
-    return build(eventType, raw, { kind: 'direct', conversationId: senderId, senderId, receivedAt, mentions: [], isRealAt: false });
+    // A private message gets one fixed line and nothing else (gate.js directNotice), so its words, pictures, quote and
+    // indexes are left behind here: only who sent it, which message it is and when.
+    const bare = { id: raw.id, timestamp: raw.timestamp, author: raw.author };
+    return build(eventType, bare, { kind: 'direct', conversationId: senderId, senderId, receivedAt, mentions: [], isRealAt: false });
   }
   return null;
 }

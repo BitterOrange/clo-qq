@@ -301,7 +301,7 @@ export async function startMockAnthropic() {
         rec.reply = { status: 500, usage: null };
         return send(res, 500, errorBody('api_error', 'mock: the scripted usage cannot be translated', n));
       }
-      // webSearch: { queries: [...], cited: [urls], errorCode, nested, returnCode, title }: the server tool's blocks before
+      // webSearch: { queries: [...], cited: [urls], errorCode, nested, returnCode, stderr, title }: the server tool's blocks before
       // the text, and its count in usage (a failed search is not billed). Only on a request that offered the tool.
       // title: the title every result (and citation) carries; without it, one with no site part.
       const ws = step.webSearch;
@@ -314,7 +314,8 @@ export async function startMockAnthropic() {
       }
       // nested: true gives the searches as dynamic filtering does, by the API reference: a code execution call first,
       // each search and its result carrying that call as their caller, then the code run's result with its output
-      // encrypted (returnCode, 0 unless given), and no citations on the text. UNVERIFIED against a real response.
+      // encrypted (returnCode, 0 unless given; stderr, the marker unless given), and no citations on the text.
+      // UNVERIFIED against a real response.
       const content = [];
       if (ws) {
         const codeId = `srvtoolu_mock_${n}_code`;
@@ -333,7 +334,7 @@ export async function startMockAnthropic() {
         if (ws.nested) {
           content.push({
             type: 'code_execution_tool_result', tool_use_id: codeId,
-            content: { type: 'encrypted_code_execution_result', encrypted_stdout: `enc ${THINKING_MARKER}`, stderr: THINKING_MARKER, return_code: ws.returnCode ?? 0, content: [] },
+            content: { type: 'encrypted_code_execution_result', encrypted_stdout: `enc ${THINKING_MARKER}`, stderr: typeof ws.stderr === 'string' ? ws.stderr : THINKING_MARKER, return_code: ws.returnCode ?? 0, content: [] },
           });
         }
         if (usage) usage.server_tool_use = { web_search_requests: ws.errorCode ? 0 : (ws.queries ?? []).length };
@@ -376,7 +377,7 @@ export async function startMockAnthropic() {
      * `fn(record, nthRequest)` for agent requests. A step may carry what a mock-openrouter step carries (`text`,
      * `toolCall`, `delayMs`, `usage` merged into the default or null for none, `error: { status, body }`, `refusal`,
      * `finishReason`) plus `stopReason`, `thinking`, `model` (the model the answer names), `geoUs`, `speedFast`,
-     * `geoMissing`, `webSearch: { queries, cited, errorCode, nested, returnCode, title }` (on a request that offered the tool), or one named error step from ERROR_STEPS set to true or to a leak string.
+     * `geoMissing`, `webSearch: { queries, cited, errorCode, nested, returnCode, stderr, title }` (on a request that offered the tool), or one named error step from ERROR_STEPS set to true or to a leak string.
      */
     setScript(fn) { script = fn; },
     /** Same step shape, for decision requests only. */

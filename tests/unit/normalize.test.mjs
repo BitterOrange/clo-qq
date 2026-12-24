@@ -79,7 +79,7 @@ test('type 103, @ plus image: real @, placeholder; the element\'s text is never 
   assert.equal(e.hasUserText, true);
   assert.ok(!e.text.includes('QUOTED-ELEMENT-TEXT') && !e.body.includes('QUOTED-ELEMENT-TEXT'));
   assert.ok(!e.text.includes('PARALLEL-NODE-TEXT'));
-  // The first element's text is on the event for comparing only (quoteElemText); a parallel node's is nowhere.
+  // The first element's text is on the event for the quoted-line lookup (quoteElemText); a parallel node's is nowhere.
   assert.ok(JSON.stringify(e).includes('QUOTED-ELEMENT-TEXT'), 'positive control: a text held on the event shows in this read');
   assert.ok(!JSON.stringify(e).includes('PARALLEL-NODE-TEXT'));
   assert.ok(!e.text.includes('multimedia'));
@@ -115,7 +115,7 @@ test('quoteElemIdx and quoteShape: type 103 with an element list only, the first
   assert.deepEqual([q.msgType, q.refMsgIdx, q.quoteElemIdx, q.quoteShape], [103, 'REF-ONE', 'ELEM-ONE', 'n1,i0,c1,a0,x0']);
   assert.equal(q.text, '这句对吗');
   assert.ok(JSON.stringify(run(atImage('看这个'))).includes('ELEMENT-INDEX'), 'positive control: an element index is on the event');
-  // The element text is on the event in one field, for comparing only, and in no other.
+  // The element text is on the event in one field, for the quoted-line lookup, and in no other.
   assert.equal(q.quoteElemText, 'QUOTED-ELEMENT-TEXT');
   assert.ok(!JSON.stringify({ ...q, quoteElemText: undefined }).includes('QUOTED-ELEMENT-TEXT'), 'the element text is in no other field');
   assert.equal(run(atImage('看这个')).quoteShape, 'n1,i0,c1,a1,x0');
@@ -143,8 +143,9 @@ test('quoteElemIdx and quoteShape: type 103 with an element list only, the first
   assert.equal('extKeys' in direct, false);
 });
 
-// Compare only (owner's decision, 2026-12-24): the text of element 0 leaves normalize in one field, which the gate uses
-// as a key into the group's memory and nothing else.
+// Owner's decisions of 2026-12-24: the text of element 0 leaves normalize in one field, which the gate uses as a key
+// into the group's memory ("允许只做比对") and, when the memory has no such line, reads as the quoted line
+// ("允许读附带原文"). Nothing else uses it.
 test('quoteElemText: the text of element 0 on type 103, tags stripped as the body\'s are, trimmed; null when empty or over the cap', () => {
   const textOf = (elements, over = {}) => {
     const [type, raw] = quotedText('x', { refIdx: 'R' });
@@ -257,12 +258,30 @@ test('with the switch on, only author.username of a group event passes, and neve
   assert.ok(!JSON.stringify(normalize(direct[0], direct[1], { keepDisplayName })).includes('DM-DISPLAY-NAME'), 'a direct message never carries one');
 });
 
-test('C2C is direct, drops at the gate, and has its own IDs', () => {
+test('C2C is direct and has its own IDs; none of what the message said or carried leaves normalize', () => {
   const e = run(dm('你好'));
   assert.equal(e.kind, 'direct');
   assert.equal(e.conversationId, MEMBER);
   assert.equal(e.senderId, MEMBER);
   assert.equal(e.isRealAt, false);
+  assert.equal(typeof e.messageId, 'string');
+  assert.ok(Number.isFinite(e.timestampMs), 'who, which message and when are kept: the gate needs them for the one fixed line');
+  // A private message gets one fixed line (owner's decision of 2026-12-24), so its words, pictures, quote and indexes
+  // stay behind here.
+  const [type, raw] = dm('CANARY-WORDS /clo pause');
+  Object.assign(raw, {
+    message_type: 103,
+    attachments: [{ content_type: 'image/png', url: 'https://multimedia.example/CANARY-URL', filename: 'CANARY-FILE.png' }],
+    message_scene: { ext: ['ref_msg_idx=CANARY-REF', 'msg_idx=CANARY-IDX'] },
+    msg_elements: [{ content: 'CANARY-ELEMENT', msg_idx: 'CANARY-ELEM-IDX' }],
+  });
+  raw.author.username = 'CANARY-NAME';
+  const bare = normalize(type, raw, { keepDisplayName: () => true, keepImages: () => true });
+  assert.deepEqual([bare.text, bare.body, bare.hasUserText, bare.placeholders, bare.refMsgIdx, bare.msgIdx, bare.msgType], ['', '', false, [], null, null, null]);
+  assert.equal(JSON.stringify(bare).includes('CANARY'), false);
+  assert.ok(JSON.stringify(bare).includes(MEMBER) && JSON.stringify(raw).includes('CANARY-WORDS'), 'positive control: the sender is kept, and the input did carry the words');
+  const group = normalize(...fullAt('CANARY-WORDS'), {});
+  assert.ok(group.text.includes('CANARY-WORDS'), 'positive control: a group message keeps its words');
 });
 
 test('unknown event types return null; the input is not mutated; bad timestamps are null', () => {

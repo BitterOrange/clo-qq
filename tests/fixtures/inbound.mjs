@@ -225,6 +225,13 @@ export function fakeExit(over = {}) {
       exit.acks.push({ ref, ackText });
       return { sent: true, reason: null };
     },
+    // The one line a private message gets: the refs the gate handed over, and what the exit answers.
+    direct: [],
+    directResult: null,
+    async sendDirectLine(ref) {
+      exit.direct.push(ref);
+      return exit.directResult ?? { state: 'sent', reason: null, qqCode: null, httpStatus: 200 };
+    },
     notices: [],
     noticeResult: null,
     async sendNotice(ref, variant) {

@@ -35,6 +35,8 @@ const PLAN_FIXED_LINES = {
   // For a dropped question (the owner's go-ahead of 2026-12-23).
   askedOften: '你这个钟点找我的次数到上限了，这条先不答。过了整点再来问我吧。\n如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。',
   missed: '刚才消息太多，这条没赶上。需要的话，请再 @ 我说一次。\n如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。',
+  // The one line a private message gets (the owner's decision of 2026-12-24, in the lead's wording).
+  noPrivateChat: '我暂未支持私聊功能，请到群里 @ 我。\n如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。',
 };
 const section = (a, b) => CLAUDE.slice(CLAUDE.indexOf(a), CLAUDE.indexOf(b));
 const effective = {
@@ -154,7 +156,7 @@ test('fixed lines are the plan lines, verbatim, with no reminder lines', () => {
   const lines = JSON.parse(read('persona/policy-lines.zh.json'));
   assert.deepEqual(lines, PLAN_FIXED_LINES);
   const help = '如果你正处在危险中，请直接联系当地急救或报警电话，或找身边信任的人。';
-  for (const k of ['modelFailed', 'quotaDay', 'quotaOut', 'askedOften', 'missed']) assert.ok(lines[k].endsWith(help), `${k} keeps the sentence for a person in danger`);
+  for (const k of ['modelFailed', 'quotaDay', 'quotaOut', 'askedOften', 'missed', 'noPrivateChat']) assert.ok(lines[k].endsWith(help), `${k} keeps the sentence for a person in danger`);
 });
 
 test('the group notice says what is read and who receives it, and never pretends to be sent by the bot', () => {
@@ -166,6 +168,14 @@ test('the group notice says what is read and who receives it, and never pretends
   assert.match(notice, /Opus/);
   assert.match(notice, /AI/);
   assert.match(notice, /不是真人/);
+  // The text QQ attaches to a quote (owner's decision, 2026-12-24): the long draft is one of the two places that say it
+  // is sent (docs/group-chat-design.md, "Reading the attached text", limit 3), so its sentence is held here. It covers
+  // a reply to her as well as an @ and her name, and says when the text is taken for her own words.
+  const quotedLine = notice.split('\n').filter((l) => l.startsWith('- **引用的那一句：**'));
+  assert.equal(quotedLine.length, 1, 'one bullet about the quoted line');
+  assert.ok(quotedLine[0].includes('有人引用一条消息并 @ 它、回复它或叫它名字时，被引用的那句如果还在它的近期记录里，就用记录里的那一句；不在的话，QQ 附在这条引用里的那段文字也会发给回答模型，不管那句话是谁说的、多久以前说的'));
+  assert.ok(quotedLine[0].includes('程序不知道那句话是谁说的，也会这样告诉模型；只有 QQ 的数据显示被引用的是它自己以前发的一条时，才按它自己说过的话处理。'));
+  assert.ok(quotedLine[0].includes('这段文字先过本地规则，命中的不读；它只用这一次，不进近期记录，本机不存，判定模型看不到。'));
 });
 
 test('crisis numbers are not invented: the persona names none beyond the plan wording', () => {

@@ -2,10 +2,10 @@
 // Non-admitted traffic leaves before any write or buffer. Writes commit before the effect they allow.
 import { randomUUID } from 'node:crypto';
 import { commandAck, commandRoute, leftPct, listedCommand, noticePendingAck, pairAck, pairCodeIn, runLocalCommand, usageOutText, usageText } from './commands.js';
-import { createContextBuffer } from './context.js';
+import { comparable, createContextBuffer, fitBothEnds, QUOTED_TOKENS } from './context.js';
 import { namePattern, routeDecision, shapeCurrentText } from './decision.js';
 import { checkDisplayName, speakerLabel } from './displayName.js';
-import { crashpoint, hourBucket, isQuietHours, shanghaiDay } from './ids.js';
+import { crashpoint, hourBucket, isQuietHours, shanghaiDay, usableDirectId } from './ids.js';
 import { groupImagesOn, IMAGE_CLASSES, PICTURES_PER_PERSON_DEFAULT } from './images.js';
 import { refShape } from './log.js';
 import { groupNoticed, noticeVariantOf } from './notice.js';
@@ -71,6 +71,8 @@ const USAGE_GROUP_PER_HOUR = 6;
 // Classes that get the one-line notice on a member's first reply (decision of 2026-12-14). Never an interjection.
 // Classes whose turn is told which message was quoted.
 const QUOTE_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
+// What attachedQuote answers for a message that arrives attached to itself: it quotes nothing.
+const SELF_ATTACHED = Symbol('self-attached');
 const MEMBER_LINE_CLASSES = new Set(['at', 'reply_bot', 'name_addressed']);
 // Requests turned away with pictures in them and no word that a picture was the cause: at this many in a day no more
 // pictures are read until the next day.
@@ -119,12 +121,21 @@ export function classify(evt, { hasBotRef, names }) {
   return { cls: 'ordinary', ambiguous };
 }
 
+// What admissionDrop answers for a private message from a person: not a drop, and not admitted either. It gets the one
+// fixed line (directNotice) and goes no further.
+const DIRECT = Symbol('direct');
+
 function admissionDrop(evt, eff, store, exit) {
   if (!eff) return 'no_effective';
   if (!eff.qq?.enabled) return 'qq_disabled';
   if (store.getControl('terminal_close') !== null) return 'terminal';
   if (exit?.accountOk?.() === false) return 'account';
-  if (evt.kind !== 'group') return 'dm_closed';
+  if (evt.kind === 'direct') {
+    // The sender id becomes a path segment of the answer's request: one that is not a plain id is no identity (ids.js).
+    if (typeof evt.messageId !== 'string' || !evt.messageId || !usableDirectId(evt.senderId)) return 'no_identity';
+    return evt.senderIsBot ? 'bot' : DIRECT;
+  }
+  if (evt.kind !== 'group') return 'unknown_kind';
   if (!evt.messageId || !evt.conversationId || !evt.senderId) return 'no_identity';
   if (evt.senderIsBot) return 'bot';
   if (!groupOf(eff, evt.conversationId)) return 'not_admitted';
@@ -1201,21 +1212,29 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     return runTurn(rec, turn, holdId, eff);
   }
 
-  // The message this one quotes, for a real @, a reply to her or an addressed name: only a line still in this group's
-  // memory (user's decision, 2026-12-23), so nothing that was kept out of it, or has left it, comes back by being quoted.
-  // { found: false }: it quotes something she cannot see. A picture that is quoted has its own note. Not for a person in
-  // danger, whose turn is what it always was.
+  // The message this one quotes, for a real @, a reply to her or an addressed name: a line still in this group's memory
+  // first (user's decision, 2026-12-23), and when the memory has none, the text QQ attaches to the quote (owner's
+  // decision, 2026-12-24: "允许读附带原文"; attachedQuote below). { found: false }: it quotes something she cannot see.
+  // Null: it quotes nothing, which is also what a message that arrives attached to itself gets (attachedQuote).
+  // A picture that is quoted has its own note. Not for a person in danger, whose turn is what it always was.
   // Three keys, all only ever matched against lines in the ring. The ref_msg_idx of message_scene.ext: her lines through
   // bot_refs, a member's by the hash of that line's own msg_idx. Then, on type 103 when that found nothing and the
-  // index is not one of hers: the index of the first element that has one, against members' lines only. Then, under
-  // the same conditions and when that found nothing either: the text QQ attaches to the quote, compared whole against
-  // members' own words (owner's decision, 2026-12-24, compare only). That text is a key and nothing more: what the
-  // model gets is the line the ring holds, and the text is never given to the model, logged, stored or put in the
-  // ring. A text under 8 characters is not used as a key: short lines repeat in a group. With a longer one a limit
-  // stays: when the quoted line is not held and another member's held line has exactly the same words, that line is
-  // handed on as the quoted one, under its own speaker; the line that is not held is still never sent. The asking
-  // message is in the ring by now and is never its own quote. That any of the three finds a member's line on real QQ
-  // is not known (docs/group-chat-design.md, "Quoted line"); the log line carries what the next test needs.
+  // index is not one of hers (one exception, below): the index of the first element that has one, against members'
+  // lines only. Then, under the same conditions and when that found nothing either: the text QQ attaches, compared
+  // whole against members' own words (owner's decision, 2026-12-24, compare only). There it is a key and no more: what
+  // the model gets is the line the ring holds. A text under 8 characters is not used as a key: short lines repeat in a
+  // group. With a longer one a limit stays: when the quoted line is not held and another member's held line has
+  // exactly the same words, that line is handed on as the quoted one, under its own speaker, and not the line that is
+  // not held. The asking message is in the ring by now and is never its own quote. That any of the three finds a
+  // member's line on real QQ is not known (docs/group-chat-design.md, "Quoted line"); the log line carries what the
+  // next test needs.
+  // Last, when the ring gave nothing: the attached text itself is read as the quoted line (attachedQuote). It is her
+  // own earlier answer, or a line the program sent for her, only when bot_refs knows the ext index and the element
+  // carries no index or that same one. Otherwise nobody knows who said it, and the turn says so. One case of that:
+  // the ext index is hers and the element carries a text under another index. That text is some other message's, so
+  // the element index and the text are first tried against members' lines, as for an index that is not hers, and a
+  // held member line wins. The log says state attached or attached_own and via attached, and nothing of the text: no
+  // length, no hash.
   function quotedOf(rec, cls, { showNames, current }) {
     const idx = rec.evt.refMsgIdx;
     if (typeof idx !== 'string' || !idx || !QUOTE_CLASSES.has(cls) || inDanger(rec, cls)) return null;
@@ -1227,7 +1246,13 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       let line = context.quoted(rec.groupKey, { refKey, answers }, at, opts);
       let via = line ? 'ext' : null;
       const elemIdx = quoteElemOf(rec.evt);
-      if (!line && answers === null && elemIdx !== null && elemIdx !== idx) {
+      const elemText = quoteTextOf(rec.evt);
+      // The ext index is hers, and the element carries a text under another index: by QQ's own data that text is some
+      // other message's. The two member lookups then run as for an index that is not hers, so a held member line wins,
+      // and the text is never handed on as her words.
+      const elsewhere = answers !== null && elemIdx !== null && elemIdx !== idx && elemText !== null;
+      const members = answers === null || elsewhere;
+      if (!line && members && elemIdx !== null && elemIdx !== idx) {
         line = context.quoted(rec.groupKey, { refKey: store.key(elemIdx) }, at, opts);
         if (line) via = 'elem';
       }
@@ -1236,8 +1261,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       let textCmp = 'none';
       let textEq = null;
       let textNear = null;
-      const elemText = quoteTextOf(rec.evt);
-      if (!line && answers === null && elemText !== null) {
+      if (!line && members && elemText !== null) {
         const byText = context.quotedByText(rec.groupKey, elemText, at, opts);
         line = byText.line;
         if (line) via = 'text';
@@ -1245,13 +1269,24 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         if (textCmp === 'miss') textNear = byText.near;
         else textEq = byText.equal;
       }
-      const state = line ? (line.own ? 'own' : 'member') : 'none';
+      const attached = line ? null : attachedQuote(rec, elemIdx);
+      const self = attached === SELF_ATTACHED;
+      const read = attached !== null && !self;
+      // Hers only when QQ's own data does not say otherwise: bot_refs knows the ext index, and the element carries no
+      // index or that same one.
+      const hers = answers !== null && !elsewhere;
+      const state = line ? (line.own ? 'own' : 'member') : !read ? 'none' : hers ? 'attached_own' : 'attached';
       log('quote', {
-        eventKey: rec.eventKey, groupKey: rec.groupKey, state, reason: line ? null : answers ? 'own_gone' : 'unknown', via,
+        eventKey: rec.eventKey, groupKey: rec.groupKey, state, reason: line || read ? null : answers ? 'own_gone' : 'unknown', via: read ? 'attached' : via,
         textCmp, textEq, textNear,
         ...quoteFacts(rec, idx, elemIdx, at, line),
       });
       if (line) return { found: true, own: line.own, newest: line.newest, sender: line.sender, body: line.body };
+      // No sender: the element names no author. own: a message of hers, by the rule above.
+      if (read) return { found: true, attached: true, own: hers, newest: false, body: attached };
+      // The message is attached to itself: it quotes nothing, so the turn gets no quote and no note about one. The log
+      // line above is the one any miss gets.
+      if (self) return null;
       // Hers, but not kept: an older answer, or a line the program sent, which never enters the memory.
       return (rec.evt.images ?? []).some((i) => i.from === 'quoted') ? null : { found: false, own: answers !== null };
     } catch {
@@ -1263,9 +1298,34 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   // The element index of a type-103 message, or null. Other types carry none that means a quote.
   const quoteElemOf = (evt) => (evt.msgType === 103 && typeof evt.quoteElemIdx === 'string' && evt.quoteElemIdx ? evt.quoteElemIdx : null);
 
-  // The text QQ attaches to a type-103 message, for comparing only, or null. normalize.js has left out an empty one
-  // and one over its cap.
+  // The text QQ attaches to a type-103 message, or null. normalize.js has left out an empty one and one over its cap.
   const quoteTextOf = (evt) => (evt.msgType === 103 && typeof evt.quoteElemText === 'string' && evt.quoteElemText ? evt.quoteElemText : null);
+
+  // The last step of quotedOf: the attached text as the quoted line, when the ring had none (owner's decision,
+  // 2026-12-24: "允许读附带原文", which relaxes the rule of 2026-12-23 that this text is never read). What comes back
+  // goes to the primary turn only, at most QUOTED_TOKENS, shortened as a quoted line from the ring is. It is never put
+  // on the ring, stored, logged or measured for the log, and the decision model never gets it. Any length is read: the
+  // 8 characters are for using a text as a key.
+  // Null, which the caller treats as any miss, when there is no such text, or when the text hits a local rule,
+  // checked as a member's line is before it enters the ring, a throw counting as a hit: then it is not read.
+  // SELF_ATTACHED when the text is this message's own: the element carries this message's index, or its words are
+  // this message's words (an @ with a picture is reported to arrive with itself attached). A message is never its own
+  // quote, and such a message quotes nothing: the caller gives the turn no quote at all. Nothing here logs, counts or
+  // stores which of these it was: the log line is the same for all of them, and the project keeps no record of rule
+  // hits.
+  function attachedQuote(rec, elemIdx) {
+    const { evt } = rec;
+    const text = quoteTextOf(evt);
+    if (text === null) return null;
+    if (elemIdx !== null && elemIdx === evt.msgIdx) return SELF_ATTACHED;
+    if (comparable(text) === comparable(evt.body)) return SELF_ATTACHED;
+    try {
+      if (policy.check(text).hit === true) return null;
+    } catch {
+      return null;
+    }
+    return fitBothEnds(text, QUOTED_TOKENS);
+  }
 
   // What the quote line says beside the result, for telling why a member's line was or was not found: shapes and
   // counts only, never an index, a hash of a member line, any text or a length of text. kind: the message type. elem:
@@ -2001,6 +2061,38 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     });
   }
 
+  // A private message (owner's decision of 2026-12-24): one fixed line through the exit, saying that private chat is not
+  // supported yet, and nothing else. No row, no decision, no hold, no model, no search, no command, no memory, and
+  // qq.allowedDmUserIds stays empty. The event carries none of the message's words (normalize.js leaves them behind)
+  // and nothing here reads any. The same staleness rule as a group message, so an old message delivered again gets
+  // nothing. The limits and the send are the exit's (sendDirectLine). One log line says how it went: the keyed hash of
+  // the message id, a state and one of our own fixed reasons.
+  async function directNotice(evt, eff) {
+    const receivedAt = evt.receivedAt ?? now();
+    const eventKey = store.key(evt.messageId);
+    const done = (state, why, codes = {}) => log('dm_notice', { eventKey, state, reason: why, ...codes });
+    let ref;
+    try {
+      if (staleReason(evt, receivedAt, eff.window)) return done('skipped', 'stale');
+      if (store.pauseState(null).global) return done('skipped', 'paused');
+      if (eff.mode !== 'live') return done('skipped', 'dry_run');
+      if (typeof exit?.sendDirectLine !== 'function') return done('skipped', 'no_exit');
+      ref = { eventKey, senderKey: store.key(evt.senderId), userId: evt.senderId, messageId: evt.messageId, receivedAt, msgTs: evt.timestampMs };
+    } catch {
+      return done('failed', 'gate_error');
+    }
+    try {
+      const out = await exit.sendDirectLine(ref);
+      return done(out.state, out.reason ?? null, {
+        ...(Number.isInteger(out.qqCode) ? { qqCode: out.qqCode } : {}),
+        ...(Number.isInteger(out.httpStatus) ? { httpStatus: out.httpStatus } : {}),
+      });
+    } catch {
+      // Thrown inside the exit, before or after its one POST: which is not known here, so the line is not called unsent.
+      return done('uncertain', 'exit_error');
+    }
+  }
+
   return {
     attachExit(next) {
       exit = next;
@@ -2014,14 +2106,14 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
         tryQuietly(() => store.recordDiscovery({ groupId: evt.conversationId, memberId: evt.senderId, now: now() }));
       }
       const drop = admissionDrop(evt, eff, store, exit);
-      if (drop) {
+      if (drop && drop !== DIRECT) {
         // A group taken off the list is off, and adding it back must not bring its old names with it.
         if (drop === 'not_admitted') context?.forgetNames(store.key(evt.conversationId));
         log('gate_drop', { reason: drop });
         if (drop === 'not_admitted') tryPair(evt, eff);
         return;
       }
-      const work = admit(evt, eff);
+      const work = drop === DIRECT ? directNotice(evt, eff) : admit(evt, eff);
       adhoc.add(work);
       try {
         await work;

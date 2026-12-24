@@ -1,6 +1,7 @@
-// Which message was quoted (user's decision, 2026-12-23): looked up only in the group's memory, by the hash of its QQ
-// index, for a real @, a reply to her or an addressed name. The text QQ attaches to a quote is never handed on; since
-// 2026-12-24 it is compared against the memory (gate-quote-lookup.test.mjs), which these events, built by hand, never use.
+// Which message was quoted (user's decision, 2026-12-23): looked up in the group's memory, by the hash of its QQ index,
+// for a real @, a reply to her or an addressed name. Since 2026-12-24 the text QQ attaches to a quote is compared
+// against the memory and, when the memory has no such line, read in its place (gate-quote-lookup.test.mjs). These
+// events, built by hand, carry no such text, so what the memory does not hold stays out of sight here.
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

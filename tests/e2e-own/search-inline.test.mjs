@@ -81,7 +81,8 @@ test('inline search as dynamic filtering returns it: no citations; a link to a r
       if (!rec.body.tools) return { text: '不查也能答。' };
       const text = replies[n];
       n += 1;
-      return { text, thinking: 'x', webSearch: { queries: [QUERY, `${QUERY} 积分`], cited: [PAGE], title: 'F1 赛果 - 某体育台', nested: true, returnCode: n === 1 ? 1 : 0 } };
+      // The first response's code run fails the way a Python script does, with the marker in its traceback.
+      return { text, thinking: 'x', webSearch: { queries: [QUERY, `${QUERY} 积分`], cited: [PAGE], title: 'F1 赛果 - 某体育台', nested: true, returnCode: n === 1 ? 1 : 0, stderr: `Traceback (most recent call last):\n  ${THINKING_MARKER} ${PAGE}\nKeyError: '${THINKING_MARKER}'\n` } };
     },
   });
   stacks.push(s);
@@ -103,9 +104,10 @@ test('inline search as dynamic filtering returns it: no citations; a link to a r
   assert.equal(typeof eventKey, 'string');
   assert.deepEqual(counts, {
     calls: 2, requests: 2, failed: 0, errors: 0, results: 2, count: 1, shape: 's:code_execution,sc:web_search,rc:web_search#1,sc:web_search,rc:web_search#1,r:code_execution/e=1,th,t',
-    nested: 2, codeRuns: 1, codeFailed: 1, hosts: 1, replyBlocks: 1, cites: 0, citesOther: 0, links: 2, linksHit: 1,
+    nested: 2, codeRuns: 1, codeFailed: 1, codeErr: 'KeyError', runs: '2', hosts: 1, replyBlocks: 1, cites: 0, citesOther: 0, links: 2, linksHit: 1,
   });
-  assert.equal(s.event('turn_source').at(-1).state, 'used');
+  // Her link named the source, not a citation of the API's.
+  assert.deepEqual([s.event('turn_source').at(-1).state, s.event('turn_source').at(-1).reason], ['used', 'links']);
   const rows = s.reservations(first.id).filter((x) => x.provider === 'search');
   assert.deepEqual(rows.map((x) => x.status).sort(), ['released', 'released', 'released', 'settled', 'settled'], 'two used, three given back');
 
@@ -114,8 +116,8 @@ test('inline search as dynamic filtering returns it: no citations; a link to a r
   assert.equal(second.row.state, 'completed');
   assert.equal(s.postBodies().at(-1).content, '冠军是某车手。');
   const last = s.event('search_inline').at(-1);
-  assert.deepEqual([last.results, last.count, last.cites, last.links, last.linksHit, last.codeFailed], [2, 0, 0, 0, 0, 0]);
-  assert.equal(s.event('turn_source').at(-1).state, 'not_used');
+  assert.deepEqual([last.results, last.count, last.cites, last.links, last.linksHit, last.codeFailed, last.codeErr, last.runs], [2, 0, 0, 0, 0, 0, null, '2']);
+  assert.deepEqual([s.event('turn_source').at(-1).state, s.event('turn_source').at(-1).reason], ['not_used', 'none']);
 
   // Nothing of an address reaches QQ, whole or in part, and the exit has nothing to replace; the Chinese path is a
   // link to the returned site, so that site is named.
@@ -127,7 +129,7 @@ test('inline search as dynamic filtering returns it: no citations; a link to a r
   for (const had of ['例子', 'evil', '.com', '/x', '东京', '\u200b']) assert.equal(replies[2].includes(had), true, `control: the model's text had ${had}`);
   const oddLine = s.event('search_inline').at(-1);
   assert.deepEqual([oddLine.links, oddLine.linksHit, oddLine.count], [1, 1, 1], 'the two broken links are no links');
-  for (const never of [QUERY, 'example', 'elsewhere', '某体育站', '某体育台', '赛果', '例子', 'evil', '东京']) assert.equal(JSON.stringify(s.events()).includes(never), false, `${never} is in no log line`);
+  for (const never of [QUERY, 'example', 'elsewhere', '某体育站', '某体育台', '赛果', '例子', 'evil', '东京', 'Traceback', THINKING_MARKER]) assert.equal(JSON.stringify(s.events()).includes(never), false, `${never} is in no log line`);
   assert.equal(JSON.stringify(s.events()).includes('sc:web_search'), true, 'control: the same read finds what the lines do hold');
   assert.equal(s.control('search_paused'), null);
   assert.deepEqual(netAttempts(s), [], 'nothing tried to leave the allowlist');

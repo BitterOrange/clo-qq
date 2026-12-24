@@ -9,6 +9,7 @@ import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutAt } from '../clo-plugin/lib/
 import { openStore } from '../clo-plugin/lib/core/store.js';
 import { createLedger } from '../clo-plugin/lib/core/ledger.js';
 import { budgetLinesOf } from '../clo-plugin/lib/core/budgetLines.js';
+import { DIRECT_PER_HOUR } from '../clo-plugin/lib/core/contentPolicy.js';
 import { botNoticeCovers, d3SetsOf, maskId, readConfig, readEffective } from './common.mjs';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
 import { upgradeStatusLines } from './upgrade.mjs';
@@ -297,6 +298,8 @@ export function formatStatus(s) {
   lines.push(`未结算：${d.unsettled} 笔，${us(d.unsettledMicros)}；发送结果不确定：${d.sendsUncertain} 条；bot_refs：${d.botRefsSeen}（已发送但没有可用 ref_idx：${d.sendsNoRef} 条）；今日按内容类别跳过：${d.skipClassToday}`);
   const events = Object.entries(d.eventsToday).map(([k, v]) => `${k} ${v}`).join('，');
   lines.push(`今日事件：${events || '无'}`);
+  // A private message leaves no event row, so it is in none of the figures above.
+  lines.push(`私聊：只在 live 下回一句固定的“暂未支持私聊”，不调模型；最近一小时发出 ${d.directLinesLastHour ?? 0} 句（每人每小时最多 1 句，所有人合计每个钟点最多 ${DIRECT_PER_HOUR} 句）`);
   if (d.alerts.length === 0) lines.push('告警：无');
   const shown = shownAlerts(d.alerts);
   for (const a of shown) lines.push(alertLine(a));

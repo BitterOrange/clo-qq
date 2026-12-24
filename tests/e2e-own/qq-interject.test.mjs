@@ -307,6 +307,57 @@ describe('a silent token on an interjection', () => {
       s.cleanup();
     }
   });
+
+  // Until 2026-12-24 only the bare token was silence, and an interjection that declined and said why was posted with
+  // the token in it.
+  test('declining with a reason beside the token: silent, nothing reaches QQ; on a real @ the same text is an answer, as before', async () => {
+    const s = await startOwnStack({
+      provider: PROVIDER,
+      label: 'ij-decline',
+      groups: { [GROUP_A]: { interject: true, cooldownMinutes: 0 } },
+      decision: REPLY_DECISION,
+      script: () => ({ text: '可以先申请七天无理由。' }),
+      effective: ALWAYS_DAY,
+    });
+    try {
+      const say = async (text, reply, event = plain) => {
+        s.model.setScript(() => ({ text: reply }));
+        const id = nextId();
+        push(s, event(text, { id }));
+        const row = await s.waitRow(id);
+        return `${row.state}:${row.reason}`;
+      };
+      // Control: an ordinary interjection on this stack reaches QQ.
+      assert.equal(await say(QUESTION, '可以先申请七天无理由。'), 'completed:sent');
+      assert.equal(s.messagePosts().length, 1);
+
+      const declines = ['NO_REPLY\n（群友之间的闲聊，不必接话）', '这段对话不需要我接话。NO_REPLY'];
+      const questions = ['那运费是谁出呢各位', '有人试过换货的流程吗'];
+      for (const [i, reply] of declines.entries()) {
+        const calls = s.model.agentRequests().length;
+        assert.equal(await say(questions[i], reply), 'silent:no_reply', reply);
+        assert.equal(s.model.agentRequests().length, calls + 1, 'one model call, no retry');
+        assert.equal(s.messagePosts().length, 1, 'nothing more reached QQ');
+      }
+      assert.equal(s.postBodies().some((p) => /NO_REPLY|不必接话|不需要我接话/.test(p.content)), false);
+
+      // The letters inside a longer word are no token: that interjection goes out.
+      assert.equal(await say('客服一直不回消息怎么办', 'NO_REPLYING 这个词我没听过。'), 'completed:sent');
+      assert.equal(s.messagePosts().length, 2);
+      assert.equal(s.postBodies().at(-1).content, 'NO_REPLYING 这个词我没听过。');
+
+      // A required turn is read as before: the same text is her answer and is posted, token and all.
+      for (const reply of declines) {
+        const posts = s.messagePosts().length;
+        assert.equal(await say('直接问你一句', reply, fullAt), 'completed:sent', reply);
+        assert.equal(s.messagePosts().length, posts + 1);
+        assert.ok(s.postBodies().at(-1).content.includes('NO_REPLY'), reply);
+      }
+    } finally {
+      await s.stop();
+      s.cleanup();
+    }
+  });
 });
 
 describe('quiet hours', () => {

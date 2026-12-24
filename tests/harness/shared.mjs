@@ -119,11 +119,12 @@ export function assertEveryPostLegal(s, { minPosts = 1 } = {}) {
   for (const p of posts) {
     assert.ok(p.msg_id, 'msg_id is always present');
     assert.equal(p.msg_type, 0);
-    assert.match(p.path, /^\/v2\/groups\/[^/]+\/messages$/);
     const sha = createHash('sha256').update(p.content, 'utf8').digest('hex');
     const list = bySha.get(sha);
     assert.ok(list?.length, 'a sends row exists for this POST');
     const row = list.shift();
+    // Everything goes to a group, except the one fixed line a private message gets, which goes to its sender.
+    assert.match(p.path, row.kind === 'dm_notice' ? /^\/v2\/users\/[^/]+\/messages$/ : /^\/v2\/groups\/[^/]+\/messages$/);
     assert.equal(row.msg_seq, p.msg_seq);
     assert.ok(p.msg_seq > (lastSeq.get(p.msg_id) ?? 0), 'msg_seq rises per msg_id');
     lastSeq.set(p.msg_id, p.msg_seq);

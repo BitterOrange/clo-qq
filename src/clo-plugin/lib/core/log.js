@@ -16,7 +16,8 @@ export const LOG_KEYS = new Set([
   // msg_elements, and the names in message_scene.ext. About the line that was found: whether it has an index of its
   // own, and that index's shape (found*). When none was found: the shape of the newest held index (newest*). What the
   // text comparison did (textCmp), with the count of equal lines on a hit (textEq) and of lines that begin alike on a
-  // miss (textNear). Never an index, any text or a length of text.
+  // miss (textNear). via is also "attached" when no line was found and the text QQ attached was read in its place:
+  // that fact alone. Never an index, any text or a length of text.
   'via', 'elem', 'elemLen', 'elemPrefix', 'held', 'keyed', 'ownIdx', 'foundIdx', 'foundLen', 'foundPrefix', 'newestLen', 'newestPrefix',
   'textCmp', 'textEq', 'textNear', 'quoteShape', 'extKeys',
   // The price fetcher's price_changed alert: which rate, and its old and new USD per million tokens.
@@ -27,6 +28,9 @@ export const LOG_KEYS = new Set([
   // runs and failed ones, distinct sites returned, reply text blocks, citations (web search ones, others), and the
   // reply's Markdown links (all, those to a returned site). Counts only: never a site, an address or a label.
   'nested', 'codeRuns', 'codeFailed', 'hosts', 'replyBlocks', 'cites', 'citesOther', 'links', 'linksHit',
+  // Why the first failed code run failed, as one of the Anthropic adapter's own fixed codes (never a piece of its
+  // stderr), and the searches made inside each code run, as digits and commas ("3,0").
+  'codeErr', 'runs',
   // One picture read (image_read): its size and QQ's media host name, never an address or a file name.
   'host', 'bytes',
 ]);

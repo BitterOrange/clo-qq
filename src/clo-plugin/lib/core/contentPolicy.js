@@ -181,7 +181,17 @@ export function checkSentinels(systemPrompt, version) {
 // The fixed sentences. quotaDay and quotaOut (user's decision, 2026-12-22): today's own budget is used up, and the
 // provider's limit or balance (or the month's budget) is. askedOften and missed (user's decision, 2026-12-23): a real @ or
 // a reply to her that is dropped over the person's hourly count, or because the queue was full or the wait too long.
-export const FIXED_LINE_KEYS = Object.freeze(['policyDropped', 'modelFailed', 'quotaDay', 'quotaOut', 'askedOften', 'missed']);
+// noPrivateChat (owner's decision, 2026-12-24): the one line a private message gets; it never goes to a group.
+export const DIRECT_LINE_KEY = 'noPrivateChat';
+// That line's sends rows: their kind, and the word they carry where a group's key would be. The column needs a value,
+// and nothing of the sender goes into it.
+export const DIRECT_KIND = 'dm_notice';
+export const DIRECT_GROUP_KEY = 'direct';
+// Its limits: one to a sender in any 60 minutes, and this many in a clock hour over all senders. A clock hour, not any
+// 60 minutes: across an hour boundary up to twice this many can go out within one hour.
+export const DIRECT_PER_SENDER_MS = 3600000;
+export const DIRECT_PER_HOUR = 10;
+export const FIXED_LINE_KEYS = Object.freeze(['policyDropped', 'modelFailed', 'quotaDay', 'quotaOut', 'askedOften', 'missed', DIRECT_LINE_KEY]);
 export const QUOTA_LINE_KEYS = Object.freeze(['quotaDay', 'quotaOut']);
 export const DROPPED_LINE_KEYS = Object.freeze(['askedOften', 'missed']);
 export function loadFixedLines(file) {

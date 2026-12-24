@@ -23,8 +23,9 @@ export function estimateTokens(text) {
 const clamp = (text, chars) => [...String(text)].slice(0, chars).join('');
 
 // The one normalization of the compare-only lookup (quotedByText), the same on both sides: every run of whitespace is
-// one space, and the ends are trimmed. Nothing fuzzy.
-const comparable = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+// one space, and the ends are trimmed. Nothing fuzzy. Exported for the gate, which tells by it whether the text QQ
+// attaches to a message is that message's own words.
+export const comparable = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 // The fewest characters (code points, after the normalization) a text needs to be used as a key. Short common lines
 // repeat in a group, so equal words do not show which line was quoted: under this, quotedByText finds nothing. The same
 // number is the floor of the log's count on a miss: one text begins with the other, and the shorter has this many.

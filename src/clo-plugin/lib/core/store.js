@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { DIRECT_KIND } from './contentPolicy.js';
 import { hmacKey, shanghaiDay, shanghaiDayStart } from './ids.js';
 import { sanitizeData } from './log.js';
 import { mkdirPrivate, PRIVATE_FILE_MODE, PRIVATE_MODES, tryNarrowMode } from './private-fs.js';
@@ -727,7 +728,10 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
         alerts: store.listAlerts({ unackedOnly: true }),
         botRefsSeen: q('SELECT COUNT(*) AS n FROM bot_refs').get().n,
         // A dedupe answer (qq_code set) is marked sent with no response body, so it says nothing about ref_idx.
-        sendsNoRef: q("SELECT COUNT(*) AS n FROM sends WHERE state='sent' AND ref_key IS NULL AND qq_code IS NULL").get().n,
+        // The private line's answer is never read for a ref_idx, so its rows say nothing about one either.
+        sendsNoRef: q("SELECT COUNT(*) AS n FROM sends WHERE state='sent' AND ref_key IS NULL AND qq_code IS NULL AND kind<>?").get(DIRECT_KIND).n,
+        // The fixed line for private messages: how many went out in the last 60 minutes.
+        directLinesLastHour: q("SELECT COUNT(*) AS n FROM sends WHERE kind=? AND state='sent' AND created_at>?").get(DIRECT_KIND, at - HOUR).n,
         skipClassToday: peekCounter(`skip_class:${day}`),
         searchPaused: searchBlock(),
         // The code of that cap pause (search_hard_cap or search_rules), for status to say which.

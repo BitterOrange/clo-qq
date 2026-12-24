@@ -6,8 +6,8 @@ import {
   readLog, seconds, settingsOf, shortKey, timeOf, wholeFlag, withJournal,
 } from './journal.mjs';
 import {
-  ALERT_TEXT, CALL_REASONS, DECISION_REASONS, EVENT_REASONS, FOLDED_ALERT, IMAGE_REASONS, IMAGE_STATES, LINE_TEXT, outcomeText, say, SEARCH_REASONS,
-  SEND_REASONS, STOP_TEXT,
+  ALERT_TEXT, CALL_REASONS, CODE_ERR_TEXT, DECISION_REASONS, EVENT_REASONS, FOLDED_ALERT, IMAGE_REASONS, IMAGE_STATES, LINE_TEXT, outcomeText, say, SEARCH_REASONS,
+  SEND_REASONS, SOURCE_BY_TEXT, STOP_TEXT,
 } from './reasons.mjs';
 import { HARD_CAP_PAUSE, hardCapPauseKey, OWNER_CLEARED_PROVIDER_PAUSES } from '../clo-plugin/lib/core/providers/registry.js';
 import { TEXT_KEY_MIN_CHARS } from '../clo-plugin/lib/core/context.js';
@@ -74,7 +74,15 @@ const sentOrWhy = (l, sent) => {
 };
 const refusedWhy = (reason) => say(Object.hasOwn(EVENT_REASONS, reason ?? '') ? EVENT_REASONS : SEARCH_REASONS, reason);
 
-const QUOTE_TEXT = { own: '引用的是她自己说过的话，还在内存里', member: '引用的是群友的话，还在内存里', none: '引用的那句不在内存里（重启过、太久，或当时就没留），她看不到' };
+// own, member: a line from memory. attached, attached_own: memory had none, and the text QQ attached to the message
+// was read instead (gate.js attachedQuote); own, member and none mean what they did before those two existed.
+const QUOTE_TEXT = {
+  own: '引用的是她自己说过的话，还在内存里',
+  member: '引用的是群友的话，还在内存里',
+  none: '引用的那句不在内存里（重启过、太久，或当时就没留），她看不到',
+  attached: '引用的那句不在内存里，读的是 QQ 附在消息里的那段文字（说话人不明，可能不完整）',
+  attached_own: '引用的是她自己以前说的一条，已不在内存里，读的是 QQ 附带的文字',
+};
 // What the lookup saw (gate.js quoteFacts). "序号" is QQ's index of a message: msg_idx its own, ref_msg_idx the quoted one's.
 // What a type-103 message carries in msg_elements is called "消息里附带的那一段": on a real quote it is taken to be the
 // quoted message, and that has not been seen.
@@ -82,6 +90,7 @@ const QUOTE_VIA = {
   ext: '按引用序号（ref_msg_idx）找到',
   elem: '引用序号（ref_msg_idx）没对上，按消息里附带的那一段的序号找到',
   text: '按序号没找到，拿消息里附带的那一段文字和内存里群友的话整句比对找到；交给模型的是内存里的那一句，附带的文字只用来比对',
+  attached: '内存里没有找到，读的是 QQ 附在消息里的那段文字',
 };
 const QUOTE_KIND = { t103: '消息类型 103', t0: '消息类型 0', other: '消息类型不是 0 也不是 103' };
 const QUOTE_ELEM = { absent: '消息里附带的内容没有带序号', same: '消息里附带的那一段的序号和引用序号相同', differs: '消息里附带的那一段的序号和引用序号不同' };
@@ -100,16 +109,22 @@ const QUOTE_TEXT_CMP = {
 };
 // With the newer line the lookup is known to have missed, which is not the same as the line being gone.
 const QUOTE_MISSED = '引用的那句没有找到（可能不在内存里，也可能在内存里但没对上），她看不到';
+// The same for a line whose attached text was read: memory missed, and the counts say what memory held.
+const QUOTE_MISSED_ATTACHED = '引用的那句在内存里没有找到（可能不在内存里，也可能在内存里但没对上），读的是 QQ 附在消息里的那段文字（说话人不明，可能不完整）';
+// A line that says none reads as it did before attached texts were read, whichever build wrote it: nothing here says
+// why a text that was there was not read.
 const idxShape = (lead, len, prefix) => (isNum(len) ? `${lead}长 ${len}${typeof prefix === 'string' ? `，开头 ${code(prefix)}` : ''}` : '');
 const yesNo = (flag, yes, no) => (flag === '1' ? yes : no);
 // "n2,i0,c1,a0,x0": the flags normalize.js writes about msg_elements. Anything else is not shown.
-function elementsText(shape) {
+// read: the attached text went to the model as the quoted line (state attached or attached_own).
+function elementsText(shape, read = false) {
   const m = /^n(\d),i([\d-]),c([01]),a([01]),x([01])$/.exec(typeof shape === 'string' ? shape : '');
   if (!m) return null;
   if (m[1] === '0') return '消息里附带的内容是空的';
   const count = m[1] === '9' ? '9 段或更多' : `${m[1]} 段`;
   const where = m[2] === '-' ? '都没有带序号' : m[2] === '9' ? '第 10 段或更后面的一段带序号' : `第 ${Number(m[2]) + 1} 段带序号`;
-  return `消息里附带了 ${count}内容，${where}；第 1 段${yesNo(m[3], '有', '没有')}文字（只用来比对，不交给模型）、${yesNo(m[4], '有', '没有')}附件、${yesNo(m[5], '里面还套着一层', '里面没有再套一层')}`;
+  const use = read ? '（内存里没找到那一句，这段文字交给了模型）' : '（只用来比对，不交给模型）';
+  return `消息里附带了 ${count}内容，${where}；第 1 段${yesNo(m[3], '有', '没有')}文字${use}、${yesNo(m[4], '有', '没有')}附件、${yesNo(m[5], '里面还套着一层', '里面没有再套一层')}`;
 }
 function extText(names) {
   if (typeof names !== 'string') return null;
@@ -134,9 +149,13 @@ function textCmpText(l) {
 function quoteStep(l) {
   if (l.state === 'none' && l.reason === 'error') return '查引用的那一句时出错，按没有引用回答';
   if (l.state === 'none' && l.reason === 'own_gone') return '引用了她自己的一条，但那条不在内存里（太早了，或者是程序替她发的固定句、告知）';
+  // Her own earlier message, read from QQ's attachment: the counts and index shapes below are about members' lines.
+  if (l.state === 'attached_own') return QUOTE_TEXT.attached_own;
+  const read = l.state === 'attached';
   const found = l.state === 'member' && typeof l.via === 'string' ? `（${say(QUOTE_VIA, l.via)}）` : '';
   const facts = [];
-  const counted = l.state === 'none' && isNum(l.held) && isNum(l.keyed);
+  // Memory gave no line: with nothing read, and with the attached text read in its place.
+  const counted = (l.state === 'none' || read) && isNum(l.held) && isNum(l.keyed);
   // The two counts are about every other member line held, not about the quoted one: with some lines indexed and some
   // not, they cannot say which kind the quoted line was.
   if (counted) {
@@ -151,8 +170,8 @@ function quoteStep(l) {
   if (typeof l.foundIdx === 'string') facts.push(`${say(QUOTE_FOUND_IDX, l.foundIdx)}${l.foundIdx === 'present' ? idxShape('，', l.foundLen, l.foundPrefix) : ''}`);
   if (isNum(l.newestLen)) facts.push(`内存里最新一句带序号的群友的话（不一定是被引用的那一句）${idxShape('，序号', l.newestLen, l.newestPrefix)}`);
   if (typeof l.textCmp === 'string') facts.push(textCmpText(l));
-  for (const text of [elementsText(l.quoteShape), extText(l.extKeys)]) if (text) facts.push(text);
-  const head = counted ? QUOTE_MISSED : Object.hasOwn(QUOTE_TEXT, l.state ?? '') ? QUOTE_TEXT[l.state] : `引用：${code(l.state)}`;
+  for (const text of [elementsText(l.quoteShape, read), extText(l.extKeys)]) if (text) facts.push(text);
+  const head = counted ? (read ? QUOTE_MISSED_ATTACHED : QUOTE_MISSED) : Object.hasOwn(QUOTE_TEXT, l.state ?? '') ? QUOTE_TEXT[l.state] : `引用：${code(l.state)}`;
   return `${head}${found}${facts.length ? `。查找时看到的：${facts.join('；')}` : ''}`;
 }
 const SEARCH_STATUS = { no_source: '没有可用的来源', failed: '没搜成', refused: '没搜', stopped: '停下了' };
@@ -176,8 +195,12 @@ const STEPS = {
     : `这一轮不能搜：${say(SEARCH_REASONS, l.reason)}`),
   search_inline: (l) => {
     const made = l.requests ?? l.calls;
-    // She searches from a script run on the provider's side, and a run can fail, before any search too.
-    const runs = num(l.codeFailed) > 0 ? `；搜索用的脚本运行了 ${num(l.codeRuns)} 次，其中 ${l.codeFailed} 次出错` : '';
+    // She searches from a script run on the provider's side, and a run can fail, before any search too. A newer line
+    // also says what kind of failure the first one was (one of the bot's own fixed codes, never the script's output)
+    // and how many searches each run made.
+    const firstErr = typeof l.codeErr === 'string' ? `，第一次出错的原因：${say(CODE_ERR_TEXT, l.codeErr)}` : '';
+    const perRun = typeof l.runs === 'string' && /^\d{1,2}(?:,\d{1,2})*$/.test(l.runs) ? `；每次运行里搜索的次数依次是 ${l.runs.split(',').join('、')}` : '';
+    const runs = num(l.codeFailed) > 0 ? `；搜索用的脚本运行了 ${num(l.codeRuns)} 次，其中 ${l.codeFailed} 次出错${firstErr}${perRun}` : '';
     if (!(num(made) > 0)) return `她没有搜${runs}`;
     // What the cited count rests on, on a line that carries it: the provider's own citations, and the links she wrote
     // to sites the search returned. Older lines have neither figure.
@@ -221,7 +244,10 @@ const STEPS = {
   turn_length: () => '回复写到输出上限，后面被截断',
   turn_empty: () => '模型给了空的答复',
   turn_trimmed: () => '这一轮的输入太长，先试着缩短她上一条回答和引用的内容（有的话）',
-  turn_source: (l) => (l.state === 'used' ? '末尾加了来源' : '没有加来源（回复没有引用或没用到）'),
+  // On an inline search's turn the reason says which signal named the sources; older lines say citations for both.
+  turn_source: (l) => (l.state === 'used'
+    ? `末尾加了来源${Object.hasOwn(SOURCE_BY_TEXT, l.reason ?? '') ? `（${SOURCE_BY_TEXT[l.reason]}）` : ''}`
+    : '没有加来源（回复没有引用或没用到）'),
   turn_abandoned: () => '到期限还没答完，不再等',
   dispatch_error: () => '调用模型这一步出错',
   exit_policy_drop: (l) => `内容检查没通过（规则 ${code(l.ruleId)}）`,

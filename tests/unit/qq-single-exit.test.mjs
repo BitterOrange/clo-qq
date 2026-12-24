@@ -16,8 +16,9 @@ const SDK = '@tencent-connect/qqbot-nodejs';
 const SEND_SURFACE = new Set(['api', 'apiClient', 'messageApi', 'mediaApi', 'chunkedMediaApi', 'tokenManager', 'getCredentials',
   'apiRequest', 'openStream', 'uploadMedia', 'recallMessage', 'acknowledgeInteraction', 'sendWakeup', 'gateway']);
 // Our own names that start with send. Nothing else starting with send is allowed outside exit.js.
-// sendNotice is the exit's own method for /clo notice, called by the gate as sendFixed is.
-const OWN_SEND_NAMES = new Set(['sendFixed', 'sendNotice', 'sendDays']);
+// sendNotice is the exit's own method for /clo notice, called by the gate as sendFixed is. sendDirectLine is the exit's
+// method for the one fixed line a private message gets.
+const OWN_SEND_NAMES = new Set(['sendFixed', 'sendNotice', 'sendDirectLine', 'sendDays']);
 const NET_MODULES = new Set(['ws', 'undici', 'node:http', 'node:https', 'node:net', 'node:tls', 'http', 'https', 'net', 'tls']);
 // Model provider SDKs are never imported, anywhere: their own retries and their own fetch would sit outside the one
 // chat transport and outside this scan.
