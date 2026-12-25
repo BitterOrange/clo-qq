@@ -60,6 +60,8 @@ test('every probe example in DEPLOYMENT names an amount its plan would accept', 
   let examples = 0;
   let plan2Examples = 0;
   for (const line of DEPLOYMENT.split('\n')) {
+    // The record of a run keeps the amount it was run with; it is no example to copy.
+    if (line.startsWith('**真实运行过一次的结果')) continue;
     // --max-usd is checked on the Anthropic probe's lines only: the other tools that take it have bounds of their own.
     for (const m of line.matchAll(/(?:-MaxUsd|--max-usd) (\d+\.\d+)/g)) {
       if (m[0].startsWith('--') && !/q5-anthropic/.test(line)) continue;
@@ -76,7 +78,7 @@ test('every probe example in DEPLOYMENT names an amount its plan would accept', 
   assert.ok(examples >= 4, 'positive control: the examples of the probe and of the Anthropic probe were found');
   assert.ok(plan2Examples >= 2, 'positive control: the plan 2 examples (sh and ps1) were found and held to plan 2');
   assert.ok(anthropicPlan2.totalWorstMicros > anthropicPlan.totalWorstMicros, 'positive control: plan 2 is the larger bound, so a plan 1 check would not do');
-  assert.ok(DEPLOYMENT.includes('q5-probe.ps1 -Approve -MaxUsd 0.10') && 0.10 * 1e6 >= ownPlan.totalWorstMicros && 0.09 * 1e6 < ownPlan.totalWorstMicros, 'positive control: the own example is there, and an amount a cent lower would be refused');
+  assert.ok(DEPLOYMENT.includes('q5-probe.ps1 -Approve -MaxUsd 0.12') && 0.12 * 1e6 >= ownPlan.totalWorstMicros && 0.10 * 1e6 < ownPlan.totalWorstMicros, 'positive control: the own example is there, and the cap before 2026-12-25 would be refused');
 });
 
 test('the spend text says what bounds it, and does not lean on the old assumption', () => {
@@ -553,7 +555,7 @@ test('the own probe figures are the ones its plan prints, and its one real run i
   assert.equal(ownPlan.calls.length, 0);
   assert.equal(ownPlan.turns.length, 2);
   assert.equal(ownPlan.maxModelCalls, 2);
-  assert.ok(ownPlan.totalWorstMicros <= 100000, 'within the agreed Q5 cap of about $0.10');
+  assert.ok(ownPlan.totalWorstMicros <= 120000, 'within the agreed Q5 cap of $0.12');
   assert.equal(ownPlan.totalWorstMicros, t1.boundMicros, 'the static worst case is turn 1');
   assert.ok(t2.gated && t2.boundMicros === null, 'turn 2 is bounded at run time');
   const counted = `最坏 ${ownWorst}，最多 ${ownPlan.maxModelCalls} 次模型调用`;
@@ -684,9 +686,9 @@ test('the user decisions of 2026-11-06 on Q5 and cost are recorded, and the unco
   assertGone(read('docs/cost-options.md'), ['不按上限检查 1 小时缓存写入价，理由'], 'cost-options');
   // The max_tokens limit is the code's arithmetic, not the earlier rough figure.
   const t1 = ownPlan.turns[0];
-  const limit = Math.floor((100000 - (t1.messageBytes + 500) * ownPlan.priceCeiling.inputPerM) / ownPlan.priceCeiling.outputPerM);
+  const limit = Math.floor((120000 - (t1.messageBytes + 500) * ownPlan.priceCeiling.inputPerM) / ownPlan.priceCeiling.outputPerM);
   assert.ok(floorRow.includes(`≈ ${limit}`), `the floor row has the limit ${limit}`);
-  assert.notEqual(limit, 1466, 'positive control: the limit moved on 2026-12-09');
+  assert.notEqual(limit, 1466, 'positive control: the limit moved since the plan of 2026-11-06');
   assert.ok(floorRow.includes('2026-12-09 改 `persona/AGENTS.md` 的能力一段之前是 12317 和约 1466'), 'the floor row keeps the earlier figure as history');
   assertGone(DECISIONS, ['高于约 1300 就放不进'], 'DECISIONS');
   assert.ok(probeSrc.includes(`about ${limit} with the current persona`), 'the code comment carries the same figure');
@@ -730,7 +732,8 @@ test('the user decisions of 2026-11-06 on Q5 and cost are recorded, and the unco
   assert.match(read('src/clo-plugin/lib/core/ledger.js'), /category: 'search_retry'/);
   const services = read('src/bot/services.mjs');
   assert.match(services, /eff\.mode !== 'live' \|\| eff\.qq\?\.enabled !== true/, 'positive control: the retry check reads mode and qq.enabled');
-  assert.match(services, /p\.global \|\| p\.group \|\| p\.terminal \|\| p\.paid/, 'and the pauses');
+  assert.match(services, /p\.global \|\| p\.group \|\| p\.terminal\)/, 'and the pauses');
+  assert.match(services, /p\.paid && ledger\?\.paidTrial\?\.\(turn\?\.eventKey\) !== true/, 'the paid one but for the turn that is its trial (2026-12-25)');
   const capRow = DECISIONS.split('\n').find((l) => l.startsWith('| 真实验收的花费'));
   assert.match(capRow, /Q5 付费探测上限约 \$0\.10/);
   assert.match(capRow, /用户定的（2026-11-06，Q5 和费用）/, 'the cap row points at the new plan');

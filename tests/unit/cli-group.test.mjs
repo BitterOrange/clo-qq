@@ -298,8 +298,8 @@ test('--follow-up: off by default, allowed in live, leaves the group told, and s
   const r = root('follow-up');
   const provider = fakeProvider();
   await readyForLive(r, provider);
-  assert.match((await clo(r, ['group', 'list'])).out, /看图 关\t追问 关\t已告知 是/);
-  assert.match((await clo(r, ['status'])).out, /看图 否，追问 否，已告知 是/);
+  assert.match((await clo(r, ['group', 'list'])).out, /看图 关\t追问 关\t语气 稳重\t已告知 是/);
+  assert.match((await clo(r, ['status'])).out, /看图 否，追问 否，语气 稳重，已告知 是/);
   assert.equal(effectiveOf(r).qq.groups[GROUP_ID].followUp, undefined, 'the effective file is as before');
   assert.equal((await clo(r, ['mode', 'live'], { fetch: provider.fetch })).code, 0);
 
@@ -309,7 +309,7 @@ test('--follow-up: off by default, allowed in live, leaves the group told, and s
   assert.equal((await clo(r, ['group', 'set', '测试群', '--images', 'on'])).code, 1);
   assert.deepEqual([configOf(r).qq.groups[GROUP_ID].followUp, configOf(r).qq.groups[GROUP_ID].noticeGiven], [true, true], 'still told');
   assert.equal(effectiveOf(r).qq.groups[GROUP_ID].followUp, true);
-  assert.match(on.out, /^群 测试群：.*看图 关，追问 开。$/m);
+  assert.match(on.out, /^群 测试群：.*看图 关，追问 开，语气 稳重。$/m);
   assert.match(on.out, /3 分钟内，那个人接着说的话不用再 @.*判定模型.*最多连着 3 次/);
   assert.match(on.out, /（引用别人、@ 别人、只有表情的不看）.*判定说不是，或她自己选择不说话，就要重新 @ 她。/, 'only a judged no and her own silence close it');
   assert.match(on.out, /只在群主开了“获取群内全部消息”（全量消息）的群里起作用/);
@@ -332,12 +332,12 @@ test('--follow-up: off by default, allowed in live, leaves the group told, and s
 
   const off = await clo(r, ['group', 'set', '测试群', '--follow-up', 'off']);
   assert.equal(off.code, 0, off.err);
-  assert.match(off.out, /追问 关。$/m);
+  assert.match(off.out, /追问 关，语气 稳重。$/m);
   assert.doesNotMatch(off.out, /全量消息|建议/, 'turning it off says nothing more');
   assert.deepEqual([configOf(r).qq.groups[GROUP_ID].noticeGiven, effectiveOf(r).qq.groups[GROUP_ID].followUp], [true, undefined]);
   // Another switch alone does not print it, and does not write this one.
   const other = await clo(r, ['group', 'set', '测试群', '--name-mention', 'on']);
-  assert.match(other.out, /点名 开.*追问 关。/);
+  assert.match(other.out, /点名 开.*追问 关，语气 稳重。/);
   assert.doesNotMatch(other.out, /全量消息/);
   assert.equal(effectiveOf(r).mode, 'live');
   const bad = await clo(r, ['group', 'set', '测试群', '--follow-up', 'maybe']);
@@ -520,4 +520,51 @@ test('clo group notice-show says why a notice could not be sent now, and still e
   out = await show();
   assert.match(out, /现在发不出告知：读不到运行配置（还没有生成，或这个版本读不了），先 clo apply。/);
   assert.match(out, /这些告知文字还是草稿/);
+});
+
+test('--tone: steady by default, both spellings, allowed in live, clears nothing, and says in plain words what changes and what never does', async () => {
+  const r = root('tone');
+  const provider = fakeProvider();
+  await readyForLive(r, provider);
+  assert.match((await clo(r, ['group', 'list'])).out, /语气 稳重/);
+  const steadyJson = JSON.parse((await clo(r, ['status', '--json'])).out);
+  assert.deepEqual(steadyJson.groups.map((g) => g.tone), ['steady']);
+  assert.equal((await clo(r, ['mode', 'live'], { fetch: provider.fetch })).code, 0);
+  const before = configOf(r);
+  const wasEffective = effectiveOf(r);
+  assert.equal(JSON.stringify(wasEffective).includes('"tone"'), false);
+
+  const on = await clo(r, ['group', 'set', '测试群', '--tone', '风趣']);
+  assert.equal(on.code, 0, on.err);
+  assert.equal(effectiveOf(r).mode, 'live');
+  assert.equal(effectiveOf(r).qq.groups[GROUP_ID].tone, 'playful');
+  assert.deepEqual(configOf(r).qq.groups[GROUP_ID], { ...before.qq.groups[GROUP_ID], tone: 'playful' }, 'nothing else of the group changed, the told mark included');
+  assert.deepEqual(configOf(r).compliance, before.compliance, 'nor the D3 records');
+  assert.match(on.out, /^群 测试群：.*语气 风趣。$/m);
+  assert.match(on.out, /从下一条消息起，不用重启/);
+  assert.match(on.out, /不变的：内容范围，她坦诚自己是 AI，该不该接话.*难过、有危险，或认真问医疗、法律、钱的事/);
+  assert.match(on.out, /危险消息（.*一小时内.*）和命中本地规则的消息，程序不给她这段语气。.*不能保证/);
+  assert.match(on.out, /不清除这个群的“已告知”，也不用重新记录 D3。.*--tone 稳重/);
+  assert.match((await clo(r, ['group', 'list'])).out, /语气 风趣/);
+  assert.match((await clo(r, ['status'])).out, /语气 风趣/);
+  assert.deepEqual(JSON.parse((await clo(r, ['status', '--json'])).out).groups.map((g) => g.tone), ['playful']);
+  // Another switch neither prints it nor changes it.
+  const other = await clo(r, ['group', 'set', '测试群', '--name-mention', 'on']);
+  assert.match(other.out, /语气 风趣。/);
+  assert.doesNotMatch(other.out, /不变的/);
+  await clo(r, ['group', 'set', '测试群', '--name-mention', before.qq.groups[GROUP_ID].nameMention ? 'on' : 'off']);
+
+  const off = await clo(r, ['group', 'set', '测试群', '--tone', 'steady']);
+  assert.equal(off.code, 0, off.err);
+  assert.match(off.out, /现在是稳重/);
+  assert.deepEqual(configOf(r).qq.groups[GROUP_ID], before.qq.groups[GROUP_ID], 'the config is as it was');
+  assert.deepEqual({ ...effectiveOf(r), generatedAt: null }, { ...wasEffective, generatedAt: null });
+  assert.equal((await clo(r, ['group', 'set', '测试群', '--tone', 'playful'])).code, 0);
+  assert.equal(configOf(r).qq.groups[GROUP_ID].tone, 'playful');
+  for (const args of [['--tone', '搞笑'], ['--tone']]) {
+    const bad = await clo(r, ['group', 'set', '测试群', ...args]);
+    assert.deepEqual([bad.code, configOf(r).qq.groups[GROUP_ID].tone], [1, 'playful']);
+    assert.match(bad.err, /--tone 只能是 稳重 或 风趣/);
+  }
+  assert.match((await clo(r, ['group', 'set', '测试群'])).err, /--tone/);
 });

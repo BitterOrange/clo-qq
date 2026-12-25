@@ -6,10 +6,11 @@ import { checkSentinels } from './contentPolicy.js';
 import { estimateTokens, fitBothEnds } from './context.js';
 import { IMAGE_NOTE_NONE, IMAGE_TOKENS, imageListOf, readImageNote as readImageNoteFile, sentImagesOf } from './images.js';
 import { openrouterAdapter } from './providers/openrouterAdapter.js';
-import { takeWebLinks } from './providers/searchAdapter.js';
+import { nameSites } from './providers/searchAdapter.js';
 import { SEARCH_PERPLEXITY } from './providers/searchRegistry.js';
 import { readSearchNote as readNoteFile, replyForExit, SOURCE_MARKER_NOTE, wantsSourceMarker } from './search.js';
 import { isSilentReply } from './silent.js';
+import { readToneNote as readToneFile } from './tone.js';
 
 // An optional reply this close to the passive window's end would be paid for and then cut off.
 const MIN_OPTIONAL_TURN_MS = 15000;
@@ -75,7 +76,8 @@ function searchMaterial(search) {
   return { status: String(search.status ?? 'failed'), items };
 }
 
-// note: the search notes and the picture notes, for a turn that has either. Left out, the body is what it always was.
+// note: the group's tone, the search notes and the picture notes, for a turn that has any. Left out, the body is what
+// it always was.
 // Exported so the Anthropic probe sends the body the bot builds, not a copy of it.
 // webSearch: { maxUses } on a turn with inline searches claimed (anthropic-web-search); only the Anthropic adapter
 // takes it.
@@ -185,16 +187,10 @@ function imageRejectionOf(r, sent) {
 }
 
 // readSearchNote(eff): the search notes; by default persona/search-notes.zh.md beside the decision prompt.
-// [label](http...) -> label, for the inline search's replies only. A link with an empty label is left whole for the exit.
-// The reading is the one the Anthropic adapter counts a reply's links by (takeWebLinks): complete links, a link around
-// a link included, then a link that never closed, which keeps its label and loses its address as far as that runs in
-// ASCII, or as far as the exit's own matcher reads it when that is further (an address whose host is not all ASCII),
-// so no piece of an address is left without its scheme. The text after a broken link stays.
-export function unlinked(text) {
-  return takeWebLinks(text).text;
-}
-
-export function createTurnRunner({ client, getEffective, readSystemPrompt, getExit, log = () => {}, now = Date.now, ledger = null, addAlert = null, beforeRetry = null, readSearchNote = readNoteFile, readImageNote = readImageNoteFile }) {
+export function createTurnRunner({ client, getEffective, readSystemPrompt, getExit, log = () => {}, now = Date.now, ledger = null, addAlert = null, beforeRetry = null, checkName = () => true, readSearchNote = readNoteFile, readImageNote = readImageNoteFile, readToneNote = readToneFile }) {
+  // checkName(name): whether a site's name, which is a piece of a web page's title, may stand in her sentence. One that
+  // may not leaves its address to the exit, instead of having the exit drop an answer that never said it.
+  const sitesFor = (sites) => new Map([...(sites ?? [])].filter(([, name]) => checkName(name)));
   const alert = (kind, data) => {
     try {
       addAlert?.(kind, data);
@@ -299,8 +295,18 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
       note = note ? `${note}\n\n${IMAGE_NOTE_NONE}` : IMAGE_NOTE_NONE;
     }
 
+    // A playful group's tone (turn.tone, set by the gate) comes first: it says how to talk, and what the notes after it
+    // say about this one message is read last. Without its file she answers as in any other group.
+    let tone = null;
+    if (turn.tone === 'playful') {
+      try {
+        tone = readToneNote(eff);
+      } catch {
+        log('tone_note_missing', { eventKey });
+      }
+    }
     const notes = turnNotes(turn);
-    if (notes.length > 0) note = [note, ...notes].filter(Boolean).join('\n\n');
+    if (tone || notes.length > 0) note = [tone, note, ...notes].filter(Boolean).join('\n\n');
 
     let system = null;
     let body = null;
@@ -414,6 +420,10 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
 
     switch (r.reason) {
       case 'http':
+        providerError({ httpStatus: r.status ?? null, limitSource: r.info?.limitSource ?? null });
+        // The provider's own answer was this error status, read whole. A status seen before the body was lost, and an
+        // error inside a 200, come under other reasons, so the gate can settle this one at nothing (settleReply).
+        return { ...failed(usage, inline), httpError: r.status ?? null };
       case 'moderation':
       case 'provider_error':
         providerError({ httpStatus: r.status ?? null, limitSource: r.info?.limitSource ?? null });
@@ -455,17 +465,19 @@ export function createTurnRunner({ client, getEffective, readSystemPrompt, getEx
     // goes on when the reply cites at least one (decision of 2026-12-20, names only).
     const exitTurn = inline ? { ...shown, search: { status: inline.cited.length > 0 ? 'ok' : 'none', items: [] }, searchSources: inline.cited } : shown;
     // On a turn that offered the inline search, a Markdown link the model wrote keeps its label and loses its address
-    // (2026-12-21: links to the pages it read showed up as "名称 [链接已移除]"). The source line names the sites. A bare
-    // URL is left for the exit, which removes it as before.
+    // (2026-12-21: links to the pages it read showed up as "名称 [链接已移除]"). The source line names the sites. A site
+    // it named by address, as a label or bare, is named in words when this response's results came from it
+    // (2026-12-25); any other address is left for the exit, which removes it as before.
     // Cut off at the token limit: up to its last whole sentence, before the source line goes on. The links come out
     // first: an address can hold a "?" that would read as the end of a sentence.
-    const plain = inline ? unlinked(content) : content;
+    const linkless = inline ? nameSites(content, sitesFor(r.webSearch?.sites), turn.inboundUrls ?? []) : { text: content, named: 0 };
+    const plain = linkless.text;
     const whole = r.finishReason === 'length' ? upToLastSentence(plain) : plain;
     const reply = replyForExit(whole, exitTurn);
     if (inline) {
       // Which signal named the sources: the response's citations, her links to returned sites, or both; none when
-      // nothing was named.
-      log('turn_source', { eventKey, state: reply.sourceLine ? 'used' : 'not_used', reason: (reply.sourceLine ? r.webSearch?.citedBy : null) ?? 'none' });
+      // nothing was named. count: the addresses in her sentences that were turned into a site's name.
+      log('turn_source', { eventKey, state: reply.sourceLine ? 'used' : 'not_used', reason: (reply.sourceLine ? r.webSearch?.citedBy : null) ?? 'none', ...(linkless.named > 0 ? { count: linkless.named } : {}) });
     } else if (reply.marker || shown.searchProvider === SEARCH_PERPLEXITY) {
       // Whether the source line went on, and whether the marker was there: in the log's own keys, never the text.
       log('turn_source', { eventKey, state: reply.sourceLine ? 'used' : 'not_used', reason: reply.marker ? 'marker' : 'no_marker' });

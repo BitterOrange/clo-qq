@@ -24,7 +24,7 @@ import { assertNoRecordedGateway, assertTestModeWired, inspectGateway, inspectSt
 import { isServerLayout, mayRunWhenNotCurrent, nodeGateMessage, nodeInEngines } from './layout.mjs';
 import { NO_RESTART_EXITS, RUN_EXIT, runForeground } from './run.mjs';
 import { foreignUnitRefusal, installService, ownUnitRefusal, startHint, stopHint, SYSTEMCTL_STOP, uninstallService, unitNamesRoot, unitState } from './service.mjs';
-import { collectStatus, formatStatus, RESIDUAL_EXIT, residualBehind, shownAlerts } from './status.mjs';
+import { collectStatus, formatStatus, paidTrialLine, RESIDUAL_EXIT, residualBehind, shownAlerts } from './status.mjs';
 import { cmdAlerts } from './alerts.mjs';
 import { cmdWhy } from './why.mjs';
 import { cmdReport } from './report.mjs';
@@ -32,6 +32,7 @@ import { clock as journalClock, groupReach, noticeTold, settingsOf, withJournal 
 import { SEND_REASONS } from './reasons.mjs';
 import { FOLLOWUP_MAX_IN_ROW, FOLLOWUP_WINDOW_MS } from '../clo-plugin/lib/core/followup.js';
 import { noticeFits, noticePartsOf, noticeStampOf, noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
+import { TONE_NAMES, toneOfWord } from '../clo-plugin/lib/core/tone.js';
 import { IS_WINDOWS, isEntryPath } from './platform.mjs';
 import { liveBotLease, STOP_REQUEST_KEY } from '../clo-plugin/lib/channels/qq/lease.js';
 import { INSTALL_REFUSED, LIVE_REFUSED, movedOutMessage } from '../clo-plugin/lib/core/moved.js';
@@ -66,6 +67,7 @@ const USAGE = `用法：clo <命令>
         pair <群> [--minutes <n>]            打印配对码并等着：在新群里 @可洛 发 /clo pair <码>，群和你（owner）一起加上
         set <群> [--interject on|off] [--name-mention on|off] [--display-names on|off] [--search on|off] [--images on|off] [--member-line on|off]
                  [--follow-up on|off]    她回答某人之后，那个人接着说的话不用再 @（只在群主开了全量消息的群里起作用）
+                 [--tone 稳重|风趣]      她在这个群说话的语气，默认稳重；也可以写 steady|playful
         notice-done <群>                    你本人告知后记为已告知（也可以在群里 @可洛 发 /clo notice）
         notice-show [<群>]                  只看不发：现在发 /clo notice 她会回的文字，和这个群是怎么告知的
   owner add <群> --id <成员ID>
@@ -225,6 +227,8 @@ function liveHint(code, failed, hasKey, keyName = KEY_ENV.openrouter, facts = {}
     if (hint) return hint;
   }
   if ((code === 'key_readable' || code === 'key_valid') && !hasKey) return `.env 里没有 ${keyName}`;
+  // Only live lets her try again by herself, so here waiting ends nothing (ledger.js paidTrialState).
+  if (code === 'no_paid_pause' && facts.paidPaused === 'provider_fail' && keyName === KEY_ENV.anthropic) return '付费已暂停（provider_fail，主模型连续失败）。在 dry-run 下她不会自己再试：先 clo budget clear-pause（有没收到用量的记录时，在它之前先 clo budget accept-unsettled），再重新 clo mode live';
   if (code === 'reconciled' && failed.includes('gateway_key')) {
     return '这次没有对账：可洛进程用的 Key 和 .env 对不上时不对账，先解决 gateway_key';
   }
@@ -714,6 +718,20 @@ function followUpText(ctx, cfg, groupId) {
   ];
 }
 
+const toneName = (g) => TONE_NAMES[g.tone ?? 'steady'];
+
+// Printed when a group's tone is set: what changes, and what never does whichever tone it has. No length is given in
+// tokens or money: nobody has measured it.
+function toneText(group) {
+  if (group.tone !== 'playful') return [`群 ${group.label} 现在是稳重：和没有设过语气一样，从下一条消息起。`];
+  return [
+    `群 ${group.label} 现在是风趣，从下一条消息起，不用重启：闲聊以好玩为主，不等人先逗她；会接群里的梗，陪大家玩离谱的设定，被调侃了会还嘴。`,
+    '不变的：内容范围，她坦诚自己是 AI，该不该接话，搜索、额度和权限；有人难过、有危险，或认真问医疗、法律、钱的事，她照旧认真说。',
+    '危险消息（包括同一个人之后一小时内说的，和引用了这种话的）和命中本地规则的消息，程序不给她这段语气。别的认真场合靠她自己判断，不能保证每次都对。',
+    `每次回答会多发一小段文字给模型，多花一点钱。不清除这个群的“已告知”，也不用重新记录 D3。不合适就 clo group set ${group.label} --tone 稳重 换回来。`,
+  ];
+}
+
 function cmdGroup(ctx, { positional, flags }) {
   const sub = positional[0];
   const cfg = readConfig(ctx);
@@ -726,7 +744,7 @@ function cmdGroup(ctx, { positional, flags }) {
     const toldOf = entries.length ? noticeTold(ctx, cfg).groups : new Map();
     for (const [id, g] of entries) {
       const told = toldWords(toldOf.get(id), g.label) ?? '否';
-      ctx.out(`${g.label}\t${maskId(id)}\t插话 ${g.interject ? '开' : '关'}\t点名 ${g.nameMention ? '开' : '关'}\t显示名 ${g.displayNames === true ? '开' : '关'}\t搜索 ${g.search === true ? '开' : '关'}\t看图 ${g.images === true ? '开' : '关'}\t追问 ${g.followUp === true ? '开' : '关'}\t已告知 ${told}\t提示行 ${g.memberLine === false ? '关' : '开'}\towner ${(qq.owner?.groupMember?.[id] ?? []).length}`);
+      ctx.out(`${g.label}\t${maskId(id)}\t插话 ${g.interject ? '开' : '关'}\t点名 ${g.nameMention ? '开' : '关'}\t显示名 ${g.displayNames === true ? '开' : '关'}\t搜索 ${g.search === true ? '开' : '关'}\t看图 ${g.images === true ? '开' : '关'}\t追问 ${g.followUp === true ? '开' : '关'}\t语气 ${toneName(g)}\t已告知 ${told}\t提示行 ${g.memberLine === false ? '关' : '开'}\towner ${(qq.owner?.groupMember?.[id] ?? []).length}`);
     }
     return 0;
   }
@@ -754,13 +772,22 @@ function cmdGroup(ctx, { positional, flags }) {
   }
   if (sub === 'set') {
     const { id: groupId, group } = groupByLabel(cfg, need(positional[1], '群的名称'));
-    if (flags['--interject'] === undefined && flags['--name-mention'] === undefined && flags['--display-names'] === undefined && flags['--search'] === undefined && flags['--images'] === undefined && flags['--member-line'] === undefined && flags['--follow-up'] === undefined) throw new CliError('要指定 --interject、--name-mention、--display-names、--search、--images、--member-line 或 --follow-up。');
+    if (flags['--interject'] === undefined && flags['--name-mention'] === undefined && flags['--display-names'] === undefined && flags['--search'] === undefined && flags['--images'] === undefined && flags['--member-line'] === undefined && flags['--follow-up'] === undefined && flags['--tone'] === undefined) throw new CliError('要指定 --interject、--name-mention、--display-names、--search、--images、--member-line、--follow-up 或 --tone。');
     if (flags['--member-line'] !== undefined) group.memberLine = onOff(flags['--member-line'], '--member-line');
     if (flags['--interject'] !== undefined) group.interject = onOff(flags['--interject'], '--interject');
     if (flags['--name-mention'] !== undefined) group.nameMention = onOff(flags['--name-mention'], '--name-mention');
     // Owner's decision, 2026-12-24: allowed in live, and the group stays told (its notice already says that plain messages
     // may go to the decision model).
     if (flags['--follow-up'] !== undefined) group.followUp = onOff(flags['--follow-up'], '--follow-up');
+    // Owner's decision, 2026-12-25: allowed in live, and nothing is cleared: no new recipient and no new kind of data,
+    // only the deployer's own text beside the prompt.
+    if (flags['--tone'] !== undefined) {
+      const tone = toneOfWord(flags['--tone']);
+      if (!tone) throw new CliError('--tone 只能是 稳重 或 风趣（也可以写 steady 或 playful）。');
+      // Steady is what a group without the field has, so the config goes back to what it was.
+      if (tone === 'playful') group.tone = tone;
+      else delete group.tone;
+    }
     if (flags['--display-names'] !== undefined) group.displayNames = onOff(flags['--display-names'], '--display-names');
     // Decision D7: a group's search switch, on top of the global one. Turning it on sends this group's keywords to a new
     // recipient, so the group's notice is cleared and has to be given again; that cannot happen while live.
@@ -784,7 +811,8 @@ function cmdGroup(ctx, { positional, flags }) {
     }
     saveAndApply(ctx, cfg);
     if (searchTurnedOn || imagesTurnedOn) clearBotNotices(ctx, groupId);
-    ctx.out(`群 ${group.label}：插话 ${group.interject ? '开' : '关'}，点名 ${group.nameMention ? '开' : '关'}，显示名 ${group.displayNames === true ? '开' : '关'}，搜索 ${group.search === true ? '开' : '关'}，看图 ${group.images === true ? '开' : '关'}，追问 ${group.followUp === true ? '开' : '关'}。`);
+    ctx.out(`群 ${group.label}：插话 ${group.interject ? '开' : '关'}，点名 ${group.nameMention ? '开' : '关'}，显示名 ${group.displayNames === true ? '开' : '关'}，搜索 ${group.search === true ? '开' : '关'}，看图 ${group.images === true ? '开' : '关'}，追问 ${group.followUp === true ? '开' : '关'}，语气 ${toneName(group)}。`);
+    if (flags['--tone'] !== undefined) for (const line of toneText(group)) ctx.out(line);
     if (flags['--follow-up'] === 'on') for (const line of followUpText(ctx, cfg, groupId)) ctx.out(line);
     if (flags['--display-names'] === 'on') ctx.out('这个开关属于决策点 D5（告知和同意）：群友的显示名会发给主模型。开启前请先告知这个群。');
     if (imagesTurnedOn) ctx.out(`已清除这个群的“已告知”：@ 她、回复她或叫她名字的消息里带的图片和引用的图片，会下载到本机内存，再发给模型服务方。图片内容没有本地过滤：群友发了违规的图片，也会用你的 Key 发出去。每张图片最多约 4800 个输入 token。要不要按协议 §4.2 向平台报告，由你判断。要重新告知这个群：在群里 @可洛 发 /clo notice，或你本人按告知草稿告知后 clo group notice-done ${group.label}。`);
@@ -961,6 +989,8 @@ function cmdBudget(ctx, { positional }) {
       }
       ctx.out(`分层：插话 ${usd(s.byTier.interject)}${L ? ` / ${line('interject')}` : ''}，点名 ${usd(s.byTier.named)}${L ? ` / 全部到 ${line('named')} 停` : ''}，@ ${usd(s.byTier.addressed)}${L ? ` / 全部到 ${line('addressed')} 停` : ''}。当天已花的没到线就放行`);
       ctx.out(`未结算：${s.unsettled} 笔，${usd(s.unsettledMicros)}。付费暂停：${store.getControl('paid_paused') ?? '否'}`);
+      const trialLine = paidTrialLine(ledger.paidTrialState(), ctx.now());
+      if (trialLine) ctx.out(trialLine);
       if (readable) {
         if (b?.keyDailyLimitUsd !== null && b?.keyDailyLimitUsd !== undefined) ctx.out(`配置写的 Key 日限额：$${b.keyDailyLimitUsd}。要和 OpenRouter 上的限额一样，不一样时 clo mode live 拒绝。`);
         ctx.out('本地花费是保守估算：未结算的按预留额计。真实数字以 OpenRouter 账单为准。');
@@ -1020,7 +1050,7 @@ function cmdBudget(ctx, { positional }) {
       const why = {
         cost_above_hold: '先核对搜索模型的锁定价格（clo search lock），预留比实际少的话还会再暂停。',
         credits: '充值之后解除才有用：余额还是空的话，下一次搜索会再暂停，而且那次请求按已收费计。充值后要按新的余额重新 clo ack search-cap。打开了自动充值，这个声明就不成立了，余额不再是上限：关掉自动充值再声明，否则不要用这个搜索接口。',
-        query_flagged: '内联搜索的检索词里出现过像编号、网址或群友名字的东西（clo status 的告警只记种类，不记检索词）。解除之前先想清楚要不要继续让主模型自己写检索词；不放心就 clo search disable。',
+        query_flagged: '内联搜索的检索词里出现过 QQ 的内部编号、可洛自己的密钥或 QQ 的 @ 标记（clo status 的告警只记种类，不记检索词；v1.0.1-rc10 和更早的版本为像网址、代号、长数字或群友名字的词也会暂停）。解除之前先想清楚要不要继续让主模型自己写检索词；不放心就 clo search disable。',
         key_rejected: '先确认 .env 里的搜索 Key 没有被删除或停用；余额用完也可能表现为 401（没有核实过）。换了 Key 要先停进程，再重新 clo ack search-cap。',
       }[reason] ?? '下一次搜索失败会重新计数。';
       ctx.out(`已解除搜索暂停 ${reason}。${why}${capNote}`);
@@ -1053,7 +1083,7 @@ function cmdBudget(ctx, { positional }) {
       if (still !== null) {
         const next = still === 'residual'
           ? RESIDUAL_EXIT
-          : `未结算记录结清后自动解除，也可以用 clo budget accept-unsettled 按预留额结清。${residualBehind(still, store.getControl('residual_over'))}`;
+          : `下一步：clo budget accept-unsettled（把没收到用量的记录按预留额结清，付费就恢复）${readable ? '，或者等读取 Key 结清后自动解除' : ''}。${residualBehind(still, store.getControl('residual_over'))}`;
         ctx.out(`已解除 ${reason}，但付费工作还没有恢复：现在的暂停原因是 ${still}。${next}${restart}`);
         return 0;
       }
@@ -1386,7 +1416,7 @@ const searchLabel = (provider) => {
 const searchRulesNote = (provider) => `搜索接口 ${provider} 进入 live 的项目规则在这个版本里没有记录，它打开时 clo mode live 会拒绝（search_rules）。`;
 // What is and is not known of a provider that may go live: said beside its other lines, so nobody reads "may go live" as "has run".
 const SEARCH_STATUS_NOTE = {
-  [SEARCH_INLINE]: '这个搜索接口可以进入 live（用户确认了，2026-12-20），clo mode live 照常逐项检查。它只做了离线测试：付费探测、测试群、真实群都没有跑过。',
+  [SEARCH_INLINE]: '这个搜索接口可以进入 live（用户确认了，2026-12-20），clo mode live 照常逐项检查。它在测试群里跑过几次（2026-12-20 到 12-25），付费探测和真实群没有跑过。',
   [SEARCH_PERPLEXITY]: '这个搜索接口可以进入 live（用户定的，2026-12-05），clo mode live 照常逐项检查。可洛进程只在测试群里用它跑过一次（2026-12-09，一次样本），真实群没有跑过；付费探测只跑过一次（2026-12-03，一次样本）。',
 };
 
@@ -1432,7 +1462,7 @@ function searchShow(ctx, cfg, flags) {
   const shared = sharedSecretNames(secrets, keyName);
   if (inline) {
     ctx.out('搜索 Key：不用。搜索在对话请求里，由 Anthropic 执行，花费记在对话 Key（CLO_ANTHROPIC_API_KEY）的账单上，硬上限就是你声明的 Anthropic 工作区月度上限（clo ack hard-cap）。');
-    ctx.out('搜不搜、搜什么由主模型自己决定。搜索词程序事前拦不住：事后检查，发现像编号、网址、群友名字的就告警并暂停搜索（clo budget clear-search-pause 解除）。');
+    ctx.out('搜不搜、搜什么由主模型自己决定。搜索词程序事前拦不住，只在事后检查：发现 QQ 的内部编号、可洛自己的密钥或 QQ 的 @ 标记就告警并暂停搜索（clo budget clear-search-pause 解除）；像代号、网址、长数字、@账号或和群友名字相同的词只告警，搜索照常。');
   } else if (provider === SEARCH_SONAR) {
     ctx.out(`搜索 Key：.env 的 ${keyName}，${key ? (shared.length ? `已填，但和 ${shared.join('、')} 是同一个，不能用` : '已填') : '未填'}。可洛进程里它叫 ${SEARCH_CHILD_KEY}。`);
     const limit = cfg.budget?.searchKeyDailyLimitUsd;
@@ -1475,7 +1505,7 @@ function enableSearch(ctx, cfg, flags) {
     throw new CliError(`搜索接口 ${provider} 只能和直连 Anthropic 的对话接口一起用（它是对话请求里的工具）。先 clo provider use 换到 Anthropic，再打开它。`);
   }
   if (!flags['--confirm']) {
-    if (inline && !switching) throw new CliError(`打开搜索算一次模型变更：主模型的请求里多了 Anthropic 的联网搜索工具，搜不搜由主模型自己决定，检索词会发给 ${SEARCH_RECIPIENTS[provider]}，程序事前拦不住检索词（事后检查，发现编号、网址、名字就暂停搜索）。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`);
+    if (inline && !switching) throw new CliError(`打开搜索算一次模型变更：主模型的请求里多了 Anthropic 的联网搜索工具，搜不搜由主模型自己决定，检索词会发给 ${SEARCH_RECIPIENTS[provider]}，程序事前拦不住检索词（事后检查，发现 QQ 的内部编号、可洛自己的密钥或 QQ 的 @ 标记就暂停搜索）。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`);
     if (switching) throw new CliError(`换搜索接口算一次模型变更：搜索从 ${current} 换到 ${provider}，检索词改发给 ${SEARCH_RECIPIENTS[provider]}。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`);
     throw new CliError(perRequest
       ? `打开搜索算一次模型变更：多了一个接收方，检索词会发给 ${SEARCH_RECIPIENTS[provider]}，对方不调用模型。每个群的“已告知”会清除，要重新告知；D3 换成新的接收方组合以前的记录，没有就要重新记录，之后才能 live。确认后加 --confirm。`

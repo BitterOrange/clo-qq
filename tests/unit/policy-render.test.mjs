@@ -47,6 +47,13 @@ const effective = {
   contentPolicy: { version: '1', sha256: POLICY_V1_SHA256, policyFile: join(ROOT, 'persona', 'CONTENT-POLICY.md') },
 };
 
+// sha256 of the three texts the owner's decisions of 2026-12-25 brought in.
+const PINNED = {
+  joking: '314e3abd38225fdc8cb2b39771b06b02106a589ca069040eb6e47d631fa20c92',
+  format: 'f65cb36f0f0169c240e3f1183d5a5003076628f2e245bb72bba718fbc7195cd9',
+  playful: '674f102d00a1d5ca56a13eef49e2bb4ba57c0d03027f5c4430c3dfdbca5dc2af',
+};
+
 test('CONTENT-POLICY.md is the plan block, byte for byte by its pinned hash, with no trailing newline', () => {
   const file = readFileSync(join(ROOT, 'persona', 'CONTENT-POLICY.md'));
   const text = file.toString('utf8');
@@ -117,7 +124,22 @@ test('IDENTITY.md has the name and every 7.2 bullet; examples.md has the 7.5 tab
 
 test('AGENTS.md states the priority, the AI rule, the group addendum and the reply rules', () => {
   const agents = read('persona/AGENTS.md');
-  assert.ok(agents.includes('群聊：内容范围照常适用。拒绝时只说一两句，不复述对方的原话。有人处于危险时仍要回应，只问是否安全、身边有没有人，不在群里追问细节或复述经过。'));
+  assert.ok(agents.includes('群聊：内容范围照常适用。拒绝时只说一两句，不复述对方的原话。有人处于危险时仍要回应，只问是否安全、身边有没有人，不在群里追问细节或复述经过。病情、欠款这类私事，也不在群里追问。\n'));
+  // The joking and the format paragraphs (owner's decisions, 2026-12-25): the texts of two blind trials, so their bytes
+  // are pinned, between the voice and the group paragraph.
+  const heads = agents.split('\n').map((l) => l.split('：')[0]);
+  assert.deepEqual(heads.filter((x) => ['说话', '玩笑', '格式', '群聊', '链接'].includes(x)), ['说话', '玩笑', '格式', '群聊', '链接']);
+  const para = (head) => agents.split('\n').find((l) => l.startsWith(`${head}：`));
+  assert.equal(sha(para('玩笑')), PINNED.joking);
+  assert.equal(sha(para('格式')), PINNED.format);
+  assert.equal(sha(read('persona/tone-playful.zh.md').trim()), PINNED.playful);
+  assert.match(para('玩笑'), /政治、色情不拿来逗.*有危险.*一句玩笑都不开.*按内容范围拒绝时也不开/);
+  // The format paragraph takes nothing from the search notes, which are what asks for links and what rules them.
+  assert.ok(para('格式').endsWith('附了联网搜索说明时，链接照那里的写。'));
+  const inline = read('persona/search-notes-inline.zh.md');
+  assert.match(inline, /像 `\[网站名称\]\(网页地址\)` 这样；名称用平常说话时的叫法，不能是域名或网址，只知道网址、叫不出名称的，那句就不写出处/);
+  assert.match(inline, /这一条代替上面“链接”那一条/);
+  assert.doesNotMatch(inline, /https?:|\.com|\.cn/, 'no real site she could copy');
   assert.ok(agents.includes('Write like a human'), 'names the host wording it overrides');
   assert.match(agents, /优先于/);
   assert.match(agents, /绝不自称人类/);

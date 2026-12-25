@@ -31,6 +31,8 @@ const SNAPSHOT_KEEP_MS = 14 * DAY;
 export const PAIRING_MAX_MS = 10 * 60000;
 export const PAIRING_MAX_TRIES = 5;
 const WAL_WAIT_MS = 5000;
+// Starts of a day that found a reply cut off with its money unknown (recoverOnStart).
+const CRASH_DAY = 'crash_day:';
 // The one order for paid_paused. A lower rank never overwrites a higher one; an equal rank overwrites.
 // The provider pauses (registry PROVIDER_PAUSES) sit beside the OpenRouter limits: no settlement pause may replace them.
 // The hard-cap pause has no rank: it is not a paid_paused reason, it lives in a control of its own per kind.
@@ -470,11 +472,15 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
   }
 
   // Section 4.4. Runs on rows left by an earlier generation only.
-  function recoverOnStart(at = now()) {
+  // firstCrashGoesOn: where nothing but the owner could ever lift the crash pause (a provider whose Key cannot be read),
+  // the first start in a Shanghai day that finds a reply cut off with its money unknown pauses nothing (owner's
+  // decision, 2026-12-25): its rows stay unsettled and counted at their hold, and an alert says that she goes on. The
+  // second such start of the day pauses, as every one does without the option. The count is written with the rows.
+  function recoverOnStart(at = now(), { firstCrashGoesOn = false } = {}) {
     return tx(() => {
       const counts = {
         restart_dropped: 0, crash_unknown: 0, completed: 0, holds_unsettled: 0, holds_released: 0,
-        claims_released: 0, sends_uncertain: 0, sends_aborted: 0, paid_paused: 0,
+        claims_released: 0, sends_uncertain: 0, sends_aborted: 0, paid_paused: 0, paid_went_on: 0,
       };
       const uncertainEvents = new Set();
       for (const s of q("SELECT send_id, event_key, state FROM sends WHERE state IN ('pending','sending') AND run_gen<>?").all(runGen)) {
@@ -524,7 +530,15 @@ export function openStore(dbFile, { runGen = randomUUID(), now = Date.now, onMig
       }
       // An old hold with no open event (for example a crash inside finish) is unknown money, never free.
       counts.holds_unsettled += Number(q("UPDATE reservations SET status='unsettled' WHERE status='held' AND run_gen<>?").run(runGen).changes);
-      if (replyUnsettled > 0 && setPaidPaused('crash_unsettled')) counts.paid_paused = 1;
+      if (replyUnsettled > 0) {
+        const nth = firstCrashGoesOn ? bumpCounter(`${CRASH_DAY}${shanghaiDay(at)}`, at + 2 * DAY).value : null;
+        if (nth === 1) {
+          addAlert('crash_went_on', { count: replyUnsettled });
+          counts.paid_went_on = 1;
+        } else if (setPaidPaused('crash_unsettled')) {
+          counts.paid_paused = 1;
+        }
+      }
       setControl('connected', 'false', 'recovery');
       return counts;
     });

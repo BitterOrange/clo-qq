@@ -102,7 +102,13 @@ for (const [label, step] of CASES) {
     assert.equal(fresh.length, 1, label);
     assert.equal(fresh[0].content, LINES.modelFailed);
     assert.equal(fresh[0].msg_id, id);
-    for (const r of s.reservations(id)) assert.notEqual(r.status, 'released', 'a model ran, so the money is not zeroed');
+    // Direct Anthropic answering with an error status and no usage: nothing ran, and the hold goes back (owner's
+    // decision, 2026-12-25). Everything else here ran, or may have.
+    const turnedAway = PROVIDER === 'anthropic' && step.error?.status >= 400;
+    for (const r of s.reservations(id)) {
+      if (turnedAway) assert.equal(r.status, 'released');
+      else assert.notEqual(r.status, 'released', 'a model ran, so the money is not zeroed');
+    }
     const eventLog = readFileSync(s.paths.eventLog, 'utf8');
     assert.ok(eventLog.includes(row.event_key), 'positive control: the event log has this turn');
     assert.ok(s.logs().length > 0 || eventLog.length > 0, 'positive control: something is being captured');

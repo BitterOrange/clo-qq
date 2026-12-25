@@ -32,6 +32,13 @@ const searchEff = {
 const searchLedger = createLedger({ store, getEffective: () => searchEff, fetch: async () => { throw new Error('no network'); }, getKey: () => null, runtime: 'own' });
 while (Date.now() < job.startAt) { /* barrier: both processes start together */ }
 const out = { attempts: 0, won: 0, ids: [], refused: {} };
+// The hold of a turn still running stops no other one (2026-12-25), so each hold here ends with its cost unknown, in the
+// transaction that took it: counted in full from the moment the other process can see it.
+const ended = (take) => store.tx(() => {
+  const r = take();
+  if (r.ok) ledger.markUnsettled(r.id);
+  return r;
+});
 for (let i = 0; i < job.iterations; i += 1) {
   let r;
   out.attempts += 1;
@@ -39,9 +46,9 @@ for (let i = 0; i < job.iterations; i += 1) {
     r = store.claimInterject({ groupKey: 'G', eventKey: job.name + i, limits: ${JSON.stringify(LIMITS)} });
     if (r.ok) out.ids.push(r.id);
   } else if (job.kind === 'reserve') {
-    r = ledger.reserve({ tier: 'interject', category: 'decision', heldMicros: 10000, eventKey: job.name + i });
+    r = ended(() => ledger.reserve({ tier: 'interject', category: 'decision', heldMicros: 10000, eventKey: job.name + i }));
   } else if (job.kind === 'search') {
-    r = searchLedger.claimSearch({ eventKey: job.name + i });
+    r = ended(() => searchLedger.claimSearch({ eventKey: job.name + i }));
   } else if (job.kind === 'counter') {
     r = store.bumpCounter('name_dec:G:1', Date.now() + 3600000, 25);
   } else if (job.kind === 'open') {

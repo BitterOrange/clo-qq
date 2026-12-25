@@ -140,8 +140,8 @@ export const SEARCH_PAUSE_KEY = 'search_paused';
 //   cost_above_hold  a call settled above its hold: the hold is wrong; only the owner lifts it
 //   credits          a provider whose Key cannot be read answered 402: the prepaid balance is out; only the owner lifts it
 //   key_rejected     a provider whose Key cannot be read answered 401 or 403; only the owner lifts it
-//   query_flagged    an inline search's query had a shape the gate keeps on this machine (an id, a URL, a name);
-//                    only the owner lifts it
+//   query_flagged    an inline search's query held an id of QQ's, a secret or QQ's mention markup (up to v1.0.1-rc10
+//                    any @, a URL, a speaker code, long digits or a member's name too); only the owner lifts it
 // The last two admit no trial: nothing but a person can top up or replace a Key, and each try is counted as billed.
 // A lower rank never replaces a higher one; an equal rank replaces.
 export const SEARCH_PAUSE_RANK = Object.freeze({ cost_above_hold: 3, credits: 3, key_rejected: 3, query_flagged: 3, key_limit: 2, residual: 2, key_read_failed: 1, fail: 1 });

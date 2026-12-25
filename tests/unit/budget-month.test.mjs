@@ -62,25 +62,33 @@ test('a turn is let through while the day spent before it is below the line, wha
   const { store, ledger } = setup(FIXED, DEC21);
   const a = ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: usdToMicros(2.6), eventKey: 'A' });
   assert.equal(a.ok, true);
+  // What A holds counts once A has ended and its cost is known, or stays unknown (owner's decision, 2026-12-25).
+  ledger.markUnsettled(a.id);
   // 2.6 spent of 3: a hold of 0.4 no longer has to fit, and this one takes the day past its line.
   const b = ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: usdToMicros(0.4), eventKey: 'B' });
   assert.equal(b.ok, true, 'below the line: let through');
+  assert.equal(ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: usdToMicros(0.01), eventKey: 'C0' }).ok, true, 'B is still running: its hold stops nobody');
+  ledger.markUnsettled(b.id);
   const c = ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: usdToMicros(0.01), eventKey: 'C' });
   assert.deepEqual(c, { ok: false, reason: 'total' }, 'at the line: refused');
   // A turn's own earlier holds do not stop it: what B already holds is not counted against B's next claim.
-  ledger.release(b.id);
+  store.q("DELETE FROM reservations WHERE event_key<>'A'").run();
   const b1 = ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: usdToMicros(0.39), eventKey: 'B' });
   assert.equal(b1.ok, true);
   const b2 = ledger.reserve({ tier: 'addressed', category: 'search', heldMicros: usdToMicros(0.2), eventKey: 'B' });
   assert.equal(b2.ok, true, '2.6 before B, below 3: B\'s second hold is let through too');
-  assert.deepEqual(ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1, eventKey: 'D' }), { ok: false, reason: 'total' }, 'control: another event counts B\'s holds');
+  for (const x of [b1, b2]) ledger.markUnsettled(x.id);
+  assert.deepEqual(ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1, eventKey: 'D' }), { ok: false, reason: 'total' }, 'control: another event counts what B left behind');
   store.close();
 });
 
 test('the named line: 2.6 before the turn is below 2.75, so a named turn is let through; at 2.75 it is not', () => {
   const { store, ledger } = setup(FIXED, DEC21);
-  assert.equal(ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: usdToMicros(2.6), eventKey: 'A' }).ok, true);
-  assert.equal(ledger.reserve({ tier: 'named', category: 'reply', heldMicros: usdToMicros(0.4), eventKey: 'N' }).ok, true);
+  for (const [tier, usd, eventKey] of [['addressed', 2.6, 'A'], ['named', 0.4, 'N']]) {
+    const r = ledger.reserve({ tier, category: 'reply', heldMicros: usdToMicros(usd), eventKey });
+    assert.equal(r.ok, true);
+    assert.equal(ledger.settle(r.id, { actualMicros: usdToMicros(usd), source: 'test' }).status, 'settled');
+  }
   assert.deepEqual(ledger.reserve({ tier: 'named', category: 'reply', heldMicros: usdToMicros(0.01), eventKey: 'M' }), { ok: false, reason: 'total' });
   store.close();
 });

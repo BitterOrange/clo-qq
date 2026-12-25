@@ -10,7 +10,7 @@ import { IMPORTED_MARK, MANIFEST_FILE, STALE_MS, TRANSIENT_CONTROL_KEYS, VOIDED_
 import { CONSUMER_LEASE_KEY } from '../../src/clo-plugin/lib/channels/qq/lease.js';
 import { MOVED_IN_CONTROL, MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutText } from '../../src/clo-plugin/lib/core/moved.js';
 import { openStore } from '../../src/clo-plugin/lib/core/store.js';
-import { APP_ID, clo, configOf, dbOf, effectiveOf, enabledConfig, fakeProvider, FAKE_KEY, FAKE_SECRET, GROUP_ID, makeRoot, OWNER_ID, readJson, withDb } from './_cli-helper.mjs';
+import { APP_ID, clo, configOf, dbOf, effectiveOf, enabledConfig, fakeProvider, FAKE_KEY, FAKE_SECRET, GROUP_ID, makeRoot, OWNER_ID, readJson, recordProvider, withDb, withProviders } from './_cli-helper.mjs';
 import { makeXdgInstall } from './_xdg-helper.mjs';
 
 const roots = [];
@@ -617,6 +617,34 @@ test('a latched close is imported, and the import says so and drops --start', { 
   const imp2 = await serverRoot('imp-nolatch-srv').cli(['move', 'import', outDir(r2)]);
   assert.match(imp2.out, /install --start/);
   assert.doesNotMatch(imp2.out, /锁存着关闭码/);
+});
+
+// Owner's decision, 2026-12-25: where the Key cannot be read, the day's first reply cut off pauses nothing.
+test('a reply cut off in the old directory: the import says what the first start will do with paid work, by the provider in use', { skip: LINUX_ONLY }, async () => {
+  const cutOff = async (label, mutate) => {
+    const r = devRoot(label, { mutate });
+    if (mutate) recordProvider(r.root);
+    withDb(r.root, (store) => {
+      store.claimEvent({ eventKey: 'e1', groupKey: 'g', receivedAt: Date.now() });
+      for (const [a, b] of [['received', 'queued'], ['queued', 'approved'], ['approved', 'dispatching']]) assert.equal(store.transition('e1', [a], b), true);
+      store.q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, status, event_key, run_gen, created_at)
+        VALUES ('h1', '2026-11-03', '2026-11-03', 'addressed', 'reply', 1000, 'held', 'e1', 'old', 1)`).run();
+    });
+    const ex = await clo(r.root, ['move', 'export', '--out', outDir(r)]);
+    assert.equal(ex.code, 0, ex.err);
+    const s = serverRoot(`${label}-srv`);
+    const imp = await s.cli(['move', 'import', outDir(r)]);
+    assert.equal(imp.code, 0, imp.err);
+    assert.match(imp.out, /1 笔预留会记成未结算/, 'positive control: the preview saw the row');
+    withDb(s.root, (store) => assert.equal(store.q("SELECT COUNT(*) AS n FROM counters WHERE key LIKE 'crash_day:%'").get().n, 0, 'only a preview: nothing was counted'));
+    return imp.out;
+  };
+  const anthropic = await cutOff('imp-crash-an', (cfg) => withProviders(cfg, { active: 'anthropic' }));
+  assert.match(anthropic, /按预留的最坏数计入当天，不会因此暂停付费/);
+  assert.doesNotMatch(anthropic, /crash_unsettled/);
+  const openrouter = await cutOff('imp-crash-or');
+  assert.match(openrouter, /第一次启动时会暂停付费（crash_unsettled）/);
+  assert.doesNotMatch(openrouter, /不会因此暂停付费/);
 });
 
 const MOVE_CANARY = 'sk-or-v1-MOVE-CANARY-NEVER-SHOWN';

@@ -41,8 +41,8 @@ const tempDir = (label) => {
 };
 
 // The cap the user agreed to for the probe, and a Key whose daily limit is not above it, as the tool requires.
-const OWN_CAP = 0.1;
-const WITHIN_CAP = { limit: 0.1, limit_remaining: 0.1 };
+const OWN_CAP = 0.12;
+const WITHIN_CAP = { limit: 0.12, limit_remaining: 0.12 };
 // The real catalog row at the locked price. The mock's default row has a $6.25 cache write, above the probe's ceiling.
 const LOCKED = Object.freeze({ prompt: '0.000004', completion: '0.00002', input_cache_read: '0.0000002', input_cache_write: '0.000005', input_cache_write_1h: '0.000008' });
 const LOCKED_PRICE = { inputPerM: 4, outputPerM: 20, cacheReadPerM: 0.2, cacheWritePerM: 5 };
@@ -422,7 +422,7 @@ test('a redirect is refused: nothing reaches another origin, and a 307 does not 
   });
   const posts = [];
   const first = await redirectServer((req) => {
-    if (req.url.endsWith('/key')) return { body: { data: { usage: 0, limit: 0.1, limit_remaining: 0.1, limit_reset: 'daily' } } };
+    if (req.url.endsWith('/key')) return { body: { data: { usage: 0, limit: 0.12, limit_remaining: 0.12, limit_reset: 'daily' } } };
     if (req.url.endsWith('/models')) return { body: { data: lockedCatalog() } };
     posts.push(req.url);
     return { status: 307, location: `${other.origin}/api/v1/chat/completions` };
@@ -785,12 +785,12 @@ test('own plan: no direct call, two turns of one request, turn 1 bounded from it
   const bytes = Buffer.byteLength(JSON.stringify(body.messages), 'utf8');
   assert.equal(ownPlan.turns[0].messageBytes, bytes);
   assert.equal(T1_BOUND, Math.ceil((bytes + 500) * 5.5 + 1200 * 22));
-  assert.equal(T1_BOUND, 95486, 'the figure the docs carry (94144 before the 2026-12-09 change to persona/AGENTS.md)');
+  assert.equal(T1_BOUND, 103752, 'the figure the docs carry (95486 before the 2026-12-25 change to persona/AGENTS.md)');
   assert.equal(ownPlan.turns[0].worstMicros, T1_BOUND);
   assert.equal(ownPlan.turns[1].boundMicros, null, 'turn 2 has no static bound: it is gated at run time');
   assert.equal(ownPlan.turns[1].gated, true);
   assert.equal(ownPlan.totalWorstMicros, T1_BOUND);
-  assert.ok(ownPlan.totalWorstMicros <= 100000, 'within the agreed $0.10');
+  assert.ok(ownPlan.totalWorstMicros <= 120000, 'within the agreed $0.12');
   // The production fields stay as they are, for suggestConfig only, and no turn figure is derived from them.
   assert.equal(ownPlan.primaryMaxTokens, 3000);
   assert.equal(ownPlan.contextTokens, 24000);
@@ -831,14 +831,14 @@ test('own plan without --approve: the bounds, the gate and the guarantees are pr
   assert.ok(!r.stdout.includes('OpenClaw runtime context'), 'nothing a host would add');
   assert.ok(r.stdout.includes('Planned calls: 0 direct, then 2 turns'));
   assert.ok(r.stdout.includes('At most 2 model calls'));
-  assert.ok(r.stdout.includes(`own_turn_1: own turn runner, bound $0.0955 (95486 micro-USD, rounded up) = (${ownPlan.turns[0].messageBytes} bytes of messages + 500) x $5.5/M + 1200 x $22/M`));
+  assert.ok(r.stdout.includes(`own_turn_1: own turn runner, bound $0.1038 (103752 micro-USD, rounded up) = (${ownPlan.turns[0].messageBytes} bytes of messages + 500) x $5.5/M + 1200 x $22/M`));
   // The printed bound is rounded up, so passing it back as --max-usd is enough; the exact threshold is printed too.
-  assert.ok(r.stdout.includes('Worst case before the run: $0.0955 (95486 micro-USD, rounded up), turn 1 only. A --max-usd below 95486 micro-USD is refused.'));
-  assert.ok(!r.stdout.includes('$0.0954'), 'no figure rounded down below the bound');
+  assert.ok(r.stdout.includes('Worst case before the run: $0.1038 (103752 micro-USD, rounded up), turn 1 only. A --max-usd below 103752 micro-USD is refused.'));
+  assert.ok(!r.stdout.includes('$0.1037'), 'no figure rounded down below the bound');
   assert.ok(r.stdout.includes('recorded as skipped_cap and nothing is sent'));
   assert.ok(r.stdout.includes(`its user message is ${ownPlan.turn2BaseUserBytes} bytes plus the answer's bytes`), 'the threshold moves with the answer');
   // Turn 1's bound is conditional: it rests on three things only checked after turn 1 is charged.
-  assert.ok(r.stdout.includes('turn 1 stays within $0.0955 provided its completion tokens are at most max_tokens (1200), its prompt tokens are at most the message bytes plus 500, and the price charged is at or below the ceiling above'));
+  assert.ok(r.stdout.includes('turn 1 stays within $0.1038 provided its completion tokens are at most max_tokens (1200), its prompt tokens are at most the message bytes plus 500, and the price charged is at or below the ceiling above'));
   assert.ok(r.stdout.includes('each is checked after turn 1, so a breach stops the run only after turn 1 was charged'));
   assert.doesNotMatch(r.stdout, /provably|strictly/, 'no unconditional claim for turn 1');
   assert.ok(r.stdout.includes('provided the usage OpenRouter reports is accurate'));
@@ -923,22 +923,22 @@ test('own run: both turns go through the runner, one request each, with the prob
 
 test('the turn 2 gate: a cheap short turn 1 lets it through; a dear or a long-answer turn 1 skips it with nothing sent', async () => {
   // Turn 1 counted at its catalog tokens, and close to a full 1200-token answer.
-  const dear = await ownMock((rec, n) => (n === 1 ? { text: ANSWER, usage: { prompt_tokens: 4500, completion_tokens: 1200, prompt_tokens_details: { cache_write_tokens: 4400 }, cost: 0.046 } } : undefined));
+  const dear = await ownMock((rec, n) => (n === 1 ? { text: ANSWER, usage: { prompt_tokens: 6500, completion_tokens: 1200, prompt_tokens_details: { cache_write_tokens: 6400 }, cost: 0.056 } } : undefined));
   const d = await ownRun(dear);
   assert.equal(d.stopReason, null, 'a skip is a planned branch, not a failure');
   assert.equal(ownRequests(dear).length, 1, 'turn 2 never left');
   const [d1, d2] = ownLines(d);
-  assert.equal(d1.countedUsd, (100 * 4 + 4400 * 5 + 1200 * 20) / 1e6);
+  assert.equal(d1.countedUsd, (100 * 4 + 6400 * 5 + 1200 * 20) / 1e6);
   assert.equal(d2.state, 'skipped_cap');
   assert.equal(d2.guardRequests, 0);
   assert.equal(d2.countedUsd, 0);
   assert.ok(d1.countedUsd * 1e6 + d2.worstUsd * 1e6 > OWN_CAP * 1e6, 'it would have passed the cap');
-  assert.match(d.said, /own_turn_2: skipped_cap\. Its bound \$\d\.\d{4} plus the \$0\.0464 counted so far would pass the cap \$0\.1000, so nothing was sent\./);
+  assert.match(d.said, /own_turn_2: skipped_cap\. Its bound \$\d\.\d{4} plus the \$0\.0564 counted so far would pass the cap \$0\.1200, so nothing was sent\./);
   assert.match(d.said, /warm turn was skipped, so the cache read was not measured/);
   const measure = d.lines.find((l) => l.name === 'warm_cache_read');
   assert.equal(measure.state, 'skipped_cap');
   assert.equal(measure.tokens, null);
-  assert.equal(d.totals.totalMicros, (100 * 4 + 4400 * 5 + 1200 * 20));
+  assert.equal(d.totals.totalMicros, (100 * 4 + 6400 * 5 + 1200 * 20));
   // The summary says what the skip left unmeasured, though the run completed.
   const dSummary = d.lines.find((x) => x.kind === 'summary');
   assert.equal(dSummary.completed, true);
@@ -946,7 +946,7 @@ test('the turn 2 gate: a cheap short turn 1 lets it through; a dear or a long-an
   assert.match(d.said, /Run finished\.\nNot measured in this run: own_turn_2 was skipped \(skipped_cap\), so the warm turn and its cache read did not happen\./);
 
   // The same cheap turn 1 with a long answer: turn 2's user message carries it, so its bound grows past the room left.
-  const LONG = '春'.repeat(2000);
+  const LONG = '春'.repeat(3000);
   const long = await ownMock((rec, n) => (n === 1 ? { text: LONG, usage: COLD } : undefined));
   const l = await ownRun(long);
   assert.equal(l.stopReason, null);
@@ -1024,13 +1024,13 @@ test('after turn 1: a cost above the tokens at the locked price plus 10%, too ma
 
 test('the total rests on turn 2 too: accurate usage at twice the price, or a prompt past the B2 estimate, passes the cap after the fact', async () => {
   // Turn 2 at about a 2x endpoint, no cache, a full answer, reported accurately. Nothing checks its price before it leaves.
-  const dear = await ownMock((rec, n) => (n === 2 ? { text: ANSWER, usage: { prompt_tokens: 4500, completion_tokens: 1200, cost: (4500 * 8 + 1200 * 40) / 1e6 } } : undefined));
+  const dear = await ownMock((rec, n) => (n === 2 ? { text: ANSWER, usage: { prompt_tokens: 6000, completion_tokens: 1200, cost: (6000 * 8 + 1200 * 40) / 1e6 } } : undefined));
   const d = await ownRun(dear);
   assert.equal(ownRequests(dear).length, 2, 'the gate let turn 2 through');
   const [d1, d2] = ownLines(d);
   assert.equal(d1.countedUsd, COLD_COUNTED / 1e6);
   assert.ok(COLD_COUNTED + d2.worstUsd * 1e6 <= OWN_CAP * 1e6, 'B2 fitted under the cap');
-  assert.equal(d2.countedUsd, (4500 * 8 + 1200 * 40) / 1e6, 'the accurate figure is what is counted');
+  assert.equal(d2.countedUsd, (6000 * 8 + 1200 * 40) / 1e6, 'the accurate figure is what is counted');
   assert.ok(d2.countedUsd > d2.worstUsd, 'turn 2 cost more than its bound');
   assert.ok(d.totals.totalMicros > OWN_CAP * 1e6, 'the total passed --max-usd');
   assert.equal(d.stopReason, 'price_above_bound', 'reported only after turn 2 was charged');
@@ -1038,7 +1038,7 @@ test('the total rests on turn 2 too: accurate usage at twice the price, or a pro
   assert.match(d.said, /running total went past the cap/);
 
   // Turn 2 at the locked price, but its prompt at the most the post-turn check allows, which is far past B2's estimate.
-  const T1 = { prompt_tokens: 4500, completion_tokens: 600, prompt_tokens_details: { cache_write_tokens: 4400 }, cost: (100 * 4 + 4400 * 5 + 600 * 20) / 1e6 };
+  const T1 = { prompt_tokens: 4500, completion_tokens: 900, prompt_tokens_details: { cache_write_tokens: 4400 }, cost: (100 * 4 + 4400 * 5 + 900 * 20) / 1e6 };
   const wide = await ownMock((rec, n) => {
     if (n === 1) return { text: ANSWER, usage: T1 };
     const prompt = Buffer.byteLength(JSON.stringify(rec.body.messages), 'utf8') + 500;
@@ -1182,20 +1182,20 @@ test('the test Key: its daily limit must not be above --max-usd either', async (
   assert.equal(r.stopReason, 'key_limit_above_cap');
   assert.equal(paid(m), 0);
   const ok = await ownMock();
-  ok.setKey({ limit: 0.1, limit_remaining: 0.1 });
+  ok.setKey({ limit: 0.12, limit_remaining: 0.12 });
   assert.equal((await ownRun(ok)).stopReason, null, 'positive control: a limit at the cap runs');
 });
 
 test('a Key with less left than --max-usd is noted on the own runtime, though turn 1 alone fits', async () => {
   const low = await ownMock();
   // Above turn 1's bound, below the cap the two turns may use.
-  low.setKey({ limit: 0.1, limit_remaining: 0.095 });
+  low.setKey({ limit: 0.12, limit_remaining: 0.11 });
   const r = await ownRun(low);
-  assert.match(r.said, /Note: the key has \$0\.095 left today, below --max-usd, which the two turns together may spend\./);
+  assert.match(r.said, /Note: the key has \$0\.11 left today, below --max-usd, which the two turns together may spend\./);
   assert.doesNotMatch(r.said, /below the worst case/);
   // Positive control: a Key with the whole cap left draws no note.
   const full = await ownMock();
-  full.setKey({ limit: 0.1, limit_remaining: 0.1 });
+  full.setKey({ limit: 0.12, limit_remaining: 0.12 });
   assert.doesNotMatch((await ownRun(full)).said, /Note: the key has/);
 });
 
@@ -1219,12 +1219,12 @@ test('the CLI refusal is consistent with the printed own worst case: the printed
   const m = await mock();
   const root = cliRoot('ownedge', `CLO_CHAT_API_KEY=${FAKE_KEY}\n`);
   const fsLog = join(root, 'fs.log');
-  const below = await cli(['--approve', '--max-usd', '0.0954'], { root, base: m.base, imports: [tracker(root)], extra: { CLO_FS_LOG: fsLog } });
+  const below = await cli(['--approve', '--max-usd', '0.1037'], { root, base: m.base, imports: [tracker(root)], extra: { CLO_FS_LOG: fsLog } });
   assert.equal(below.status, 2);
-  assert.match(below.stderr, /Refused: the worst case \$0\.0955 is above --max-usd \$0\.0954\. Nothing was sent\./);
+  assert.match(below.stderr, /Refused: the worst case \$0\.1038 is above --max-usd \$0\.1037\. Nothing was sent\./);
   assert.equal(existsSync(fsLog), false, '.env not read');
   // Positive control: the printed figure passes the cap check; with no CLO_TEST_API_KEY in this .env it then stops there.
-  const at = await cli(['--approve', '--max-usd', '0.0955'], { root, base: m.base });
+  const at = await cli(['--approve', '--max-usd', '0.1038'], { root, base: m.base });
   assert.equal(at.status, 2);
   assert.doesNotMatch(at.stderr, /above --max-usd/);
   assert.match(at.stderr, /CLO_TEST_API_KEY is empty in \.env/);
@@ -1236,17 +1236,17 @@ test('the CLI reads CLO_TEST_API_KEY and nothing else, and refuses without it', 
   // Only the chat Key: own refuses with no request and says what to create.
   const m = await mock();
   const chatOnly = cliRoot('ownnokey', `CLO_CHAT_API_KEY=${FAKE_KEY}\nCLO_QQ_APP_SECRET=REAL-LOOKING-QQ-SECRET\n`);
-  const refused = await cli(['--approve', '--max-usd', '0.1'], { root: chatOnly, base: m.base });
+  const refused = await cli(['--approve', '--max-usd', '0.12'], { root: chatOnly, base: m.base });
   assert.equal(refused.status, 2);
   assert.match(refused.stderr, /CLO_TEST_API_KEY is empty in \.env/);
-  assert.match(refused.stderr, /separate OpenRouter Key for this probe, with a daily limit at or below --max-usd \(\$0\.1\)/);
+  assert.match(refused.stderr, /separate OpenRouter Key for this probe, with a daily limit at or below --max-usd \(\$0\.12\)/);
   assert.ok(!`${refused.stdout}${refused.stderr}`.includes(FAKE_KEY));
   assert.equal(paid(m) + m.other.length, 0, 'no request');
 
   // Both keys: own uses the test Key. Turn 1 reports no usage, so the run stops before the lag wait.
   const both = await ownMock(() => ({ text: ANSWER, usage: null }));
   const root = cliRoot('ownkey', `CLO_CHAT_API_KEY=${FAKE_KEY}\nCLO_TEST_API_KEY=${TEST_KEY}\n`);
-  const r = await cli(['--approve', '--max-usd', '0.1', '--lag-minutes', '1'], { root, base: both.base });
+  const r = await cli(['--approve', '--max-usd', '0.12', '--lag-minutes', '1'], { root, base: both.base });
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stdout, /Run stopped: usage_missing/);
   const reqs = ownRequests(both);

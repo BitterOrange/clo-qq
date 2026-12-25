@@ -180,6 +180,34 @@ describe('Anthropic active, attested and bound to the Key the bot holds', () => 
     assert.equal((await ask(s, '好了吗')).state, 'completed');
   });
 
+  test('three 529s, silence, then the trial after the wait brings her back by herself; none of the 529s cost anything', async () => {
+    await ownerClears(s);
+    // A good call first, so the streak of the tests before this one is over.
+    s.model.setScript(() => ({ text: '正常。' }));
+    await ask(s, '先答一句');
+    const wait = 6000;
+    s.updateEffective({ budget: { providerRetryMs: wait } });
+    s.model.setScript(() => ({ overloaded529: STEPLEAK }));
+    const failed = [];
+    for (let i = 0; i < 3; i += 1) failed.push(await ask(s, `过载 ${i}`));
+    await until(() => s.control('paid_paused') === 'provider_fail', 'the pause', 15000);
+    const pausedAt = Date.now();
+    for (const row of failed) assert.deepEqual(s.allReservations().filter((r) => r.event_key === row.event_key).map((r) => r.status), ['released']);
+    s.model.setScript(() => ({ text: '我回来了。' }));
+    const calls = s.model.agentRequests().length;
+    const early = await ask(s, '等不及');
+    assert.equal(early.reason, 'paid_paused');
+    assert.equal(s.model.agentRequests().length, calls, 'silence before the wait is over');
+    assert.ok(Date.now() - pausedAt < wait, 'control: this really was before it');
+    await new Promise((r) => { setTimeout(r, wait - (Date.now() - pausedAt) + 200); });
+    const trial = await ask(s, '好了吗');
+    assert.equal(`${trial.state}:${trial.reason}`, 'completed:sent');
+    assert.equal(s.postBodies().at(-1).content, '我回来了。');
+    await until(() => s.control('paid_paused') === null, 'the pause to end with no owner', 15000);
+    assert.deepEqual(s.event('paid_trial').map((e) => e.state), ['started', 'resumed']);
+    assert.equal((await ask(s, '再来')).state, 'completed');
+  });
+
   test('spend-limit and credit shapes pause under their own names (shapes unverified until the paid probe)', async () => {
     const cases = [['spendLimit400', 'anthropic_spend_limit'], ['enforced429', 'anthropic_spend_limit'], ['credits402', 'anthropic_credits'], ['credits400', 'anthropic_credits']];
     for (const [step, reason] of cases) {

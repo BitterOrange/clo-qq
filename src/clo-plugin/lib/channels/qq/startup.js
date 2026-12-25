@@ -4,6 +4,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { rotateRuntimeLogs } from '../../core/logRotate.js';
 import { configFileOf, MOVED_OUT_CONTROL, movedOutFileOf, movedOutState } from '../../core/moved.js';
+import { providerOfEffective } from '../../core/providers/registry.js';
 import { takeRestartSlot } from './restartCap.js';
 import { createDownWatch, runConnection } from './connection.js';
 import { CONSUMER_LEASE_KEY, HEARTBEAT_MS, LEASE_STALE_MS, leasePid, pidAlive } from './lease.js';
@@ -103,14 +104,27 @@ export function checkMovedOut({ store, paths = null, dbPath = paths?.db }) {
 }
 
 /**
+ * Whether the day's first crash with money unknown leaves paid work running: only on a provider whose Key cannot be
+ * read, where the pause would wait for the owner. On OpenRouter the Key's figure settles the rows and lifts it.
+ * No readable file, or no provider in it, keeps the pause.
+ */
+function firstCrashGoesOn(eff) {
+  try {
+    return eff ? providerOfEffective(eff)?.caps?.keyReadable === false : false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Before any connection: which Key this process holds, recovery of an earlier generation's rows, and retention.
  * The environment is fixed now. Salted hash only: clo mode live compares it with .env.
  */
 export function beginRun({ store, getEffective, log, started, key }) {
   store.setControl('gateway_key', key ? store.key(key) : 'none', 'start');
-  const recovered = store.recoverOnStart(started);
-  log('recovery', { count: recovered.crash_unknown + recovered.restart_dropped, reason: recovered.paid_paused ? 'crash_unsettled' : null });
   const eff = getEffective();
+  const recovered = store.recoverOnStart(started, { firstCrashGoesOn: firstCrashGoesOn(eff) });
+  log('recovery', { count: recovered.crash_unknown + recovered.restart_dropped, reason: recovered.paid_paused ? 'crash_unsettled' : recovered.paid_went_on ? 'crash_went_on' : null });
   store.janitor(started, eff.retention, { groupIds: Object.keys(eff.qq?.groups ?? {}) });
   rotateLogs(eff, log, () => started);
   return recovered;

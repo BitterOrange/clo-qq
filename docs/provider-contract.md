@@ -9,7 +9,7 @@ Status: built and tested offline; the bot itself ran on the real Anthropic API o
 - **The OpenClaw path is gone (2026-12-12).** This bullet used to say that with `runtime` other than `own` every module behaved byte for byte as before the layer existed, and it listed files that must not change. The OpenClaw runtime was removed on the owner's decision of 2026-12-12 (`DECISIONS.md`, 用户定的（2026-12-12，现在删除 OpenClaw）; the last commit that had it is tagged `openclaw-last`), so those statements no longer hold: `render.js` lost its host render, `hooks.js`, `channels/qq/services.js`, `index.js`, `src/tools/q5-net-guard.mjs`, `tests/harness/gateway.mjs`, `tests/e2e/` and the render goldens are deleted, and the probe has no openclaw plan (its figure was `1550304`). What still holds:
   - A config or effective file that names no `runtime` runs on `own`. `providerOfConfig()` and `providerOfEffective()` return the implicit OpenRouter entry when the file names no provider.
   - The OpenRouter request bodies equal `tests/fixtures/provider-golden/*.json`, and `tests/unit/openrouter-chat.test.mjs` passes.
-  - The provider layer does not move the probe plan: `buildPlan(ROOT).totalWorstMicros` is `95486` (src/tools/q5-probe.mjs). It was `94144` until the 2026-12-09 change to the capability paragraph of `persona/AGENTS.md`, which moved it through the system prompt bytes, not through this layer. Removing the OpenClaw plan did not change this figure.
+  - The provider layer does not move the probe plan: `buildPlan(ROOT).totalWorstMicros` is `103752` (src/tools/q5-probe.mjs), within a cap of $0.12 (owner, 2026-12-25; $0.10 before). It was `95486` until `persona/AGENTS.md` got its joking and format paragraphs on 2026-12-25, and `94144` until the 2026-12-09 change to its capability paragraph; both moved it through the system prompt bytes, not through this layer. Removing the OpenClaw plan did not change this figure.
   - Lines below that start with *(History.)* describe the OpenClaw side as it was before the removal; the current code has none of it. Everything else describes the current code.
 - **Anthropic models only.** Ids must match `MODEL_ID_RULES[kind]`. There are no fallbacks: no `fallbacks` field, no model list, no second provider tried after a failure.
 - **No streaming.** `stream` is never `true`. Nothing reaches QQ before the whole reply has passed the exit.
@@ -363,6 +363,10 @@ When `!caps.keyReadable`:
 - `tick()` returns early, so no `key_read_failed` pause appears at start.
 - `reconcile()` returns `{ ok: false, unsupported: true }` and pauses nothing.
 - The unsettled-to-zero rule (15 minutes and 3 Key reads) never runs. Unsettled rows stay counted at their hold until `acceptUnsettled()` (decision D4). Rows definitely not sent are released, as today.
+- Owner's decisions of 2026-12-25 (`docs/group-chat-design.md` sections 4.4 and 4.5), so that nobody has to be awake for a short fault:
+  - A primary call answered with an error status and no usage is released instead of left unsettled: 4xx but 408, and 500, 503, 529 (gate `settleReply`, from the turn runner's `httpError`). 408, 502, 504, timeouts, lost connections, aborts and an error inside a 200 keep the hold. Decision calls are as before.
+  - `provider_fail` lets one real @ or reply to her through as a trial 10 minutes after it began and lifts at the first good primary call. The owner's clear stays, and so do the other pauses: `anthropic_*`, the hard-cap pause, `usage_missing` and `crash_unsettled` wait for the owner.
+  - The first start of a Shanghai day that finds a reply cut off with its money unknown does not set `crash_unsettled`; the second does.
 
 Other changes:
 - `reserve()` writes `reservations.provider`: the provider **kind**, or `NULL` when `implicit`. `NULL` reads as openrouter. The explained sum in the residual check counts only rows whose provider `IS NULL OR = 'openrouter'`. Test this with an OpenRouter entry under another name.
@@ -372,7 +376,8 @@ Other changes:
 - `clearOwnerPause()` accepts today's `OWNER_CLEARS`, plus `OWNER_CLEARED_PROVIDER_PAUSES`, plus `provider_fail` when `caps.ownerClearsProviderFail` (decision D5).
   - Clearing `provider_fail` sets the streak to one below the limit, so the next failure pauses again at once.
   - An anthropic_* limit source pauses again on its next occurrence.
-  - `usage_missing` is still re-paused while unsettled rows exist, so the owner runs accept-unsettled first, then clear-pause.
+  - `usage_missing` is still re-paused while unsettled rows exist, so clear-pause names accept-unsettled as the next command. The trial's lift (below, `noteProviderOk`) does not re-pause.
+- `noteProviderOk()` also lifts `provider_fail` when `caps.ownerClearsProviderFail` (owner's decision, 2026-12-25). `paidTrial(eventKey)` and `paidTrialState()` are the trial's two readers.
 - `rebaseKey()` deletes the `key_baseline` meta.
 - `resetForProviderSwitch()` returns `{ ok: true }` or `{ ok: false, reason }`.
   - It refuses (`reason` `'paid_paused'`, `'decision_breaker'` or `'reservations'`) while `paid_paused` is set, while the decision breaker is set, or while any reservation is held or unsettled.
@@ -587,7 +592,7 @@ It needs, together:
 
 Seen once in the probe run of 2026-12-03 (three calls, all HTTP 200): Haiku 5.5 accepted thinking disabled with effort low and a format, and its JSON was valid; `usage.inference_geo` (`global`) and `usage.speed` (`standard`) were present, with `service_tier`; `cache_creation_input_tokens`, `cache_read_input_tokens` and `cache_creation` were present; `body.model` matched the requested id; the model check returned the capability leaves the probe reads (`effort`, `structured_outputs`, `thinking_disabled`). Opus 5.5 at effort low spent 38 and 98 thinking tokens with `max_tokens` 1000. The list below is as it was before the run, with notes in parentheses added after plan 2; the items above are one sample, and the rest are untouched.
 
-Probe plan 2 (`--plan 2`, cap $0.30) ran once on 2026-12-04 (one sample, bound printed $0.269517, counted locally $0.031379, not yet compared with the Console; that bound is from before the 2026-12-09 change to `persona/AGENTS.md`, and the plan now prints $0.272201). All three calls were HTTP 200 with `stop_reason` `end_turn` and the requested model ids. Haiku 5.5 accepted the search-decision format (`json_schema` with `search_query_1` and `search_query_2`, thinking disabled, effort low): the answer parsed, said to search and gave one query; 1644 input and 63 output tokens, with no recent lines, so not a production-sized decision. Opus 5.5 at effort low on the production system prompt stayed within `max_tokens` 3000 cold and warm: output 119 (thinking 49) and 279 (thinking 116); cache write 4359 (5-minute) then cache read 4359. Geo was `global` and speed `standard` each time. It sent no turn with search notes or material and no recent lines in the decision, so it says nothing about those.
+Probe plan 2 (`--plan 2`, cap $0.30) ran once on 2026-12-04 (one sample, bound printed $0.269517, counted locally $0.031379, not yet compared with the Console; that bound is from before the 2026-12-09 change to `persona/AGENTS.md`, and the plan now prints $0.288734). All three calls were HTTP 200 with `stop_reason` `end_turn` and the requested model ids. Haiku 5.5 accepted the search-decision format (`json_schema` with `search_query_1` and `search_query_2`, thinking disabled, effort low): the answer parsed, said to search and gave one query; 1644 input and 63 output tokens, with no recent lines, so not a production-sized decision. Opus 5.5 at effort low on the production system prompt stayed within `max_tokens` 3000 cold and warm: output 119 (thinking 49) and 279 (thinking 116); cache write 4359 (5-minute) then cache read 4359. Geo was `global` and speed `standard` each time. It sent no turn with search notes or material and no recent lines in the decision, so it says nothing about those.
 
 - That Haiku 5.5 accepts `thinking: {type: 'disabled'}` with `output_config.effort: 'low'` and `output_config.format`. (Seen in plan 1, and with the search-decision format in plan 2; one sample each.)
 - Whether Opus 5.5 at effort low leaves text within `max_tokens` 3000, given that thinking counts toward it. (Seen within it twice in plan 2, one sample.)
@@ -595,13 +600,13 @@ Probe plan 2 (`--plan 2`, cap $0.30) ran once on 2026-12-04 (one sample, bound p
 - Whether `cache_read_input_tokens` and `cache_creation_input_tokens` are ever absent or `null`, and that the `cache_creation` leaves sum to `cache_creation_input_tokens`.
 - That `body.model` echoes the bare id.
 - The error shapes for exhausted credits, spend limits and region or permission 403s, and where `enforced_spend_limit_reached` sits.
-- Whether errored or aborted requests are billed (decision D4).
+- Whether errored or aborted requests are billed (decision D4). Since 2026-12-25 an error status answered with no usage counts 0 here, by the owner's decision and not by any observation; if Anthropic bills such a request, the local estimate misses it and the workspace's cap is what holds.
 - That `GET /v1/models/{id}` is free, and its capability leaf paths.
 - That geo and fast multipliers stack and apply to cache tokens. Pricing assumes both, which only over-counts.
 
 ## 15. Decisions behind this contract
 
-**User decisions** (2026-11-07, recorded in `DECISIONS.md`): the common layer itself, D2 hard cap, D3–D5 no reconciliation and owner-cleared pauses, D7 raw fetch, D8 provider switch as a model change.
+**User decisions** (2026-11-07, recorded in `DECISIONS.md`): the common layer itself, D2 hard cap, D3–D5 no reconciliation and owner-cleared pauses, D7 raw fetch, D8 provider switch as a model change. On 2026-12-25 the owner relaxed D5 for `provider_fail` alone (it also ends by itself, section 8.1) and settled part of D4 (an error status with no usage counts 0).
 
 **Developer defaults** the user has not confirmed (开发时定的，用户还没有确认, also in `DECISIONS.md`): D6 (K9), D9 effort mapping, D10 403 handling, D11 429/529 in the streak, D12 schema v2 with kind in `reservations.provider` and the backup rule in 8.2.
 

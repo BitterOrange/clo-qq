@@ -87,10 +87,97 @@ function unfence(text, keep) {
   return out.join('\n');
 }
 
-function removeMarkup(text) {
+// A backslash before a Markdown mark is there for a renderer, and QQ has none: the mark alone goes out, and as a mark
+// that is meant literally it takes no part in the steps after this one. Only where a command, a path or a regular
+// expression would not use the same two characters: a backslash too many is ugly, one too few deletes other files
+// ("del temp\*.tmp"). So: "\*" only as a pair around words that are not all ASCII, or between two numbers; "\#" and "\>"
+// not where they could be a word of a command line; a bar only in a table (tableRow); brackets, "-", "+" and "!" never,
+// which also leaves a text face its arm. A run of printable ASCII that has a drive letter or a backslash before a letter
+// or digit stays as it is.
+const ASCII_WORD = /[\x21-\x7e]+/g;
+const BACKSLASH_TEXT = /[A-Za-z]:\\|\\[A-Za-z0-9]/;
+const ESCAPED_MARK = /\\([_#~`>])/g;
+const ESCAPED_LIST_DOT = /^(\s*\d{1,3})\\([.)])(?=\s)/gm;
+const ESCAPED_TIMES = /(?<=(?<![A-Za-z0-9.\\/:_-])\d{1,9}(?:\.\d{1,9})? ?)\\\*(?= ?\d{1,9}(?:\.\d{1,9})?(?!\.?[A-Za-z0-9/_-]))/g;
+const ESCAPED_STARS = /(?<![A-Za-z0-9./\\])((?:\\\*){1,3})([^\s*\\./](?:[^*\\\n./]*[^\s*\\./])?)((?:\\\*){1,3})(?![A-Za-z0-9./\\])/g;
+const AFTER_ASCII = /[\x21-\x7e][ \t]$/;
+function dropEscapes(text, hold) {
+  const stars = (run) => hold(run.replaceAll('\\', ''));
   return text
-    .replace(MD_LINK, (_m, label, href) => `${label} ${href}`.trim())
+    .replace(ESCAPED_LIST_DOT, '$1$2')
+    .replace(ESCAPED_TIMES, stars)
+    .replace(ESCAPED_STARS, (whole, open, words, close) => (/[^\0-\x7f]/.test(words) ? `${stars(open)}${words}${stars(close)}` : whole))
+    .replace(ASCII_WORD, (word, at, all) => {
+      if (!word.includes('\\') || BACKSLASH_TEXT.test(word)) return word;
+      const inCommand = AFTER_ASCII.test(all.slice(Math.max(0, at - 2), at));
+      return word.replace(ESCAPED_MARK, (whole, mark, i) => ((mark === '#' && i === 0 && inCommand) || (mark === '>' && (i > 0 || inCommand)) ? whole : hold(mark)));
+    })
+    // One that stays is no emphasis either: "-name \*log\*" goes out whole.
+    .replace(/\\\*(?!\*)/g, (kept) => hold(kept));
+}
+
+// The row of dashes under a table's head. Only lines around one are a table: "a|b" in a sentence is not.
+const TABLE_RULE = /^(?:\|\s*)?(?::?-{2,}:?|:-:?|-:)(?:\s*\|\s*(?::?-{2,}:?|:-:?|-:))*\s*\|?$/;
+const isTableRule = (line) => line.includes('|') && TABLE_RULE.test(line.trim());
+const LINE_BREAK_TAG = /<\s*br\s*\/?\s*>/gi;
+const CELL_GAP = '\u3000';
+// An empty cell keeps its place, so the ones after it still stand under their own heading.
+const EMPTY_CELL = '—';
+function tableRow(line) {
+  const inner = line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
+  return inner.split(/(?<!\\)\|/).map((cell) => cell.replaceAll('\\|', '|').replace(LINE_BREAK_TAG, ' ').trim() || EMPTY_CELL).join(CELL_GAP);
+}
+
+function plainTables(text) {
+  if (!text.includes('|')) return text;
+  const lines = text.split('\n');
+  const out = [];
+  let inTable = false;
+  lines.forEach((line, at) => {
+    if (isTableRule(line)) {
+      inTable = true;
+      return;
+    }
+    const head = !inTable && line.includes('|') && at + 1 < lines.length && isTableRule(lines[at + 1]);
+    if (!line.includes('|')) inTable = false;
+    out.push(head || inTable ? tableRow(line) : line);
+  });
+  return out.join('\n');
+}
+
+// A line of nothing but dashes, stars or equals signs: a rule, or the underline of a heading. Not underscores, which
+// people also write as a blank to fill in. It stays under the last figure of a sum written out ("+ 34") and beside a line
+// of dots and dashes, where it is Morse code.
+const RULE_LINE = /^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|={3,}[ \t]*)$/;
+const SUM_LINE = /^[ \t]*[+−×÷x-][ \t]*\d[\d.,]*[ \t]*$/;
+const MORSE_LINE = /^(?=.*\.)[.\- \t]+$/;
+const dropRuleLines = (text) => text.split('\n').filter((line, at, all) => !RULE_LINE.test(line)
+  || SUM_LINE.test(all[at - 1] ?? '') || MORSE_LINE.test(all[at - 1] ?? '') || MORSE_LINE.test(all[at + 1] ?? '')).join('\n');
+
+// Simple tags, in pairs only: "a<b>c" and a sentence about the <b> tag keep theirs, and so does one about the pair ("放在
+// <b> 和 </b> 之间", "<b>和</b>是一对"): what a pair is put around has no blank at its ends and is more than an "and". A
+// line break tag with a blank on both sides is being talked about too. The innermost pair first, a few layers deep.
+const TAG_PAIR = /<(b|i|u|strong|em)>((?:(?!<\/?\1>)[^]){0,2000}?)<\/\1>/gi;
+const TALKED_ABOUT = /^[ \t]|[ \t]$|^(?:[和与跟及或、，,/]|以及|还有|and|or)$/;
+const BREAK_IN_WORDS = /(?<=[^\n][ \t])(<\s*br\s*\/?\s*>)(?=[ \t]+\S)|<\s*br\s*\/?\s*>/gi;
+const TAG_LAYERS = 4;
+function dropTags(text) {
+  let out = text.replace(BREAK_IN_WORDS, (_m, kept) => kept ?? '\n');
+  for (let layer = 0; layer < TAG_LAYERS; layer += 1) {
+    const next = out.replace(TAG_PAIR, (whole, _tag, inner) => (TALKED_ABOUT.test(inner) ? whole : inner));
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+// hold(text) -> a mark that stands for the text until the end of tidy.
+function removeMarkup(text, hold) {
+  const unlinked = text.replace(MD_LINK, (_m, label, href) => `${label} ${href}`.trim());
+  return dropTags(dropRuleLines(plainTables(dropEscapes(unlinked, hold))))
     .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    // A heading written as a list item keeps its bullet.
+    .replace(/^(\s*(?:[-*+]|\d{1,3}[.)])[ \t]+)#{1,6}[ \t]+/gm, '$1')
     .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
     .replace(/(?<![\w*])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![\w*])/g, '$1')
     .replace(/(?<![A-Za-z0-9_])__([^_\n]+?)__(?![A-Za-z0-9_])/g, '$1')
@@ -111,7 +198,7 @@ function tidy(text, { keepCode, inboundUrls = null }) {
   let body = unfence(source, keepCode ? hold : (line) => line);
   if (keepCode) body = body.replace(INLINE_CODE, (_m, code) => hold(code));
   if (inboundUrls) body = guardLinkTargets(body, inboundUrls);
-  const plain = removeMarkup(body).replace(HELD, (_m, at) => held[Number(at)]);
+  const plain = removeMarkup(body, hold).replace(HELD, (_m, at) => held[Number(at)]);
   // Last, so markup inside a tag cannot hide it. Tags leave code as well.
   return stripMentionTags(plain).replace(/\n{3,}/g, '\n\n').trim();
 }

@@ -7,12 +7,13 @@ import { SEARCH_CAP_PAUSE, searchCapAckProblems, searchCapsOf } from '../clo-plu
 import { isQuietHours, shanghaiDay, usageWarnCounter, usageWarnHoldCounter } from '../clo-plugin/lib/core/ids.js';
 import { MOVED_IN_CONTROL, MOVED_OUT_FILE, movedOutAt } from '../clo-plugin/lib/core/moved.js';
 import { openStore } from '../clo-plugin/lib/core/store.js';
-import { createLedger } from '../clo-plugin/lib/core/ledger.js';
+import { createLedger, PROVIDER_RETRY_MS } from '../clo-plugin/lib/core/ledger.js';
 import { budgetLinesOf } from '../clo-plugin/lib/core/budgetLines.js';
 import { DIRECT_PER_HOUR } from '../clo-plugin/lib/core/contentPolicy.js';
 import { botNoticeCovers, d3SetsOf, maskId, noticeToldOf, readConfig, readEffective, readNoticeLines, toldWords } from './common.mjs';
 import { groupReach, withJournal } from './journal.mjs';
 import { noticeVariantOf } from '../clo-plugin/lib/core/notice.js';
+import { TONE_NAMES } from '../clo-plugin/lib/core/tone.js';
 import { inspectGateway, recordRuntime, RUNTIME_LABEL, scopeWarningOf } from './lifecycle.mjs';
 import { upgradeStatusLines } from './upgrade.mjs';
 import { localRulesReport } from './policy-rules.mjs';
@@ -80,6 +81,32 @@ export function usageWarnLine(w, providerKind) {
   return `用量提醒：今天的用量到${base}的 ${w.percent}% 之后，每个群的下一次回答末尾加一句提示，每群每天一次${used}；今天已提醒 ${w.groupsWarned} 个群${held}${unseen}`;
 }
 
+function paidTrialOf(store, effective, now) {
+  if (!effective) return null;
+  try {
+    return createLedger({ store, getEffective: () => effective, fetch: null, getKey: () => null, now, setTimer: () => null, clearTimer: () => {} }).paidTrialState();
+  } catch {
+    return null;
+  }
+}
+
+// What the owner reads while provider_fail stands and she tries by herself, for clo status and clo budget show.
+export function paidTrialLine(trial, at) {
+  if (!trial) return null;
+  const when = trial.nextAt <= at ? '现在起' : `${clock(trial.nextAt)} 起`;
+  const last = trial.lastTrialAt === null ? '' : `上一次试在 ${clock(trial.lastTrialAt)} 开始，到现在还没有恢复。`;
+  // Cleared with unsettled rows about, this pause becomes usage_missing, which never ends by itself. So the rows first:
+  // the owner who stops halfway still has a pause that does.
+  const clear = trial.unsettled > 0 ? '先 clo budget accept-unsettled，再 clo budget clear-pause' : 'clo budget clear-pause';
+  const why = trial.unsettled > 0 ? `（有 ${trial.unsettled} 笔没收到用量，不先结清的话解除了付费还是停着，而且她不会自己再试）` : '';
+  const head = `付费暂停 provider_fail：主模型连续失败。${last}`;
+  if (trial.blocked === 'mode') return `${head}现在是 dry-run，她不会自己再试。要回到 live，${trial.unsettled > 0 ? clear : `先 ${clear}`}，再 clo mode live${why}。`;
+  if (trial.blocked === 'paused') return `${head}现在全局暂停着，她不会自己再试。clo resume 之后，真实 @ 或回复她的消息才会放过去试。`;
+  if (trial.blocked === 'hard_cap') return `${head}硬上限也没有核实，她不会自己再试。先按“硬上限未核实”那一行处理。`;
+  if (trial.blocked === 'budget') return `${head}今天的额度也用完了（没收到用量的按预留额计入），额度恢复之前她不会自己再试。`;
+  return `${head}她会自己再试：${when}，下一条真实 @ 或回复她的消息会放过去试一次（不带搜索，每 ${PROVIDER_RETRY_MS / 60000} 分钟最多一次），答上来就自动恢复。不想等就${trial.unsettled > 0 ? '' : ' '}${clear}${why}。`;
+}
+
 // How a group was told (common.mjs noticeToldOf), read through the open store. A record that cannot be read is no record.
 function toldIn(store, effective, lines, id, group) {
   let record = null;
@@ -137,6 +164,7 @@ export function collectStatus(ctx) {
     scopeWarning: gateway.state === 'running' ? scopeWarningOf(ctx, gateway.record.pid, recordRuntime(gateway.record)) : null,
     quietHoursNow: cfg?.quietHours ? isQuietHours(at, cfg.quietHours) : null,
     groups: [],
+    paidTrial: null,
     db: null,
     provider: null,
     // sources: which copies were seen ('file', 'db', 'config') or failed closed ('*_unreadable', 'path').
@@ -181,7 +209,7 @@ export function collectStatus(ctx) {
         const told = toldIn(store, effective, noticeLinesNow, id, g);
         return {
           label: g.label, idMasked: maskId(id), paused: snap.paused.groups.includes(store.key(id)),
-          interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, images: g.images === true, followUp: g.followUp === true, noticeGiven: g.noticeGiven,
+          interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, images: g.images === true, followUp: g.followUp === true, tone: g.tone === 'playful' ? 'playful' : 'steady', noticeGiven: g.noticeGiven,
           noticeSent: botNoticeCovers(store, effective, id), owners: owned[id]?.length ?? 0,
           // own_words, same, changed or unknown (noticeToldOf), null when not told; noticeStamped: a /clo notice record
           // that holds a stamp of its text.
@@ -198,6 +226,8 @@ export function collectStatus(ctx) {
           report.lines = null;
         }
       }
+      // While provider_fail stands where the bot tries again by itself: when the next trial may run (ledger.js).
+      report.paidTrial = paidTrialOf(store, effective, now);
       report.usageWarn = usageWarnStatus(store, effective, at);
       // On the Anthropic kind: which prices the bot counts with, and how the price fetcher last went.
       report.prices = priceStatusOf(store, effective, at);
@@ -208,7 +238,7 @@ export function collectStatus(ctx) {
     const owned = cfg?.qq?.owner?.groupMember ?? {};
     report.groups = Object.entries(groups).map(([id, g]) => ({
       label: g.label, idMasked: maskId(id), paused: false,
-      interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, images: g.images === true, followUp: g.followUp === true, noticeGiven: g.noticeGiven, noticeSent: false, owners: owned[id]?.length ?? 0,
+      interject: g.interject, nameMention: g.nameMention, displayNames: g.displayNames === true, images: g.images === true, followUp: g.followUp === true, tone: g.tone === 'playful' ? 'playful' : 'steady', noticeGiven: g.noticeGiven, noticeSent: false, owners: owned[id]?.length ?? 0,
       noticeText: g.noticeGiven === true ? 'own_words' : null, noticeStamped: false, lastOrdinaryAt: null, lastAnswerAt: null,
     }));
   }
@@ -348,7 +378,7 @@ export function formatStatus(s) {
   if (p && !p.implicit) {
     lines.push(p.kind ? `模型接口：${p.name}（${p.kind}）` : '模型接口：config.json 没有指定能用的接口，不能调用模型');
     lines.push(...priceStatusLines(s.prices ?? null));
-    if (p.kind && !p.keyReadable) lines.push('对账：不可用（本地估算）。这个接口读不到 Key 的花费和限额，花费只按本地估算；未结算记录要用 clo budget accept-unsettled 结清，付费暂停要用 clo budget clear-pause 解除。');
+    if (p.kind && !p.keyReadable) lines.push('对账：不可用（本地估算）。这个接口读不到 Key 的花费和限额，花费只按本地估算；未结算记录要用 clo budget accept-unsettled 结清，付费暂停要用 clo budget clear-pause 解除（live 下遇到 provider_fail 她也会自己再试）。');
   }
   if (p?.hardCapPaused) {
     const why = p.hardCapPaused === 'provider_rules'
@@ -360,7 +390,7 @@ export function formatStatus(s) {
   if (s.pidRuntime && s.pidRuntime !== 'own') lines.push(`运行时：配置为 ${s.runtime}，记录的进程是 ${s.pidRuntime}，clo stop 再 clo start 才会切换`);
   if (s.groups.length === 0) lines.push('群：无（空列表表示全部关闭）');
   for (const g of s.groups) {
-    lines.push(`群 ${g.label}（${g.idMasked}）：暂停 ${yn(g.paused)}，插话 ${yn(g.interject)}，点名 ${yn(g.nameMention)}，显示名 ${yn(g.displayNames)}，看图 ${yn(g.images)}，追问 ${yn(g.followUp)}，已告知 ${toldShown(g)}，owner ${g.owners} 人`);
+    lines.push(`群 ${g.label}（${g.idMasked}）：暂停 ${yn(g.paused)}，插话 ${yn(g.interject)}，点名 ${yn(g.nameMention)}，显示名 ${yn(g.displayNames)}，看图 ${yn(g.images)}，追问 ${yn(g.followUp)}，语气 ${TONE_NAMES[g.tone]}，已告知 ${toldShown(g)}，owner ${g.owners} 人`);
     if (s.groupRecordsRead) lines.push(reachLine(g));
   }
   if (!s.db) {
@@ -373,6 +403,8 @@ export function formatStatus(s) {
   if (d.paidPaused === 'openrouter_credits') lines.push('付费暂停 openrouter_credits：充值后可用 clo budget clear-pause 解除（还有未结算记录时转为 usage_missing），否则等待后自动重试。');
   if (d.paidPaused === 'usage_missing') lines.push('付费暂停 usage_missing：未结算记录结清后自动解除，也可以用 clo budget accept-unsettled 按预留额结清。');
   if (d.paidPaused === 'usage_unavailable') lines.push('付费暂停 usage_unavailable：不会自动解除。排查后用 clo budget clear-pause 解除并重启可洛进程。');
+  const trialLine = d.paidPaused === 'provider_fail' ? paidTrialLine(s.paidTrial ?? null, s.at) : null;
+  if (trialLine) lines.push(trialLine);
   if (d.paidPaused === 'residual') lines.push(`付费暂停 residual：${RESIDUAL_EXIT}`);
   const behind = residualBehind(d.paidPaused, d.residualOver);
   if (behind) lines.push(`付费暂停 ${d.paidPaused}：${behind}`);

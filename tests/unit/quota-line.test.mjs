@@ -71,9 +71,12 @@ test('quotaOut reads the line as reserve does: one micro below it is not used up
   const r = h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'e' });
   assert.equal(r.ok, true);
   assert.equal(h.ledger.quotaOut({ eventKey: 'e' }), null, 'its own hold does not count');
-  assert.equal(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'other' }).ok, false, 'reserve refuses the next turn');
-  assert.equal(h.ledger.quotaOut({ eventKey: 'other' }), null, 'but a running turn\'s worst case is not usage used up');
+  const other = h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'other' });
+  assert.equal(other.ok, true, 'reserve lets the next turn through beside a running one (owner\'s decision, 2026-12-25)');
+  assert.equal(h.ledger.quotaOut({ eventKey: 'other' }), null, 'a running turn\'s worst case is not usage used up');
+  h.ledger.release(other.id);
   h.ledger.settle(r.id, { actualMicros: 1, source: 'usage', model: 'm' });
+  assert.equal(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'other' }).ok, false, 'what it really cost stops the next turn');
   assert.equal(h.ledger.quotaOut({ eventKey: 'other' }), 'day', 'what it really cost is');
   await h.close();
 });
@@ -220,8 +223,9 @@ test('the Key\'s own figure over the line is used up whatever is running; under 
     snap.run(h.now() - 1000, 0);
     snap.run(h.now(), keyDay);
     assert.equal(h.ledger.spent().providerMicros, keyDay, 'positive control');
-    assert.equal(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'e' }).ok, false, 'refused either way');
     assert.equal(h.ledger.quotaOut({ eventKey: 'e' }), want, String(keyDay));
+    // The holds come out of the local rows before the Key's figure is compared, so they never lower that figure.
+    assert.equal(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 1000, eventKey: 'e' }).ok, want === null, 'reserve reads the same figure');
     await h.close();
   }
 });

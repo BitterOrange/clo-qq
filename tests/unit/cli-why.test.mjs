@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, write
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { stepOf } from '../../src/cli/why.mjs';
+import { nextOf, stepOf } from '../../src/cli/why.mjs';
 import {
   ALERT_TEXT, CALL_REASONS, CODE_ERR_TEXT, DECISION_REASONS, FOLDED_ALERT, IMAGE_REASONS, IMAGE_STATES, LINE_TEXT, outcomeText, SEARCH_REASONS, SEND_REASONS,
   SOURCE_BY_TEXT,
@@ -505,8 +505,29 @@ test('the inline search line: how many searches ran, what the cited count rests 
   assert.equal((await why(root, keys[0].slice(0, 10))).out.includes('脚本'), true);
 });
 
+test('the trial past provider_fail, an error settled at nothing, and a search query that was only noted', () => {
+  assert.match(stepOf({ event: 'paid_trial', state: 'started' }), /^付费暂停中，放这一条过去试/);
+  assert.equal(stepOf({ event: 'paid_trial', state: 'resumed', reason: null }), '付费暂停已解除');
+  assert.equal(stepOf({ event: 'paid_trial', state: 'still_paused', reason: 'provider_fail' }), '没试成，付费还在暂停（provider_fail）');
+  // Another pause stands: she may well have answered.
+  assert.equal(stepOf({ event: 'paid_trial', state: 'still_paused', reason: 'usage_missing' }), '试过了，但付费现在因为别的原因暂停（usage_missing）');
+  assert.equal(stepOf({ event: 'settle_http_error', httpStatus: 529 }), '模型接口返回错误（HTTP 529），没有用量，这次记 0');
+  assert.equal(stepOf({ event: 'search_query_flagged', reason: 'digits', state: 'noted' }), '搜索词提醒：搜索词里有长串数字（只记一条，搜索照常）');
+  assert.match(stepOf({ event: 'search_query_flagged', reason: 'digits leak', state: 'paused' }), /^搜索已暂停：/);
+  assert.match(stepOf({ event: 'search_query_flagged', reason: 'digits' }), /^搜索已暂停：/, 'a line an older build wrote: every kind paused then');
+});
+
+test('a paid pause that lifts itself says so as the next step; one that does not names the owner\'s command', () => {
+  const ev = { state: 'skipped', reason: 'paid_paused', groupKey: 'g' };
+  const next = (reason, provider) => nextOf(ev, { control: new Map([['paid_paused', reason]]), label: null, provider });
+  assert.match(next('provider_fail', 'anthropic'), /clo status 看她什么时候自己再试.*clo budget clear-pause（.*先 clo budget accept-unsettled/);
+  assert.match(next('anthropic_credits', 'anthropic'), /处理完再 clo budget clear-pause/);
+  assert.doesNotMatch(next('provider_fail', 'openrouter'), /自己再试/);
+});
+
 test('the source line step says which signal named the sources: the API\'s citations, her links, or both', () => {
   const said = (data) => stepOf({ event: 'turn_source', ...data });
+  assert.equal(said({ state: 'not_used', reason: 'none', count: 2 }), '没有加来源（回复没有引用或没用到）；句子里有 2 处网址换成了网站名称');
   assert.equal(said({ state: 'used', reason: 'citations' }), '末尾加了来源（按接口标出的引用）');
   assert.equal(said({ state: 'used', reason: 'links' }), '末尾加了来源（按她写的指向搜到的网站的链接）');
   assert.equal(said({ state: 'used', reason: 'both' }), '末尾加了来源（按接口标出的引用和她写的链接）');

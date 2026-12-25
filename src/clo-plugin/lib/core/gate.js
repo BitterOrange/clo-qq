@@ -14,7 +14,8 @@ import { settleDearer, settleMicros } from './providers/cost.js';
 import { HARD_CAP_PAUSE, hardCapPauseKey, limitPauseOf, PRICE_ALERT, PRICE_PAUSE, providerOfEffective, QUOTA_PAUSES } from './providers/registry.js';
 import { groupSearchOn, SEARCH_INLINE, searchInline, searchOfEffective } from './providers/searchRegistry.js';
 import { CRISIS_ELIGIBLE, evaluateOrdinary, extractUrls, pickRepresentative, selectJudgedRecords } from './rules.js';
-import { cleanQuery, searchRequestOf } from './search.js';
+import { cleanQuery, hasMentionMarkup, plainQuery, searchRequestOf } from './search.js';
+import { groupTone } from './tone.js';
 import { createGroupQueues } from './window.js';
 
 const HOUR = 3600000;
@@ -58,6 +59,12 @@ const INLINE_SEARCH_CLASSES = new Set(['at', 'reply_bot', 'name_addressed', 'fol
 // What the after-the-fact check of an inline search's queries flags: the shapes the gate would have kept on this
 // machine had it written the query itself (search.js cleanQuery). Length and local rules are not flagged.
 const FLAGGED_QUERY = new Set(['url', 'mention', 'speaker', 'digits', 'name', 'leak']);
+// The classes whose reply may be the trial past a provider_fail pause (ledger.js; owner's decision, 2026-12-25).
+const TRIAL_CLASSES = new Set(['at', 'reply_bot']);
+// Error statuses that say the request was turned away or fell over before an answer, so with no usage reported it is
+// settled at nothing (owner's decision, 2026-12-25). Not 408, 502 or 504: a time limit, or a gateway speaking for a
+// server that may have gone on working.
+const settledAtNothing = (status) => (status >= 400 && status <= 499 && status !== 408) || status === 500 || status === 503 || status === 529;
 // Endings where a running turn's reply is lost to a stop: an abort, a pause, the deadline, or the exit refusing it.
 // Send errors raise alerts of their own, and content refusals keep their own rules.
 const REPLY_LOST = new Set(['aborted', 'paused', 'deadline', 'exit_refused']);
@@ -179,7 +186,8 @@ const dayExpiry = (at) => at + 2 * 24 * HOUR;
 // search: the search step (search.js createSearchStep), or null for a gate that never searches.
 // readImages(images, { signal, deadlineAt, eventKey }): reads a message's pictures (channels/qq/imageFetch.js), or null
 // for a gate that never reads any.
-export function createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log = () => {}, now = Date.now, timers = {}, search = null, readImages = null }) {
+// secrets(): the secrets this process holds, for the check of an inline search's queries.
+export function createGate({ store, ledger, policy, getEffective, decide, dispatchTurn, log = () => {}, now = Date.now, timers = {}, search = null, readImages = null, secrets = () => [] }) {
   const searchStep = search && typeof search.run === 'function' ? search : null;
   const setTimer = timers.setTimer ?? setTimeout;
   const clearTimer = timers.clearTimer ?? clearTimeout;
@@ -202,6 +210,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   const anchors = createAnchors();
   const adhoc = new Set();
   const crisisSenders = new Map();
+  // Who said, in which group, something that sounded like danger, and when: no playful tone for them for an hour.
+  const dangerSaid = new Map();
   const bypassSenders = new Map();
   const abort = new AbortController();
   // The effective file can change under a running process (clo apply). One that names a runtime other than own was not
@@ -618,6 +628,15 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       if (inlineIds.length > 0) tryQuietly(() => ledger.settleInlineSearch({ ids: inlineIds, used: 0, eventKey: turn.eventKey }));
       return;
     }
+    // Direct Anthropic only (owner's decision, 2026-12-25): nothing there could ever settle such a row but the owner, and
+    // three quick 529s took the day with them. On OpenRouter the Key's figure settles it. Whether Anthropic bills an
+    // error it answers with no usage is not known (docs/provider-contract.md); the workspace's cap stands either way.
+    if (result.httpError !== undefined && !result.usage && settleKind(eff) === 'anthropic' && settledAtNothing(result.httpError)) {
+      ledger.release(holdId);
+      if (inlineIds.length > 0) tryQuietly(() => ledger.settleInlineSearch({ ids: inlineIds, used: 0, eventKey: turn.eventKey }));
+      log('settle_http_error', { eventKey: turn.eventKey, tier: turn.tier, httpStatus: result.httpError });
+      return;
+    }
     const known = replyCost(result.usage, eff);
     // anthropic-web-search: the turn's searches first. Their fees, and what the turn's tokens cost above the reply's own
     // hold (the result tokens), go on the search rows; the reply's row keeps the rest. Unknown counts stay at the holds.
@@ -663,7 +682,15 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       await runFlight(rec, turn, holdId, eff, flight, started);
     } finally {
       running.delete(flight);
+      if (turn.trial === true) tryQuietly(() => noteTrialEnd(rec));
     }
+  }
+
+  // Whether the trial brought her back, for the log: a good call has lifted the pause by now (ledger.noteProviderOk),
+  // and a failed one, or one that never got an answer (a stop, a refusal, a timeout), has left it, or a graver one.
+  function noteTrialEnd(rec) {
+    const left = store.getControl('paid_paused');
+    log('paid_trial', { eventKey: rec.eventKey, groupKey: rec.groupKey, state: left === null ? 'resumed' : 'still_paused', reason: left });
   }
 
   async function runFlight(rec, turn, holdId, eff, flight, started) {
@@ -813,7 +840,9 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       const p = store.pauseState(rec.groupKey);
       if (p.global || p.group || p.terminal) return { state: 'paused', reason: 'paused' };
       const prov = providerOfEffective(eff);
-      if (p.paid || !prov || store.getControl(hardCapPauseKey(prov.kind)) !== null) return { state: 'skipped', reason: 'paid_paused' };
+      if (!prov || store.getControl(hardCapPauseKey(prov.kind)) !== null) return { state: 'skipped', reason: 'paid_paused' };
+      // The trial past provider_fail passes here too, and nobody else.
+      if (p.paid && ledger.paidTrial?.(rec.eventKey) !== true) return { state: 'skipped', reason: 'paid_paused' };
       return null;
     } catch {
       return { state: 'skipped', reason: 'no_effective' };
@@ -949,6 +978,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const eff = getEffective();
     const search = searchOfEffective(eff);
     if (!search || !searchInline(search.provider) || eff.mode !== 'live' || !groupSearchOn(eff, turn.groupId)) return [];
+    // The trial past a provider_fail pause carries no search, even when the pause ended since it began.
+    if (turn.trial === true) return [];
     if (!INLINE_SEARCH_CLASSES.has(turn.cls) || rec.prerule === true || isCrisis(rec) || !rec.evt.hasUserText) return [];
     const ids = [];
     let reason = null;
@@ -971,8 +1002,12 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
   }
 
   // After an inline search: the search service's health, and the queries checked after the fact for the shapes the
-  // gate would have kept on this machine. A flagged query alerts and pauses search for every group until the owner
-  // clears it (clo budget clear-search-pause): the program cannot stop the model's query before it leaves.
+  // gate would have kept on this machine: the program cannot stop the model's query before it leaves. A flagged query
+  // alerts. One that holds an id of QQ's or a secret of this process, or QQ's own mention markup, also pauses search for
+  // every group until the owner clears it (clo budget clear-search-pause). The rest only look like something private (a
+  // stock code, U23, a site's name, a public handle, a member called 天气), and one ordinary question must not end search
+  // in every group (owner's decision, 2026-12-25). The two that pause are looked for on their own: cleanQuery answers
+  // with its first reason only, a member id is a long number to it before it is a leak, and any @ is a mention to it.
   function noteInline(rec, inline) {
     if (!inline) return;
     tryQuietly(() => {
@@ -984,16 +1019,32 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const rawIds = [evt.conversationId, evt.senderId, evt.messageId, eff?.qq?.appId].filter(Boolean);
     const displayNames = [...(context?.displayNames(rec.groupKey) ?? []), rec.displayName].filter(Boolean);
     const reasons = new Set();
+    let pause = false;
     for (const q of Array.isArray(inline.queries) ? inline.queries : []) {
+      if (typeof q !== 'string') continue;
+      for (const [found, why] of [[leaksId(q, rawIds), 'leak'], [hasMentionMarkup(q), 'mention']]) {
+        if (!found) continue;
+        reasons.add(why);
+        pause = true;
+      }
       const c = cleanQuery(q, { policy, rawIds, displayNames, lengthCheck: false });
       if (!c.ok && FLAGGED_QUERY.has(c.reason)) reasons.add(c.reason);
     }
     if (reasons.size === 0) return;
-    tryQuietly(() => {
-      store.addAlert('search_query_flagged', { reason: [...reasons].sort().join(' ') });
-      ledger.pauseSearch('query_flagged', 'gate');
-    });
-    log('search_query_flagged', { eventKey: rec.eventKey, groupKey: rec.groupKey, reason: [...reasons].sort().join(' ') });
+    const reason = [...reasons].sort().join(' ');
+    const state = pause ? 'paused' : 'noted';
+    if (pause) tryQuietly(() => ledger.pauseSearch('query_flagged', 'gate'));
+    tryQuietly(() => store.addAlert('search_query_flagged', { reason, state }));
+    log('search_query_flagged', { eventKey: rec.eventKey, groupKey: rec.groupKey, reason, state });
+  }
+
+  // A check that fails counts as a leak: what could not be read is not taken for harmless.
+  function leaksId(query, rawIds) {
+    try {
+      return policy.checkLeak(plainQuery(query), { secrets: secrets(), rawIds }).hit === true;
+    } catch {
+      return true;
+    }
   }
 
   // The gate's deadline aborts the run, and
@@ -1210,18 +1261,25 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       const p = store.pauseState(rec.groupKey);
       if (p.global || p.group || p.terminal) throw new Refused('paused');
       if (cls === 'interject' && p.interject) throw new Refused('interject_latch');
-      const r = ledger.reserve({ tier: plan.tier, category: 'reply', heldMicros, eventKey: rec.eventKey, model: eff.models.primary.id });
+      const r = ledger.reserve({ tier: plan.tier, category: 'reply', heldMicros, eventKey: rec.eventKey, model: eff.models.primary.id, trial: TRIAL_CLASSES.has(cls) });
       if (!r.ok) throw new Refused(pausedRefusal(r.reason) ? 'paid_paused' : 'budget');
       if (!store.transition(rec.eventKey, from, 'approved')) throw new Refused('gone');
       // Crisis stays a routing state: its class is not kept on the row.
       if (cls !== 'crisis') store.setClass(rec.eventKey, cls);
-      return r.id;
+      return r;
     });
     if (!approved.ok) {
       if (approved.reason === 'gone') return dropClaim(rec);
       return finishRefused(approved.reason === 'paused' ? 'paused' : 'skipped', approved.reason);
     }
-    const holdId = approved.value;
+    const holdId = approved.value.id;
+    // Let through a provider_fail pause to see whether the provider answers again. A search asked for before the pause
+    // began is dropped: the trial is one plain call.
+    const isTrial = approved.value.trial === true;
+    if (isTrial) {
+      rec.search = null;
+      log('paid_trial', { eventKey: rec.eventKey, groupKey: rec.groupKey, state: 'started' });
+    }
     crashpoint('approved');
 
     const dispatching = attempt(store, () => {
@@ -1252,7 +1310,30 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     const quoted = quotedOf(rec, cls, { showNames, current: { sender: code, displayName } });
     if (quoted) turn.quoted = quoted;
     if (inDanger(rec, cls)) turn.noGoOn = true;
+    if (wantsPlayful(rec, cls, eff, quoted)) turn.tone = 'playful';
+    if (isTrial) turn.trial = true;
     return runTurn(rec, turn, holdId, eff);
+  }
+
+  // Whether this turn carries the playful tone (tone.js). From the effective checked just before, so a change of tone
+  // counts from the next message. Never where someone may be in danger by any sign this gate has, nor on a line that
+  // hit a local rule: she has to be serious there, and the program does not leave that to the tone's own text. The signs:
+  // this message; what the same person said in this group within the last hour, since the line after such a one ("你不懂")
+  // seldom names it; and the line this one quotes, whoever said it.
+  function wantsPlayful(rec, cls, eff, quoted) {
+    if (groupTone(eff, rec.evt.conversationId) !== 'playful') return false;
+    if (inDanger(rec, cls) || rec.prerule === true || soundsLikeDanger(quoted?.body)) return false;
+    return !(now() - (dangerSaid.get(dangerKey(rec)) ?? -Infinity) < HOUR);
+  }
+
+  const dangerKey = (rec) => `${rec.groupKey}|${rec.senderKey}`;
+
+  function noteDanger(rec) {
+    const at = now();
+    if (dangerSaid.size > 1000) {
+      for (const [k, t] of dangerSaid) if (at - t >= HOUR) dangerSaid.delete(k);
+    }
+    dangerSaid.set(dangerKey(rec), at);
   }
 
   // The message this one quotes, for a real @, a reply to her or an addressed name: a line still in this group's memory
@@ -1541,6 +1622,8 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     settleDecision(claim.value.holdId, d);
     noteDecisionHealth(d);
     rec.search = searchRequestOf(d);
+    // This decision only asks about search, so its verdict on danger moves nothing about the turn but its tone.
+    if (d.crisis === true) noteDanger(rec);
     log('search_decision', { eventKey: rec.eventKey, groupKey: rec.groupKey, reason: d.invalid ?? null, state: rec.search ? (rec.search.refused ? 'refused' : 'search') : 'none' });
     // A /stop that came while the decision ran.
     if (stoppedByOwner(rec)) {
@@ -1710,6 +1793,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     settleDecision(claim.value.holdId, d);
     noteDecisionHealth(d);
     rec.modelCrisis = d.crisis === true;
+    if (rec.modelCrisis) noteDanger(rec);
     const route = routeDecision(trigger, d, {
       takeCrisisCap: () => {
         const at = now();
@@ -1757,13 +1841,14 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
     return approveAndRun(rec, route.next, 'deciding');
   }
 
-  function isCrisis(rec) {
+  function soundsLikeDanger(text) {
     try {
-      return policy.isCrisisRoute(rec.evt.text);
+      return policy.isCrisisRoute(text);
     } catch {
       return false;
     }
   }
+  const isCrisis = (rec) => soundsLikeDanger(rec.evt.text);
 
   // A turn on the crisis route, a line the model called danger past the caps, or a line on the list.
   const inDanger = (rec, cls) => cls === 'crisis' || rec.modelCrisis === true || isCrisis(rec);
@@ -2196,6 +2281,7 @@ export function createGate({ store, ledger, policy, getEffective, decide, dispat
       }
 
       if (showsNames(group)) rec.displayName = readDisplayName(rawName, rec, eff);
+      if (isCrisis(rec)) noteDanger(rec);
 
       if (takesAsFollowUp(rec, eff)) {
         rec.cls = 'followup';

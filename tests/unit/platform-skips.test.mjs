@@ -210,6 +210,7 @@ const INVENTORY = [
   ['tests/unit/server-install.test.mjs', 'for bin/clo upgrade: --print-top names the verified top-level directory, --no-next-steps leaves the first-install steps out', 'LINUX_ONLY'],
   ['tests/unit/cli-mode.test.mjs', 'the heartbeat hint in the server layout names the start command by whether the unit of this directory is installed', 'LINUX_ONLY'],
   ['tests/unit/cli-mode.test.mjs', 'ack terminal in the server layout names bin/clo install, --move or systemctl by the unit installed', 'LINUX_ONLY'],
+  ['tests/unit/cli-move.test.mjs', 'a reply cut off in the old directory: the import says what the first start will do with paid work, by the provider in use', 'LINUX_ONLY'],
   ['tests/unit/cli-move.test.mjs', 'a voided bundle never imports', 'LINUX_ONLY'],
   ['tests/unit/cli-move.test.mjs', 'import: only into a fresh server release; a tampered, newer or dirty bundle is refused; a good one lands in dry-run', 'LINUX_ONLY'],
   ['tests/unit/cli-move.test.mjs', 'an import that did not finish can be redone with --again-from once its root is gone; a finished one cannot', 'LINUX_ONLY'],
@@ -314,7 +315,8 @@ test('the platform skips are the ones counted: seven PowerShell wrapper tests, t
   // And 6 for clo move in server layout 2: 4 in cli-move (export from and import into an xdg install, the import that
   // did not finish, clo install --move from a layout 1 unit), 1 in move-bundle (the place an import record names) and
   // 1 in move-release-e2e (the whole move from a layout 1 directory to a new install).
-  assert.equal(count('LINUX_ONLY'), 153);
+  // And 1 in cli-move for what an import says of a reply cut off in the old directory.
+  assert.equal(count('LINUX_ONLY'), 154);
   assert.equal(count('WINDOWS_ENV_SHAPE'), 1);
   // Two in test-spawn-env, the symlink group in entry-symlink, the owner-only modes group in private-modes, the
   // direct-launch group in env-proxy, the result-file mode test in qq-send-probe.

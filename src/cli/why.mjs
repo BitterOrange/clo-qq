@@ -234,7 +234,8 @@ const STEPS = {
     return `搜索：${SEARCH_STATUS[l.status] ?? code(l.status)}${why}${took(l)}`;
   },
   search_retry_hold: (l) => (l.state === 'held' ? '搜索第一次没连上，再试一次' : `搜索第一次没连上，没有再试：${say(SEARCH_REASONS, l.reason)}`),
-  search_query_flagged: (l) => `搜索已暂停：${many(SEARCH_REASONS, l.reason)}`,
+  // A line with no state is an older build's, which paused for every kind.
+  search_query_flagged: (l) => (l.state === 'noted' ? `搜索词提醒：${many(SEARCH_REASONS, l.reason)}（只记一条，搜索照常）` : `搜索已暂停：${many(SEARCH_REASONS, l.reason)}`),
   search_error: () => '搜索这一步出错',
   search_note_missing: () => '搜索说明文件读不了，按没有搜索回答',
   image_read: (l) => {
@@ -246,7 +247,17 @@ const STEPS = {
   image_error: () => '读图这一步出错',
   image_left_out: () => '内容太长，去掉了一张图',
   image_note_missing: () => '看图说明文件读不了，没有带图',
+  tone_note_missing: () => '风趣语气的文字读不了，这次按稳重回答',
   turn_start: (l) => `开始回答${l.kind === 'images' ? `，带 ${num(l.count)} 张图` : ''}`,
+  paid_trial: (l) => {
+    if (l.state === 'started') return '付费暂停中，放这一条过去试模型接口好了没有（不带搜索）';
+    if (l.state === 'resumed') return '付费暂停已解除';
+    // Another reason: the trial may well have been answered, and what it brought (no usage, a price nobody expected, a
+    // limit) paused in its turn.
+    if (l.reason && l.reason !== 'provider_fail') return `试过了，但付费现在因为别的原因暂停（${code(l.reason)}）`;
+    return `没试成，付费还在暂停${l.reason ? `（${code(l.reason)}）` : ''}`;
+  },
+  settle_http_error: (l) => `模型接口返回错误${isNum(l.httpStatus) ? `（HTTP ${l.httpStatus}）` : ''}，没有用量，这次记 0`,
   turn_expired: () => '剩下的时间不够回答，没有发请求',
   turn_refused: (l) => (l.reason === 'request' ? '型号的设置不能用，没有发请求' : say(EVENT_REASONS, l.reason)),
   retry_hold: (l) => (l.state === 'held' ? '模型接口第一次没连上，再试一次' : `模型接口第一次没连上，没有再试：${refusedWhy(l.reason)}`),
@@ -261,10 +272,11 @@ const STEPS = {
   turn_length: () => '回复写到输出上限，后面被截断',
   turn_empty: () => '模型给了空的答复',
   turn_trimmed: () => '这一轮的输入太长，先试着缩短她上一条回答和引用的内容（有的话）',
-  // On an inline search's turn the reason says which signal named the sources; older lines say citations for both.
-  turn_source: (l) => (l.state === 'used'
+  // On an inline search's turn the reason says which signal named the sources; older lines say citations for both. The
+  // count is of addresses in her sentences that went out as the site's name.
+  turn_source: (l) => `${l.state === 'used'
     ? `末尾加了来源${Object.hasOwn(SOURCE_BY_TEXT, l.reason ?? '') ? `（${SOURCE_BY_TEXT[l.reason]}）` : ''}`
-    : '没有加来源（回复没有引用或没用到）'),
+    : '没有加来源（回复没有引用或没用到）'}${num(l.count) > 0 ? `；句子里有 ${l.count} 处网址换成了网站名称` : ''}`,
   turn_abandoned: () => '到期限还没答完，不再等',
   dispatch_error: () => '调用模型这一步出错',
   exit_policy_drop: (l) => `内容检查没通过（规则 ${code(l.ruleId)}）`,
@@ -306,7 +318,8 @@ function paidNext(control, provider) {
   if (provider && control.has(hardCapPauseKey(provider))) return `现在还在暂停（${HARD_CAP_PAUSE}）：先 clo status 看原因，dry-run 且进程停止后重新 clo ack hard-cap`;
   if (!reason) return '现在已经不在暂停。';
   if (reason === 'usage_missing' || reason === 'crash_unsettled') return `现在还在暂停（${code(reason)}）：clo budget accept-unsettled`;
-  if (['openrouter_credits', 'usage_unavailable', ...OWNER_CLEARED_PROVIDER_PAUSES].includes(reason) || (reason === 'provider_fail' && provider === 'anthropic')) {
+  if (reason === 'provider_fail' && provider === 'anthropic') return '现在还在暂停（provider_fail）：clo status 看她什么时候自己再试，答上来就恢复；不想等就 clo budget clear-pause（有没收到用量的记录时先 clo budget accept-unsettled）';
+  if (['openrouter_credits', 'usage_unavailable', ...OWNER_CLEARED_PROVIDER_PAUSES].includes(reason)) {
     return `现在还在暂停（${code(reason)}）：先 clo status 看原因，处理完再 clo budget clear-pause`;
   }
   return `现在还在暂停（${code(reason)}）：clo status 看怎么解除`;
@@ -403,7 +416,7 @@ function showOne(ctx, db, set, wanted) {
   const next = [nextOf(ev, { control, label: names.get(ev.groupKey) ?? null, provider: set.provider })];
   if (mine.some((l) => l.event === 'image_read' && l.reason === 'host')) next.push("clo config set images.hosts '[\"<上面的图片域名>\"]'（要允许这个域名时，已有的也要一起写上）");
   if (mine.some((l) => l.event === 'image_read' && l.state === 'limited')) next.push('clo config set limits.picturesPerPersonPerHour <次数>（要放宽看图时）');
-  if (mine.some((l) => l.event.startsWith('search_') && (l.reason === 'search_paused' || l.event === 'search_query_flagged')) && control.has(SEARCH_PAUSE_KEY)) {
+  if (mine.some((l) => l.event.startsWith('search_') && (l.reason === 'search_paused' || (l.event === 'search_query_flagged' && l.state !== 'noted'))) && control.has(SEARCH_PAUSE_KEY)) {
     next.push('先 clo search show 看原因，再 clo budget clear-search-pause');
   }
   for (const text of next) if (text) ctx.out(`下一步：${text}`);

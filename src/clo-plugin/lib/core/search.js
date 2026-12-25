@@ -40,6 +40,13 @@ const MENTION = /<@|@!?[A-Za-z0-9]{6,}/u;
 // Display names shorter than this are too common to refuse a query over (a one-character name is in many words).
 const MIN_NAME_CHARS = 2;
 
+// A query as it is checked: NFKC, control and format characters out, whitespace collapsed.
+export const plainQuery = (raw) => raw.normalize('NFKC').replace(CONTROL, ' ').replace(/\s+/gu, ' ').trim();
+// QQ's own mention markup (text.js MENTION_TAGS), or the start of one: "<@...", "<@all>", "<qqbot-at-...". Not a public
+// handle or a mail address, which MENTION takes too.
+const MENTION_MARKUP = /<\s*@|<\s*\/?\s*qqbot-at-/iu;
+export const hasMentionMarkup = (raw) => MENTION_MARKUP.test(plainQuery(raw));
+
 /**
  * One query term from the decision model, as it may leave this machine, or the reason it may not. NFKC, control and
  * format characters out, whitespace collapsed. Refused whole, never cut or rewritten: longer than maxChars code points,
@@ -51,7 +58,7 @@ const MIN_NAME_CHARS = 2;
 // lengthCheck: false for the after-the-fact check of an inline search's queries (gate.js), which flags shapes only.
 export function cleanQuery(raw, { maxChars = SEARCH_CEILINGS.queryMaxChars, policy, rawIds = [], secrets = [], displayNames = [], lengthCheck = true } = {}) {
   if (typeof raw !== 'string') return { ok: false, reason: 'empty' };
-  const query = raw.normalize('NFKC').replace(CONTROL, ' ').replace(/\s+/gu, ' ').trim();
+  const query = plainQuery(raw);
   if (!query) return { ok: false, reason: 'empty' };
   const limit = Math.min(Number.isInteger(maxChars) && maxChars > 0 ? maxChars : SEARCH_CEILINGS.queryMaxChars, SEARCH_CEILINGS.queryMaxChars);
   if (lengthCheck && [...query].length > limit) return { ok: false, reason: 'long' };

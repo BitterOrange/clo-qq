@@ -137,7 +137,7 @@ test('search enable --provider anthropic-web-search: refused on OpenRouter chat;
   sonarCfg.acks.search = { provider: 'openrouter-sonar', at: '2000-01-01T00:00:00.000Z' };
   assert.equal((await import('../../src/clo-plugin/lib/core/config.js')).validateBusinessConfig({ ...sonarCfg, search: { ...sonarCfg.search, perAnswer: 2, perDay: 30 } }, { env: {} }).errors.some((e) => e.path === 'search.perDay'), false, 'no ceiling on Sonar\'s calls a day either');
   assert.ok((await import('../../src/clo-plugin/lib/core/config.js')).validateBusinessConfig({ ...sonarCfg, search: { ...sonarCfg.search, perDay: 10, perAnswer: 5 } }, { env: {} }).errors.some((e) => e.path === 'search.perAnswer'), 'control: 5 per answer is above Sonar\'s ceiling of 2');
-  assert.match(show.out, /只做了离线测试：付费探测、测试群、真实群都没有跑过/);
+  assert.match(show.out, /它在测试群里跑过几次（.*），付费探测和真实群没有跑过/);
   // A switch of the chat provider back to OpenRouter with this search on is refused by the config check.
   const back = configOf(r);
   back.activeProvider = 'openrouter';

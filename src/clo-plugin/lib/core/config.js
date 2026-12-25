@@ -12,6 +12,7 @@ import { IMAGE_HOST_SUFFIXES, isQqMediaHost, PICTURES_PER_PERSON_DEFAULT } from 
 import { MOVED_OUT_FILE } from './moved.js';
 import { LOCAL_RULES_FILE } from './localRules.js';
 import { d3InForce, d3RecordsProblems } from './d3Records.js';
+import { TONES } from './tone.js';
 import { isSelector, MODEL_IDS, MODEL_TABLE, modelRow, refusalOf, SELECTORS } from './providers/modelLines.js';
 import {
   hardCapAckProblems, KEY_ENV, MODEL_ID_RULES, PROVIDER_ENTRY_FIELDS, PROVIDER_KINDS, PROVIDER_NAME_RE,
@@ -444,6 +445,8 @@ export function validateBusinessConfig(cfg, { env = process.env } = {}) {
         if (g.images !== undefined && typeof g.images !== 'boolean') err(`qq.groups.${g.label}.images`, 'must be a boolean');
         // Optional, off when left out: whether the person she has just answered may go on without an @ (followup.js).
         if (g.followUp !== undefined && typeof g.followUp !== 'boolean') err(`qq.groups.${g.label}.followUp`, 'must be a boolean');
+        // Optional, steady when left out: how she talks in this group (tone.js, clo group set --tone).
+        if (g.tone !== undefined && !TONES.includes(g.tone)) err(`qq.groups.${g.label}.tone`, `must be one of ${TONES.join(', ')}`);
         if (g.cooldownMinutes !== undefined && !isNonNeg(g.cooldownMinutes)) err(`qq.groups.${g.label}.cooldownMinutes`, 'must be non-negative');
         for (const f of ['perHour', 'perDay']) {
           if (g[f] !== undefined && !isPosInt(g[f])) err(`qq.groups.${g.label}.${f}`, 'must be a positive integer');
@@ -853,6 +856,10 @@ export function buildEffective(cfg, { paths, modelsLock = null, searchLock = nul
   // Only with a group that has follow-up on, so every other effective file stays as it was.
   if (Object.values(cfg.qq.groups).some((g) => g.followUp === true)) {
     for (const [id, g] of Object.entries(cfg.qq.groups)) groups[id].followUp = g.followUp === true;
+  }
+  // Only with a playful group, so every other effective file stays as it was.
+  if (Object.values(cfg.qq.groups).some((g) => g.tone === 'playful')) {
+    for (const [id, g] of Object.entries(cfg.qq.groups)) groups[id].tone = g.tone ?? 'steady';
   }
   // Only with search on, so every effective file written with it off stays as it was.
   if (searchOnInConfig(cfg)) {

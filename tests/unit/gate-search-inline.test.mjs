@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { shanghaiDay } from '../../src/clo-plugin/lib/core/ids.js';
 import { SEARCH_PAUSE_KEY, searchDayCounter } from '../../src/clo-plugin/lib/core/providers/searchRegistry.js';
-import { anthropicEffective, decisionOf, makeHarness, T0 } from '../fixtures/inbound.mjs';
+import { anthropicEffective, decisionOf, GROUP_A, GROUP_B, makeHarness, MEMBER, MEMBER2, T0 } from '../fixtures/inbound.mjs';
 
 const INLINE = 'anthropic-web-search';
 const FEE = 10000;
@@ -22,12 +22,13 @@ function inlineEffective({ perAnswer = 2, perDay = 20, groupSearch = true } = {}
 }
 
 // result: what the fake turn runner answers with, given the turn.
-function inlineHarness({ result = () => ({ started: true, hostError: false, aborted: false, usage: usage(), inlineSearch: { used: 0, queries: [], failed: 0, results: 0, cited: [] } }), effective = inlineEffective(), decide } = {}) {
-  return makeHarness({ effective, runtime: 'own', decide: decide ?? (async () => decisionOf()), dispatch: async (turn) => result(turn) });
+function inlineHarness({ result = () => ({ started: true, hostError: false, aborted: false, usage: usage(), inlineSearch: { used: 0, queries: [], failed: 0, results: 0, cited: [] } }), effective = inlineEffective(), decide, secrets } = {}) {
+  return makeHarness({ effective, runtime: 'own', secrets, decide: decide ?? (async () => decisionOf()), dispatch: async (turn) => result(turn) });
 }
 const searchRows = (h, e) => h.reservations(e).filter((r) => r.provider === 'search');
 const dayCount = (h) => h.store.peekCounter(searchDayCounter(shanghaiDay(T0)));
 const turnOf = (h) => h.dispatched.at(-1);
+const flaggedAlerts = (h) => h.store.listAlerts().filter((a) => a.kind === 'search_query_flagged').map((a) => a.detail);
 
 test('a real @ in a group with search on: two searches claimed and offered, no search decision bought; one used settles at the fee, the other goes back', async () => {
   const h = inlineHarness({ result: () => ({ started: true, hostError: false, aborted: false, usage: usage(), inlineSearch: { used: 1, queries: ['F1 比赛 结果'], failed: 0, results: 1, cited: ['example'] } }) });
@@ -97,16 +98,30 @@ test('search off in the group offers nothing; dry-run sends nothing', async () =
   await dry.close();
 });
 
-test('a query with an id, a URL or a speaker code alerts and pauses search; the owner clears it; clean queries do not', async () => {
+// Owner's decision, 2026-12-25: only an id of QQ's, a secret or QQ's own mention markup ends search. Up to rc10 every shape did, so
+// one question about a stock code ended it for all groups.
+test('a query with an id, a secret or an @ mark alerts and pauses search, whatever else is in it; the owner clears it', async () => {
   const ctl = { queries: ['今天 天气 上海'] };
-  const h = inlineHarness({ result: () => ({ started: true, hostError: false, aborted: false, usage: usage(), inlineSearch: { used: 1, queries: ctl.queries, failed: 0, results: 1, cited: [] } }) });
+  const h = inlineHarness({ secrets: () => ['FAKE-SECRET-VALUE-123456'], result: () => ({ started: true, hostError: false, aborted: false, usage: usage(), inlineSearch: { used: 1, queries: ctl.queries, failed: 0, results: 1, cited: [] } }) });
   await h.sendAndFlush(h.at({ text: '可洛，查一下天气' }));
   assert.equal(h.store.getControl(SEARCH_PAUSE_KEY), null, 'control: a clean query pauses nothing');
-  for (const q of ['U1 说的那件事', 'https://example.com 新闻', '1234567890 是谁']) {
-    ctl.queries = [q];
+  const digits = MEMBER.replace(/\D/g, '');
+  assert.ok(digits.length >= 6, 'positive control: cleanQuery reads these ids as long digits first');
+  for (const [q, reason] of [
+    [`${MEMBER} 是谁`, 'digits leak'],
+    [`site:example.com ${GROUP_A.toLowerCase()} 群`, 'leak url'],
+    [`${MEMBER.slice(0, 8)} ${MEMBER.slice(8)}`, 'digits leak'],
+    ['FAKE-SECRET-VALUE-123456', 'digits leak'],
+    ['<@abc> 说的 新闻', 'mention'],
+    ['https://example.com <qqbot-at-user id="1" /> 新闻', 'mention url'],
+    ['< @all> 新闻', 'mention'],
+  ]) {
+    ctl.queries = ['上海 天气', q];
     await h.sendAndFlush(h.at({ text: '可洛，查一下' }));
     assert.equal(h.store.getControl(SEARCH_PAUSE_KEY), 'query_flagged', q);
-    assert.ok(h.logs.some((l) => l.event === 'search_query_flagged'));
+    const line = h.logs.filter((l) => l.event === 'search_query_flagged').at(-1);
+    assert.deepEqual([line.reason, line.state], [reason, 'paused'], q);
+    assert.deepEqual(flaggedAlerts(h).at(-1), { reason, state: 'paused' });
     assert.equal(JSON.stringify(h.logs).includes(q), false, 'the query is in no log line');
     // Paused: the next @ offers no tool and is answered.
     ctl.queries = [];
@@ -114,7 +129,43 @@ test('a query with an id, a URL or a speaker code alerts and pauses search; the 
     assert.equal(h.state(next), 'completed:sent');
     assert.equal(turnOf(h).inlineSearch, undefined);
     assert.deepEqual(h.ledger.clearSearchPause('test'), { cleared: true, reason: 'query_flagged' });
+    h.advance(3600000);
   }
+  await h.close();
+});
+
+test('a query that only looks private alerts and search goes on, for every group; a check that throws counts as a leak', async () => {
+  const ctl = { queries: [] };
+  const eff = inlineEffective();
+  eff.qq.groups[GROUP_A].displayNames = true;
+  const h = inlineHarness({ effective: eff, result: () => ({ started: true, hostError: false, aborted: false, usage: usage(), inlineSearch: { used: 1, queries: ctl.queries, failed: 0, results: 1, cited: [] } }) });
+  const cases = [
+    ['贵州茅台 600519 最新股价', 'digits'], ['CVE-2026-123456', 'digits'], ['20261225 赛果', 'digits'], ['1234567890 是谁', 'digits'],
+    ['U23亚洲杯 赛程', 'speaker'], ['site:weather.com 上海 天气', 'url'], ['上海 天气 今天', 'name'],
+    // A public handle and a mail address are no mark of QQ's.
+    ['@OpenAI 最新消息', 'mention'], ['me@outlook.com 登录不上', 'mention'],
+  ];
+  for (const [q, reason] of cases) {
+    ctl.queries = [q];
+    await h.sendAndFlush(h.at({ text: '可洛，查一下', displayNameRaw: '天气' }));
+    const line = h.logs.filter((l) => l.event === 'search_query_flagged').at(-1);
+    assert.deepEqual([line?.reason, line?.state], [reason, 'noted'], q);
+    assert.deepEqual(flaggedAlerts(h).at(-1), { reason, state: 'noted' }, q);
+    assert.equal(h.store.getControl(SEARCH_PAUSE_KEY), null, q);
+    assert.equal(JSON.stringify([h.logs, h.store.listAlerts()]).includes(q), false, 'the query is in no log line and no alert');
+    h.advance(3600000);
+  }
+  ctl.queries = [];
+  await h.sendAndFlush(h.at({ text: '可洛，查一下', conversationId: GROUP_B }));
+  assert.deepEqual(turnOf(h).inlineSearch, { maxUses: 2 }, 'the other group still searches');
+  assert.equal(h.store.listAlerts().some((a) => a.kind === 'search_paused'), false);
+  // The check itself failing.
+  ctl.queries = ['上海 天气预报'];
+  const real = h.policy.checkLeak;
+  h.policy.checkLeak = () => { throw new Error('broken'); };
+  await h.sendAndFlush(h.at({ text: '查一下', senderId: MEMBER2 }));
+  h.policy.checkLeak = real;
+  assert.equal(h.store.getControl(SEARCH_PAUSE_KEY), 'query_flagged');
   await h.close();
 });
 

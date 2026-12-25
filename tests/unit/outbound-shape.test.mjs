@@ -386,3 +386,82 @@ for (const [text, expected] of [
     assert.equal(stripForQq(text), expected);
   });
 }
+
+// ---- what a renderer would have shown and QQ does not (2026-12-25) ----
+
+for (const [name, text, expected] of [
+  ['a table, and only its own lines', '看这个：\n\n| 城市 | 温度 |\n|:---|---:|\n| 北京 | **3** 度 |\n| | 4<br>5 |\n\n要么 a|b，要么 c。', '看这个：\n\n城市　温度\n北京　3 度\n—　4 5\n\n要么 a|b，要么 c。'],
+  ['a table with no outer bars', '甲 | 乙\n--- | ---\n1 | 2', '甲　乙\n1　2'],
+  ['a bar that was escaped in a cell, and one in code', '| a \\| b | c |\n|--|--|\n| `x|y` | z |', 'a | b　c\nx|y　z'],
+  ['rules and heading underlines', '---\n上\n\n***\n\n下\n标题\n====\n正文\n- - -', '上\n\n下\n标题\n正文'],
+  ['line breaks and simple tags', '<b>粗</b>和<i><STRONG>重</STRONG></i>，换<br>行<BR/>了', '粗和重，换\n行\n了'],
+  ['escaped marks', '\\*不是强调\\*，\\*\\*也不是\\*\\*，snake\\_case，2\\*3，1.5 \\* 2。\\# 号\n\\> 引用', '*不是强调*，**也不是**，snake_case，2*3，1.5 * 2。# 号\n> 引用'],
+  ['escaped list numbers', '1\\. 甲\n2\\) 乙', '1. 甲\n2) 乙'],
+  ['a heading inside a list item', '- ## 甲\n1. ### 乙\n* 丙', '- 甲\n1. 乙\n* 丙'],
+]) {
+  test(`plain text for QQ: ${name}`, async () => {
+    const { state, posts } = await reply(text);
+    assert.equal(state, 'completed:sent');
+    assert.deepEqual(posts, [expected]);
+  });
+}
+
+test('plain text for QQ: what only looks like markup stays, beside the same thing as markup', () => {
+  for (const same of [
+    '要么 a|b，要么 c|d', '甲 | 乙\n丙 | 丁', '2*3*4', '如果 a<b>c 就错了', '写 <b> 就是加粗', '请填空：\n____', '-- 完', '甲|乙\n--\n丙', 'a <strong class="x">b</strong>',
+    'C:\\_data\\*.log', '正则写 \\d+\\*', '- 5 度', '第 1 步',
+    // A command, a path or a regular expression written outside code: without its backslash it does something else.
+    'del temp\\*.tmp', 'src\\*.js', 'find . -name \\*.txt', 'find . -name \\*log\\*', 'del 2024\\*01.log', 'a\\*b', '\\[.*\\]', '^\\(.+\\)$', '匹配星号用 \\*', 'echo a \\> b', 'echo \\#x', 'grep "a\\|b"', '[a\\-z]',
+    // A sentence about the tags, not in them.
+    '把字放在 <b> 和 </b> 之间就会加粗。', '<b>和</b>是一对，<i>和</i>是另一对。', '换行写 <br> 就行。',
+    // Text faces, Morse code and a sum.
+    '好耶 \\(^o^)/', '\\(≧▽≦)/ 赢了', '...\n---\n...', '12\n+ 34\n----\n46',
+  ]) assert.equal(shapeForQq(same), same);
+  assert.equal(shapeForQq('甲 | 乙\n--|--\n丙 | 丁'), '甲　乙\n丙　丁', 'control: the separator row is what makes it a table');
+  assert.equal(shapeForQq('写 <b>粗</b>'), '写 粗', 'control: a pair goes');
+  assert.equal(shapeForQq('\\*甲\\*'), '*甲*', 'control: a pair of escaped stars around words goes');
+  assert.equal(shapeForQq('写 <b>和 平</b>，换<br> 行'), '写 和 平，换\n 行', 'control: tags in the text go');
+  assert.equal(shapeForQq('- 甲\n---\n乙'), '- 甲\n乙', 'control: a rule under a list goes');
+});
+
+test('plain text for QQ: code keeps every one of them, and the same lines outside code do not', () => {
+  const lines = '| a | b |\n|---|---|\n| 1 | 2 |\n---\n<b>q</b> \\*字\\*\n- ## h\n====';
+  assert.equal(shapeForQq(`看：\n\`\`\`\n${lines}\n\`\`\``), `看：\n\n${lines}`);
+  assert.equal(shapeForQq(lines), 'a　b\n1　2\nq *字*\n- h', 'control');
+  assert.equal(shapeForQq('写成 `<b>x</b>`、`a | b` 和 `\\*y`'), '写成 <b>x</b>、a | b 和 \\*y');
+});
+
+// Shaping joins what markup kept apart, so what it joins is what the second check reads.
+for (const [text, rule] of [
+  ['| 加我约 | 炮 |\n|---|---|', 'sexual.solicit'],
+  ['加我约<b></b>炮', 'sexual.solicit'],
+  ['加我约\n---\n炮', 'sexual.solicit'],
+  ['THIS-IS-<b></b>A-FAKE-SECRET-VALUE', 'leak.secret'],
+  ['`加我约<b></b>炮`', 'sexual.solicit'],
+]) {
+  test(`a phrase that shaping joins is caught: ${JSON.stringify(text)}`, async () => {
+    const h = stack();
+    assert.equal(h.policy.check(text).hit === true || h.policy.checkLeak(text, { secrets: [SECRET], rawIds: [] }).hit === true, false, 'positive control: the text as written passes');
+    const { state, posts } = await reply(text);
+    assert.equal(state, `policy_dropped:${rule}`);
+    assert.deepEqual(posts, [LINES.policyDropped]);
+  });
+}
+
+for (const text of ['看 evil.<b></b>com/x', '看 evil\\_site.com', '看 <i>evil</i>.com', '| 看 | <b>evil</b>.com |\n|--|--|']) {
+  test(`an address that shaping joins is removed: ${JSON.stringify(text)}`, async () => {
+    const { posts } = await reply(text);
+    assert.equal(posts.length, 1);
+    assert.ok(posts[0].includes(URL_REMOVED));
+    assert.deepEqual(findUrls(posts[0]), []);
+    assert.equal(posts[0].includes('com'), false);
+  });
+}
+
+test('the shaping of long hostile text stays quick', () => {
+  for (const text of ['<b>'.repeat(4000), '|'.repeat(3000) + '\n' + '|--'.repeat(3000), '- '.repeat(6000) + 'x', `${' '.repeat(6000)}x|`, '\\*'.repeat(6000), '\\*字'.repeat(4000), `\\*${'字 '.repeat(6000)}`, '1 \\* '.repeat(4000), '1'.repeat(8000) + '\\*', '<i><b>'.repeat(2000) + '</b></i>'.repeat(2000)]) {
+    const t = performance.now();
+    shapeForQq(text);
+    assert.ok(performance.now() - t < 2000, text.slice(0, 12));
+  }
+});

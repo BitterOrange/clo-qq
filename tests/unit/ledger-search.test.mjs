@@ -138,7 +138,12 @@ test('at most perAnswer calls per answer and perDay a day; a refused claim leave
 test('a hold the budget refuses rolls the counts back; with room the same claim takes them', () => {
   // Room for one hold but not two: a hold goes while the whole day's spend before it is below the search line.
   const h = setup({ budget: { searchUsd: (HOLD * 0.5) / 1e6 } });
-  assert.equal(h.ledger.claimSearch({ eventKey: 'E1' }).ok, true);
+  const first = h.ledger.claimSearch({ eventKey: 'E1' });
+  assert.equal(first.ok, true);
+  assert.equal(h.ledger.searchRoomReason(), null, 'control: a search still running fills nothing');
+  // The search has ended and nobody knows what it cost: counted at its hold.
+  h.ledger.markUnsettled(first.id);
+  assert.equal(h.ledger.searchRoomReason(), 'budget', 'the room check reads the same figure');
   assert.equal(dayCount(h.store), 1);
   assert.deepEqual(h.ledger.claimSearch({ eventKey: 'E2' }), { ok: false, reason: 'total' });
   assert.equal(dayCount(h.store), 1, 'rolled back');
@@ -151,12 +156,14 @@ test('a hold the budget refuses rolls the counts back; with room the same claim 
 
 test('tier order: spend at searchUsd stops search while names and @ still reserve; at namedUsd names stop and @ goes on', () => {
   const h = setup();
-  const fill = (usd) => h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: usdToMicros(usd), eventKey: 'F' });
+  // Ended turns whose cost stayed unknown: counted at their holds, as a running turn's is not (2026-12-25).
+  const ended = (r) => ({ ok: r.ok && h.ledger.markUnsettled(r.id) });
+  const fill = (usd) => ended(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: usdToMicros(usd), eventKey: 'F' }));
   assert.equal(fill(2.1 - HOLD / 1e6).ok, true);
-  assert.equal(h.ledger.claimSearch({ eventKey: 'E1' }).ok, true, 'control: the last hold that fits under $2.10');
+  assert.equal(ended(h.ledger.claimSearch({ eventKey: 'E1' })).ok, true, 'control: the last hold that fits under $2.10');
   assert.deepEqual(h.ledger.claimSearch({ eventKey: 'E2' }), { ok: false, reason: 'total' });
-  assert.equal(h.ledger.reserve({ tier: 'named', category: 'reply', heldMicros: 10000, eventKey: 'N' }).ok, true, 'names still reserve');
-  assert.equal(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 10000, eventKey: 'A' }).ok, true, '@ still reserves');
+  assert.equal(ended(h.ledger.reserve({ tier: 'named', category: 'reply', heldMicros: 10000, eventKey: 'N' })).ok, true, 'names still reserve');
+  assert.equal(ended(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 10000, eventKey: 'A' })).ok, true, '@ still reserves');
   assert.equal(fill(2.25 - h.ledger.spent().effectiveMicros / 1e6).ok, true);
   assert.deepEqual(h.ledger.reserve({ tier: 'named', category: 'reply', heldMicros: 10000, eventKey: 'N2' }), { ok: false, reason: 'total' });
   assert.equal(h.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: 10000, eventKey: 'A2' }).ok, true, '@ goes on to $2.50');

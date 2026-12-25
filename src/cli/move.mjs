@@ -17,7 +17,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { LEASE_STALE_MS } from '../clo-plugin/lib/channels/qq/lease.js';
-import { LAYOUT_XDG, localRulesFileOf, runtimeOf, shownPath } from '../clo-plugin/lib/core/config.js';
+import { LAYOUT_XDG, localRulesFileOf, providerOfConfig, runtimeOf, shownPath } from '../clo-plugin/lib/core/config.js';
 import { LOCAL_RULES_FILE } from '../clo-plugin/lib/core/localRules.js';
 import {
   MOVED_IN_CONTROL, MOVED_OUT_CONFIG_KEY, MOVED_OUT_CONTROL, MOVED_OUT_FILE, movedOutRecord, movedOutState, movedOutText, parseMovedOut, readMovedOutRow,
@@ -569,10 +569,10 @@ class RecoveryPreview extends Error {
 
 // What the first start's recovery will do to the carried rows, worked out in a transaction that is rolled back. The
 // bot's own beginRun does it for real, under its lease and run generation.
-function previewRecovery(store) {
+function previewRecovery(store, firstCrashGoesOn) {
   try {
     store.tx(() => {
-      throw new RecoveryPreview(store.recoverOnStart());
+      throw new RecoveryPreview(store.recoverOnStart(undefined, { firstCrashGoesOn }));
     });
   } catch (e) {
     if (e instanceof RecoveryPreview) return e.counts;
@@ -650,7 +650,8 @@ export function importBundle(ctx, dir, manifest, { apply }) {
     // openStore migrates an older schema as any start would. No recovery runs here: only a rolled-back preview.
     const store = openStore(paths.db, { now: ctx.now });
     try {
-      counts = previewRecovery(store);
+      // As beginRun asks it: only on a provider whose Key cannot be read may the first crash of the day pause nothing.
+      counts = previewRecovery(store, providerOfConfig(cfg)?.caps?.keyReadable === false);
       store.setControl(MOVED_IN_CONTROL, JSON.stringify({ bundleId: id, at: new Date(ctx.now()).toISOString() }), 'cli');
       store.clearNotices(null);
     } finally {
@@ -748,6 +749,7 @@ async function cmdImport(ctx, positional, flags, deps) {
     if (counts) {
       ctx.out(`重启恢复（可洛第一次启动时做，这里只是预计）：${counts.sends_uncertain} 条发送会记成不确定，${counts.holds_unsettled} 笔预留会记成未结算（不重发，不当作没花）。`);
       if (counts.paid_paused) ctx.out('有未结算的付费，第一次启动时会暂停付费（crash_unsettled），见 clo status 和 clo budget。');
+      if (counts.paid_went_on) ctx.out('有未结算的付费，第一次启动时按预留的最坏数计入当天，不会因此暂停付费（同一天再有一次才暂停），见 clo status 和 clo budget。');
     }
     // The command as the owner types it: ~/.local/bin/clo in the xdg layout, the directory's own launcher otherwise.
     const cmd = xdg ? 'clo' : 'bin/clo';

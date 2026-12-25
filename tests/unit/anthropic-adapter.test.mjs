@@ -334,6 +334,7 @@ test('a response with a search: the reply is the text after the last server bloc
   assert.deepEqual(r.webSearch, {
     requests: 1, calls: 1, queries: ['F1 比赛 结果'], errors: [], failed: 0, results: 1, cited: ['mocknews', 'example'], shape: 't,s:web_search,r:web_search#1,t+c1,t+c1',
     citedBy: 'citations', nested: 0, codeRuns: 0, codeFailed: 0, codeErr: null, runs: null, hosts: 1, replyBlocks: 2, cites: 2, citesOther: 0, links: 0, linksHit: 0,
+    sites: new Map([['news.mocknews.com', 'mocknews']]),
   });
   // The query is kept for the gate's check, never anything else of the provider's.
   assert.deepEqual(leaks({ ...r, webSearch: { ...r.webSearch, queries: [] } }), []);
@@ -455,7 +456,9 @@ test('the field shape: searches from a code run that failed, results returned, a
   assert.deepEqual(r.webSearch, {
     requests: 2, calls: 2, queries: ['q1', 'q2'], errors: [], failed: 0, results: 2, cited: [], shape: FIELD_SHAPE,
     citedBy: null, nested: 2, codeRuns: 2, codeFailed: 1, codeErr: 'other', runs: '2,0', hosts: 14, replyBlocks: 1, cites: 0, citesOther: 0, links: 0, linksHit: 0,
+    sites: r.webSearch.sites,
   });
+  assert.deepEqual([r.webSearch.sites.size, r.webSearch.sites.get('site3.com')], [14, '站点3'], 'the hosts, each by the name its own result gives');
   // The return code is read from the encrypted result; its output is not, and neither is the plain one's. Its stderr
   // only picks a fixed code (the tests further down), and nothing of it leaves.
   assert.equal(JSON.stringify(fieldResponse()).includes(SECRET), true, 'control: the response carries the secret text');
@@ -740,4 +743,21 @@ test('an error that names a picture as its cause is marked; any other keeps its 
   }
   assert.equal('imageError' in A.parseError(400, errorBody('invalid_request_error')), false);
   assert.equal('imageError' in A.parseError(400, errorBody('invalid_request_error', SECRET, { details: { error_code: 'other' } })), false);
+});
+
+test('the sites a sentence may name: each returned host by its own title, else the name the source line has for it, else its host label', () => {
+  const row = (url, title) => ({ type: 'web_search_result', url, title, encrypted_content: SECRET });
+  const body = withSearch([
+    serverUse('srvtoolu_1', 'q'),
+    { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [
+      row('https://www.weather.com.cn/a', '北京天气'), row('https://forecast.weather.com.cn/b', '预报 - 中国天气网'),
+      row('https://news.sina.com.cn/a', '快讯_新浪新闻'), row('https://finance.sina.com.cn/a', '美股_新浪财经'),
+      row('https://plain.example.org/a', '没有站名'), row('ftp://bad.example.net/a', 'x - 坏'), row(null, 'x - 坏'),
+    ] },
+    { type: 'text', text: '答。' },
+  ]);
+  const r = A.classify(200, body, OPUS, req(searchTurn()));
+  assert.deepEqual([...r.webSearch.sites], [
+    ['weather.com.cn', '中国天气网'], ['forecast.weather.com.cn', '中国天气网'], ['news.sina.com.cn', '新浪新闻'], ['finance.sina.com.cn', '新浪财经'], ['plain.example.org', 'example'],
+  ]);
 });

@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 import { fullAt, nextId } from '../fixtures/qq-events.mjs';
 import { GROUP_A, GROUP_B, MEMBER, MEMBER2 } from '../harness/shared.mjs';
 import { THINKING_MARKER, WEB_SEARCH_TOOL } from '../harness/mock-anthropic.mjs';
-import { FAKE_ANTHROPIC_KEY, netAttempts, startOwnStack } from '../harness/own.mjs';
+import { FAKE_ANTHROPIC_KEY, FAKE_QQ_SECRET, netAttempts, startOwnStack, until } from '../harness/own.mjs';
 
 const IN = 'anthropic-web-search';
 const QUERY = 'F1 比赛 结果';
@@ -135,23 +135,32 @@ test('inline search as dynamic filtering returns it: no citations; a link to a r
   assert.deepEqual(netAttempts(s), [], 'nothing tried to leave the allowlist');
 });
 
-test('inline search: a query shaped like a URL pauses search after the fact and alerts; the next @ is answered without the tool', { timeout: 300000 }, async () => {
+test('inline search: a query that looks like a URL only alerts, one that holds a secret of this process pauses search after the fact; the next @ is answered without the tool', { timeout: 300000 }, async () => {
   let n = 0;
+  // The secret is one only the bot process holds: main.mjs has to hand the gate its list. (Ids: unit/gate-search-inline.)
+  const flagged = ['site https://x.example.com 资料', `${FAKE_QQ_SECRET} 是什么`];
   const s = await startOwnStack({
     label: 'inline-flag', provider: 'anthropic', search: IN,
     script: (rec) => {
       n += 1;
       if (!rec.body.tools) return { text: '不查也能答。' };
-      return { text: '可洛的回复。', webSearch: { queries: [n === 1 ? 'site https://x.example.com 资料' : QUERY], cited: ['https://news.example.com/a'] } };
+      return { text: '可洛的回复。', webSearch: { queries: [flagged[n - 1] ?? QUERY], cited: ['https://news.example.com/a'] } };
     },
   });
   stacks.push(s);
   const first = await ask(s, '可洛，查一下这个网站', { posts: 1 });
   assert.equal(first.row.state, 'completed', 'the reply itself still goes out: the check is after the fact');
-  assert.equal(s.control('search_paused'), 'query_flagged');
-  assert.ok(s.alerts().some((a) => a.kind === 'search_query_flagged'));
-  assert.equal(JSON.stringify(s.alerts()).includes('x.example.com'), false, 'the alert names the reason, not the query');
-  const second = await ask(s, '可洛，再查一下', { member: MEMBER2, posts: 2 });
+  const alerts = () => s.alerts().filter((a) => a.kind === 'search_query_flagged').map((a) => JSON.parse(a.detail));
+  await until(() => alerts().length === 1, 'the alert', 15000);
+  assert.deepEqual(alerts(), [{ reason: 'url', state: 'noted' }]);
+  assert.equal(s.control('search_paused'), null, 'a site\'s name ends nobody\'s search');
+  const held = await ask(s, '可洛，这是什么', { posts: 2 });
+  assert.equal(held.row.state, 'completed');
+  await until(() => s.control('search_paused') === 'query_flagged', 'the pause', 15000);
+  assert.equal(alerts().at(-1).state, 'paused');
+  assert.ok(alerts().at(-1).reason.split(' ').includes('leak'));
+  for (const never of ['x.example.com', FAKE_QQ_SECRET]) assert.equal(JSON.stringify(s.alerts()).includes(never), false, 'the alert names the reason, not the query');
+  const second = await ask(s, '可洛，再查一下', { member: MEMBER2, posts: 3 });
   assert.equal(second.row.state, 'completed');
   assert.equal('tools' in s.agentRequests().at(-1).body, false, 'search is paused: no tool');
   assert.equal(s.postBodies().at(-1).content, '不查也能答。');

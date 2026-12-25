@@ -564,3 +564,58 @@ test('controlUpdatedAt is the time of the last write, and null when there is no 
   assert.equal(store.controlUpdatedAt('paid_paused'), clock.t);
   store.close();
 });
+
+// Owner's decision, 2026-12-25: on a provider whose Key cannot be read, the first start of a Shanghai day that finds a
+// reply cut off with its money unknown pauses nothing; the second does. One crash a call, at a time, by one new process.
+function crashesAt(times, { firstCrashGoesOn }) {
+  const { store: first, file } = fresh('g0');
+  first.close();
+  return times.map((at, i) => {
+    const old = openStore(file, { runGen: `old${i}`, now: () => at - 1000 });
+    const eventKey = `C${i}`;
+    old.claimEvent({ ...shape, eventKey });
+    for (const [a, b] of [['received', 'queued'], ['queued', 'approved'], ['approved', 'dispatching']]) assert.equal(old.transition(eventKey, [a], b), true);
+    reserveRow(old, { id: `H${i}`, eventKey });
+    old.close();
+    const next = openStore(file, { runGen: `new${i}`, now: () => at });
+    const counts = next.recoverOnStart(at, { firstCrashGoesOn });
+    const out = { paused: next.getControl('paid_paused'), hold: holdStatus(next, `H${i}`), counts, alerts: next.listAlerts().map((a) => a.kind) };
+    next.close();
+    return out;
+  });
+}
+
+test('recovery: with firstCrashGoesOn the first crash of a Shanghai day pauses nothing and says so; the second pauses; the next day starts over', () => {
+  const HOUR = 3600000;
+  // T0 is noon in Shanghai: three on that day, the last just before its midnight.
+  const [a, b, c] = crashesAt([T0, T0 + HOUR, T0 + 11.9 * HOUR], { firstCrashGoesOn: true });
+  assert.deepEqual([a.paused, a.hold, a.counts.paid_paused, a.counts.paid_went_on, a.counts.crash_unknown], [null, 'unsettled', 0, 1, 1]);
+  assert.deepEqual(a.alerts, ['crash_unknown', 'crash_went_on'], 'the crash alert stays, beside the one that says she goes on');
+  assert.deepEqual([b.paused, b.hold, b.counts.paid_paused, b.counts.paid_went_on], ['crash_unsettled', 'unsettled', 1, 0]);
+  assert.equal(c.paused, 'crash_unsettled');
+  assert.equal(b.alerts.filter((k) => k === 'crash_went_on').length, 1);
+
+  // Two crashes on two days: neither is a second one. And a pause that stands is not lifted by the new day's start.
+  const days = crashesAt([T0, T0 + 12.1 * HOUR], { firstCrashGoesOn: true });
+  assert.deepEqual(days.map((d) => d.paused), [null, null]);
+  const stands = crashesAt([T0, T0 + HOUR, T0 + 24 * HOUR], { firstCrashGoesOn: true });
+  assert.equal(stands[2].paused, 'crash_unsettled', 'a restart lifts nothing');
+  assert.equal(stands[2].counts.paid_went_on, 1);
+
+  // Control: without the option the first one pauses, and nothing is counted.
+  const plain = crashesAt([T0], { firstCrashGoesOn: false });
+  assert.deepEqual([plain[0].paused, plain[0].counts.paid_went_on, plain[0].alerts], ['crash_unsettled', 0, ['crash_unknown', 'paid_paused']]);
+});
+
+test('recovery: a start that finds nothing cut off does not count as a crash', () => {
+  const { store, file } = fresh('g0');
+  store.close();
+  for (let i = 0; i < 3; i += 1) {
+    const s = openStore(file, { runGen: `r${i}`, now: () => T0 + i });
+    assert.equal(s.recoverOnStart(T0 + i, { firstCrashGoesOn: true }).paid_went_on, 0);
+    s.close();
+  }
+  const s = openStore(file, { runGen: 'check', now: () => T0 });
+  assert.equal(s.q("SELECT COUNT(*) AS n FROM counters WHERE key LIKE 'crash_day:%'").get().n, 0);
+  s.close();
+});

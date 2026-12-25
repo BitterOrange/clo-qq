@@ -177,15 +177,17 @@ export function keyUseAllowed({ getEffective, store, ledger, provider, key }) {
 
 /**
  * Before the client's one retry of a request that never left: the turn may go on only while the bot is live and
- * nothing it belongs to is paused. Any failure to read says no. When this says yes, the retry still needs a hold of
- * its own: the gate's reserveRetry for a turn, the ledger's claimSearchRetry for a search call.
+ * nothing it belongs to is paused. The one turn the ledger let past provider_fail as its trial may retry in that pause;
+ * a search call names no turn, so it never may. Any failure to read says no. When this says yes, the retry still needs
+ * a hold of its own: the gate's reserveRetry for a turn, the ledger's claimSearchRetry for a search call.
  */
-export function retryAllowed({ getEffective, store }, turn) {
+export function retryAllowed({ getEffective, store, ledger = null }, turn) {
   try {
     const eff = getEffective();
     if (!eff || eff.mode !== 'live' || eff.qq?.enabled !== true) return false;
     const p = store.pauseState(turn?.groupKey ?? null);
-    if (p.global || p.group || p.terminal || p.paid) return false;
+    if (p.global || p.group || p.terminal) return false;
+    if (p.paid && ledger?.paidTrial?.(turn?.eventKey) !== true) return false;
     // The hard-cap pause of the kind spending now, which lives beside paid_paused.
     const prov = providerOfEffective(eff);
     return Boolean(prov) && store.getControl(hardCapPauseKey(prov.kind)) === null;
@@ -200,12 +202,20 @@ export function retryAllowed({ getEffective, store }, turn) {
  * counts the streak and pauses on a Key or credit limit. A turn that did not start is not counted by the gate, so a
  * failure the runner still blames on the provider (a connection that keeps failing) is counted here.
  */
-export function createOwnDispatch({ makeRunner, client, getEffective, readSystemPrompt, getExit, log, now, store, ledger }) {
+export function createOwnDispatch({ makeRunner, client, getEffective, readSystemPrompt, getExit, log, now, store, ledger, policy = null, secrets = () => [] }) {
+  // A check that fails counts as a hit, as in the exit.
+  const checkName = (name) => {
+    try {
+      return !policy || (policy.check(name).hit === false && policy.checkLeak(name, { secrets: secrets() }).hit === false);
+    } catch {
+      return false;
+    }
+  };
   const addAlert = (kind, detail) => store.addAlert(kind, detail);
-  const beforeRetry = (turn) => retryAllowed({ getEffective, store }, turn);
+  const beforeRetry = (turn) => retryAllowed({ getEffective, store, ledger }, turn);
   return async function dispatchTurn(turn, opts) {
     const verdict = providerRecorder();
-    const runner = makeRunner({ client, getEffective, readSystemPrompt, getExit, log, now, ledger: verdict.sink, addAlert, beforeRetry });
+    const runner = makeRunner({ client, getEffective, readSystemPrompt, getExit, log, now, ledger: verdict.sink, addAlert, beforeRetry, checkName });
     const result = await runner(turn, opts);
     const noted = verdict.get();
     if (!noted || noted.ok || !result || typeof result !== 'object') return result;
@@ -324,7 +334,7 @@ export function openBotServices(effectivePath, { env = process.env, fetch = glob
       secrets: () => liveSecrets(env),
       /** The dispatchTurn the gate calls. getExit returns the exit once the connection has made it. */
       createDispatch(getExit) {
-        return createOwnDispatch({ makeRunner, client, getEffective, readSystemPrompt, getExit, log, now, store, ledger });
+        return createOwnDispatch({ makeRunner, client, getEffective, readSystemPrompt, getExit, log, now, store, ledger, policy, secrets: () => liveSecrets(env) });
       },
       close() {
         if (closed) return;

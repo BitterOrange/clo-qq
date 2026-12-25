@@ -6,7 +6,7 @@
 // Facts marked unverified there are assumptions until the paid probe has seen the real API.
 import { DECISION_OFF_EFFORT, modelRow } from './modelLines.js';
 import { ANTHROPIC_VERSION, blocksText, MODEL_ID_RULES, noteBlocks, userContent, userContentText } from './registry.js';
-import { hostLabel, siteNameOf, sourceOf, takeWebLinks } from './searchAdapter.js';
+import { hostLabel, hostOf, siteNameOf, sourceOf, takeWebLinks } from './searchAdapter.js';
 import { SEARCH_INLINE_TOOL } from './searchRegistry.js';
 
 // The server tools an inline search may bring into a response: web_search itself, and the code execution that runs it
@@ -248,7 +248,24 @@ function webSearchOf(body, content, offered, reply = { text: '', blocks: 0 }) {
     codeFailed: failedRuns.length, codeErr: failedRuns.length > 0 ? codeErrOf(failedRuns[0].content) : null, runs: runsOf(content),
     hosts: returned.size, replyBlocks: reply.blocks, cites, citesOther,
     links: links.length, linksHit: links.filter((l) => l.source !== null).length,
+    sites: sitesOf(content, returned),
   };
+}
+
+// The hosts this response's results came from, without www, each with the name a sentence calls it by: the site name
+// one of its own results gives it, else the name the source line has for it. For nameSites; the names go nowhere else.
+function sitesOf(content, returned) {
+  const out = new Map();
+  for (const b of content) {
+    if (b?.type !== 'web_search_tool_result' || !Array.isArray(b.content)) continue;
+    for (const r of b.content) {
+      const key = isObj(r) && typeof r.url === 'string' ? hostLabel(r.url) : null;
+      const host = key ? hostOf(r.url) : null;
+      if (host && out.get(host) == null) out.set(host, siteNameOf(r.title));
+    }
+  }
+  for (const [host, name] of out) if (name === null) out.set(host, returned.get(hostLabel(`https://${host}`)) ?? hostLabel(`https://${host}`));
+  return out;
 }
 
 // The sites this response's search results returned, by host label, each with the site name its results give it: the

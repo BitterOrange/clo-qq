@@ -287,3 +287,71 @@ test('site names: the last part of a title, host-like words out; a headline, a l
   assert.deepEqual(sourceOf('东京天气', 'https://www.weather.com.cn/x'), { key: 'weather', name: 'weather' }, 'no site name: the host label');
   assert.equal(sourceOf('x - Reuters', 'ftp://reuters.com/a'), null, 'no usable host: no source');
 });
+
+// ---- a site named by address in an inline search's reply (owner, 2026-12-25) ----
+
+const SITES = new Map([['weather.com.cn', '中国天气网'], ['news.sina.com.cn', '新浪新闻'], ['finance.sina.com.cn', '新浪财经'], ['reuters.com', 'reuters']]);
+const named = async (text, keep) => (await import('../../src/clo-plugin/lib/core/providers/searchAdapter.js')).nameSites(text, SITES, keep);
+
+test('nameSites: an address of a returned site becomes the site\'s name, wherever it stands, and the words around it stay', async () => {
+  for (const [text, want, count = 1] of [
+    ['按 [weather.com.cn](https://www.weather.com.cn/x) 上午10点发布的预报', '按 中国天气网 上午10点发布的预报'],
+    ['按 [https://www.weather.com.cn/x](https://www.weather.com.cn/x) 上午', '按 中国天气网 上午'],
+    ['按 weather.com.cn 上午10点', '按 中国天气网 上午10点'],
+    ['按www.weather.com.cn/a/b?c=1上午10点', '按中国天气网上午10点'],
+    ['出自 https://www.weather.com.cn/x.', '出自 中国天气网.'],
+    ['出自 www.weather.com.cn。明天晴', '出自 中国天气网。明天晴'],
+    ['手机版 m.weather.com.cn 也有', '手机版 中国天气网 也有'],
+    ['weather.com.cn 说晴，https://www.weather.com.cn/b 说阴，reuters.com 没说。', '中国天气网 说晴，中国天气网 说阴，reuters 没说。', 3],
+    // An address she left without its scheme in a link's target.
+    ['见[weather.com.cn](www.weather.com.cn/x)和[天气网](weather.com.cn/y)。', '见中国天气网和天气网。'],
+    // Beside its own name the site is named once.
+    ['中国天气网（weather.com.cn）说', '中国天气网说'],
+    ['中国天气网（[weather.com.cn](https://www.weather.com.cn/x)）说', '中国天气网说'],
+    ['weather.com.cn（中国天气网）说', '中国天气网说'],
+    ['中国天气网 weather.com.cn 说', '中国天气网 说'],
+    ['见中国天气网\nweather.com.cn 说晴', '见中国天气网\n中国天气网 说晴'],
+    ['<https://www.weather.com.cn/x> 说', '中国天气网 说'],
+    // Marks and table bars the address matcher takes in: they stay for the shaping, on both sides or on neither.
+    ['来源是 **https://www.weather.com.cn/**，明天', '来源是 **中国天气网**，明天'],
+    ['_https://www.weather.com.cn/_ 说', '_中国天气网_ 说'],
+    ['见 https://www.weather.com.cn/a_ 说', '见 中国天气网 说'],
+    ['|北京|https://www.weather.com.cn/b|晴|', '|北京|中国天气网|晴|'],
+    // A link cut off inside its address, and a badge around one.
+    ['见[weather.com.cn](https://www.weath', '见中国天气网'],
+    ['[![weather.com.cn](https://weather.com.cn/a.png)](https://weather.com.cn/x) 说', '中国天气网 说'],
+  ]) assert.deepEqual(await named(text), { text: want, named: count }, text);
+});
+
+test('nameSites: a site the search did not return, code, a label in words and what the person wrote are left as they were', async () => {
+  for (const [text, want = text, keep] of [
+    ['见 weather.com 和 https://elsewhere.net/x'],
+    ['见 com.cn/x'],
+    // A link that leads to a site the search did not return: its label does not become the name of the site it copies.
+    ['按 [weather.com.cn](https://evil.top/x) 的预报', '按 weather.com.cn 的预报'],
+    ['按 [weather.com.cn](evil.top/x) 的预报'],
+    // The sentence gives the address itself.
+    ['中国天气网的网址是 weather.com.cn。'],
+    ['域名：**www.weather.com.cn**'],
+    ['官网是 [weather.com.cn](https://www.weather.com.cn/x)', '官网是 weather.com.cn'],
+    ['[elsewhere.net](https://elsewhere.net/x) 说', 'elsewhere.net 说'],
+    // The label's site is what the reader would take it for; the link leads somewhere that was not returned.
+    ['[天气网](https://www.weather.com.cn/x) 说', '天气网 说'],
+    ['跑 `curl weather.com.cn`'],
+    ['```\nweather.com.cn\n[weather.com.cn](www.weather.com.cn/x)\n```'],
+    ['```\nweather.com.cn'],
+    ['weather.com.cn 说', undefined, ['weather.com.cn']],
+  ]) assert.deepEqual(await named(text, keep), { text: want, named: 0 }, text);
+  assert.equal((await named('`weather.com.cn` 和 weather.com.cn')).text, '`weather.com.cn` 和 中国天气网', 'control: beside code, the same address in words is named');
+  assert.equal((await named('去官网 weather.com.cn 看')).text, '去官网 中国天气网 看', 'control: the site is meant, not its address');
+  // The host above a returned one is not that site: it goes by its own host label. The public suffix goes by nothing. A
+  // Latin name inside a longer word is not the name.
+  assert.equal((await named('sina.com.cn 和 news.sina.com.cn')).text, 'sina 和 新浪新闻');
+  const { nameSites } = await import('../../src/clo-plugin/lib/core/providers/searchAdapter.js');
+  const one = new Map([['news.sina.com.cn', '新浪新闻']]);
+  assert.deepEqual(['sina.com.cn', 'com.cn/x', 'finance.sina.com.cn'].map((t) => nameSites(t, one).text), ['sina', 'com.cn/x', 'finance.sina.com.cn']);
+  assert.equal(nameSites('去 baidu.com 搜', new Map([['baike.baidu.com', '百度百科']])).text, '去 baidu 搜');
+  assert.equal((await named('据 notreuters reuters.com 报道')).text, '据 notreuters reuters 报道');
+  assert.equal((await named('据 reuters reuters.com 报道')).text, '据 reuters 报道', 'control');
+  assert.equal((await named('a\u00000\u0000 weather.com.cn')).text, 'a0 中国天气网', 'a NUL cannot stand in for a name');
+});

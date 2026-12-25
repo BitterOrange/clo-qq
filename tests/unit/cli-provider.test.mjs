@@ -453,7 +453,16 @@ test('budget clear-pause clears provider_fail only where no Key read can; accept
     withDb(s.root, (store) => assert.equal(store.getControl('paid_paused'), null, reason));
   }
 
-  withDb(s.root, (store) => insertRow(store, 'unsettled'));
+  // Rows nobody can settle turn the cleared pause into usage_missing: the text names the next command.
+  withDb(s.root, (store) => {
+    store.setControl('paid_paused', 'provider_fail', 'ledger');
+    insertRow(store, 'unsettled');
+  });
+  const halfway = await s.run(['budget', 'clear-pause']);
+  assert.equal(halfway.code, 0);
+  assert.match(halfway.out, /已解除 provider_fail，但付费工作还没有恢复：现在的暂停原因是 usage_missing。下一步：clo budget accept-unsettled/);
+  assert.doesNotMatch(halfway.out, /自动解除/, 'nothing settles them by itself on this provider');
+  withDb(s.root, (store) => assert.equal(store.getControl('paid_paused'), 'usage_missing'));
   const shown = await s.run(['budget', 'show']);
   assert.match(shown.out, /对账：不可用（本地估算）/);
   assert.match(shown.out, /供应商 读不到/);
@@ -461,6 +470,7 @@ test('budget clear-pause clears provider_fail only where no Key read can; accept
   const accepted = await s.run(['budget', 'accept-unsettled']);
   assert.equal(accepted.code, 0);
   assert.match(accepted.out, /已按预留额结清 1 笔/);
+  withDb(s.root, (store) => assert.equal(store.getControl('paid_paused'), null, 'and that command is the one that ends it'));
   withDb(s.root, (store) => assert.equal(store.q("SELECT status FROM reservations WHERE id='row-unsettled'").get().status, 'settled'));
 
   // The hard-cap pause is named, and neither budget command lifts it.
@@ -468,6 +478,46 @@ test('budget clear-pause clears provider_fail only where no Key read can; accept
   const none = await s.run(['budget', 'clear-pause']);
   assert.match(none.out, /硬上限未核实/);
   withDb(s.root, (store) => assert.equal(store.getControl(hardCapPauseKey('anthropic')), 'hard_cap'));
+});
+
+test('provider_fail on Anthropic: status, its JSON, budget show and nothing else say when she tries again; OpenRouter has no such line', async () => {
+  const s = await install('trial');
+  mkdirSync(dirname(dbOf(s.root)), { recursive: true });
+  const LINE = /付费暂停 provider_fail：主模型连续失败。/;
+  withDb(s.root, (store) => store.setControl('paid_paused', 'provider_fail', 'ledger'));
+  assert.doesNotMatch((await s.run(['status'])).out, LINE);
+  assert.equal(JSON.parse((await s.run(['status', '--json'])).out).paidTrial, null);
+  withDb(s.root, (store) => store.delControl('paid_paused'));
+  assert.equal((await s.run(['provider', 'use', 'anthropic', '--confirm', '--qq-platform-notified'])).code, 0);
+  // The bot tries again in live only, so the promise is a live one. effective.json as clo mode live writes it.
+  const setMode = (mode) => {
+    const file = join(s.root, '.runtime', 'clo', 'effective.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), mode }));
+  };
+  setMode('live');
+  assert.equal(JSON.parse((await s.run(['status', '--json'])).out).paidTrial, null, 'no pause, nothing to say');
+  withDb(s.root, (store) => store.setControl('paid_paused', 'provider_fail', 'ledger'));
+  const since = withDb(s.root, (store) => store.controlUpdatedAt('paid_paused'));
+  const { out } = await s.run(['status']);
+  assert.match(out, LINE);
+  assert.match(out, /下一条真实 @ 或回复她的消息会放过去试一次（不带搜索，每 10 分钟最多一次）/);
+  assert.doesNotMatch(out, /上一次试在/);
+  assert.deepEqual(JSON.parse((await s.run(['status', '--json'])).out).paidTrial, { nextAt: since + 600000, lastTrialAt: null, blocked: null, unsettled: 0 });
+  assert.match((await s.run(['budget', 'show'])).out, LINE);
+  setMode('dry-run');
+  for (const cmd of [['status'], ['budget', 'show']]) {
+    const dry = (await s.run(cmd)).out;
+    assert.match(dry, /现在是 dry-run，她不会自己再试。要回到 live，先 clo budget clear-pause，再 clo mode live。/);
+    assert.doesNotMatch(dry, /会放过去试一次/);
+  }
+  assert.match((await s.run(['mode', 'live'])).out, /no_paid_pause：付费已暂停（provider_fail.*先 clo budget clear-pause.*再重新 clo mode live/);
+  setMode('live');
+  // As a trial leaves it.
+  withDb(s.root, (store) => store.setControl('paid_paused', 'provider_fail', 'trial'));
+  assert.match((await s.run(['status'])).out, /上一次试在 .* 开始，到现在还没有恢复。/);
+  withDb(s.root, (store) => store.setControl('paid_paused', 'anthropic_credits', 'ledger'));
+  assert.doesNotMatch((await s.run(['status'])).out, LINE);
+  assert.equal(JSON.parse((await s.run(['status', '--json'])).out).paidTrial, null, 'another pause waits for the owner');
 });
 
 test('status names the provider, says reconciliation is unavailable where it is, and shows the hard-cap pause', async () => {

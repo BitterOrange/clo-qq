@@ -7,7 +7,7 @@
 // the program posts the source line (CLAUDE.md 8.4 leaves political content to the model alone); the user chose site
 // names then, so a short part of a title now goes out, through the exit's checks like the rest of the reply.
 // The field names of the citations are unverified (section 9): all three shapes seen in documentation are read.
-import { findUrls } from '../urls.js';
+import { findUrls, isWholeUrl, urlKey } from '../urls.js';
 import { mapUsage, openrouterAdapter } from './openrouterAdapter.js';
 import { SEARCH_CEILINGS, SEARCH_DEFAULTS, SEARCH_SONAR } from './searchRegistry.js';
 
@@ -125,20 +125,168 @@ function dropBrokenLinks(text) {
 // they came out. One reading for both users, so what one counts the other removes: the Anthropic adapter names the
 // reply's links by urls, the turn runner sends text on to the exit. The complete links are taken out again until the
 // text stops changing, at most LINK_PASSES times, so a link around a link ([![badge](address)](address)) ends as its
-// label; then the broken-link rule runs once. A broken link is in no list: it names nothing.
+// label; then the broken-link rule runs once. A broken link is in no list: it names nothing. labelOf(label, url) is what
+// a complete link leaves behind: its label, unless nameSites says otherwise.
 const LINK_PASSES = 3;
-export function takeWebLinks(text) {
+export function takeWebLinks(text, labelOf = (label) => label) {
   let out = String(text);
   const urls = [];
   for (let pass = 0; pass < LINK_PASSES; pass += 1) {
     const before = urls.length;
     out = out.replace(MD_WEB_LINK, (_m, label, url) => {
       urls.push(url);
-      return label;
+      return labelOf(label, url);
     });
     if (urls.length === before) break;
   }
   return { text: dropBrokenLinks(out), urls };
+}
+
+// The host an address leads to, without its www; null when it has none. An address in prose often has no scheme.
+export function hostOf(address) {
+  const s = String(address).normalize('NFKC').replace(/\p{Cf}/gu, '');
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`);
+    return u.hostname.toLowerCase().replace(/^www\./, '') || null;
+  } catch {
+    return null;
+  }
+}
+
+// The name of the site an address belongs to, or null when no result came from it. sites: Map of host -> name
+// (anthropicAdapter.js sitesOf). The host itself, one below it, which goes by its name, or one above it, which does not:
+// baidu.com is not 百度百科 because baike.baidu.com was returned, so it goes by its own host label. weather.com is no
+// relation of weather.com.cn, though the source line's key (hostLabel) is the same for both. A name in a sentence says
+// who said it, so where that is not certain the address is left for the exit to remove.
+function siteOf(address, sites) {
+  const host = hostOf(address);
+  if (!host) return null;
+  if (sites.has(host)) return sites.get(host);
+  // The key keeps "com.cn" from being read as the parent of every site under it.
+  const key = hostLabel(`https://${host}`);
+  const names = new Set();
+  for (const [known, name] of sites) {
+    if (hostLabel(`https://${known}`) !== key) continue;
+    if (host.endsWith(`.${known}`)) names.add(name);
+    else if (known.endsWith(`.${host}`)) names.add(key);
+  }
+  return names.size === 1 ? [...names][0] : null;
+}
+
+// Where code is, as [start, end] pairs in order: fenced blocks, the fence lines included, an unclosed one to the end,
+// and inline code outside them. An address in code is left as she wrote it.
+function codeSpans(text) {
+  const spans = [];
+  let open = null;
+  let at = 0;
+  for (const line of text.split('\n')) {
+    const end = at + line.length;
+    const fence = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open) {
+      spans.push([at, end]);
+      if (fence && fence[1][0] === open[0] && fence[1].length >= open.length && fence[2].trim() === '') open = null;
+    } else if (fence) {
+      spans.push([at, end]);
+      if (!fence[2].includes(fence[1])) open = fence[1];
+    } else {
+      for (const m of line.matchAll(/(`+)(?!`).+?(?<!`)\1(?!`)/g)) spans.push([at + m.index, at + m.index + m[0].length]);
+    }
+    at = end + 1;
+  }
+  return spans;
+}
+
+// [label](address) with an address that has no scheme, which MD_WEB_LINK does not read as a link.
+const MD_BARE_LINK = /!?\[([^[\]\n]{1,200})\]\(\s*([^\s()]{1,2000})\s*\)/gu;
+
+// The sentence gives the address itself, so the site's name there would say nothing ("中国天气网的网址是 中国天气网") and hide
+// that something was taken out: it stays for the exit, which says so. After 官网 only with a verb or a colon, since
+// "某台官网 example.com 的预报" does name a source.
+const GIVES_ADDRESS = /(?:(?:网址|域名|地址|链接)[ \t]*(?:是|为|：|:|在|叫)?|官网[ \t]*(?:是|为|：|:|在))[ \t]*[*_~（(<「“"]*$/u;
+
+// Marks and table bars the address matcher takes for the end of an address: they belong to the text around it.
+function addressEnd(source, start, end) {
+  const address = source.slice(start, end);
+  const bar = address.indexOf('|');
+  const upTo = bar < 0 ? address : address.slice(0, bar);
+  const marks = /[*_~]+$/.exec(upTo)?.[0] ?? '';
+  // "_" ends some addresses; it is a mark when one also stands before this one.
+  const cut = /[*~]/.test(marks) || source[start - 1] === '_' ? marks.length : 0;
+  return start + upTo.length - cut;
+}
+
+const BRACKETS = [['（', '）'], ['(', ')'], ['<', '>']];
+const ENDS_IN_WORD = /[a-z0-9]$/i;
+// Not a line break: a name that ends one line is not beside an address that starts the next.
+const SAME_LINE_BLANKS = /(?<![ \t])[ \t]+$/;
+/** Whether text ends with name as a word of its own. */
+const endsWithName = (text, name) => text.endsWith(name) && !(/^[a-z0-9]/i.test(name) && ENDS_IN_WORD.test(text.slice(0, -name.length)));
+
+/**
+ * The reply of an inline search with the sites it names by address named in words (owner's decision, 2026-12-25: a
+ * sentence came out as "按 [链接已移除] 上午10点发布的预报"). Its Markdown web links come out as takeWebLinks takes them, except
+ * that a label which is itself an address becomes the name of the site the link leads to. Every address left that belongs
+ * to a site among sites becomes that site's name too. Not in code, which stays as she wrote it. An address of any other
+ * site stays for the exit, which removes it as before; so does one in keep, which the asking person wrote and the exit
+ * lets through. The names come from this response's own results and go through the exit's checks with the rest.
+ * -> { text, named }: named counts the addresses replaced.
+ */
+export function nameSites(text, sites, keep = []) {
+  const kept = new Set(keep.map(urlKey));
+  const nameOf = (address) => (kept.has(urlKey(address)) ? null : siteOf(address, sites));
+  // A named label waits as a mark, so that labels and bare addresses are put in place by the same steps below. NUL is
+  // taken out of the text first, as the exit does, so no mark can be forged. One with no name (the link led to a site that
+  // was not returned) keeps the label from being named as if it were the link's: it is the label again at the end.
+  const marks = [];
+  const labelOf = (label, address) => {
+    if (!isWholeUrl(label.trim()) || kept.has(urlKey(label.trim()))) return label;
+    const name = siteOf(address, sites);
+    marks.push({ label, name });
+    return `\0${marks.length - 1}\0`;
+  };
+  let source = takeWebLinks(String(text).replaceAll('\0', ''), labelOf).text;
+  const outsideCode = () => {
+    const spans = codeSpans(source);
+    return (at) => !spans.some(([from, to]) => from <= at && at < to);
+  };
+  let free = outsideCode();
+  source = source.replace(MD_BARE_LINK, (whole, label, address, at) => {
+    if (!free(at) || !isWholeUrl(address)) return whole;
+    if (nameOf(address) !== null) return labelOf(label, address);
+    const from = whole.indexOf('[') + 1;
+    return `${whole.slice(0, from)}${labelOf(label, address)}${whole.slice(from + label.length)}`;
+  });
+  free = outsideCode();
+  const found = [
+    ...findUrls(source).map((span) => ({ start: span.start, end: addressEnd(source, span.start, span.end) })).map(({ start, end }) => ({ start, end, name: free(start) ? nameOf(source.slice(start, end)) : null })),
+    ...[...source.matchAll(/\0(\d+)\0/g)].map((m) => ({ start: m.index, end: m.index + m[0].length, name: free(m.index) ? marks[Number(m[1])].name : null })),
+  ].filter((f) => f.name !== null && !GIVES_ADDRESS.test(source.slice(Math.max(0, f.start - 32), f.start))).sort((a, b) => a.start - b.start);
+  let out = '';
+  let last = 0;
+  let named = 0;
+  for (const { start, end, name } of found) {
+    if (start < last) continue;
+    named += 1;
+    out += source.slice(last, start);
+    last = end;
+    // Beside its own name, as in "中国天气网（weather.com.cn）" or "weather.com.cn（中国天气网）", the site is named once, and
+    // brackets left with nothing in them go. So do the "<>" Markdown puts around an address.
+    const around = BRACKETS.find(([open, close]) => out.endsWith(open) && source.startsWith(close, last));
+    const said = endsWithName((around ? out.slice(0, -1) : out).replace(SAME_LINE_BLANKS, ''), name);
+    if (around && (said || around[0] === '<')) {
+      out = out.slice(0, -1);
+      last += 1;
+    }
+    if (said) {
+      out = out.replace(SAME_LINE_BLANKS, '');
+      continue;
+    }
+    out += name;
+    const after = /^[ \t]*(?:（([^（）\n]*)）|\(([^()\n]*)\))/u.exec(source.slice(last, last + 64));
+    if (after && (after[1] ?? after[2]).trim() === name) last += after[0].length;
+  }
+  // A mark in code, or one another address took in, is the label again.
+  return { text: (out + source.slice(last)).replace(/\0(\d+)\0/g, (_m, n) => marks[Number(n)].label), named };
 }
 
 // A source as the line names it: key, the host label, so one site is named once; name, the site name from the title

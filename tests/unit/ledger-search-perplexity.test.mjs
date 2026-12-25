@@ -127,8 +127,9 @@ test('the shared limits hold on this provider too: 2 per answer, 10 a day, the s
   assert.equal(h.ledger.searchRoomReason(), 'day_cap');
   h.store.close();
   const t = setup();
-  assert.equal(t.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: usdToMicros(2.1) - HOLD, eventKey: 'F' }).ok, true);
-  assert.equal(t.ledger.claimSearch({ eventKey: 'E1' }).ok, true, 'control: the last hold under $2.10');
+  // Both have ended with their cost unknown: a running turn's hold would not count (2026-12-25).
+  assert.equal(t.ledger.markUnsettled(t.ledger.reserve({ tier: 'addressed', category: 'reply', heldMicros: usdToMicros(2.1) - HOLD, eventKey: 'F' }).id), true);
+  assert.equal(t.ledger.markUnsettled(t.ledger.claimSearch({ eventKey: 'E1' }).id), true, 'control: the last hold under $2.10');
   assert.deepEqual(t.ledger.claimSearch({ eventKey: 'E2' }), { ok: false, reason: 'total' });
   t.store.close();
 });

@@ -12,8 +12,9 @@ import { adapterFor } from '../../src/clo-plugin/lib/core/providers/index.js';
 import { createChatClient } from '../../src/clo-plugin/lib/core/providers/modelChat.js';
 import { renderWorkspace } from '../../src/clo-plugin/lib/core/render.js';
 import { SOURCE_MARKER, SOURCE_MARKER_NOTE } from '../../src/clo-plugin/lib/core/search.js';
-import { buildTurnRequest, createTurnRunner, FOLLOWUP_NOTE, GO_ON_NOTE, GO_ON_NOTE_QUOTED, QUOTE_NOTE, QUOTE_NOTE_GONE, renderUserMessage, unlinked, upToLastSentence } from '../../src/clo-plugin/lib/core/turn.js';
+import { buildTurnRequest, createTurnRunner, FOLLOWUP_NOTE, GO_ON_NOTE, GO_ON_NOTE_QUOTED, QUOTE_NOTE, QUOTE_NOTE_GONE, renderUserMessage, upToLastSentence } from '../../src/clo-plugin/lib/core/turn.js';
 import { QUOTE_FROM_QQ, QUOTE_NOTE_ATTACHED, QUOTE_NOTE_ATTACHED_OWN, QUOTE_WHO_UNKNOWN } from '../../src/clo-plugin/lib/core/turn.js';
+import { nameSites } from '../../src/clo-plugin/lib/core/providers/searchAdapter.js';
 import { createLog, sanitizeData } from '../../src/clo-plugin/lib/core/log.js';
 import { shapeForQq } from '../../src/clo-plugin/lib/channels/qq/text.js';
 import { join } from 'node:path';
@@ -495,7 +496,7 @@ const WIRE = {
   },
 };
 
-function kindRunner(kind, { respond, system = () => SYSTEM, eff = kindEffective(kind) } = {}) {
+function kindRunner(kind, { respond, system = () => SYSTEM, eff = kindEffective(kind), checkName } = {}) {
   const calls = [];
   const logs = [];
   const collected = [];
@@ -517,7 +518,7 @@ function kindRunner(kind, { respond, system = () => SYSTEM, eff = kindEffective(
   });
   const exit = { collect: (...args) => { collected.push(args); return { visibleReplySent: true }; } };
   const ledger = { noteProviderOk: () => ledgerCalls.push(['ok']), noteProviderError: (data) => ledgerCalls.push(['error', data]) };
-  const dispatchTurn = createTurnRunner({ client, getEffective: () => eff, readSystemPrompt: system, getExit: () => exit, log, ledger, addAlert: (k, d) => alerts.push({ kind: k, ...d }) });
+  const dispatchTurn = createTurnRunner({ client, getEffective: () => eff, readSystemPrompt: system, getExit: () => exit, log, ledger, addAlert: (k, d) => alerts.push({ kind: k, ...d }), checkName });
   return { dispatchTurn, calls, logs, collected, ledgerCalls, alerts, key };
 }
 
@@ -986,6 +987,8 @@ test('inline search: notes missing means no tool and the turn goes on; not sent 
   assert.equal(ns.inlineSearch.used, 0);
 });
 
+// The link step alone: what a reply comes to when its search returned no site at all.
+const unlinked = (text) => nameSites(text, new Map()).text;
 test('unlinked: a Markdown web link keeps its label only; bare URLs, other brackets and empty labels are left for the exit', () => {
   assert.equal(unlinked('据[日本气象协会](https://tenki.jp/a "t")和[Yahoo!天気]( https://weather.yahoo.co.jp/w )。'), '据日本气象协会和Yahoo!天気。');
   assert.equal(unlinked('见 https://tenki.jp/a'), '见 https://tenki.jp/a');
@@ -1253,6 +1256,46 @@ test('inline search, the field shape with links: one link to a returned site, on
   assert.equal(both.sent, '站点三 和 站点四。\n来源：站点4、站点3');
   assert.deepEqual([both.line.count, both.line.cites, both.line.links, both.line.linksHit], [2, 1, 2, 2]);
   assert.deepEqual(both.r.logs.filter((l) => l.event === 'turn_source').map((l) => [l.state, l.reason]), [['used', 'both']]);
+});
+
+test('inline search: a site named by its address reaches the exit in words, and nothing of it is removed there; the source line and every other turn are what they were', async () => {
+  const title = (i) => (i === 4 ? '东京天气' : `${SECRET} - 站点${i}`);
+  // [her text, what goes to the exit, addresses replaced]
+  for (const [text, want, count] of [
+    ['按 [www.site3.com](https://www.site3.com/page) 上午10点发布的预报，多云。', '按 站点3 上午10点发布的预报，多云。\n来源：站点3', 1],
+    ['按 [站点三](https://www.site3.com/page) 上午的预报，site3.com 说多云。', '按 站点三 上午的预报，站点3 说多云。\n来源：站点3', 1],
+    ['按 https://www.site3.com/page 上午10点的预报，多云。', '按 站点3 上午10点的预报，多云。', 1],
+    // A title with no site name: the host's main label, as the source line has it.
+    ['按 [site4.com](https://www.site4.com/page) 的预报。', '按 site4 的预报。\n来源：site4', 1],
+    ['按 [站点三](https://www.site3.com/page) 的预报。', '按 站点三 的预报。\n来源：站点3', undefined],
+  ]) {
+    const { r, out, sent } = await fieldTurn(text, { title });
+    assert.equal(sent, want);
+    assert.equal(shapeForQq(sent), want, 'the exit finds no address');
+    assert.equal(shapeForQq(text).includes('链接已移除'), true, 'control: it does in what she wrote');
+    const [line] = r.logs.filter((l) => l.event === 'turn_source');
+    assert.equal(line.count, count);
+    assert.equal(sanitizeData({ count: 1 }).dropped, 0);
+    assert.equal(/site\d|站点/.test(JSON.stringify([r.logs, out.usage])), false, 'no name and no address in the log');
+  }
+  // A name the exit would drop the whole answer for (a page writes its own title) is not put into it: the address stays.
+  const checked = kindRunner('anthropic', { respond: () => json(fieldMessage('按 site3.com 和 site5.com 的预报。', { title })), checkName: (name) => name !== '站点3' });
+  await checked.dispatchTurn(turnOf({ inlineSearch: { maxUses: 5 } }));
+  assert.equal(checked.collected[0][1].text, '按 site3.com 和 站点5 的预报。');
+  // Not returned: left for the exit, which removes it as before.
+  const other = await fieldTurn('按 elsewhere.net 的预报。', { title });
+  assert.equal(other.sent, '按 elsewhere.net 的预报。');
+  assert.equal(shapeForQq(other.sent), '按 [链接已移除] 的预报。');
+  // One the asking person wrote goes through the exit anyway, and stays as they know it.
+  const r = kindRunner('anthropic', { respond: () => json(fieldMessage('site3.com 说多云，site5.com 说晴。', { title })) });
+  await r.dispatchTurn(turnOf({ inlineSearch: { maxUses: 5 }, inboundUrls: ['site3.com'] }));
+  assert.equal(r.collected[0][1].text, 'site3.com 说多云，站点5 说晴。');
+  // A turn without the inline search, on either kind: byte for byte what the model wrote.
+  for (const kind of KINDS) {
+    const plain = kindRunner(kind, { respond: () => WIRE[kind].ok('按 [site3.com](https://www.site3.com/page) 的预报，site3.com。') });
+    await plain.dispatchTurn(turnOf());
+    assert.equal(plain.collected[0][1].text, '按 [site3.com](https://www.site3.com/page) 的预报，site3.com。', kind);
+  }
 });
 
 test('inline search: the source line never takes a link\'s label: another site\'s name, a list of names or a line of its own stay in the reply text only', async () => {

@@ -57,8 +57,8 @@ export const OWN_FIELD_PRICE_BOUND = Object.freeze({ inputPerM: 4.4, outputPerM:
 // max_tokens must be strictly above that budget. So this is the lowest max_tokens a request with reasoning can carry.
 export const OPENROUTER_REASONING_FLOOR_TOKENS = 1024;
 // The own probe's max_tokens. Probe only: production keeps claudeModel.maxTokens. At the ceilings above, the turn-1
-// bound alone passes a $0.10 cap above (100000 - (message bytes + overhead) x 5.5) / 22 tokens:
-// about 1405 with the current persona, and less if it grows.
+// bound alone passes the $0.12 cap (owner, 2026-12-25; $0.10 before the persona grew) above
+// (120000 - (message bytes + overhead) x 5.5) / 22 tokens: about 1938 with the current persona, and less if it grows.
 export const PROBE_MAX_TOKENS = 1200;
 if (!(PROBE_MAX_TOKENS > OPENROUTER_REASONING_FLOOR_TOKENS)) throw new Error('q5: the probe max_tokens must be above the reasoning floor');
 // Turn 2 is bounded from turn 1's reported prompt, since the system text is byte for byte the same:

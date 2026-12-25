@@ -11,7 +11,8 @@ const nonEmpty = (v) => typeof v === 'string' && v !== '';
 // reportsCost: responses carry a cost figure. Without one, settlement prices tokens at the locked price.
 // hardCap: what stops spend on the provider's side. 'key_daily_limit' is read from the Key; 'attested' rests on the
 //   owner's `clo ack hard-cap`, which no program read can check.
-// ownerClearsProviderFail: provider_fail can be cleared by the owner. Without a Key read nothing else can lift it.
+// ownerClearsProviderFail: provider_fail can be cleared by the owner, and by a good primary call, the ledger's trial
+//   after a wait included (2026-12-25). Without a Key read nothing else can lift it.
 // countTokens, cache1h: not used in this build on any kind.
 export const CAPABILITIES = Object.freeze({
   openrouter: Object.freeze({ keyReadable: true, reportsCost: true, hardCap: 'key_daily_limit', ownerClearsProviderFail: false, countTokens: false, cache1h: false }),

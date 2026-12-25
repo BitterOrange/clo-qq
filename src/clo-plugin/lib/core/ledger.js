@@ -28,6 +28,15 @@ const DECISION_STREAK_KEY = 'decision_fail_streak';
 const DECISION_BREAKER = 'decision_paused';
 const DECISION_RETRY_MS = 10 * 60000;
 const LIMIT_SOURCES = new Set(OPENROUTER_LIMIT_SOURCES);
+// provider_fail where no Key read can lift it (caps.ownerClearsProviderFail): this long after the pause began, or after
+// the last trial began, one addressed turn is let through as a trial (owner's decision, 2026-12-25). Always the same
+// wait. budget.providerRetryMs replaces it, for tests.
+export const PROVIDER_RETRY_MS = 10 * 60000;
+// How long a hold can belong to a turn still running: a turn ends by the passive window's 285 s and a short grace after
+// it, so an older hold is one whose settlement was never written, and it counts in full.
+const RUNNING_HOLD_MS = 15 * 60000;
+// Who wrote the pause's row last: this name means a trial has run since the pause began, for clo status.
+const TRIAL_BY = 'trial';
 // No Key read can lift these: usage_unavailable waits for a person to look, and credits for a person to top up.
 const OWNER_CLEARS = new Set(['usage_unavailable', 'openrouter_credits']);
 // A provider whose Key cannot be read has nothing that could lift its pauses but the owner (decisions D3 to D5).
@@ -134,6 +143,11 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   let timer = null;
   let liveStarted = false;
   let lastReadAt = 0;
+  // The turn let through provider_fail as its trial: { eventKey, at }, at being the pause's own time as the trial wrote
+  // it. In memory only: a restart ends it with the turn, and the pause and its clock are in the store. It holds only
+  // while the pause still carries that time, so a pause lifted and taken again, or a trial whose transaction was
+  // rolled back, is nobody's trial.
+  let trial = null;
 
   // where: an extra condition on the rows, fixed text from this file only.
   function localMicros(day, where = '1=1') {
@@ -229,17 +243,75 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     });
   }
 
-  // The day's spend before this event's own rows, as reserve reads it. quotaOut also takes out the holds still running.
-  const spentBefore = (s, eventKey, day) => s.effectiveMicros - ownMicros(eventKey, day);
+  // Holds of other events' turns still running: worst cases that mostly come back, so nothing is decided on them (owner's
+  // decision, 2026-12-25). An unsettled row is not running and counts in full, and so does a hold too old to be running
+  // (RUNNING_HOLD_MS). A row with no event is another's.
+  function othersHeld(eventKey, day, at) {
+    return q(`SELECT COALESCE(SUM(held_micros), 0) AS total, COALESCE(SUM(CASE WHEN provider='${SEARCH_ROW_PROVIDER}' THEN held_micros END), 0) AS search,
+                     COALESCE(SUM(CASE WHEN tier='interject' THEN held_micros END), 0) AS interject
+              FROM reservations WHERE local_day=? AND status='held' AND created_at>? AND (event_key IS NULL OR event_key<>?)`).get(day, at - RUNNING_HOLD_MS, eventKey ?? '');
+  }
+
+  // The one figure a turn is let through on, or refused on (reserveRow, searchRoomReason, quotaOut): what today has
+  // spent, this event's own rows included, without the holds of other turns still running. They come out of the local
+  // rows before the larger of those and the chat Key's figure is taken: that figure has no holds in it. The day can so
+  // end above its line by the turns that ran at the same time (window.maxConcurrentTurns), not by one.
+  function spentNow(eventKey, at, s) {
+    const day = shanghaiDay(at);
+    const running = othersHeld(eventKey, day, at);
+    const search = localMicros(day, `provider='${SEARCH_ROW_PROVIDER}'`);
+    const chat = Math.max(s.localMicros - search - (running.total - running.search), s.providerMicros);
+    return { micros: chat + search - running.search, interjectMicros: s.byTier.interject - running.interject };
+  }
+
+  const unsettledRows = () => q("SELECT COUNT(*) AS n FROM reservations WHERE status='unsettled'").get().n;
+
+  const providerRetryMs = (eff) => eff?.budget?.providerRetryMs ?? PROVIDER_RETRY_MS;
+  // Whether the pause in force is one a trial can end.
+  const trialPause = (eff) => store.getControl('paid_paused') === 'provider_fail' && provider(eff)?.caps?.ownerClearsProviderFail === true;
+  // From when a trial may run. A pause time ahead of the clock was written before the clock was set back: it says nothing
+  // about the wait, so a trial may run now, and writes the time again.
+  const trialFrom = (eff, at) => {
+    const since = store.controlUpdatedAt('paid_paused');
+    return since > at ? at : since + providerRetryMs(eff);
+  };
+  const trialDue = (eff, at) => trialPause(eff) && at >= trialFrom(eff, at);
+
+  // Whether this event is the trial now running past the pause in force. Everything else that reads the paid pause for a
+  // turn (the gate before its primary call, a connect retry) asks this for that turn's own event.
+  function paidTrial(eventKey, eff = getEffective()) {
+    if (trial === null || typeof eventKey !== 'string' || trial.eventKey !== eventKey) return false;
+    return trialPause(eff) && store.controlUpdatedAt('paid_paused') === trial.at;
+  }
+
+  // For clo status: null unless provider_fail is in force on a provider where a trial can end it. nextAt: from when an @
+  // or a reply to her may be the next trial. lastTrialAt: when the last one began, or null; the pause is still there, so
+  // it has not brought her back. blocked: what would keep that @ from being a trial as things stand, or null: 'mode'
+  // (not live), 'paused' (everything is paused), 'hard_cap', or 'budget' (the day's line is reached, by reserve's figure).
+  // unsettled: how many rows would turn a cleared pause into usage_missing (clearOwnerPause).
+  function paidTrialState() {
+    const eff = getEffective();
+    if (!trialPause(eff)) return null;
+    const at = now();
+    const since = store.controlUpdatedAt('paid_paused');
+    const by = q("SELECT updated_by AS by FROM control WHERE key='paid_paused'").get()?.by;
+    const blocked = eff.mode !== 'live' ? 'mode'
+      : store.pauseState(null).global ? 'paused'
+        : store.getControl(hardCapPauseKey(provider(eff).kind)) !== null ? 'hard_cap'
+          : spentNow(null, at, spent(at)).micros >= linesOf(eff, at).addressed ? 'budget' : null;
+    return { nextAt: trialFrom(eff, at), lastTrialAt: by === TRIAL_BY ? since : null, blocked, unsettled: unsettledRows() };
+  }
 
   // provider: only 'search', and only with the search tier, which always takes it. Every other row carries the kind
   // spending now. A search row needs search on, no search pause, and the whole day's spend within searchUsd.
+  // trial: the caller's word that this is the reply of a real @ or a reply to her, the only turns that may be the trial
+  // past provider_fail. -> { ok: true, id }, with trial: true when this turn has just become it.
   function reserve(args) {
     return reserveRow(args, { searchAdmitted: false });
   }
 
   // searchAdmitted: the caller has already let this search row past the search pause (claimSearch, in its transaction).
-  function reserveRow({ tier, category, heldMicros, eventKey = null, model = null, provider: providerOverride }, { searchAdmitted }) {
+  function reserveRow({ tier, category, heldMicros, eventKey = null, model = null, provider: providerOverride, trial: mayTry = false }, { searchAdmitted }) {
     if (!Number.isInteger(heldMicros) || heldMicros <= 0) throw new TypeError('ledger.reserve: heldMicros must be a positive integer');
     if (providerOverride !== undefined && providerOverride !== SEARCH_ROW_PROVIDER) throw new TypeError('ledger.reserve: provider can only be search');
     if (providerOverride === SEARCH_ROW_PROVIDER && tier !== SEARCH_TIER) throw new TypeError('ledger.reserve: the search provider goes with the search tier');
@@ -250,25 +322,32 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       if (!p) return { ok: false, reason: 'provider' };
       // Its own control, so it neither hides nor replaces what paid_paused holds, and it binds only its own kind.
       if (store.getControl(hardCapPauseKey(p.kind)) !== null) return { ok: false, reason: HARD_CAP_PAUSE };
-      if (store.getControl('paid_paused') !== null) return { ok: false, reason: 'paid_paused' };
       const at = now();
+      const retry = typeof category === 'string' && category.endsWith('_retry');
+      // provider_fail lets one addressed reply through per wait, and that reply's own connect retry. Its decisions,
+      // its searches, and every other turn, are refused as under any pause.
+      const startsTrial = mayTry === true && tier === 'addressed' && category === 'reply' && typeof eventKey === 'string' && eventKey !== '' && trialDue(eff, at);
+      const itsRetry = category === 'reply_retry' && paidTrial(eventKey, eff);
+      if (store.getControl('paid_paused') !== null && !startsTrial && !itsRetry) return { ok: false, reason: 'paid_paused' };
       const s = spent(at);
       const lines = linesOf(eff, at);
-      // Let through while what was spent before this turn is below the line (user's decision, 2026-12-21): the hold is
-      // still taken and counted for the next turn, so a day can end above its line by about one turn. Before, a hold
-      // had to fit under the line, and the last hold's worth of every day could never be used.
+      // Let through while what was spent before this turn is below the line (user's decision, 2026-12-21), the holds of
+      // other turns still running left out (spentNow; owner's decision, 2026-12-25). The hold is still taken, and what
+      // the turn cost, or its hold when that stays unknown, counts for the next one. Before, a hold had to fit under
+      // the line, and the last hold's worth of every day could never be used.
       // A connect retry (category *_retry) is a second call of the same turn: its first hold counts against it, so a
       // retry goes only while the day with that hold is still below the line.
       const day = shanghaiDay(at);
-      const retry = typeof category === 'string' && category.endsWith('_retry');
-      const before = retry ? s.effectiveMicros : spentBefore(s, eventKey, day);
+      const figure = spentNow(eventKey, at, s);
+      const before = figure.micros - (retry ? 0 : ownMicros(eventKey, day));
       if (tier === 'interject') {
-        if (s.byTier.interject - (retry ? 0 : ownMicros(eventKey, day, 'interject')) >= lines.interject) return { ok: false, reason: 'tier' };
+        if (figure.interjectMicros - (retry ? 0 : ownMicros(eventKey, day, 'interject')) >= lines.interject) return { ok: false, reason: 'tier' };
         if (before >= lines.search) return { ok: false, reason: 'total' };
       } else if (tier === 'named') {
         if (before >= lines.named) return { ok: false, reason: 'total' };
       } else if (tier === 'addressed') {
-        if (before >= lines.addressed) return { ok: false, reason: 'total' };
+        // With the day used up no trial begins, and the turn ends as any other under the pause does.
+        if (before >= lines.addressed) return { ok: false, reason: startsTrial ? 'paid_paused' : 'total' };
       } else if (tier === SEARCH_TIER) {
         if (!searchOfEffective(eff)) return { ok: false, reason: 'search_off' };
         if (!searchAdmitted) {
@@ -284,7 +363,12 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       q(`INSERT INTO reservations(id, local_day, utc_day, tier, category, held_micros, status, event_key, model, run_gen, created_at, provider)
          VALUES (?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?)`)
         .run(id, shanghaiDay(at), utcDay(at), tier, category, heldMicros, eventKey, model, store.runGen, at, column);
-      return { ok: true, id };
+      if (!startsTrial) return { ok: true, id };
+      // The pause stays and its clock starts again, in the hold's own transaction: a trial that ends with no answer from
+      // the provider, or with the process, costs one wait and leaves nothing to undo.
+      store.setControl('paid_paused', 'provider_fail', TRIAL_BY);
+      trial = { eventKey, at: store.controlUpdatedAt('paid_paused') };
+      return { ok: true, id, trial: true };
     });
   }
 
@@ -838,10 +922,11 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       }
       if (searchCapPauseOf(search) !== null || searchCapProblem(eff, search) !== null) return SEARCH_CAP_PAUSE;
       if (store.peekCounter(searchDayCounter(shanghaiDay(at))) >= search.perDay) return 'day_cap';
-      // What the claim will find: the day's spend before this turn below the search line. extraMicros, this turn's
-      // own holds to come, no longer count (user's decision, 2026-12-21); the claim checks again.
+      // What the claim will find: the day's spend before this turn below the search line, by the claim's own figure
+      // (spentNow). extraMicros, this turn's own holds to come, no longer count (user's decision, 2026-12-21); the claim
+      // checks again.
       holdMicros('search');
-      return spent(at).effectiveMicros < linesOf(eff, at).search ? null : 'budget';
+      return spentNow(null, at, spent(at)).micros < linesOf(eff, at).search ? null : 'budget';
     } catch {
       return 'error';
     }
@@ -1189,9 +1274,8 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
   // Whether an addressed turn just refused was refused because the usage is used up, for the fixed line it gets
   // (user's decision, 2026-12-22): 'day' when today's own budget is spent and midnight in Shanghai gives a new one,
   // 'out' when the provider's limit or balance is, or the month's budget with days of it left; null for everything
-  // else (a fault, a line configured to 0, only the named line reached). Read-only, in reserve's own order. The holds of
-  // other turns still running do not count here, though they do in reserve: they are worst cases that mostly come back,
-  // so a day over the line only by them is not used up, and the line would promise a midnight nobody has to wait for.
+  // else (a fault, a line configured to 0, only the named line reached). Read-only, in reserve's own order and by its
+  // own figure (spentNow).
   function quotaOut({ eventKey = null } = {}) {
     const eff = getEffective();
     const p = eff ? provider(eff) : null;
@@ -1205,12 +1289,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     // A line of 0 is a budget set to 0, unless the month ran out before today.
     if (lines.addressed <= 0 && !(monthly && eff.budget.dailyUsd > 0)) return null;
     const day = shanghaiDay(at);
-    const running = q(`SELECT COALESCE(SUM(CASE WHEN provider='${SEARCH_ROW_PROVIDER}' THEN held_micros END), 0) AS search, COALESCE(SUM(held_micros), 0) AS total
-                       FROM reservations WHERE local_day=? AND status='held' AND (event_key IS NULL OR event_key<>?)`).get(day, eventKey ?? '');
-    // Out of the local rows only: the chat Key's own figure has no holds in it (see spent).
-    const search = localMicros(day, `provider='${SEARCH_ROW_PROVIDER}'`);
-    const chat = Math.max(s.localMicros - search - (running.total - running.search), s.providerMicros);
-    const before = chat + search - running.search - ownMicros(eventKey, day);
+    const before = spentNow(eventKey, at, s).micros - ownMicros(eventKey, day);
     if (lines.addressed > 0 && before < lines.addressed) return null;
     return monthly && lines.daysLeft > 1 && lines.monthSpentBefore + before >= lines.monthly ? 'out' : 'day';
   }
@@ -1262,6 +1341,8 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
     // The search Key's /key figures, for `clo mode live`. Throws when it cannot be read or has no usage_daily.
     readSearchKey: () => readSearchKey(getEffective()),
     settleInlineSearch,
+    paidTrial: (eventKey) => paidTrial(eventKey),
+    paidTrialState,
     // A row's hold, or null.
     heldMicrosOf: (id) => q('SELECT held_micros AS held FROM reservations WHERE id=?').get(id)?.held ?? null,
     reconcile,
@@ -1278,9 +1359,18 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
       // The credits probe speaks of OpenRouter credits only.
       pausePaid(p?.kind === 'openrouter' && probeLive() ? 'openrouter_credits' : 'provider_fail');
     },
+    // A good primary call, the trial's or one that was already running: the provider answers again, so provider_fail ends
+    // where only the owner could lift it before (owner's decision, 2026-12-25). On OpenRouter the next clean Key read
+    // still does. Rows left unsettled by the failures stay counted at their hold and do not pause again here, unlike
+    // after clear-pause: this is evidence, not a wish. No other pause is lifted by it.
     noteProviderOk() {
-      q('DELETE FROM counters WHERE key=?').run(STREAK_KEY);
-      store.delControl(CREDITS_PROBE);
+      store.tx(() => {
+        q('DELETE FROM counters WHERE key=?').run(STREAK_KEY);
+        store.delControl(CREDITS_PROBE);
+        if (!trialPause(getEffective())) return;
+        liftPause('provider_fail');
+        log('paid_resumed', { reason: 'provider_fail', source: 'provider_ok' });
+      });
     },
 
     // Decision errors stop decisions only: a failing cheap model must not silence real @ replies.
@@ -1350,7 +1440,7 @@ export function createLedger({ store, getEffective, fetch = globalThis.fetch, ge
         log('paid_resumed', { reason });
         // Not past what is already known: a residual this pause was masking, or rows still unknown.
         holdForResidual();
-        if (q("SELECT COUNT(*) AS n FROM reservations WHERE status='unsettled'").get().n > 0) pausePaid('usage_missing');
+        if (unsettledRows() > 0) pausePaid('usage_missing');
         return { cleared: true, reason };
       });
     },

@@ -180,8 +180,8 @@ for (const kind of KINDS) {
     }
   });
 
-  test(`${kind}: two groups retrying at once share the tier atomically: only the retry that fits goes (control: room for both)`, async () => {
-    for (const [room, retries] of [[3, 1], [4, 2]]) {
+  test(`${kind}: two groups retrying at once: each retry answers for its own first hold, not for the other group's (control: a line its own hold fills)`, async () => {
+    for (const [room, retries] of [[1, 0], [2, 2]]) {
       // Both first requests fail together, once both are in flight, so the two retries ask for their holds at once.
       const waiting = [];
       let peak = 0;
@@ -205,12 +205,12 @@ for (const kind of KINDS) {
         await h.gate.idle();
         assert.equal(waiting.length, 2, 'both first requests were in flight at once');
         const retryRows = h.store.q("SELECT status FROM reservations WHERE category='reply_retry'").all();
-        assert.equal(retryRows.length, retries, `room for ${room} holds: ${retries} retr${retries === 1 ? 'y' : 'ies'}`);
+        assert.equal(retryRows.length, retries, `room for ${room} hold(s): ${retries} retries`);
         assert.equal(state.fetched, 2 + retries);
-        // A hold goes while the day before it is below the line, so the day may end above it by one hold, never more.
-        assert.ok(peak <= budget + h.hold, `never more than one hold past the line (${peak} > ${budget} + ${h.hold})`);
-        const states = [h.state(a), h.state(b)].sort();
-        assert.deepEqual(states, retries === 1 ? ['completed:sent', 'skipped:budget'] : ['completed:sent', 'completed:sent']);
+        // While both run, all their holds are held; what is left is what the retries cost.
+        assert.equal(peak, retries * 2 * h.hold);
+        const state1 = retries === 0 ? 'skipped:budget' : 'completed:sent';
+        assert.deepEqual([h.state(a), h.state(b)], [state1, state1]);
         assert.ok(h.ledger.spent().effectiveMicros <= budget + h.hold);
       } finally {
         await h.close();
